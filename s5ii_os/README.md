@@ -3,12 +3,11 @@
 Firmware reverse-engineering, live Service Mode tooling, the Lightbulb kernel,
 and the stage reports for the Panasonic DC-S5M2 (`MC8223`, FW 3.7).
 
-**Current stage:** B15 — video NR/sharpness correction. Native internal RAW is
-**not achieved**; no `aprn`/`aprh` clip exists.
+**Current stage:** B24 — Lightbulb OS v1.4 (22 volatile patches, 28 extra recording modes,
+safety hardening). Native internal RAW is **not achieved**; no `aprn`/`aprh` clip exists.
 
-Start with the repository-level `../README.md` for current status
-and `../astra_handoffs/README.md` for the latest
-verifier packages.
+Start with the repository-level [`../README.md`](../README.md) for current status
+and [`../research/README.md`](../research/README.md) for the B1–B24 research logs.
 
 ---
 
@@ -63,7 +62,7 @@ The Makefile now reaches the Doom tree at `../doom/s5ii_doom`,
 - [`docs/boot/GATE0_NORMAL_MODE_AUDIT.md`](docs/boot/GATE0_NORMAL_MODE_AUDIT.md)
   — Normal-Mode residency audit and the `/dev/exmem` candidate.
 - [`../docs/KEY_ADDRESSES.md`](../docs/KEY_ADDRESSES.md) — confirmed addresses.
-- [`../docs/RESEARCH_LOG.md`](../research/RESEARCH_LOG.md) — B1–B15 history.
+- [`../research/RESEARCH_LOG.md`](../research/RESEARCH_LOG.md) — B1–B15 history (and [`RESEARCH_LOG_B23.md`](../research/RESEARCH_LOG_B23.md), [`RESEARCH_LOG_B24.md`](../research/RESEARCH_LOG_B24.md) for recording modes and safety).
 
 ---
 
