@@ -22,11 +22,12 @@ struct Settings {
   // Optional explicit BULB.TXT; default is <repo_root>/s5ii_os/build/BULB.TXT.
   std::string bulb_override;
   std::string python;
-  bool demo_mode = true;
+  bool demo_mode = false;
   bool warm_boot = false;
   bool python_usb = false;  // use helper/lb_usb_helper.py instead of native libusb
   std::vector<std::string> manual_sd_paths;
   std::string last_sd;
+  std::vector<std::string> modes;              // remembered recording modes
   std::map<std::string, int> patch_selection;  // remembered patch picks
   float accent_kelvin = 2400.f;                // accent color, as a light temperature
   bool auto_update = true;                     // ask GitHub for new versions

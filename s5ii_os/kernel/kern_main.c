@@ -411,10 +411,13 @@ void kern_os_set_visible(bool visible)
     }
 }
 
+#define CFG_BUF_BYTES 8192U /* 20 settings + 64 patches of up to 32 characters fit twice */
+static char g_cfg_buf[CFG_BUF_BYTES];
+
 int kern_settings_save_sd(void)
 {
-    char buf[2048];
-    int n = snprintf(buf, sizeof(buf),
+    char *buf = g_cfg_buf;
+    int n = snprintf(buf, CFG_BUF_BYTES,
         "version=9\n"
         "audio_enabled=%u\n"
         "speaker_vol=%u\n"
@@ -450,16 +453,16 @@ int kern_settings_save_sd(void)
         (unsigned)g_settings.doom_keymap,
         (unsigned)g_settings.wad_keep_cached,
         (unsigned)g_settings.auto_shutdown_min);
-    if (n <= 0 || (size_t)n >= sizeof(buf)) return -1;
+    if (n <= 0 || (size_t)n >= CFG_BUF_BYTES) return -1;
 
     /* Dynamically persist every registered built-in & SD-loaded patch choice */
     uint32_t np = kern_patches_count();
     for (uint32_t i = 0; i < np; i++) {
         const lantern_patch_t *pt = kern_patches_get(i);
         if (!pt || !pt->id[0]) continue;
-        int add = snprintf(buf + n, sizeof(buf) - (size_t)n,
+        int add = snprintf(buf + n, CFG_BUF_BYTES - (size_t)n,
                            "patch.%s=%u\n", pt->id, (unsigned)pt->cur_choice);
-        if (add > 0 && (size_t)(n + add) < sizeof(buf)) n += add;
+        if (add > 0 && (size_t)(n + add) < CFG_BUF_BYTES) n += add;
     }
 
     char actual[128];
@@ -481,17 +484,17 @@ static uint32_t parse_u32_simple(const char *s)
 
 int kern_settings_load_sd(void)
 {
-    char buf[2048];
+    char *buf = g_cfg_buf;
     size_t got = 0;
-    int rc = kern_broker_file_read(LANTERN_CFG_SD_PATH, buf, sizeof(buf) - 1U, &got);
+    int rc = kern_broker_file_read(LANTERN_CFG_SD_PATH, buf, CFG_BUF_BYTES - 1U, &got);
     if (rc != 0 || got == 0U)
         return -1;
     buf[got] = '\0';
 
     lantern_settings_t s = g_settings;
     /* Defer dynamic patch.<id> applications until after settings apply */
-    char   dyn_ids[LANTERN_MAX_PATCHES][24];
-    uint8_t dyn_vals[LANTERN_MAX_PATCHES];
+    static char    dyn_ids[LANTERN_MAX_PATCHES][24];
+    static uint8_t dyn_vals[LANTERN_MAX_PATCHES];
     uint32_t dyn_n = 0;
 
     char *p = buf;
@@ -546,7 +549,10 @@ int kern_settings_load_sd(void)
     }
     int arc = kern_apply_settings(&s);
     for (uint32_t i = 0; i < dyn_n; i++) {
-        (void)kern_patches_set_by_id(dyn_ids[i], dyn_vals[i]);
+        int idx = kern_patches_find_by_id(dyn_ids[i]);
+        if (idx < 0) continue;
+        if (dyn_vals[i] == 0U && kern_patches_get((uint32_t)idx)->cur_choice == 0U) continue;
+        (void)kern_patches_set_choice((uint32_t)idx, dyn_vals[i]);
     }
     lantern_log_printf("CFG: loaded '%s' (%u B, dyn_patches=%u)\n",
                        LANTERN_CFG_SD_PATH, (unsigned)got, (unsigned)dyn_n);

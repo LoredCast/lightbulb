@@ -36,7 +36,10 @@ if str(REPO_ROOT) not in sys.path:
 
 import mode_lab as ml  # noqa: E402
 
-# Proven IM_PRO_SRO_PWCH & IM_B2R hardware MMIO bases
+# Proven IM_PRO_SEN_PWCH, IM_PRO_P2M, IM_PRO_SRO_PWCH & IM_B2R hardware MMIO bases
+SEN_PWCH_CHANNELS: List[Tuple[str, int]] = [(f"SEN_PWCH{i}", 0x16007000 + i * 0x100) for i in range(8)]
+SEN_P2M_CHANNELS: List[Tuple[str, int]] = [(f"SEN_P2M{i}", 0x16006800 + i * 0x100) for i in range(8)]
+
 SRO_PWCH_CHANNELS: List[Tuple[str, int]] = [
     ("SRO0_PWCH0", 0x16103E00),
     ("SRO0_PWCH1", 0x16103F00),
@@ -50,6 +53,36 @@ B2R_INADDR_MMIO: List[Tuple[str, int, int]] = [
     ("B2R_PIPE0", 0x16220A90, 0x117D18BC0),
     ("B2R_PIPE1", 0x16221A90, 0x117D18C18),
 ]
+
+# Known static B2R boot/init placeholder & RTOS kernel VA span (not a live Bayer pixel ring)
+B2R_INIT_PLACEHOLDER = 0x00FC00000
+RTOS_KERNEL_LO = 0x10F926000
+RTOS_KERNEL_HI = 0x11464E280
+
+
+def normalize_ddr_va(addr: int) -> Tuple[int, Optional[str]]:
+    """
+    Convert a hardware DMA DDR address into a valid 0x1_... CPU cached VA for op 0x75.
+    Returns (va_cached, warning_or_none).
+    """
+    if addr == 0:
+        return 0, "address is 0"
+    if addr == B2R_INIT_PLACEHOLDER:
+        return 0x100000000 + addr, (
+            "0x00FC00000 is the static B2R boot/init placeholder (maps into RTOS kernel 0x10FC00000), "
+            "not a live Bayer frame! Video live view runs inline (SEN->SRO->B2R) without writing Bayer to DDR."
+        )
+    if addr < 0x100000000:
+        va = 0x100000000 + addr
+    elif 0x400000000 <= addr < 0x500000000:
+        va = addr - 0x300000000
+    elif 0x100000000 <= addr < 0x200000000:
+        va = addr
+    else:
+        return addr, f"address 0x{addr:x} is outside LPDDR4 0x1_/0x4_ alias window"
+    if RTOS_KERNEL_LO <= va < RTOS_KERNEL_HI:
+        return va, f"normalized VA 0x{va:09x} falls inside RTOS kernel (not a Bayer buffer)"
+    return va, None
 
 # IMX410 (W, H, bits) lookup by drv_id for RAW frame sizing
 DRV_RAW_GEOM: Dict[int, Tuple[int, int, int]] = {
@@ -80,6 +113,41 @@ def probe_bayer_dma(bus: Any) -> Dict[str, Any]:
     drv_id, sensor_desc = ml.IMX410_PTR_TO_INFO.get(sensor_ptr, (-1, f"unknown @0x{sensor_ptr:09x}"))
     geom = DRV_RAW_GEOM.get(drv_id, (3032, 2012, 12))
 
+    sen_pwch_list = []
+    for name, base in SEN_PWCH_CHANNELS:
+        pwtrg = bus.read32(base + 0x00)
+        paen = bus.read32(base + 0x04)
+        pwctl = bus.read32(base + 0x10)
+        pwsaa0 = _read64_mmio(bus, base + 0x40)
+        pwlsize = bus.read32(base + 0x80)
+        pwdw = bus.read32(base + 0x84)
+        sen_pwch_list.append({
+            "name": name,
+            "base": base,
+            "pwtrg": pwtrg,
+            "paen": paen,
+            "pwctl": pwctl,
+            "pwsaa0": pwsaa0,
+            "stride_bytes": pwlsize,
+            "pwdw": pwdw,
+            "active": pwlsize != 0 or paen != 0,
+        })
+
+    sen_p2m_list = []
+    for name, base in SEN_P2M_CHANNELS[:2]:
+        trg = bus.read32(base + 0x00)
+        ctl = bus.read32(base + 0x18)
+        vsize = bus.read32(base + 0x58)
+        hsize = bus.read32(base + 0x5C)
+        sen_p2m_list.append({
+            "name": name,
+            "base": base,
+            "trg": trg,
+            "ctl": ctl,
+            "vsize": vsize,
+            "hsize": hsize,
+        })
+
     pwch_list = []
     for name, base in SRO_PWCH_CHANNELS:
         pwtrg = bus.read32(base + 0x08)
@@ -104,12 +172,17 @@ def probe_bayer_dma(bus: Any) -> Dict[str, Any]:
 
     b2r_list = []
     for name, mmio_va, bss_va in B2R_INADDR_MMIO:
+        mmio_addr = _read64_mmio(bus, mmio_va)
+        bss_addr = bus.read64(bss_va)
+        norm_va, warn = normalize_ddr_va(mmio_addr)
         b2r_list.append({
             "name": name,
             "mmio_va": mmio_va,
-            "mmio_addr": _read64_mmio(bus, mmio_va),
+            "mmio_addr": mmio_addr,
             "bss_va": bss_va,
-            "bss_addr": bus.read64(bss_va),
+            "bss_addr": bss_addr,
+            "va_cached": norm_va,
+            "warning": warn,
         })
 
     w, h, bits = geom
@@ -125,6 +198,8 @@ def probe_bayer_dma(bus: Any) -> Dict[str, Any]:
         "raw12_mb_per_frame": raw12_frame_mb,
         "raw12_mbps_24p": raw12_frame_mb * 24.0,
         "raw16_mb_per_frame": raw16_frame_mb,
+        "sen_pwch": sen_pwch_list,
+        "sen_p2m": sen_p2m_list,
         "pwch": pwch_list,
         "b2r": b2r_list,
     }
@@ -273,6 +348,20 @@ def cmd_probe(args: argparse.Namespace) -> int:
         print(f"  Active Sensor: drv=0x{info['drv_id']:02x} ({info['sensor_desc']})")
         print(f"  RAW Geometry:  {info['width']}x{info['height']} @ {info['bits']}-bit")
         print(f"  12b Packed:    {info['raw12_mb_per_frame']:.2f} MB/frame -> {info['raw12_mbps_24p']:.1f} MB/s @ 24p")
+        print("  SEN_P2M0..1 (0x16006800..0x16006900, active on RAW still / SH30):")
+        for p in info["sen_p2m"]:
+            print(
+                f"    {p['name']:10s} @0x{p['base']:08x}: "
+                f"trg={p['trg']} ctl=0x{p['ctl']:04x} vsize={p['vsize']} hsize={p['hsize']}"
+            )
+        print("  SEN_PWCH0..7 Bayer Write Channels (0x16007000..0x16007700):")
+        for ch in info["sen_pwch"]:
+            tag = "ACTIVE" if ch["active"] else "idle  "
+            print(
+                f"    [{tag}] {ch['name']:10s} @0x{ch['base']:08x}: "
+                f"trg={ch['pwtrg']} paen={ch['paen']} pwlsize={ch['stride_bytes']}B "
+                f"pwdw={ch['pwdw']} pwsaa0=0x{ch['pwsaa0']:09x}"
+            )
         print("  SRO_PWCH Bayer Write Channels (0x16103E00..0x16113F00):")
         for ch in info["pwch"]:
             tag = "ACTIVE" if ch["active"] else "idle  "
@@ -284,7 +373,12 @@ def cmd_probe(args: argparse.Namespace) -> int:
             )
         print("  B2R Bayer-to-RGB Input Channels (0x16220A90 / 0x16221A90):")
         for b in info["b2r"]:
-            print(f"    {b['name']:9s}: MMIO=0x{b['mmio_addr']:09x}  BSS@0x{b['bss_va']:09x}=0x{b['bss_addr']:09x}")
+            note = f"  [{b['warning']}]" if b["warning"] else f"  (VA=0x{b['va_cached']:09x})"
+            print(f"    {b['name']:9s}: MMIO=0x{b['mmio_addr']:09x}  BSS@0x{b['bss_va']:09x}=0x{b['bss_addr']:09x}{note}")
+        if not any(ch["active"] for ch in info["sen_pwch"]) and not any(ch["active"] for ch in info["pwch"]):
+            print("  NOTE: All PWCH write channels are idle (video live view runs inline SEN->SRO->B2R).")
+            print("        Take 1 RAW still (or SH30 burst) in Service Mode, then re-run `raw_lab.py probe`")
+            print("        to capture Panasonic's exact live P2M/SEN_PWCH Bayer DMA register setup!")
         return 0
     finally:
         bus.close()
@@ -304,12 +398,27 @@ def cmd_grab(args: argparse.Namespace) -> int:
                         stride = ch["stride_bytes"]
                     break
         if addr == 0:
+            for ch in info["sen_pwch"]:
+                if ch["active"] and ch["pwsaa0"]:
+                    addr = ch["pwsaa0"]
+                    if stride <= 0:
+                        stride = ch["stride_bytes"]
+                    break
+        if addr == 0:
             for b in info["b2r"]:
-                if b["mmio_addr"]:
+                if b["mmio_addr"] and (not b["warning"] or args.force):
                     addr = b["mmio_addr"]
                     break
         if addr == 0:
-            print("ERROR: No active Bayer DDR address detected in SRO_PWCH or B2R (is camera in live view / movie mode?).")
+            print("ERROR: No live Bayer DDR buffer detected in SEN_PWCH, SRO_PWCH, or B2R.")
+            print("  Video live view runs inline (SEN->SRO->B2R) without writing Bayer frames to DDR.")
+            print("  Take 1 RAW still (or SH30 burst) and run `raw_lab.py probe`, or pass --addr 0x... explicitly.")
+            return 1
+
+        va, warn = normalize_ddr_va(addr)
+        if warn and not args.force:
+            print(f"REFUSING to grab 0x{addr:09x}: {warn}")
+            print("  Pass --force to override, or --addr 0x1... with a verified Bayer DDR buffer.")
             return 1
 
         w = args.width if args.width > 0 else info["width"]
@@ -317,12 +426,12 @@ def cmd_grab(args: argparse.Namespace) -> int:
         if stride <= 0:
             stride = (w * 3) // 2 if args.packing == "12p" else w * 2
         total_bytes = stride * h
-        print(f"Grabbing {w}x{h} ({args.packing}, stride={stride}B, {total_bytes/1024:.1f} KiB) from 0x{addr:09x}...")
+        print(f"Grabbing {w}x{h} ({args.packing}, stride={stride}B, {total_bytes/1024:.1f} KiB) from VA 0x{va:09x} (raw=0x{addr:09x})...")
         raw = bytearray()
         chunk = 1024
         for off in range(0, total_bytes, chunk):
             n = min(chunk, total_bytes - off)
-            raw.extend(bus.read_bytes(addr + off, n))
+            raw.extend(bus.read_bytes(va + off, n))
         if args.packing == "12p":
             pixels = unpack_bayer_12le_packed(bytes(raw), w, h, stride)
         else:
@@ -362,6 +471,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_grab.add_argument("--rows", type=int, default=64, help="Number of rows to grab (default 64 for fast ~5s USB verify!)")
     p_grab.add_argument("--stride", type=int, default=0, help="Override line stride in bytes")
     p_grab.add_argument("--packing", choices=["12p", "16le"], default="12p", help="Bayer packing (default: 12p packed)")
+    p_grab.add_argument("--force", action="store_true", help="Allow grabbing even if address looks like B2R init placeholder")
     sub.add_parser("plan", help="Print the 3-milestone Internal CinemaDNG RAW roadmap")
 
     args = ap.parse_args(argv)

@@ -61,6 +61,7 @@ class LibusbPipe final : public UsbPipe {
     int done = 0;
     int rc = libusb_bulk_transfer(h_, out_, const_cast<uint8_t*>(data.data()), int(data.size()), &done,
                                   unsigned(timeout_ms));
+    if (rc == LIBUSB_ERROR_PIPE) (void)libusb_clear_halt(h_, out_);
     if (rc < 0) return fail("bulk out", rc);
     if (size_t(done) != data.size()) return err("short bulk write (" + std::to_string(done) + " bytes)");
     return {};
@@ -70,6 +71,7 @@ class LibusbPipe final : public UsbPipe {
     std::vector<uint8_t> buf(max_len);
     int got = 0;
     int rc = libusb_bulk_transfer(h_, in_, buf.data(), int(buf.size()), &got, unsigned(timeout_ms));
+    if (rc == LIBUSB_ERROR_PIPE) (void)libusb_clear_halt(h_, in_);
     if (rc < 0) {
       auto s = fail("bulk in", rc);
       return err(s.error());

@@ -26,13 +26,41 @@ def load(path):
     return mod
 
 
+def enrich_stock_from_dump(cat, dump_dir):
+    sys.path.insert(0, str(ROOT.parent / "s5ii_os/tools"))
+    import mode_lab as ml  # noqa: E402
+
+    ml.RTDUMP_DIR = Path(dump_dir)
+    dump = ml._LocalRtdump()
+    filled = 0
+    for p in cat:
+        for ch in p["choices"]:
+            for op in ch["ops"]:
+                if "stock" in op or op.get("count", 1) != 1:
+                    continue
+                if op["kind"] not in ("dram16", "dram32", "code32"):
+                    continue
+                # Dynamic .bss shadows (e.g. R2Y edge shadow) vary with camera settings, not static ROM
+                if 0x117000000 <= op["addr"] < 0x118000000:
+                    continue
+                n = 2 if op["kind"] == "dram16" else 4
+                v = dump.read(op["addr"], n)
+                if v is not None:
+                    op["stock"] = v
+                    filled += 1
+    dump.close()
+    print(f"Filled {filled} static stock values from {dump_dir}")
+
+
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         print(__doc__)
         return 2
     m = load(sys.argv[1])
     cat = m.build_patch_catalog()
-    out = {"os_version": "Lightbulb OS v1.3", "fw_target": "MC8223 FW 3.7", "patches": cat}
+    if len(sys.argv) == 3:
+        enrich_stock_from_dump(cat, sys.argv[2])
+    out = {"os_version": "Lightbulb OS v1.4", "fw_target": "MC8223 FW 3.7", "patches": cat}
     (ROOT / "assets/catalog/patches.json").write_text(json.dumps(out, indent=1))
 
     cases = []

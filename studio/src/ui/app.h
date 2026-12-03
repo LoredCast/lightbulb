@@ -32,6 +32,7 @@ struct AppOptions {
   bool force_demo = false;   // --demo: demo mode, settings are not saved
   int initial_tab = TabSd;
   bool demo_boot = false;    // --demo-boot: boot the demo camera at start (screenshots)
+  int patch_page = 0;        // --experimental: open that page (screenshots)
   bool demo_patches = false; // --demo-patches: preselect a few patches (screenshots)
   bool open_settings = false; // --settings: open the settings dialog (screenshots)
   bool demo_deploy = false;  // --demo-deploy: run the SD install once the card is found (screenshots)
@@ -82,6 +83,7 @@ class App {
 
   // Camera
   bool cam_checked_ = false, cam_connected_ = false, polling_ = false;
+  int poll_fail_streak_ = 0;
   std::string cam_error_;
   CameraStatus cam_{};
   Clock::time_point last_poll_{};
@@ -91,11 +93,14 @@ class App {
 
   // Patches
   std::map<std::string, int> sel_;
+  ModeSet sel_modes_;     // picked recording modes
+  int patch_page_ = 0;    // 0 tested, 1 experimental
   int patch_target_ = 0;  // 0 camera, 1 SD card
   char patch_filter_[64] = {};
   bool changed_only_ = false;
   bool top_action_visible_ = true;  // the big Apply/Save button is on screen
   std::optional<ApplyReport> preview_;
+  int preview_modes_ = 0;
   bool open_preview_ = false;
 
   // Diagnostics
@@ -161,6 +166,7 @@ class App {
   void tab_patches();
   void tab_diagnostics();
   void draw_tool_out();
+  void draw_busy_card();
   void draw_confirm();
   void open_settings();
   void set_demo_mode(bool on);
@@ -201,6 +207,8 @@ class App {
   std::filesystem::path bulb_path() const;
   const SdCard* selected_card() const;
   Selections pending_changes() const;
+  int pending_modes() const;   // recording modes to switch on or off
+  bool modes_to_write() const;
   bool busy() const { return jobs_.view().user_work; }
   std::filesystem::path helper_script() const;
 

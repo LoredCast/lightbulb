@@ -15,7 +15,7 @@
  * ============================================================================ */
 
 #define LANTERN_FW_ID_STR            "MC8223-FW3.7"
-#define LANTERN_VERSION_STR          "Lightbulb OS v1.3"
+#define LANTERN_VERSION_STR          "Lightbulb OS v1.4"
 #ifndef LANTERN_BUILD_SHA
 #define LANTERN_BUILD_SHA            "mc8223-fw37-v13p0"
 #endif

@@ -10,6 +10,7 @@ RIG! mailbox handling) lives in the app. This helper only moves bytes:
   -> {"op":"read","va":<int>,"len":<int>}      <- {"ok":true,"hex":"..."}   op 0x75 (DRAM)
   -> {"op":"read_u32","va":<int>}              <- {"ok":true,"hex":"..."}   op 0x48 (MMIO)
   -> {"op":"write_u32","va":<int>,"val":<int>} <- {"ok":true}               op 0x76 (DRAM)
+  -> {"op":"run66"}                            <- {"ok":true}               op 0x66
   -> {"op":"close"}                            (exits)
 
 On start it prints one hello line: {"ok":true,"backend":...} or {"ok":false,"error":"..."}.
@@ -60,6 +61,13 @@ class Current:
         if not 0x1_00000000 <= va < 0x2_00000000:
             raise ValueError(f"op 0x76 write needs a DRAM address, got 0x{va:x}")
         self.fb.write_block(self.cam, va, struct.pack("<I", val & 0xFFFFFFFF))
+
+    def run66(self):
+        from s5ii_usb_check import build_frame  # type: ignore
+
+        self.cam.setup(0)
+        self.cam.ep_out.write(build_frame(0x08, 0x66, b"\x01"), timeout=self.cam.timeout)
+        self.fb.read_one_frame(self.cam, self.cam.timeout)
 
     def close(self):
         self.cam.close()
@@ -129,6 +137,11 @@ def main() -> int:
                     reply({"ok": True, "hex": struct.pack("<I", dev.read_u32(va)).hex()})
                 elif op == "write_u32":
                     dev.write_u32(int(req["va"]), int(req["val"]))
+                    reply({"ok": True})
+                elif op == "run66":
+                    if not hasattr(dev, "run66"):
+                        raise ValueError("these USB tools are too old to apply recording modes")
+                    dev.run66()
                     reply({"ok": True})
                 else:
                     reply({"ok": False, "error": f"unknown op {op!r}"})

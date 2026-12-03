@@ -74,11 +74,12 @@ MMIO_BLOCKS: list[tuple[str, int, int]] = [
     ("r2y_high_edge", 0x1630_2F80, 40),             # +0x2F80 HighEdge enable [2:0] + params
     ("r2y_med_edge", 0x1630_3000, 40),              # +0x3000 MedEdge enable [2:0] + params
     ("r2y_low_edge", 0x1630_3080, 32),              # +0x3080 LowEdge enable [2:0] + params
-    ("r2y_edge_dot", 0x1630_30D0, 16),              # +0x30D0 EdgeDotNoise
-    ("r2y_edge_blend", 0x1630_3180, 16),            # +0x3180 EdgeBlend
-    ("r2y_edge_blend2", 0x1630_3200, 16),           # +0x3200 EdgeBlend2
-    ("r2y_color_nr", 0x1630_3400, 24),              # +0x3400 ColorNR enable [0]
-    ("r2y_chroma_sup", 0x1630_3480, 64),            # +0x3480..+0x34BC ChromaSuppress (+0x34B8 [0])
+    ("r2y_edge_detail", 0x1630_3100, 8),            # +0x3100 EGDTCTL [0], [4]
+    ("r2y_edge_comp", 0x1630_3180, 16),             # +0x3180 EGCMPCTL
+    ("r2y_edge_curve", 0x1630_3214, 12),            # +0x3214 EGCRVCTL [0]
+    ("r2y_slpf", 0x1630_3300, 12),                  # +0x3300 SLPFCTL [0] [4] [16] [20] [24]
+    ("r2y_clpf", 0x1630_3400, 24),                  # +0x3400 CLPFCTL [0] [4]
+    ("r2y_color_sup", 0x1630_3480, 64),             # +0x3480 CSYCTL [0]
     # Stage 6: CNR (Post-R2Y OTF & OFL Chroma/Luma NR)
     ("cnr_otf_c_en", 0x1640_5000, 4),               # IM_CNR_OTF_Ctrl_C master enable [0]
     ("cnr_otf_c_sub", 0x1640_5038, 32),             # +0x5038..+0x5054 (incl. +0x5048, +0x5054)
@@ -262,28 +263,36 @@ def decode_snapshot(snap: dict[str, Any]) -> dict[str, Any]:
         "va": "0x1630_2F80 / 3000 / 3080",
     })
 
-    # 5d. R2Y Edge Dot Noise
-    edot = mwords("r2y_edge_dot")
+    # 5d. R2Y edge detail and curve
+    edt = mwords("r2y_edge_detail")
+    ecv = mwords("r2y_edge_curve")
     stages.append({
-        "stage": "5d_R2Y_EDGEDOT",
-        "name": "R2Y Edge Dot Noise Suppression",
-        "active": bool(edot[0] & 1) if edot else None,
-        "summary": f"ctl=0x{edot[0]:08x}" if edot else "missing",
-        "va": "0x1630_30D0",
+        "stage": "5d_R2Y_EDGEDETAIL",
+        "name": "R2Y Edge Detail & Curve",
+        "active": bool(edt[0] & 0x11 or ecv[0] & 1) if edt and ecv else None,
+        "summary": f"detail=0x{edt[0]:08x} curve=0x{ecv[0]:08x}" if edt and ecv else "missing",
+        "va": "0x1630_3100 / 0x1630_3214",
     })
 
-    # 5e. R2Y Color NR & Chroma Suppress
-    rcnr = mwords("r2y_color_nr")
-    csup = mwords("r2y_chroma_sup")
-    rcnr_en = bool(rcnr[0] & 1) if rcnr else False
-    csup_w14 = csup[14] if len(csup) > 14 else 0  # +0x34B8 = +0x3480 + 0x38 (word 14)
-    csup_en = bool(csup_w14 & 1) if len(csup) > 14 else False
+    # 5e. R2Y low-pass (softening) filters
+    slpf = mwords("r2y_slpf")
+    clpf = mwords("r2y_clpf")
     stages.append({
-        "stage": "5e_R2Y_COLOR",
-        "name": "R2Y Color NR & Chroma Suppress",
-        "active": rcnr_en or csup_en,
-        "summary": f"ColorNR=0x{rcnr[0]:08x}({int(rcnr_en)}) ChromaSup+38=0x{csup_w14:08x}({int(csup_en)})" if rcnr else "missing",
-        "va": "0x1630_3400 / 0x1630_34B8",
+        "stage": "5e_R2Y_LPF",
+        "name": "R2Y Softening Filters (Y, C)",
+        "active": bool(slpf[0] & 0x1110011 or clpf[0] & 0x11) if slpf and clpf else None,
+        "summary": f"SLPF=0x{slpf[0]:08x} CLPF=0x{clpf[0]:08x}" if slpf and clpf else "missing",
+        "va": "0x1630_3300 / 0x1630_3400",
+    })
+
+    # 5f. R2Y color suppression
+    csup = mwords("r2y_color_sup")
+    stages.append({
+        "stage": "5f_R2Y_COLORSUP",
+        "name": "R2Y Color Suppression",
+        "active": bool(csup[0] & 1) if csup else None,
+        "summary": f"ctl=0x{csup[0]:08x}" if csup else "missing",
+        "va": "0x1630_3480",
     })
 
     # 6. Post-R2Y CNR (OTF C & Y)

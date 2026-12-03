@@ -134,6 +134,47 @@ bool KelvinSlider(const char* id, float* kelvin) {
   return changed;
 }
 
+float CheckWidth(const char* label) { return 28 * ImGui::GetStyle().FontScaleDpi + ImGui::CalcTextSize(label).x; }
+
+bool Check(const char* label, bool* on) {
+  float sc = ImGui::GetStyle().FontScaleDpi, h = ImGui::GetFrameHeight(), b = 18 * sc;
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  bool hit = ImGui::InvisibleButton(label, {CheckWidth(label), h});
+  if (hit) *on = !*on;
+  auto* dl = ImGui::GetWindowDrawList();
+  ImVec2 a{p.x, p.y + (h - b) * 0.5f};
+  bool hov = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+  dl->AddRectFilled(a, {a.x + b, a.y + b}, *on ? col::Accent : IM_COL32(24, 24, 24, 255), 5 * sc);
+  if (!*on) dl->AddRect(a, {a.x + b, a.y + b}, hov ? IM_COL32(120, 120, 120, 255) : IM_COL32(70, 70, 70, 255), 5 * sc);
+  if (*on) {
+    ImVec2 pts[3] = {{a.x + b * .24f, a.y + b * .52f}, {a.x + b * .43f, a.y + b * .70f}, {a.x + b * .77f, a.y + b * .32f}};
+    dl->AddPolyline(pts, 3, col::Black, 0, 2.2f * sc);
+  }
+  dl->AddText({p.x + 28 * sc, p.y + (h - ImGui::GetTextLineHeight()) * 0.5f}, col::Text, label);
+  return hit;
+}
+
+bool SwitchRow(const char* label, bool* on) {
+  float sc = ImGui::GetStyle().FontScaleDpi, w = ImGui::GetContentRegionAvail().x;
+  ImGui::PushFont(fonts().bold, 0);
+  float sw = 36 * sc, sh = 20 * sc;
+  float tw = w - sw - 16 * sc;
+  float th = ImGui::CalcTextSize(label, nullptr, false, tw).y;
+  float h = std::max(th, 26 * sc);
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  bool hit = ImGui::InvisibleButton("switch", {w, h});
+  if (hit) *on = !*on;
+  bool hov = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+  auto* dl = ImGui::GetWindowDrawList();
+  dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {p.x, p.y + (h - th) * 0.5f}, col::Text, label, nullptr, tw);
+  ImGui::PopFont();
+  ImVec2 a{p.x + w - sw, p.y + (h - sh) * 0.5f};
+  dl->AddRectFilled(a, {a.x + sw, a.y + sh}, *on ? (hov ? col::AccentHover : col::Accent) : (hov ? IM_COL32(66, 66, 66, 255) : IM_COL32(48, 48, 48, 255)), sh * 0.5f);
+  dl->AddCircleFilled({*on ? a.x + sw - sh * 0.5f : a.x + sh * 0.5f, a.y + sh * 0.5f}, sh * 0.5f - 3 * sc, *on ? col::Black : IM_COL32(190, 190, 190, 255));
+  if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+  return hit;
+}
+
 void Dot(ImU32 color, float r, bool frame) {
   r *= ImGui::GetStyle().FontScaleDpi;
   ImVec2 p = ImGui::GetCursorScreenPos();

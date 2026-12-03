@@ -80,6 +80,27 @@ IPU edge/sharpness strings:
 SDK CNR skip strings: `D_CE_IMGPIPE_SKIPC_CNR_OFL_CTRL`,
 `..._CNR_INT`, `..._CNR_OTF_CTRL`.
 
+## B23: processing, timing, All-Intra, ProRes
+
+Details: [research log B23](../research/RESEARCH_LOG_B23.md).
+
+| Item | Address | Stock → changed |
+| :--- | ---: | :--- |
+| RAW noise filter strength, 20 values | `0x1_0F883E56` | **Don't write:** part of the fixed settings, which the camera can save permanently ([B24](../research/RESEARCH_LOG_B24.md)) |
+| Spatial noise filter on/off | `0x1_1DA61254`, `0x1_1DA6126C` | `39400022`, `39400422` → `52800002` |
+| Color suppression on/off | `0x1_1DAC1698` | `33000062` → `D503201F` |
+| Brightness softening control | `0x1_1DAC4F44` | `B9330002` → `B933001F` |
+| Color softening control | `0x1_1DAC11D4` | `B9340002` → `B934001F` |
+| Edge detail control | `0x1_1DAC09B8` | `B9310003` → `B931001F` |
+| Edge curve control | `0x1_1DAC0ECC` | `B9321402` → `B932141F` |
+| 5.9K/6K time limit | `0x1_1CF7F9B4` | `1A801294` → `D503201F` |
+| ProRes size check | `0x1_1D064EC8` | `7100101F` → `7100201F` |
+| 800 Mbps check | `0x1_1D064F08` | `710C7C1F` → `713FFC1F` |
+| Rec File Format list, first entry | `0x1_0F9FEF48` | `000B` → `0009` |
+| Sensor timing table | `0x1_1EADAC00` | 3 unused rows reused |
+| Sensor mode per slot | `0x1_1EAB4C30` | |
+| Speed per slot (× 100) | `0x1_1EAB8470` | |
+
 ## RAW stills (not video)
 
 | Item | Address |

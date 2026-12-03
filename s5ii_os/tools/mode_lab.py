@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Lumix S5 II (MC8223 FW 3.7) — Full-Width / Full-Height Mode & ISP Processing Lab (v7)
+Lumix S5 II (MC8223 FW 3.7) — Full-Width / Full-Height Mode & ISP Processing Lab (v9)
 (s5ii_os/tools/mode_lab.py)
 
 Rapid Python testbench for volatile RAM recording modes & ISP processing bypasses.
@@ -30,10 +30,17 @@ LIVE-SILICON VERIFIED BREAKTHROUGHS (v6.1 -> v7):
          - `2k_og_60p`    (drv=0x04 12-bit 3x3 2020x1352 -> 1920x1280 3:2 @ 59.94p & 50.00p!)
          - `2k_og_120p`   (drv=0x05 11-bit 3x3 2020x1352 -> 1920x1280 3:2 @ 119.88p & 100.00p!)
 
-STRICT GUARDRAILS:
-  - Volatile RAM as of now (battery pull = 100% stock).
-  - ZERO commercial S5IIX entitlement bypasses (no ProRes, no All-I, no HDMI RAW).
-  - Dry-run by default (requires --execute to write to live camera).
+v9:
+  - 100p and 24p sensor timing: free rows of the timing table now hold the missing pairs
+    (2K Open Gate 100p, 6K XPan 24p, 3K Open Gate 24p). Without a row the camera silently
+    falls back to 59.94p timing.
+  - 3K CinemaScope and UltraScope use sensor mode 0x16, the only 3032-wide mode with 100p and
+    119.88p timing. 0x14 has no 119.88p row: the screen went black after 2 s.
+  - 3K Open Gate 100p: no sensor timing exists, not in Studio or Lightbulb OS.
+  - All-Intra and ProRes entries (`alli_*`, `prores_*`) that the firmware already contains.
+  - Entries can go to the NTSC, PAL or 24 Hz list only, or to a whitelist only (ProRes).
+
+Volatile RAM as of now (battery pull = 100% stock). Dry-run unless --execute is given.
 """
 
 from __future__ import annotations
@@ -54,7 +61,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 BACKUP_PATH = SCRIPT_DIR / ".mode_lab_backup.json"
-RTDUMP_DIR = REPO_ROOT / "dumps" / "full_ram_dump_261MB_2026-11-28"
+_DUMP_CANDIDATES = (
+    REPO_ROOT / "dumps" / "full_ram_dump_261MB_2026-11-28",
+    REPO_ROOT.parent / "dumps" / "full_ram_dump_261MB_2026-11-28",
+)
+RTDUMP_DIR = next((p for p in _DUMP_CANDIDATES if p.is_dir()), _DUMP_CANDIDATES[0])
 
 # Proven MC8223 FW 3.7 identity & guard anchors (verified against rtdump.bin)
 MODEL_VA = 0x10F93601C
@@ -106,10 +117,12 @@ HANDLER_BRANCH = 0x17FFFF4C  # b 0x1_1FCF_0000
 STAGE_CACHED = 0x1C8C04000
 STAGE_MAGIC = 0x50415436     # "PAT6"
 STAGE_DONE_OK = 0x50414F36   # "PAO6"
+STAGE_DONE_ERR = 0x50414536  # "PAE6" (in-stub bounds check rejected an address)
 STAGE_MAX_BATCH = 1800
-COMMIT_STUB_MAGIC = 0xD28AC6F0  # movz x16, #0x5637 ("V7", reads uncached 0x4C8C04000!)
+COMMIT_STUB_MAGIC = 0xD28AC710  # movz x16, #0x5638 ("V8", guarded ranges + never unarms OP66)
 
-# Appended Rec Quality UI & Whitelist ring staging (inside idle ring, well below 0x1C8C0F000)
+# Appended Rec Quality UI & Whitelist tables in verified static unused slram1 padding (0x1028CF000+,
+# completely outside the 180 MiB video ring 0x1C27E0000..0x1CDBE0000 so video recording NEVER overwrites them!)
 UI_MOV_NTSC_STOCK = 0x10FA00338
 UI_MOV_NTSC_BYTES = 0x4C0
 UI_MOV_NTSC_PTR_VA = 0x11CB4AA68
@@ -124,10 +137,33 @@ WL_P002_PAL_STOCK = 0x11E757230
 WL_P002_PAL_BYTES = 212
 WL_P002_PTR_VAS = (0x11D001AF0, 0x11D001D40)
 
-RING_UI_NTSC_VA = 0x1C8C0C000
-RING_WL_NTSC_VA = 0x1C8C0CA00
-RING_UI_PAL_VA = 0x1C8C0D000
-RING_WL_PAL_VA = 0x1C8C0DA00
+RING_UI_NTSC_VA = 0x1028CF000
+RING_WL_NTSC_VA = 0x1028CFA00
+RING_UI_PAL_VA = 0x1028D0000
+RING_WL_PAL_VA = 0x1028D0A00
+RING_UI_24_VA = 0x1028D1000
+RING_WL_24_VA = 0x1028D1A00
+
+UI_MOV_24_STOCK = 0x10FA000C8
+UI_MOV_24_BYTES = 0x260
+UI_MOV_24_PTR_VA = 0x11CB4A9F8
+WL_P000_24_STOCK = 0x11E757060
+WL_P000_24_BYTES = 124
+WL_P000_PTR_VAS = (0x11D001AF8, 0x11D001D48)
+
+# Sensor timing table: 16-byte rows {u32 drv, u16 fps*100, u16 0, u64 timing}, lookup 0x11D3A99B0 (linear).
+# These rows belong to drv 0x02, which no recording mode uses.
+TIMING_ROW_2K100 = 0x11EADACA0
+TIMING_ROW_XPAN24 = 0x11EADACB0
+TIMING_ROW_3KOG24 = 0x11EADACC0
+TIMING_100P = 0x11EAD3950
+TIMING_24P = 0x11EAD35E0
+
+# ProRes: Rec File Format list slot 0 (MP4 Lite) becomes ProRes; size gate (raster > 4 needs USB-SSD) becomes > 8.
+PRORES_FMT_SLOT_VA = 0x10F9FEF48
+PRORES_GATE_VA = 0x11D064EC8
+# All-Intra above 799 Mbps: the rate gate is raised to the top of its range.
+ALLI_RATE_GATE_VA = 0x11D064F08
 
 # MenuDispSet APS-C -> FULL badge site (0x11CB4A2BC: stock csel w19, w1, w19, eq -> mov w19, w1)
 MENU_FULL_BADGE_VA = 0x11CB4A2BC
@@ -191,42 +227,56 @@ TILE_FHD_1T_4RD_ENTRY = 0x11DD0D618   # 2-slice (FHD 100/120p!)
 TILE_FHD_1T_2SL_RECTS = 0x11DD13FA0
 TILE_FHD_1T_WH = 0x11DD16FD0
 
-# Verified static photo-burst-only 66-byte zero-padded .rodata ROM slots (ZERO ring RAM pointers!)
-ROM_SLOT_4K_COLS = 0x11DD1255E
-ROM_SLOT_4K_ROWS4 = 0x11DD12E22
-ROM_SLOT_4K_ROWS8 = 0x11DD12E64
-ROM_SLOT_4K_ROWS6 = 0x11DD12F2A
+# Verified 100%-UNREFERENCED 66-byte .rodata ROM slots (0 refs across entire 261 MB rtdump.bin!
+# Never touches stock 6K 17:9 0x11DD12F2A or any still-photo burst/HEIF table!)
+ROM_SLOT_4K_COLS = 0x11DD12624
+ROM_SLOT_4K_ROWS4 = 0x11DD12D9E
+ROM_SLOT_4K_ROWS8 = 0x11DD13518
+ROM_SLOT_4K_ROWS6 = 0x11DD13452
 
-ROM_SLOT_C4K_COLS = 0x11DD125E2
-ROM_SLOT_C4K_ROWS4 = 0x11DD12F6C
-ROM_SLOT_C4K_ROWS8 = 0x11DD130B6
-ROM_SLOT_C4K_ROWS6 = 0x11DD130F8
+ROM_SLOT_C4K_COLS = 0x11DD128FA
+ROM_SLOT_C4K_ROWS4 = 0x11DD12EE8
+ROM_SLOT_C4K_ROWS8 = 0x11DD12FF0
 
-ROM_SLOT_33K_COLS = 0x11DD12666
-ROM_SLOT_33K_ROWS4 = 0x11DD1313A
-ROM_SLOT_33K_ROWS8 = 0x11DD131BE
+ROM_SLOT_33K_COLS = 0x11DD12A86
+ROM_SLOT_33K_ROWS4 = 0x11DD13242
+ROM_SLOT_33K_ROWS8 = 0x11DD132C6
 
-ROM_SLOT_6K_COLS = 0x11DD123D2
-ROM_SLOT_6K_ROWS4 = 0x11DD13200
-ROM_SLOT_59K_COLS = 0x11DD12414
-ROM_SLOT_FHD_ROWS4 = 0x11DD13284
+ROM_SLOT_6K_COLS = 0x11DD12AC8
+ROM_SLOT_6K_ROWS4 = 0x11DD13308
+ROM_SLOT_59K_COLS = 0x11DD12B4C
+ROM_SLOT_FHD_ROWS4 = 0x11DD1297E
 
 STOCK_ROWS_2304_4R = 0x11DD12D1A
 
-# Assembled & verified 264-byte ARM64 v6.1 compact commit stub (live-silicon proven!):
-#   - Distinct first word 0xD28AC6F0 (movz x16, #0x5637 "V7")
-#   - Reads staging buffer via UNCACHED alias x9 = 0x4C8C04000 (0xF2C00089)
-#   - Uses ic ialluis (0xD508711F) across ALL ARM64 cores!
+# Assembled & verified 496-byte ARM64 v8 guarded commit stub (fits inside 720 B cave 0x11FCF0000..02CF):
+#   - Distinct first word 0xD28AC710 (movz x16, #0x5638 "V8")
+#   - Reads staging buffer via UNCACHED alias x9 = 0x4C8C04000
+#   - Hardware-enforces volatile RAM bounds on-camera:
+#       * copies: dst in [0x028CF000, 0x028D2000], len <= 0x1000, 4-byte aligned
+#       * writes: [0x028CF000,0x028D2000), [0x0F9FEF00,0x0FA54000),
+#                 [0x172B0000,0x17D1B000), [0x1CB4A000,0x1FA00000)
+#         (strictly excludes EEPROM 0x0F80..0x0F90 & cave/handler 0x1FCF..0x1FD0!)
+#       * rejects out-of-range writes with STAGE+8 = 0x50414536 ("PAE6")
+#   - Executes dc cvac + dsb ish + ic ialluis + isb across ALL ARM64 cores
+#   - NEVER unarms OP66_VA (stays transparently armed until battery pull to avoid I-cache poison)
 COMMIT_STUB = bytes.fromhex(
-    "f0c68ad2090088d20918b9f28900c0f22c0140b9cd868a522d08aa729f010d6b"
-    "a10600543f0100b92f4100912d0d40b9ed010034ea4540b8eb4540b8ec4540b8"
-    "2a00c0f22b00c0f2ec000034684540b8480100b92a7a0bd54a1100918c110051"
-    "faffff17ad050051f2ffff172d0540b90e008052df010d6ba2010054ea4540b8"
-    "eb4540b82a00c0f28a0000374b0100b92a7a0bd5040000144af97f924b010079"
-    "2a7a0bd5ce050011f3ffff172c0940b90c0100360a5a80d2eaf9a3f22a00c0f2"
-    "8b7c80520b40b5724b0100b92a7e0bd59f3b03d51f7108d59f3b03d5df3f03d5"
-    "2e0d00b9cce689522c08aa722c0900b99f3f03d5e40300aa8b5a80d2ebf9a3f2"
-    "2b00c0f260011fd6"
+    "10c78ad2090088d20918b9f28900c0f22c0140b9cd868a522d08aa729f010d6b"
+    "e10d00543f0100b92f4100910e0080522d0d40b9bf410071080c00540d040034"
+    "ea4540b8eb4540b8ec4540b86c0b00349f054071280b005448010c2a1f050072"
+    "c10a005408009e528851a0725f01086b430a005447010c0bff000a6be3090054"
+    "08008452a851a072ff00086b680900542a00c0f22b00c0f2ec000034684540b8"
+    "480100b92a7a0bd54a1100918c110051faffff17ad050051e1ffff172d0540b9"
+    "bf012071a8070054df010d6b22060054ea4540b8eb4540b847791f126a000037"
+    "ff040072a106005408009e528851a072ff00086ba300005408008452a851a072"
+    "ff00086b2303005408e09d52e8f3a172ff00086ba300005408008852a8f4a172"
+    "ff00086b230200540800805268e5a272ff00086ba30000540800965228faa272"
+    "ff00086b23010054080094528896a372ff00086b230300540800805208f4a372"
+    "ff00086ba2020054e803072a2800c0f28a0000370b0100b9287a0bd503000014"
+    "0b010079287a0bd5ce050011cfffff179f3b03d51f7108d59f3b03d5df3f03d5"
+    "2e0d00b9cce689522c08aa722c0900b99f3f03d50a0000149f3b03d51f7108d5"
+    "9f3b03d5df3f03d52e0d00b9cca688522c08aa722c0900b99f3f03d5e40300aa"
+    "8b5a80d2ebf9a3f22b00c0f260011fd6"
 )
 
 # Master Movie Sensor-Mode LUT @ 0x11EAB4C30
@@ -236,6 +286,7 @@ LUT_SLOTS_FF_6K = [10, 11, 12, 13, 34, 35, 36, 37]              # stock drv=0x01
 LUT_SLOTS_APSC_33K = [38, 39, 40, 41, 70, 71, 72, 73]           # stock drv=0x0c (4160x2772 12b)
 LUT_SLOTS_FF_FHD60 = [42, 43, 44, 45]                           # stock drv=0x12 (3032x1718 12b 2x2)
 LUT_SLOTS_HFR_120 = [50, 51, 54, 55, 57, 78, 79, 80, 81]        # 96/100/120p HFR slots (stock 0x16/0x10/0x14)
+LUT_SLOTS_FHD_HFR = [50, 51, 54, 55]                            # Full HD 119.88/100p, APS-C (50/51) and full frame (54/55)
 
 # IMX410 Movie-Proven Sensor Driver IDs (verified in 0x11EAB4C30 & 0x11EADA6B0!)
 DRV_6K_12B = 0x01        # 6064x4040 12-bit 1x1 (~28.5 ms, 35 fps max)
@@ -247,6 +298,7 @@ DRV_6K_SCOPE_11B = 0x0B  # 6064x2360 11-bit 1x1 (~11.3 ms, 88 fps max) — Full 
 DRV_FF_12B_169 = 0x12    # 3032x1718 12-bit 2x2 (~12.2 ms, 82 fps max) — Full Width 12-bit 16:9!
 DRV_3K_ULTRA_180 = 0x13  # 3032x962  11-bit 2x2 (~4.7  ms, 212 fps max) — Full Width 3.15:1!
 DRV_3K_SCOPE_120 = 0x14  # 3032x1152 11-bit 2x2 (~5.57 ms, 179 fps max) — Full Width 100/120p!
+DRV_FHD_HFR_22 = 0x16    # 3032x1186 11-bit 2x2 — stock Full HD 100/120p, Full Width!
 DRV_6K_PANO_12B = 0x17   # 6064x1342 12-bit 1x3 (~9.6  ms, 104 fps max) — Full Width 4.5:1!
 
 # Live-View Aspect Ratio tables & inline code literal pools (ALL verified in rtdump.bin!)
@@ -319,9 +371,19 @@ BITRATE_PRESETS: Dict[str, Optional[int]] = {
     "low": 100, "med": 150, "stock": None, "high": 300,
 }
 
+# ISP Crop Table (0x11EABEFE0 + grp*0x38 + asp*8):
+#   asp: [0]=4:3, [1]=3:2, [2]=16:9, [3]=1:1, [4]=17:9, [5]=65:24 XPan, [6]=2:1
+#   grp=0/3/4/7 [2] = Full-Frame 16:9 (6000x3368 -> used by FHD 60/100/120p & FF 4K!)
+#   grp=2/5     [0] = APS-C 4:3 (3536x2656 -> owned exclusively by full_height_48p!)
+#   grp=2/5     [2] = APS-C 16:9 (3984x2240 -> 6k_xpan_60p/48p; never clashes with full_height_48p!)
+#   grp=2/5     [4] = APS-C 17:9 (4128x2176 -> C4K 4096x1728)
+#   grp=2/5     [5] = APS-C XPan (3536x2656 -> routed XPan)
 ISP_CROP_GRP1_VAS = [0x11EABF018 + i * 8 for i in range(7)]
-ISP_CROP_GRP2_XPAN_VAS = [0x11EABF050, 0x11EABF060, 0x11EABF070, 0x11EABF078]
-ISP_CROP_GRP5_XPAN_VAS = [0x11EABF0F8, 0x11EABF108, 0x11EABF118, 0x11EABF120]
+ISP_CROP_FF_16_9_VAS = [0x11EABEFF0, 0x11EABF098, 0x11EABF0D0, 0x11EABF178]
+ISP_CROP_XPAN_16_9_VAS = [0x11EABF060, 0x11EABF078, 0x11EABF108, 0x11EABF120]
+ISP_CROP_XPAN_C4K_VAS = [0x11EABF070, 0x11EABF118]
+ISP_CROP_GRP2_XPAN_VAS = [0x11EABF060, 0x11EABF070, 0x11EABF078]
+ISP_CROP_GRP5_XPAN_VAS = [0x11EABF108, 0x11EABF118, 0x11EABF120]
 
 
 def _enc_movz(rd: int, imm16: int) -> int:
@@ -345,7 +407,9 @@ def _utf16_diff(va: int, stock_str: str, new_str: str) -> List[Dict[str, Any]]:
 
 
 def _rom_u16_array_ops(slot_va: int, values: List[int]) -> List[Dict[str, Any]]:
-    return [{"kind": "dram16", "addr": slot_va + i * 2, "val": v} for i, v in enumerate(values)]
+    # Always write a trailing 0 terminator so reused 3-col ROM slots (e.g. ROM_SLOT_33K_COLS
+    # stock (3, 63, 63, 0)) do not leave a stale non-zero entry after a 2-col array [2, w0//32].
+    return [{"kind": "dram16", "addr": slot_va + i * 2, "val": v} for i, v in enumerate(list(values) + [0])]
 
 
 def _ptr64_ops(entry_va: int, target_va: int) -> List[Dict[str, Any]]:
@@ -536,8 +600,20 @@ def _lv_aspect_ops(
     if route_xpan:
         ops.append({"kind": "dram16", "addr": LV_MATCH_16_9_VA + 4, "val": 0x0900})
         ops.append({"kind": "dram16", "addr": LV_MATCH_17_9_VA + 4, "val": 0x0900})
+        # UI/LCD/EVF display aspect (dispcontrol.c / evm_aspect.c / get_movie_aspect):
+        # 0x300 (16:9) -> 0x900 (65:24 XPan) for FHD/4K/5.9K modes, and 0x600 (17:9) -> 0x900 for C4K.
+        ops.append({"kind": "code32", "addr": 0x11D061F10, "stock": 0x52806000, "val": _enc_movz(0, 0x0900)})
+        ops.append({"kind": "code32", "addr": 0x11CF78234, "stock": 0x52806015, "val": _enc_movz(21, 0x0900)})
+        ops.append({"kind": "code32", "addr": 0x11CF782A4, "stock": 0x52806000, "val": _enc_movz(0, 0x0900)})
+        if c4k_w is not None:
+            ops.append({"kind": "code32", "addr": 0x11D061F64, "stock": 0x5280C000, "val": _enc_movz(0, 0x0900)})
+            ops.append({"kind": "code32", "addr": 0x11CF781C0, "stock": 0x5280C015, "val": _enc_movz(21, 0x0900)})
     elif route_3_2:
         ops.append({"kind": "dram16", "addr": LV_MATCH_16_9_VA + 4, "val": 0x0200})
+        # UI/LCD/EVF display aspect: 0x300 (16:9) -> 0x200 (3:2) so Open Gate fills 3:2 LCD unstretched!
+        ops.append({"kind": "code32", "addr": 0x11D061F10, "stock": 0x52806000, "val": _enc_movz(0, 0x0200)})
+        ops.append({"kind": "code32", "addr": 0x11CF78234, "stock": 0x52806015, "val": _enc_movz(21, 0x0200)})
+        ops.append({"kind": "code32", "addr": 0x11CF782A4, "stock": 0x52806000, "val": _enc_movz(0, 0x0200)})
     return ops
 
 
@@ -558,6 +634,76 @@ def _fhd_scaler_and_tile_ops(w: int, h: int, lv_h: Optional[int] = None) -> List
     if lv_h is not None:
         ops.append({"kind": "code32", "addr": 0x11D153DAC, "stock": 0x52808700, "val": _enc_movz_w0(lv_h)})
     return ops
+
+
+def _timing_row_ops(row_va: int, drv: int, fps100: int, timing_va: int) -> List[Dict[str, Any]]:
+    return [
+        {"kind": "dram32", "addr": row_va, "val": drv},
+        {"kind": "dram32", "addr": row_va + 4, "val": fps100},
+        *_ptr64_ops(row_va + 8, timing_va),
+    ]
+
+
+# id: (name, Mbps note, NTSC list, PAL list, 24 Hz list). All entries exist in stock with encoder settings.
+ALLI_MODES: Dict[str, Tuple[str, List[int], List[int], List[int]]] = {
+    "alli_fhd_200": ("All-Intra Full HD, 200 Mbps", [0xED, 0x115, 0x11B, 0x10C], [0xEE, 0x116], [0x11E, 0x10B]),
+    "alli_fhd_hfr": ("All-Intra Full HD 100/120p, 400 Mbps", [0x16D], [0x109], []),
+    "alli_4k_400": ("All-Intra 4K, 400 Mbps", [0xC9, 0xD3], [0xCA], [0xD6]),
+    "alli_c4k_400": ("All-Intra C4K, 400 Mbps", [0xA2, 0xAF], [0xA3], [0xB1]),
+    "alli_33k_400": ("All-Intra 3.3K 4:3, 400 Mbps", [0xDF, 0xE2], [0x1F3], [0xE5]),
+    "alli_4k_600": ("All-Intra 4K 48-60p, 600 Mbps", [0xC1, 0xC4], [0xC2], [0xC3]),
+    "alli_c4k_600": ("All-Intra C4K 48-60p, 600 Mbps", [0x9E, 0xA1], [0x9F], [0xA0]),
+    "alli_33k_600": ("All-Intra 3.3K 4:3 48/50p, 600 Mbps", [0x1CB], [0x1C7], [0x1C9]),
+    "alli_800": ("All-Intra 4K, C4K, 3.3K 48-60p, 800 Mbps", [0xBD, 0xC0, 0x9A, 0x9D, 0x1CA], [0xBE, 0x9B, 0x1C6], [0xBF, 0x9C, 0x1C8]),
+}
+# The ProRes lists already contain these rows; only the whitelists are missing them.
+PRORES_MODES: Dict[str, Tuple[str, List[int], List[int], List[int]]] = {
+    "prores_fhd": ("ProRes 422 and 422 HQ, Full HD", [0x165, 0x1ED, 0x167, 0x1EF, 0x16A, 0x1F2], [0x1EA, 0x1EE, 0x1EB, 0x1F0], [0x1EC, 0x1F1]),
+    "prores_c4k": ("ProRes 422, C4K", [0x1E6, 0x1E9], [0x1E7], [0x1E8]),
+    "prores_33k": ("ProRes 422, 3.3K 4:3", [0x1DA, 0x1DD], [0x1DB], [0x1DC]),
+    "prores_33k_hq": ("ProRes 422 HQ, 3.3K 4:3, 24p", [0x1D8], [], [0x1D7]),
+    "prores_c4k_hq": ("ProRes 422 HQ, C4K, 24p", [0x1E3], [], [0x1E2]),
+    "prores_max": ("ProRes 422 HQ, over 800 Mbps", [0x1E0, 0x1D5], [0x1E1], []),
+}
+
+
+def _list_modes() -> Dict[str, Dict[str, Any]]:
+    """Entries the firmware already has, but doesn't offer on this model."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for key, (name, ntsc, pal, c24) in ALLI_MODES.items():
+        ops = []
+        if key == "alli_800":
+            ops = [{"kind": "code32", "addr": ALLI_RATE_GATE_VA, "stock": 0x710C7C1F, "val": 0x713FFC1F}]
+        out[key] = {
+            "id": f"lab_{key}", "name": name, "group": "ALL-INTRA", "sensor": "stock",
+            "target_slot": "MOV list, at the bottom", "desc": "Stock encoder settings",
+            "append_qids": [], "append_ntsc": ntsc, "append_pal": pal, "append_24": c24,
+            "probe": {"kind": "dram32", "addr": UI_MOV_NTSC_PTR_VA, "stock": UI_MOV_NTSC_STOCK & 0xFFFFFFFF, "val": RING_UI_NTSC_VA & 0xFFFFFFFF},
+            "ops": ops,
+        }
+    for key, (name, ntsc, pal, c24) in PRORES_MODES.items():
+        ops = [{"kind": "dram16", "addr": PRORES_FMT_SLOT_VA, "stock": 0x000B, "val": 0x0009}]
+        if key != "prores_fhd":
+            ops.append({"kind": "code32", "addr": PRORES_GATE_VA, "stock": 0x7100101F, "val": 0x7100201F})
+        out[key] = {
+            "id": f"lab_{key}", "name": name, "group": "PRORES", "sensor": "stock",
+            "target_slot": "Rec File Format: ProRes replaces MP4 Lite", "desc": "Stock encoder settings",
+            "append_qids": [], "append_wl_ntsc": ntsc, "append_wl_pal": pal, "append_wl_24": c24,
+            "probe": {"kind": "dram16", "addr": PRORES_FMT_SLOT_VA, "stock": 0x000B, "val": 0x0009},
+            "ops": ops,
+        }
+    return out
+
+
+def menu_rows(m: Dict[str, Any]) -> List[List[int]]:
+    """Entries per table: NTSC list, NTSC whitelist, PAL list, PAL whitelist, 24 Hz list, 24 Hz whitelist."""
+    g = lambda k: list(m.get(k, []))  # noqa: E731
+    both = g("append_qids")
+    out: List[List[int]] = []
+    for f in ("ntsc", "pal", "24"):
+        shown = (both if f != "24" else []) + g(f"append_{f}")
+        out += [shown, shown + g(f"append_wl_{f}")]
+    return out
 
 
 def _full_badge_op() -> Dict[str, Any]:
@@ -598,7 +744,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
             "ops": _dedup_ops([
                 *_lut_ops(LUT_SLOTS_APSC_4K60, DRV_6K_SCOPE_11B),
                 *[op for va in (ISP_CROP_GRP2_XPAN_VAS + ISP_CROP_GRP5_XPAN_VAS) for op in _crop_pair(va, 5952, 2208)],
-                *_lv_aspect_ops(65, 24, route_xpan=True),
+                *_lv_aspect_ops(65, 24, c4k_w=65, c4k_h=24, route_xpan=True),
                 {"kind": "code32", "addr": 0x11D153D54, "stock": 0x52807E80, "val": _enc_movz_w0(712)},
                 {"kind": "code32", "addr": 0x11D153DAC, "stock": 0x52808700, "val": _enc_movz_w0(712)},
                 _full_badge_op(),
@@ -607,12 +753,12 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
         },
         "ff_12bit_48p": {
             "id": "lab_ff_12bit_48p",
-            "name": f"PROVEN: FF 12-Bit 16:9 48p (Full-Width 2x2 -> 4K 4:2:0 + 4:2:2!){br_tag}",
+            "name": f"PROVEN: FF 12-Bit 16:9 48p (Full-Width 2x2 -> 4K 4:2:0 HEVC!){br_tag}",
             "group": "REC MODES",
-            "sensor": "drv=0x12 (3032x1718 12-bit 2x2, ~12.2ms, 82fps max — SILICON-PROVEN BOTH 420 & 422!)",
-            "target_slot": "Appended: 'FF12b 4K 16:9 48.00p' (0x00B8 4:2:0 + 0x00CD 4:2:2)",
-            "desc": "SILICON-PROVEN clean 3840x2160 48p in BOTH 10-bit HEVC 4:2:0 and 10-bit H.264 4:2:2 (zero crop!)",
-            "append_qids": [0x00B8, 0x00CD],
+            "sensor": "drv=0x12 (3032x1718 12-bit 2x2, ~12.2ms, 82fps max — SILICON-PROVEN 4:2:0 HEVC!)",
+            "target_slot": "Appended: 'FF12b 4K 16:9 48.00p' (0x00B8 4:2:0 HEVC)",
+            "desc": "SILICON-PROVEN clean 3840x2160 48p 10-bit HEVC 4:2:0 (zero crop; 0x00CD 4:2:2 opt-in via --with-422)",
+            "append_qids": [0x00B8] + ([0x00CD] if with_422 else []),
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 30 * 4, "stock": 0x0D, "val": DRV_FF_12B_169},
             "ops": _dedup_ops([
                 *_lut_ops(LUT_SLOTS_APSC_4K60, DRV_FF_12B_169),
@@ -630,14 +776,14 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
             "id": "lab_6k_xpan_48p",
             "name": f"PROVEN: 6K XPan 48p (3840x1600 & 4096x1728 12:5/2.37:1 HEVC!){br_tag}",
             "group": "REC MODES",
-            "sensor": "drv=0x0B (6064x2360 11-bit 1x1, ~11.3ms — 3840x1600 SILICON-PROVEN RAZOR SHARP!)",
+            "sensor": "drv=0x0B (6064x2360 11-bit 1x1, ~11.3ms — full sensor width!)",
             "target_slot": "Appended: 'FF 3840x1600 XPAN 48p' (0x00B8 420) & 'FF 4096x1728 XPAN 48p' (0x0094 420)",
-            "desc": "3840x1600 4:2:0 PROVEN zero-error unstretched 12:5 on SD! v7 fixes 4096x1728 crop (asp=0,2,4,5 grp2+5)!",
+            "desc": "v8 fixes 16:9->12:5 squish on 0x00B8 (adds FF 16:9 crop grp=0/3/4/7) & removes asp=0 clash with full_height_48p!",
             "append_qids": [0x00B8, 0x0094] + ([0x00CD, 0x00A6] if with_422 else []),
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 30 * 4, "stock": 0x0D, "val": DRV_6K_SCOPE_11B},
             "ops": _dedup_ops([
                 *_lut_ops(LUT_SLOTS_APSC_4K60, DRV_6K_SCOPE_11B),
-                *[op for va in (ISP_CROP_GRP2_XPAN_VAS + ISP_CROP_GRP5_XPAN_VAS) for op in _crop_pair(va, 5952, 2208)],
+                *[op for va in (ISP_CROP_XPAN_16_9_VAS + ISP_CROP_XPAN_C4K_VAS + ISP_CROP_FF_16_9_VAS) for op in _crop_pair(va, 5952, 2208)],
                 *_lv_aspect_ops(12, 5, c4k_w=64, c4k_h=27, route_xpan=True),
                 {"kind": "code32", "addr": 0x11CE59EC0, "stock": 0x52810E00, "val": _enc_movz_w0(1728)},
                 {"kind": "code32", "addr": 0x11CE59E58, "stock": 0x52810E00, "val": _enc_movz_w0(1600)},
@@ -667,16 +813,16 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
         },
         "6k_xpan_60p": {
             "id": "lab_6k_xpan_60p",
-            "name": f"NEW: 6K XPan 59.94p & 50p (3840x1600 Full-Width HEVC!){br_tag}",
+            "name": f"PROVEN: 6K XPan 59.94p & 50p (3840x1600 Full-Width HEVC!){br_tag}",
             "group": "REC MODES",
-            "sensor": "drv=0x0B (6064x2360 11-bit 1x1, ~11.3ms = 88fps max — plenty of headroom for 60p!)",
-            "target_slot": "Appended bottom: 4K 59.94p (0x00B5) & 50.00p (0x00B6) 4:2:0 HEVC -> 3840x1600!",
-            "desc": "Uses the exact silicon-proven 3840x1600 recipe pushed to 59.94p & 50.00p (0x00B5/0x00B6 4:2:0 HEVC)!",
+            "sensor": "drv=0x0B (6064x2360 11-bit 1x1, ~11.3ms = 88fps max — SILICON-PROVEN SMOOTH 60p!)",
+            "target_slot": "Appended: 'FF 3840x1600 XPAN 60p' (0x00B5) & 'FF 3840x1600 XPAN 50p' (0x00B6)",
+            "desc": "SILICON-PROVEN unstretched 3840x1600 59.94p/50p HEVC! Zero clash with full_height_48p or 6K 17:9!",
             "append_qids": [0x00B5, 0x00B6],
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 30 * 4, "stock": 0x0D, "val": DRV_6K_SCOPE_11B},
             "ops": _dedup_ops([
                 *_lut_ops(LUT_SLOTS_APSC_4K60, DRV_6K_SCOPE_11B),
-                *[op for va in (ISP_CROP_GRP2_XPAN_VAS + ISP_CROP_GRP5_XPAN_VAS) for op in _crop_pair(va, 5952, 2208)],
+                *[op for va in ISP_CROP_XPAN_16_9_VAS for op in _crop_pair(va, 5952, 2208)],
                 *_lv_aspect_ops(12, 5, route_xpan=True),
                 {"kind": "code32", "addr": 0x11CE59E58, "stock": 0x52810E00, "val": _enc_movz_w0(1600)},
                 {"kind": "code32", "addr": 0x11D153D9C, "stock": 0x52810E00, "val": _enc_movz_w0(1600)},
@@ -693,6 +839,8 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 *_tile1_3sl_ops(TILE_4K_1T_6R_ENTRY, TILE_4K_1T_6R_RECTS, TILE_4K_1T_WH, 3840, 1600, ROM_SLOT_4K_ROWS6),
                 *_tile1_1sl_ops(TILE_4K_1T_4R_ENTRY, TILE_4K_1T_4R_RECTS, TILE_4K_1T_WH, 3840, 1600, 4, ROM_SLOT_4K_ROWS4),
                 _full_badge_op(),
+                *_utf16_diff(0x11F2004A0, "3840x2160(16:9),59.94p", "FF 3840x1600 XPAN 60p"),
+                *_utf16_diff(0x11F200560, "3840x2160(16:9),50.00p", "FF 3840x1600 XPAN 50p"),
             ]),
         },
         "6k_xpan_24p": {
@@ -701,14 +849,15 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
             "group": "REC MODES",
             "sensor": "drv=0x0B (6064x2360 11-bit 1x1, ~11.3ms)",
             "target_slot": "Appended bottom: 'FF 5952x2304 XPAN 24p' (QID 0x013F)",
-            "desc": "LUT-clean 6K XPan 5952x2304 (2.58:1) + static ROM TILE sync",
+            "desc": "LUT-clean 6K XPan 5952x2304 (2.58:1) + zero-ref static ROM TILE sync",
             "append_qids": [0x013F],
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 34 * 4, "stock": 0x01, "val": DRV_6K_SCOPE_11B},
             "ops": _dedup_ops([
                 *_lut_ops(LUT_SLOTS_FF_6K, DRV_6K_SCOPE_11B),
+                *_timing_row_ops(TIMING_ROW_XPAN24, DRV_6K_SCOPE_11B, 2400, TIMING_24P),
                 *_crop_pair(0x11EABF140, 5952, 2304),
                 *_crop_pair(0x11EABF158, 5952, 2304),
-                *_lv_aspect_ops(65, 24, route_xpan=True),
+                *_lv_aspect_ops(65, 24, c4k_w=65, c4k_h=24, route_xpan=True),
                 {"kind": "dram32", "addr": 0x11DD08858, "val": 0x1DC3F208},
                 {"kind": "dram32", "addr": 0x11DD08840, "val": 0x1DC3F2C8},
                 *[op for d, sl, hs, co in WIDE59K_24P_DESCS for op in _desc_dim_ops(d, 5952, 2304, sl, hs, co, br)],
@@ -721,36 +870,6 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 {"kind": "code32", "addr": 0x11D2AEA2C, "stock": 0x5282E000, "val": _enc_movz_w0(5952)},
                 {"kind": "code32", "addr": 0x11D2AEA34, "stock": 0x52819E00, "val": _enc_movz_w0(2304)},
                 *_utf16_diff(0x11F200A40, "5888x3312(16:9),24.00p", "FF 5952x2304 XPAN 24p"),
-            ]),
-        },
-        "6k_pano_48p": {
-            "id": "lab_6k_pano_48p",
-            "name": f"NEW: 6K 12-Bit Pano 48p (3840x864 Full Width 1x3 4.44:1!){br_tag}",
-            "group": "REC MODES",
-            "sensor": "drv=0x17 (6064x1342 12-bit 1x3, ~9.6ms = 104fps max — Full Width 12-bit!)",
-            "target_slot": "Appended: 'FF12b 3840x864 PANO48p' (0x00B8 4:2:0 HEVC)",
-            "desc": "Untried 12-bit 1x3 full-width sensor readout -> 3840x864 ultra-pano 48p (4:2:0 HEVC)",
-            "append_qids": [0x00B8],
-            "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 30 * 4, "stock": 0x0D, "val": DRV_6K_PANO_12B},
-            "ops": _dedup_ops([
-                *_lut_ops(LUT_SLOTS_APSC_4K60, DRV_6K_PANO_12B),
-                *[op for va in (ISP_CROP_GRP2_XPAN_VAS + ISP_CROP_GRP5_XPAN_VAS) for op in _crop_pair(va, 5952, 1344)],
-                *_lv_aspect_ops(65, 24, route_xpan=True),
-                {"kind": "code32", "addr": 0x11CE59E58, "stock": 0x52810E00, "val": _enc_movz_w0(864)},
-                {"kind": "code32", "addr": 0x11D153D9C, "stock": 0x52810E00, "val": _enc_movz_w0(864)},
-                {"kind": "code32", "addr": 0x11D153DAC, "stock": 0x52808700, "val": _enc_movz_w0(432)},
-                {"kind": "code32", "addr": 0x11D2ACC3C, "stock": 0x52810E00, "val": _enc_movz_w0(864)},
-                {"kind": "code32", "addr": 0x11D2AEA20, "stock": 0x52810E00, "val": _enc_movz_w0(864)},
-                {"kind": "code32", "addr": 0x11D157B34, "stock": 0x52810E00, "val": _enc_movz_w0(864)},
-                {"kind": "code32", "addr": 0x11D15AF50, "stock": 0x52810E00, "val": _enc_movz_w0(864)},
-                {"kind": "code32", "addr": VCL_2160_A_VA, "stock": 0x52810E05, "val": _enc_movz(5, 864)},
-                {"kind": "code32", "addr": VCL_2160_B_VA, "stock": 0x52810E05, "val": _enc_movz(5, 864)},
-                *[op for d, sl, hs, co in UHD4K_48P_DESCS for op in _desc_dim_ops(d, 3840, 864, sl, hs, co, br)],
-                *_tile2_full_ops(TILE_4K_ENTRY, TILE_4K_RECTS, TILE_4K_WH, 3840, 864, 1920, 1920, rom_rows4_va=ROM_SLOT_4K_ROWS4),
-                *_tile1_2sl_ops(TILE_4K_1T_8R_ENTRY, TILE_4K_1T_8R_RECTS, TILE_4K_1T_WH, 3840, 864, ROM_SLOT_4K_ROWS8),
-                *_tile1_1sl_ops(TILE_4K_1T_4R_ENTRY, TILE_4K_1T_4R_RECTS, TILE_4K_1T_WH, 3840, 864, 4, ROM_SLOT_4K_ROWS4),
-                _full_badge_op(),
-                *_utf16_diff(0x11F200830, "3840x2160(16:9),48.00p", "FF12b 3840x864 PANO48p"),
             ]),
         },
         "3k_og_48p": {
@@ -795,11 +914,11 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
         },
         "3k_og_60p": {
             "id": "lab_3k_og_60p",
-            "name": f"NEW: 3K Open Gate 59.94p & 50p (2880x1920 FF 2x2 12-bit!){br_tag}",
+            "name": f"PROVEN: 3K Open Gate 59.94p & 50p (2880x1920 FF 2x2 12-bit!){br_tag}",
             "group": "REC MODES",
-            "sensor": "drv=0x07 (3032x2012 12-bit 2x2, ~14.3ms = 69fps max — Full W+H @ 60p!)",
-            "target_slot": "Appended bottom: 4K 59.94p (0x00B5) & 50.00p (0x00B6) 4:2:0 HEVC -> 2880x1920!",
-            "desc": "Uses the exact silicon-proven 2880x1920 3K OG recipe pushed to 59.94p & 50.00p (12-bit 2x2)!",
+            "sensor": "drv=0x07 (3032x2012 12-bit 2x2, ~14.3ms = 69fps max — SILICON-PROVEN 59.94p OG!)",
+            "target_slot": "Appended: 'FF2x2 2880x1920 OG 60p' (0x00B5) & 'FF2x2 2880x1920 OG 50p' (0x00B6)",
+            "desc": "SILICON-PROVEN full-sensor 3:2 Open Gate 2880x1920 @ 59.94p/50p 12-bit 2x2 HEVC! Zero 6K 17:9 clash!",
             "append_qids": [0x00B5, 0x00B6],
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 30 * 4, "stock": 0x0D, "val": DRV_3K_OG_12B},
             "ops": _dedup_ops([
@@ -831,6 +950,8 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 *_tile1_3sl_ops(TILE_4K_1T_6R_ENTRY, TILE_4K_1T_6R_RECTS, TILE_4K_1T_WH, 2880, 1920, ROM_SLOT_4K_ROWS6),
                 *_tile1_1sl_ops(TILE_4K_1T_4R_ENTRY, TILE_4K_1T_4R_RECTS, TILE_4K_1T_WH, 2880, 1920, 4, ROM_SLOT_4K_ROWS4),
                 _full_badge_op(),
+                *_utf16_diff(0x11F2004A0, "3840x2160(16:9),59.94p", "FF2x2 2880x1920 OG 60p"),
+                *_utf16_diff(0x11F200560, "3840x2160(16:9),50.00p", "FF2x2 2880x1920 OG 50p"),
             ]),
         },
         "3k_og_24p": {
@@ -839,11 +960,12 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
             "group": "REC MODES",
             "sensor": "drv=0x07 (3032x2012 12-bit 2x2, ~14.3ms — 2x faster RS, 100% Full W+H!)",
             "target_slot": "Appended bottom: 'FF2x2 2880x1920 OG24p' (QID 0x013B)",
-            "desc": "Static ROM TILE sync + zero crop 2880x1920 OG 24p",
+            "desc": "Zero-ref static ROM TILE sync + zero crop 2880x1920 OG 24p",
             "append_qids": [0x013B],
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 34 * 4, "stock": 0x01, "val": DRV_3K_OG_12B},
             "ops": _dedup_ops([
                 *_lut_ops(LUT_SLOTS_FF_6K, DRV_3K_OG_12B),
+                *_timing_row_ops(TIMING_ROW_3KOG24, DRV_3K_OG_12B, 2400, TIMING_24P),
                 *_crop_pair(0x11EABF138, 5952, 3968),
                 *[op for d, sl, hs, co in OG6K_24P_DESCS for op in _desc_dim_ops(d, 2880, 1920, sl, hs, co, br)],
                 *_tile2_full_ops(TILE_6KOG_ENTRY, TILE_6KOG_RECTS, TILE_6KOG_WH, 2880, 1920, 1440, 1440, rom_cols_va=ROM_SLOT_6K_COLS, rom_rows4_va=ROM_SLOT_6K_ROWS4),
@@ -856,17 +978,19 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
         },
         "full_height_48p": {
             "id": "lab_full_height_48p",
-            "name": f"FIXED: Full Vertical Height 4:3 48p & 50p (2560x1920, ZERO SEAM!){br_tag}",
+            "name": f"FIXED: Full Vertical Height 4:3 48p & 50p (2560x1920, ZERO STRIP!){br_tag}",
             "group": "REC MODES",
             "sensor": "drv=0x07 (3032x2012 12-bit 2x2 — 100% FULL vertical sensor height!)",
             "target_slot": "Appended: 'FF-H 2560x1920 4:3 48' (0x00DB 48p) & 'FF-H 2560x1920 4:3 50' (0x00D9 50p)",
-            "desc": "FIXED center seam at x=1280 by adding missing 3.3K ISP scaler (0x11D2ACA28/30)! Adds 50p too!",
+            "desc": "v8 adds missing 3.3K ISP splitter (0x11D2AEE74/7C) & Venus 3.3K enum/W-H sites (0x11F560AA4/F7A338C/F8DCD5C) to remove the x=1280 center strip!",
             "append_qids": [0x00DB, 0x00D9] + ([0x00E7] if with_422 else []),
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 38 * 4, "stock": 0x0C, "val": DRV_3K_OG_12B},
             "ops": _dedup_ops([
                 *_lut_ops(LUT_SLOTS_APSC_33K, DRV_3K_OG_12B),
-                *_crop_pair(0x11EABF050, 5328, 4000),
-                *_crop_pair(0x11EABF0F8, 5328, 4000),
+                # 5312x3984 (exact 4:3) -> 2656x1992 on 2x2 drv=0x07 -> per-pipe half-width 1328 (16px aligned!
+                # Stock 5328 -> 2664 -> half 1332 was only 4px aligned, causing an 8px dual-pipe seam at x=1280).
+                *_crop_pair(0x11EABF050, 5312, 3984),
+                *_crop_pair(0x11EABF0F8, 5312, 3984),
                 {"kind": "code32", "addr": 0x11CE59DDC, "stock": 0x5281A000, "val": _enc_movz_w0(2560)},
                 {"kind": "code32", "addr": 0x11CE59DE4, "stock": 0x52813800, "val": _enc_movz_w0(1920)},
                 {"kind": "code32", "addr": 0x11D153C34, "stock": 0x5281A000, "val": _enc_movz_w0(2560)},
@@ -875,8 +999,16 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 {"kind": "code32", "addr": 0x11D153D6C, "stock": 0x52813800, "val": _enc_movz_w0(1920)},
                 {"kind": "code32", "addr": 0x11D2ACA28, "stock": 0x5281A000, "val": _enc_movz_w0(2560)},
                 {"kind": "code32", "addr": 0x11D2ACA30, "stock": 0x52813800, "val": _enc_movz_w0(1920)},
+                {"kind": "code32", "addr": 0x11D2AEE74, "stock": 0x5281BA00, "val": _enc_movz_w0(5312)},
+                {"kind": "code32", "addr": 0x11D2AEE7C, "stock": 0x5281A000, "val": _enc_movz_w0(2560)},
                 {"kind": "code32", "addr": VCL_3328_VA, "stock": 0x5281A006, "val": _enc_movz(6, 2560)},
                 {"kind": "code32", "addr": VCL_2496_VA, "stock": 0x52813805, "val": _enc_movz(5, 1920)},
+                {"kind": "code32", "addr": 0x11F560AA4, "stock": 0x7134001F, "val": 0x7128001F},
+                {"kind": "code32", "addr": 0x11F560AA8, "stock": 0x52813803, "val": _enc_movz(3, 1920)},
+                {"kind": "code32", "addr": 0x11F7A338C, "stock": 0x7134003F, "val": 0x7128003F},
+                {"kind": "code32", "addr": 0x11F7A3390, "stock": 0x52813803, "val": _enc_movz(3, 1920)},
+                {"kind": "code32", "addr": 0x11F8DCD5C, "stock": 0x5281A001, "val": _enc_movz(1, 2560)},
+                {"kind": "code32", "addr": 0x11F8DCD60, "stock": 0x72A13801, "val": 0x72A0F001},
                 *[op for d, sl, hs, co in ANAM33K_48_50P_DESCS for op in _desc_dim_ops(d, 2560, 1920, sl, hs, co, br)],
                 *_tile2_full_ops(TILE_33KA_ENTRY, TILE_33KA_RECTS, TILE_33KA_WH, 2560, 1920, 1280, 1280, rom_cols_va=ROM_SLOT_33K_COLS, rom_rows4_va=ROM_SLOT_33K_ROWS4),
                 *_tile2_full_ops(TILE_33KB_ENTRY, TILE_33KB_RECTS, TILE_33KB_WH, 2560, 1920, 1280, 1280, rom_cols_va=ROM_SLOT_33K_COLS, rom_rows4_va=ROM_SLOT_33K_ROWS4),
@@ -889,17 +1021,16 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
         },
         "3k_scope_hfr": {
             "id": "lab_3k_scope_hfr",
-            "name": f"FIXED: 3K CinemaScope 100/120p (2880x1152 on WIRED FHD HFR!){br_tag}",
+            "name": f"FIXED: 3K CinemaScope 100/120p (2880x1152 ZERO CROP!){br_tag}",
             "group": "REC MODES",
-            "sensor": "drv=0x14 (3032x1152 11-bit 2x2, ~5.6ms, 179fps max — Full Width!)",
+            "sensor": "drv=0x16 (3032x1186 11-bit 2x2, full width, the only one with 100p and 119.88p timing)",
             "target_slot": "Appended: 'FF2x2 2880x1152 SC120p' (0x016F) & 'FF2x2 2880x1152 SC100p' (0x00FB)",
-            "desc": "MOVED to stock-wired wl=P001/P002 FHD HFR QIDs (0x016F/0x00FB) — eliminates green garbage & 2s watchdog!",
+            "desc": "v9 uses the stock 100/120p sensor mode 0x16 (0x14 has no 119.88p timing) and a 5760x2304 crop",
             "append_qids": [0x016F, 0x00FB],
-            "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 50 * 4, "stock": 0x16, "val": DRV_3K_SCOPE_120},
+            "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 54 * 4, "stock": 0x10, "val": DRV_FHD_HFR_22},
             "ops": _dedup_ops([
-                *_lut_ops(LUT_SLOTS_HFR_120, DRV_3K_SCOPE_120),
-                *[op for va in ISP_CROP_GRP1_VAS for op in _crop_pair(va, 5952, 2208)],
-                *[op for va in (ISP_CROP_GRP2_XPAN_VAS + ISP_CROP_GRP5_XPAN_VAS) for op in _crop_pair(va, 5952, 2208)],
+                *_lut_ops(LUT_SLOTS_FHD_HFR, DRV_FHD_HFR_22),
+                *[op for va in (ISP_CROP_GRP1_VAS + ISP_CROP_FF_16_9_VAS) for op in _crop_pair(va, 5760, 2304)],
                 *_lv_aspect_ops(5, 2, c4k_w=5, c4k_h=2, route_xpan=True),
                 *_fhd_scaler_and_tile_ops(2880, 1152, lv_h=768),
                 *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 2880, 1152, sl, hs, co, br)],
@@ -910,17 +1041,16 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
         },
         "3k_ultra_hfr": {
             "id": "lab_3k_ultra_hfr",
-            "name": f"FIXED: 3K UltraScope 3:1 100/120p (2880x960 on WIRED FHD HFR!){br_tag}",
+            "name": f"FIXED: 3K UltraScope 3:1 100/120p (2880x960 ZERO CROP!){br_tag}",
             "group": "REC MODES",
-            "sensor": "drv=0x13 (3032x962 11-bit 2x2, ~4.7ms, 212fps max — Full Width 3.15:1!)",
+            "sensor": "drv=0x16 (3032x1186 11-bit 2x2, full width, the only one with 100p and 119.88p timing)",
             "target_slot": "Appended: 'FF2x2 2880x960 US120p' (0x016F) & 'FF2x2 2880x960 US100p' (0x00FB)",
-            "desc": "4.7ms ultra-low rolling-shutter full-width sensor on stock-wired 0x016F/0x00FB -> 2880x960 100/120p!",
+            "desc": "v9 uses the stock 100/120p sensor mode 0x16 (0x13 has no 119.88p timing) and a 5760x1920 crop",
             "append_qids": [0x016F, 0x00FB],
-            "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 50 * 4, "stock": 0x16, "val": DRV_3K_ULTRA_180},
+            "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 54 * 4, "stock": 0x10, "val": DRV_FHD_HFR_22},
             "ops": _dedup_ops([
-                *_lut_ops(LUT_SLOTS_HFR_120, DRV_3K_ULTRA_180),
-                *[op for va in ISP_CROP_GRP1_VAS for op in _crop_pair(va, 5952, 1920)],
-                *[op for va in (ISP_CROP_GRP2_XPAN_VAS + ISP_CROP_GRP5_XPAN_VAS) for op in _crop_pair(va, 5952, 1920)],
+                *_lut_ops(LUT_SLOTS_FHD_HFR, DRV_FHD_HFR_22),
+                *[op for va in (ISP_CROP_GRP1_VAS + ISP_CROP_FF_16_9_VAS) for op in _crop_pair(va, 5760, 1920)],
                 *_lv_aspect_ops(3, 1, c4k_w=3, c4k_h=1, route_xpan=True),
                 *_fhd_scaler_and_tile_ops(2880, 960, lv_h=640),
                 *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 2880, 960, sl, hs, co, br)],
@@ -931,20 +1061,16 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
         },
         "3k_og_hfr": {
             "id": "lab_3k_og_hfr",
-            "name": f"FIXED: 3K Open Gate 100p (2400x1600 3:2 on WIRED FHD HFR!){br_tag}",
+            "name": f"FIXED: 3K Open Gate 100p (2400x1600 3:2 UNSQUISHED!){br_tag}",
             "group": "REC MODES",
             "sensor": "drv=0x08 (3032x2012 11-bit 2x2, ~9.65ms = 103fps max — Full W+H!)",
             "target_slot": "Appended: 'FF2x2 2400x1600 OG100p' (QID 0x00FB, 100.00p wired HEVC!)",
-            "desc": "MOVED to stock-wired 100p QID 0x00FB + zero crop + 2400x1600 3:2 1-col HEVC (fits 100p DMA cleanly!)",
+            "desc": "v8 patches FF 16:9 crop grp=0/3/4/7 -> 5952x3968 so 2400x1600 3:2 is NO LONGER horizontally squished!",
             "append_qids": [0x00FB],
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 50 * 4, "stock": 0x16, "val": DRV_3K_OG_11B},
             "ops": _dedup_ops([
                 *_lut_ops(LUT_SLOTS_HFR_120, DRV_3K_OG_11B),
-                *[op for va in ISP_CROP_GRP1_VAS for op in _crop_pair(va, 5952, 3968)],
-                *_crop_pair(0x11EABF058, 5952, 3968),
-                *_crop_pair(0x11EABF060, 5952, 3968),
-                *_crop_pair(0x11EABF100, 5952, 3968),
-                *_crop_pair(0x11EABF108, 5952, 3968),
+                *[op for va in (ISP_CROP_GRP1_VAS + ISP_CROP_FF_16_9_VAS) for op in _crop_pair(va, 5952, 3968)],
                 *_lv_aspect_ops(3, 2, route_3_2=True),
                 *_fhd_scaler_and_tile_ops(2400, 1600),
                 *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 2400, 1600, sl, hs, co, br)],
@@ -954,19 +1080,16 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
         },
         "2k_og_60p": {
             "id": "lab_2k_og_60p",
-            "name": f"NEW: 2K Open Gate 50/60p (1920x1280 FF 3x3 12-bit!){br_tag}",
+            "name": f"2K Open Gate 50/60p (1920x1280 FF 3x3 12-bit 3:2!){br_tag}",
             "group": "REC MODES",
             "sensor": "drv=0x04 (2020x1352 12-bit 3x3 — Full Sensor W+H 12-bit 60p!)",
             "target_slot": "Appended: 'FF3x3 1920x1280 OG 60p' (0x00FD) & 'FF3x3 1920x1280 OG 50p' (0x00FE)",
-            "desc": "Untried 12-bit 3x3 full-sensor readout -> 1920x1280 3:2 Open Gate 59.94p & 50.00p HEVC!",
+            "desc": "v8 patches FF 16:9 crop grp=0/3/4/7 -> 5952x3968 for true unstretched 3:2 59.94p/50p HEVC!",
             "append_qids": [0x00FD, 0x00FE],
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 42 * 4, "stock": 0x12, "val": DRV_2K_OG_12B},
             "ops": _dedup_ops([
                 *_lut_ops(LUT_SLOTS_FF_FHD60, DRV_2K_OG_12B),
-                *_crop_pair(0x11EABF058, 5952, 3968),
-                *_crop_pair(0x11EABF060, 5952, 3968),
-                *_crop_pair(0x11EABF100, 5952, 3968),
-                *_crop_pair(0x11EABF108, 5952, 3968),
+                *[op for va in ISP_CROP_FF_16_9_VAS for op in _crop_pair(va, 5952, 3968)],
                 *_lv_aspect_ops(3, 2, route_3_2=True),
                 *_fhd_scaler_and_tile_ops(1920, 1280),
                 *[op for d, sl, hs, co in FHD_50_60P_DESCS for op in _desc_dim_ops(d, 1920, 1280, sl, hs, co, br)],
@@ -977,20 +1100,17 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
         },
         "2k_og_120p": {
             "id": "lab_2k_og_120p",
-            "name": f"NEW: 2K Open Gate 100/120p (1920x1280 FF 3x3 11-bit!){br_tag}",
+            "name": f"FIXED: 2K Open Gate 100/120p (1920x1280 FF 3x3 UNSQUISHED!){br_tag}",
             "group": "REC MODES",
             "sensor": "drv=0x05 (2020x1352 11-bit 3x3 — Full Sensor W+H 120p!)",
             "target_slot": "Appended: 'FF3x3 1920x1280 OG120p' (0x016F) & 'FF3x3 1920x1280 OG100p' (0x00FB)",
-            "desc": "Untried 11-bit 3x3 full-sensor readout on stock-wired 0x016F/0x00FB -> 1920x1280 3:2 Open Gate 100/120p!",
+            "desc": "v8 patches FF 16:9 crop grp=0/3/4/7 -> 5952x3968 for true unstretched 3:2 100/120p Open Gate!",
             "append_qids": [0x016F, 0x00FB],
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 50 * 4, "stock": 0x16, "val": DRV_2K_OG_11B},
             "ops": _dedup_ops([
                 *_lut_ops(LUT_SLOTS_HFR_120, DRV_2K_OG_11B),
-                *[op for va in ISP_CROP_GRP1_VAS for op in _crop_pair(va, 5952, 3968)],
-                *_crop_pair(0x11EABF058, 5952, 3968),
-                *_crop_pair(0x11EABF060, 5952, 3968),
-                *_crop_pair(0x11EABF100, 5952, 3968),
-                *_crop_pair(0x11EABF108, 5952, 3968),
+                *_timing_row_ops(TIMING_ROW_2K100, DRV_2K_OG_11B, 10000, TIMING_100P),
+                *[op for va in (ISP_CROP_GRP1_VAS + ISP_CROP_FF_16_9_VAS) for op in _crop_pair(va, 5952, 3968)],
                 *_lv_aspect_ops(3, 2, route_3_2=True),
                 *_fhd_scaler_and_tile_ops(1920, 1280),
                 *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 1920, 1280, sl, hs, co, br)],
@@ -1000,6 +1120,8 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
             ]),
         },
     }
+
+    modes.update(_list_modes())
 
     # Unified `all` pack combining 4 COMPLETELY DISJOINT proven families (6 clean HEVC entries!):
     #   1. 0x00B8 (4K 48p -> 4K TILEs):       6K XPan 3840x1600 48p (PROVEN razor sharp!)
@@ -1044,6 +1166,10 @@ def _addr_allowed(kind: str, addr: int) -> bool:
         return any(lo <= addr < hi for lo, hi in (
             (0x11CB4A2A0, 0x11CB4A2E0),
             (0x11CE59DD0, 0x11CE5A0D0),
+            (0x11CF781B0, 0x11CF782B0),
+            (0x11D061F00, 0x11D061F70),
+            (0x11D064EC8, 0x11D064ECC),
+            (0x11D064F08, 0x11D064F0C),
             (0x11D14E300, 0x11D14E340),
             (0x11D14F800, 0x11D14F840),
             (0x11D153B70, 0x11D153E00),
@@ -1054,18 +1180,23 @@ def _addr_allowed(kind: str, addr: int) -> bool:
             (0x11D253010, 0x11D253050),
             (0x11D2ACA20, 0x11D2ACE00),
             (0x11D2AEA10, 0x11D2AEA50),
+            (0x11D2AEE70, 0x11D2AEE90),
             (0x11D2F5750, 0x11D2F5780),
             (0x11D3287E0, 0x11D328820),
             (0x11DA61530, 0x11DA61590),
             (0x11DA698C0, 0x11DA69D00),
             (0x11DABEEB0, 0x11DAC0700),
             (0x11F5372A0, 0x11F5374D0),
+            (0x11F560AA0, 0x11F560AB0),
+            (0x11F7A3388, 0x11F7A3398),
+            (0x11F8DCD58, 0x11F8DCD68),
         ))
     if kind in ("dram16", "dram32", "memcpy"):
         if addr & (1 if kind == "dram16" else 3):
             return False
         return any(lo <= addr < hi for lo, hi in (
-            (0x10F870000, 0x10F8B0000),
+            (0x1028CF000, 0x1028D2000),
+            (0x10F9FEF40, 0x10F9FEF80),
             (0x10FA00300, 0x10FA00B00),
             (0x10FA4EC00, 0x10FA53600),
             (0x11CB4A9F0, 0x11CB4AA80),
@@ -1077,6 +1208,7 @@ def _addr_allowed(kind: str, addr: int) -> bool:
             (0x11EABEF00, 0x11EABF1B0),
             (0x11EAC99E0, 0x11EAC9A40),
             (0x11EADA6B0, 0x11EADA840),
+            (0x11EADAC00, 0x11EADB0F0),
             (0x11F200000, 0x11F2C0000),
             (0x1C8C0C000, 0x1C8C0EC00),
         ))
@@ -1133,12 +1265,21 @@ class _MockBus:
             WL_P002_PTR_VAS[0] + 4: 1,
             WL_P002_PTR_VAS[1]: WL_P002_PAL_STOCK & 0xFFFFFFFF,
             WL_P002_PTR_VAS[1] + 4: 1,
+            UI_MOV_24_PTR_VA: UI_MOV_24_STOCK & 0xFFFFFFFF,
+            UI_MOV_24_PTR_VA + 4: 1,
+            WL_P000_PTR_VAS[0]: WL_P000_24_STOCK & 0xFFFFFFFF,
+            WL_P000_PTR_VAS[0] + 4: 1,
+            WL_P000_PTR_VAS[1]: WL_P000_24_STOCK & 0xFFFFFFFF,
+            WL_P000_PTR_VAS[1] + 4: 1,
+            PRORES_GATE_VA: 0x7100101F, ALLI_RATE_GATE_VA: 0x710C7C1F, PRORES_FMT_SLOT_VA: 0x0004000B,
             0x11CE59DDC: 0x5281A000, 0x11CE59DE4: 0x52813800,
             0x11CE59E08: 0x5280F000, 0x11CE59E10: 0x52808700,
             0x11CE59E50: 0x5281E000, 0x11CE59E58: 0x52810E00,
             0x11CE59EB8: 0x52820000, 0x11CE59EC0: 0x52810E00,
             0x11CE5A05C: 0x5282E000, 0x11CE5A064: 0x52819E00,
             0x11CE5A084: 0x5282E800, 0x11CE5A08C: 0x5281F000,
+            0x11CF781C0: 0x5280C015, 0x11CF78234: 0x52806015, 0x11CF782A4: 0x52806000,
+            0x11D061F10: 0x52806000, 0x11D061F64: 0x5280C000,
             0x11D153B84: 0x5280F004, 0x11D153B88: 0x52808700,
             0x11D153C34: 0x5281A000, 0x11D153C3C: 0x52813800,
             0x11D153C98: 0x5282E000, 0x11D153CA0: 0x52819E00, 0x11D153CB0: 0x52808700,
@@ -1155,13 +1296,19 @@ class _MockBus:
             0x11D2ACDB8: 0x52808717, 0x11D2ACDBC: 0x5280F013,
             0x11D2AEA18: 0x5281E000, 0x11D2AEA20: 0x52810E00,
             0x11D2AEA2C: 0x5282E000, 0x11D2AEA34: 0x52819E00,
+            0x11D2AEE74: 0x5281BA00, 0x11D2AEE7C: 0x5281A000,
             VCL_2160_A_VA: 0x52810E05, VCL_3840_B_VA: 0x5281E006,
             VCL_2160_B_VA: 0x52810E05, VCL_4096_B_VA: 0x52820006,
             VCL_3328_VA: 0x5281A006, VCL_2496_VA: 0x52813805,
+            0x11F560AA4: 0x7134001F, 0x11F560AA8: 0x52813803,
+            0x11F7A338C: 0x7134003F, 0x11F7A3390: 0x52813803,
+            0x11F8DCD5C: 0x5281A001, 0x11F8DCD60: 0x72A13801,
             0x11DA61544: 0x52800023, 0x11DA61570: 0x529FFFE2, 0x11DA61574: 0x72A01FE2,
             0x11DABEEC8: 0xD503201F, 0x11DABF048: 0x121F7842,
             0x11DABF618: 0x121F7842, 0x11DABFE28: 0x121F7842, 0x11DAC0654: 0x121F7842,
             0x11DA69C78: 0xD503201F,
+            0x10F883E54: 0x00800080, 0x11DA61254: 0x52800002, 0x11DA6126C: 0x52800002, 0x11DAC1698: 0xD503201F,
+            0x11DAC4F44: 0xB933001F, 0x11DAC11D4: 0xB934001F, 0x11DAC09B8: 0xB931001F, 0x11DAC0ECC: 0xB932141F,
             0x10F883E7C: (0xFF10 << 16) | 0xFF10,
             0x10F881BD8: (0x00FF << 16) | 0x00FF,
             0x162C0780: 1, 0x162C0784: 0x00FFFFFF,
@@ -1222,9 +1369,9 @@ class _MockBus:
 
 
 class _LiveBus:
-    """Fast & resilient v6.1 USB Service Mode bus: uncached 0x4C8C04000 8-byte compact staging."""
+    """Resilient v8 USB Service Mode bus: guarded commit stub + full byte-for-byte readback before op 0x66."""
 
-    def __init__(self, timeout_ms: int = 8000, pace_ms: float = 0.5) -> None:
+    def __init__(self, timeout_ms: int = 8000, pace_ms: float = 2.0) -> None:
         from s5ii_usb_check import S5IIReadOnly, build_frame  # type: ignore
         import s5ii_m5_fbscan as fb  # type: ignore
         from s5ii_poke76 import index_from_va, write16  # type: ignore
@@ -1296,20 +1443,27 @@ class _LiveBus:
         if w0 == COMMIT_STUB_MAGIC:
             if cur_handler not in (HANDLER_STOCK, HANDLER_BRANCH):
                 raise RuntimeError(f"op 0x66 handler @0x{HANDLER_VA:09x} is 0x{cur_handler:08x}; power-cycle camera first.")
+            got = self.read_bytes(CAVE_VA, len(COMMIT_STUB))
+            if got != COMMIT_STUB:
+                raise RuntimeError("Commit stub full readback mismatch in cave; power-cycle camera before retrying!")
             if cur_handler == HANDLER_STOCK:
                 self.write32(HANDLER_VA, HANDLER_BRANCH)
+                if self.read32(HANDLER_VA) != HANDLER_BRANCH:
+                    raise RuntimeError("op 0x66 branch readback mismatch!")
             return
         if w0 != 0:
             raise RuntimeError(
-                f"Cave @0x{CAVE_VA:09x} is occupied (word0=0x{w0:08x}). Power-cycle camera once for the v6.1 stub!"
+                f"Cave @0x{CAVE_VA:09x} is occupied (word0=0x{w0:08x}). Power-cycle camera once for the v8 guarded stub!"
             )
         if cur_handler != HANDLER_STOCK:
             raise RuntimeError(f"op 0x66 handler @0x{HANDLER_VA:09x} is 0x{cur_handler:08x}, expected stock 0x{HANDLER_STOCK:08x}.")
         self.write_bytes(CAVE_VA, COMMIT_STUB)
-        tail_exp = struct.unpack_from("<I", COMMIT_STUB, len(COMMIT_STUB) - 4)[0]
-        if self.read32(CAVE_VA) != COMMIT_STUB_MAGIC or self.read32(CAVE_VA + len(COMMIT_STUB) - 4) != tail_exp:
-            raise RuntimeError("Commit stub readback mismatch in cave!")
+        got = self.read_bytes(CAVE_VA, len(COMMIT_STUB))
+        if got != COMMIT_STUB:
+            raise RuntimeError("Commit stub full byte-for-byte readback mismatch in cave!")
         self.write32(HANDLER_VA, HANDLER_BRANCH)
+        if self.read32(HANDLER_VA) != HANDLER_BRANCH:
+            raise RuntimeError("op 0x66 branch readback mismatch!")
 
     def commit_ops(self, writes: List[Tuple[int, int, int]], unarm_handler: bool = False) -> int:
         if not writes:
@@ -1322,14 +1476,22 @@ class _LiveBus:
             if (a >> 32) != 1:
                 raise RuntimeError(f"Address 0x{a:09x} outside 0x1_0000_0000..0x1_FFFF_FFFF!")
         self._ensure_commit_stub()
-        flags = 1 if unarm_handler else 0
+        # Keep OP66_VA armed until battery pull (never unarm mid-session -> avoids ARM64 I-cache poison).
+        _ = unarm_handler
+        flags = 0
         buf = bytearray(struct.pack("<IIII", STAGE_MAGIC, len(ops), flags, len(memcpys)))
         for dst, src_lo, byte_len in memcpys:
             buf.extend(struct.pack("<III", dst & 0xFFFFFFFF, src_lo, byte_len))
         for addr, val, width in ops:
             addr_enc = (addr & 0xFFFFFFFF) | (1 if width == 2 else 0)
             buf.extend(struct.pack("<II", addr_enc, val))
-        self.write_bytes(STAGE_CACHED, bytes(buf))
+        expected = bytes(buf)
+        self.write_bytes(STAGE_CACHED, expected)
+        # Full byte-for-byte readback of the entire staged command list BEFORE running op 0x66!
+        actual = self.read_bytes(STAGE_CACHED, len(expected))
+        if actual != expected:
+            self.write32(STAGE_CACHED, 0)  # disarm magic so nothing can execute
+            raise RuntimeError(f"Stage buffer readback mismatch ({len(expected)} B); aborted before op 0x66!")
         frame = self._build_frame(0x08, 0x66, b"\x01")
         self.cam.setup(0)
         self.cam.ep_out.write(frame, timeout=self.cam.timeout)
@@ -1350,14 +1512,14 @@ class _LiveBus:
             pass
 
 
-def _open_bus(mock: bool, pace_ms: float = 0.5):
+def _open_bus(mock: bool, pace_ms: float = 2.0):
     return _MockBus() if mock else _LiveBus(pace_ms=pace_ms)
 
 
 def _build_menu_append_writes(
-    bus: Any, qids: List[int], backup_cells: Dict[str, int], record_backup: bool
+    bus: Any, rows: List[List[int]], backup_cells: Dict[str, int], record_backup: bool
 ) -> List[Tuple[int, int, int]]:
-    if not qids:
+    if not any(rows):
         return []
     writes: List[Tuple[int, int, int]] = []
 
@@ -1370,7 +1532,7 @@ def _build_menu_append_writes(
         if k1 not in backup_cells:
             backup_cells[k1] = (stock_target >> 32) & 0xFFFFFFFF
 
-    def _append_ui(stock_va: int, stock_bytes: int, dst_va: int, ptr_va: int) -> None:
+    def _append_ui(qids: List[int], stock_va: int, stock_bytes: int, dst_va: int, ptr_va: int) -> None:
         writes.append((dst_va, stock_va & 0xFFFFFFFF, stock_bytes))
         off = stock_bytes
         for q in qids:
@@ -1387,7 +1549,7 @@ def _build_menu_append_writes(
         writes.append((ptr_va, dst_va & 0xFFFFFFFF, 4))
         writes.append((ptr_va + 4, (dst_va >> 32) & 0xFFFFFFFF, 4))
 
-    def _append_wl(stock_va: int, stock_bytes: int, dst_va: int, ptr_vas: Tuple[int, ...]) -> None:
+    def _append_wl(qids: List[int], stock_va: int, stock_bytes: int, dst_va: int, ptr_vas: Tuple[int, ...]) -> None:
         writes.append((dst_va, stock_va & 0xFFFFFFFF, stock_bytes))
         off = stock_bytes
         for q in qids:
@@ -1399,10 +1561,14 @@ def _build_menu_append_writes(
             writes.append((pva, dst_va & 0xFFFFFFFF, 4))
             writes.append((pva + 4, (dst_va >> 32) & 0xFFFFFFFF, 4))
 
-    _append_ui(UI_MOV_NTSC_STOCK, UI_MOV_NTSC_BYTES, RING_UI_NTSC_VA, UI_MOV_NTSC_PTR_VA)
-    _append_wl(WL_P001_NTSC_STOCK, WL_P001_NTSC_BYTES, RING_WL_NTSC_VA, WL_P001_PTR_VAS)
-    _append_ui(UI_MOV_PAL_STOCK, UI_MOV_PAL_BYTES, RING_UI_PAL_VA, UI_MOV_PAL_PTR_VA)
-    _append_wl(WL_P002_PAL_STOCK, WL_P002_PAL_BYTES, RING_WL_PAL_VA, WL_P002_PTR_VAS)
+    _append_ui(rows[0], UI_MOV_NTSC_STOCK, UI_MOV_NTSC_BYTES, RING_UI_NTSC_VA, UI_MOV_NTSC_PTR_VA)
+    _append_wl(rows[1], WL_P001_NTSC_STOCK, WL_P001_NTSC_BYTES, RING_WL_NTSC_VA, WL_P001_PTR_VAS)
+    _append_ui(rows[2], UI_MOV_PAL_STOCK, UI_MOV_PAL_BYTES, RING_UI_PAL_VA, UI_MOV_PAL_PTR_VA)
+    _append_wl(rows[3], WL_P002_PAL_STOCK, WL_P002_PAL_BYTES, RING_WL_PAL_VA, WL_P002_PTR_VAS)
+    if rows[4]:
+        _append_ui(rows[4], UI_MOV_24_STOCK, UI_MOV_24_BYTES, RING_UI_24_VA, UI_MOV_24_PTR_VA)
+    if rows[5]:
+        _append_wl(rows[5], WL_P000_24_STOCK, WL_P000_24_BYTES, RING_WL_24_VA, WL_P000_PTR_VAS)
     return writes
 
 
@@ -1410,7 +1576,7 @@ def cmd_list(args: argparse.Namespace) -> int:
     modes = build_modes(bitrate=getattr(args, "bitrate", "stock"), with_422=getattr(args, "with_422", False))
     print(f"=== S5 II Full-Width / Full-Height Mode Lab v7 ({len(modes)} Modes incl. `all` pack) ===")
     for key, m in modes.items():
-        qstr = ", ".join(f"0x{q:04x}" for q in m.get("append_qids", []))
+        qstr = ", ".join(f"0x{q:04x}" for q in sorted({q for r in menu_rows(m) for q in r}))
         print(f"  {key:20s} | {m['name']}")
         print(f"    Sensor:   {m['sensor']}")
         print(f"    Appended: [{qstr}] -> {m['target_slot']}")
@@ -1504,10 +1670,10 @@ def cmd_apply(args: argparse.Namespace) -> int:
                 cells[k] = int(stk)
             pending_writes.append((addr, val, w))
 
-        append_qids = m.get("append_qids", [])
+        rows = menu_rows(m)
         menu_writes: List[Tuple[int, int, int]] = []
-        if append_qids and not getattr(args, "no_menu_append", False):
-            menu_writes = _build_menu_append_writes(bus, append_qids, cells, record_backup=bool(args.execute))
+        if any(rows) and not getattr(args, "no_menu_append", False):
+            menu_writes = _build_menu_append_writes(bus, rows, cells, record_backup=bool(args.execute))
             for a, _, w in menu_writes:
                 if not _addr_allowed("dram16" if w == 2 else "dram32", a):
                     skipped.append(f"guardrail blocked menu_append @0x{a:09x}")
@@ -1528,7 +1694,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
         )
         print(f"  Select in camera: {m['target_slot']}")
         if args.execute:
-            if append_qids and not getattr(args, "no_menu_append", False):
+            if any(rows) and not getattr(args, "no_menu_append", False):
                 print("  Menu refresh: toggle Rec File Format (MOV <-> MP4) once so appended entries appear at bottom!")
             print("  Verify live sensor & QID: python3 s5ii_os/tools/mode_lab.py sensor")
         if skipped:
@@ -1576,6 +1742,16 @@ def cmd_verify_nr(args: argparse.Namespace) -> int:
         hed_code = bus.read32(0x11DABF618)
         cnr_code = bus.read32(0x11DA69C78)
 
+        elf1 = bus.read16(0x10F883E56)
+        spnr = (bus.read32(0x11DA61254), bus.read32(0x11DA6126C))
+        csy_code = bus.read32(0x11DAC1698)
+        lpf = (bus.read32(0x11DAC4F44), bus.read32(0x11DAC11D4))
+        edt = (bus.read32(0x11DAC09B8), bus.read32(0x11DAC0ECC))
+        mm_spnr = (bus.read32(0x162C0680) & 1) | (bus.read32(0x162C0700) & 1)
+        mm_csy = bus.read32(0x16303480) & 1
+        mm_lpf = bus.read32(0x16303300) | (bus.read32(0x16303400) & 0x11)
+        mm_edt = bus.read32(0x16303100) | (bus.read32(0x16303214) & 1)
+
         mm_asel = bus.read32(0x162C0780)
         mm_aval = bus.read32(0x162C0784)
         mm_ynr = bus.read32(0x16302F00)
@@ -1597,6 +1773,11 @@ def cmd_verify_nr(args: argparse.Namespace) -> int:
             ("R2Y Sharp H/M/L (SW/HW)", (hed_code == 0x121F7842 and (mm_hed | mm_med | mm_led) == 0),
              f"code=0x{hed_code:08x} hw={mm_hed}/{mm_med}/{mm_led}"),
             ("Post-R2Y CNR_C (SW/HW)", (cnr_code == 0xD503201F and mm_cnr == 0), f"code=0x{cnr_code:08x} hw={mm_cnr}"),
+            ("RAW noise filter table", elf1 == 0x0080, f"0x{elf1:04x}"),
+            ("Spatial NR (SW/HW)", spnr == (0x52800002, 0x52800002) and mm_spnr == 0, f"code={spnr[0]:08x}/{spnr[1]:08x} hw={mm_spnr}"),
+            ("Color suppression (SW/HW)", csy_code == 0xD503201F and mm_csy == 0, f"code=0x{csy_code:08x} hw={mm_csy}"),
+            ("Softening filters (SW/HW)", lpf == (0xB933001F, 0xB934001F) and mm_lpf == 0, f"code={lpf[0]:08x}/{lpf[1]:08x} hw=0x{mm_lpf:x}"),
+            ("Edge detail, curve (SW/HW)", edt == (0xB931001F, 0xB932141F) and mm_edt == 0, f"code={edt[0]:08x}/{edt[1]:08x} hw=0x{mm_edt:x}"),
         ]
         print("=== S5 II Live Processing Bypass Verifier (SW Code + HW MMIO) ===")
         all_ok = True

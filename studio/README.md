@@ -15,11 +15,11 @@ There are four tabs:
 | **SD card** | Pick the card. Install or update `BULB.TXT` (with verification), see whether the card is up to date, eject it safely. You can also rebuild `BULB.TXT` from source. |
 | **Camera** | Camera status, **Start Lightbulb** (with warm start and a dry-run check), open modules on the camera (Patches, Workbench, Settings, Doom), go back to REC and keep patches, stop a module, quit. |
 | **Diagnostics** | The RAM log, the SD card logs, the ISP audit, low-level details and the support-bundle export. |
-| **Patches** | All 20 Lightbulb OS v1.3 patches, grouped. You can apply them to the camera now (live, volatile) or save them to the SD card (`DATA/BULBCFG.TXT`). The camera's live state is shown next to your choice. There is also a dry-run preview of every memory write, *Match camera*, *Load from card*, and *Restore camera to stock*. |
+| **Patches** | All 22 Lightbulb OS patches and 28 extra recording modes, in a *Tested* and an *Experimental* page. One button sets all noise reduction and sharpening to off. You can apply them to the camera now (live, until the battery is out) or save them to the SD card (`DATA/BULBCFG.TXT`). The camera's live state is shown next to your choice. There is also a dry-run preview of every memory write, *Match camera*, *Load from card*, and *Restore camera to stock*. |
 
 **Settings** apply right away. The accent color slider goes from warm orange (1800 K) through white (6500 K) to light blue (10000 K). Python, USB helper and BULB.TXT options are under *Developer*. Shortcuts: Ctrl+Q closes the app, Ctrl+1 to Ctrl+4 for tabs, Ctrl+comma for Settings, Esc to close a dialog.
 
-**Demo mode** is on by default. It simulates the camera and an SD card, so you can try the whole app without touching hardware. Turn it off in Settings and point the app at your `lightbulb` checkout.
+**Demo mode** (Settings, off at first start) simulates the camera and an SD card, so you can try the whole app without touching hardware. Turn it off in Settings and point the app at your `lightbulb` checkout.
 
 ### Everything from the old backend is carried over
 
@@ -39,7 +39,7 @@ There are four tabs:
 | `export_support_bundle` | Diagnostics → Export support bundle |
 | `rebuild_firmware` | SD card → Rebuild from source |
 
-**Parity is tested.** `tests/data/golden_apply.json` was recorded from the original Python bridge. For every one of the 44 patch choices, plus all patches at once, the native code must issue *exactly* the same sequence of USB writes (address and value). Guardrail windows, stock checks for CODE32 and the restore order are all ported.
+**Parity is tested.** `tests/data/golden_apply.json` was recorded from the original Python bridge. For every one of the 48 patch choices, plus all patches at once, the native code must issue *exactly* the same sequence of USB writes (address and value). Guardrail windows, stock checks for CODE32 and the restore order are all ported.
 
 ## Reliability changes
 
@@ -113,7 +113,7 @@ sudo apt install cmake ninja-build g++ libsdl3-dev libgl-dev libusb-1.0-0-dev pk
 
 cmake --preset release
 cmake --build --preset release
-./build/release/lightbulb-studio          # starts in demo mode
+./build/release/lightbulb-studio          # add --demo for a pretend camera
 ctest --preset debug                      # after: cmake --preset debug && cmake --build --preset debug
 ```
 
@@ -159,7 +159,9 @@ With an Lightbulb folder set, `rig.py` and the audit script are used as before. 
 
 ```
 src/core/        pure C++, no UI, no OS calls; everything testable lives here
-  catalog        20-patch table, loaded from the embedded JSON
+  catalog        patch table, loaded from the embedded JSON
+  modes          extra recording modes from mode_lab.py (tools/gen_modes.py, also makes the OS data), merging
+  camera_modes   writes them in one step, like mode_lab.py
   guardrails     hard-coded volatile-RAM write windows (mirrors kern_patches.c)
   transport.h    Link interface: memory read/write + boot/RIG/audit
   mock_transport demo/test camera (stateful: boot, running, back to REC)

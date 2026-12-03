@@ -8,6 +8,9 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#ifdef __linux__
+#include <sys/stat.h>
+#endif
 
 #include "core/card_io.h"
 #include "core/log.h"
@@ -146,34 +149,74 @@ SdCard inspect_card(const platform::Volume& v, bool reuse_hashes) {
   return c;
 }
 
+namespace {
+
+bool is_stale_mountpoint_dir(const fs::path& p) {
+#ifdef __linux__
+  std::string s = p.generic_string();
+  bool under_media = s.rfind("/run/media/", 0) == 0 || s.rfind("/media/", 0) == 0 || s.rfind("/mnt/", 0) == 0;
+  if (!under_media) return false;
+  struct stat st_self{}, st_parent{};
+  if (::stat(p.c_str(), &st_self) != 0) return true;
+  if (::stat(p.parent_path().c_str(), &st_parent) != 0) return false;
+  // If st_dev matches its parent under /run/media|/media|/mnt, nothing is mounted there (empty leftover dir).
+  return st_self.st_dev == st_parent.st_dev;
+#else
+  (void)p;
+  return false;
+#endif
+}
+
+std::set<std::string> g_prev_mounts;
+
+}  // namespace
+
 std::vector<SdCard> scan_cards(const std::vector<fs::path>& manual_paths, bool reuse_hashes) {
   std::vector<SdCard> out;
   std::set<std::string> seen;
+  std::set<std::string> prev_copy;
+  {
+    std::lock_guard lk(g_hash_mu);
+    prev_copy = g_prev_mounts;
+  }
+
   auto add = [&](const platform::Volume& v, bool manual) {
     std::error_code ec;
-    auto canon = card_backend(v.mount) ? v.mount.string() : fs::weakly_canonical(v.mount, ec).string();
+    auto* b = card_backend(v.mount);
+    if (!b) {
+      if (!fs::is_directory(v.mount, ec) || ec) return;
+      (void)fs::space(v.mount, ec);
+      if (ec) return;  // unmounted or unresponsive mountpoint
+    }
+    auto canon = b ? v.mount.string() : fs::weakly_canonical(v.mount, ec).string();
     if (!seen.insert(canon).second) return;
-    auto c = inspect_card(v, reuse_hashes);
+    // Newly appeared mount (e.g. card reinserted at the same path): always re-hash BULB.TXT.
+    bool allow_cache = reuse_hashes && prev_copy.count(canon) != 0;
+    auto c = inspect_card(v, allow_cache);
     c.manual = manual;
     out.push_back(std::move(c));
   };
+  // Live OS-mounted volumes first so they keep device/fs/removable metadata (needed for Eject).
+  for (auto& v : platform::list_candidate_volumes()) add(v, false);
   for (auto& p : manual_paths) {
     std::error_code ec;
     auto* b = card_backend(p);
-    if (b ? !b->stat(p.generic_string()).dir : !fs::is_directory(p, ec)) continue;
+    if (b ? !b->stat(p.generic_string()).dir : (!fs::is_directory(p, ec) || is_stale_mountpoint_dir(p))) continue;
     platform::Volume v;
     v.mount = p;
     v.label = b ? b->label(p.generic_string()) : p.filename().string();
     add(v, true);
   }
-  for (auto& v : platform::list_candidate_volumes()) add(v, false);
   // Forget cards that are gone: another card may get the same mount point later.
   {
     std::lock_guard lk(g_hash_mu);
+    g_prev_mounts = seen;
     std::erase_if(g_hashes, [&](const auto& kv) {
       if (kv.first.filename() != "BULB.TXT") return false;
       std::error_code ec;
-      return !fs::exists(kv.first, ec);
+      auto dir = kv.first.parent_path();
+      auto canon = fs::weakly_canonical(dir, ec).string();
+      return !seen.count(canon) || !fs::exists(kv.first, ec);
     });
   }
   // Camera cards first, then the rest.

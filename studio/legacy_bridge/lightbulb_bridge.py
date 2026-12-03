@@ -162,7 +162,7 @@ def _ntsc_menu_swap_ops(
 
 
 def build_patch_catalog() -> List[Dict[str, Any]]:
-    """Canonical 20-patch Lightbulb OS v1.3 catalog (1:1 parity with kernel/kern_patches.c)."""
+    """Canonical Lightbulb OS patch catalog (1:1 parity with kernel/kern_patches.c)."""
     cs6k_base_ops = [
         {"kind": "dram32", "addr": 0x11DD08858, "val": 0x1DC3F208},
         {"kind": "dram32", "addr": 0x11DD08840, "val": 0x1DC3F2C8},
@@ -186,33 +186,7 @@ def build_patch_catalog() -> List[Dict[str, Any]]:
     ]
 
     return [
-        # --- SECTION 1: NR OFF ---
-        {
-            "id": "tdnr_wght",
-            "name": "Temporal 3DNR (WGHT)",
-            "group": "NR OFF",
-            "desc": "MIN 3DNR = MAX 2047 (+6% grain); ZERO = heavy blur (-93% MAD)",
-            "probe": {"kind": "dram16", "addr": 0x10F883E7E},
-            "choices": [
-                {"label": "STOCK (ACTIVE 1.0x)", "probe_val": 0x8080, "ops": []},
-                {"label": "LESS NR (2.0x)", "probe_val": 0xFF80, "ops": [{"kind": "dram16", "addr": 0x10F883E7E, "val": 0xFF80, "count": 15, "stride": 2}]},
-                {"label": "LESS NR (4.0x)", "probe_val": 0xFF40, "ops": [{"kind": "dram16", "addr": 0x10F883E7E, "val": 0xFF40, "count": 15, "stride": 2}]},
-                {"label": "MIN 3DNR (MAX 2047)", "probe_val": 0xFF10, "ops": [{"kind": "dram16", "addr": 0x10F883E7E, "val": 0xFF10, "count": 15, "stride": 2}]},
-                {"label": "MORE SMOOTH (0.5x)", "probe_val": 0x4080, "ops": [{"kind": "dram16", "addr": 0x10F883E7E, "val": 0x4080, "count": 15, "stride": 2}]},
-                {"label": "MAX SMOOTH (0.0x)", "probe_val": 0x0080, "ops": [{"kind": "dram16", "addr": 0x10F883E7E, "val": 0x0080, "count": 15, "stride": 2}]},
-            ],
-        },
-        {
-            "id": "tdnr_bldof",
-            "name": "3DNR Blend Floor (DRAM)",
-            "group": "NR OFF",
-            "desc": "Raises BLDOF[0..7] -> 0xFF (100% live frame, 0% temporal lag!)",
-            "probe": {"kind": "dram16", "addr": 0x10F881BD8},
-            "choices": [
-                {"label": "STOCK (0..0xF0)", "probe_val": 0x0000, "ops": []},
-                {"label": "0% LAG (BLDOF 0xFF)", "probe_val": 0x00FF, "ops": [{"kind": "dram16", "addr": 0x10F881BD8, "val": 0x00FF, "count": 8, "stride": 2}]},
-            ],
-        },
+        # --- SECTION 1: NR OFF (pure volatile Code32 bypasses; 0 EEPROM-mirror writes!) ---
         {
             "id": "tdnr_alpha",
             "name": "3DNR Alpha 100% Live (SW)",
@@ -276,6 +250,53 @@ def build_patch_catalog() -> List[Dict[str, Any]]:
                 },
             ],
         },
+        {
+            "id": "tdnr_spnr",
+            "name": "Spatial NR",
+            "group": "NR OFF",
+            "desc": "Second noise filter inside the 3DNR block (both units off)",
+            "probe": {"kind": "code32", "addr": 0x11DA61254},
+            "choices": [
+                {"label": "STOCK (ACTIVE)", "probe_val": 0x39400022, "ops": []},
+                {
+                    "label": "DISABLED (SW OFF)",
+                    "probe_val": 0x52800002,
+                    "ops": [
+                        {"kind": "code32", "addr": 0x11DA61254, "stock": 0x39400022, "val": 0x52800002},
+                        {"kind": "code32", "addr": 0x11DA6126C, "stock": 0x39400422, "val": 0x52800002},
+                    ],
+                },
+            ],
+        },
+        {
+            "id": "r2y_csy",
+            "name": "Color Suppression",
+            "group": "NR OFF",
+            "desc": "Fades color in shadows and highlights. Off = color kept",
+            "probe": {"kind": "code32", "addr": 0x11DAC1698},
+            "choices": [
+                {"label": "STOCK (ACTIVE)", "probe_val": 0x33000062, "ops": []},
+                {"label": "DISABLED (SW OFF)", "probe_val": 0xD503201F, "ops": [{"kind": "code32", "addr": 0x11DAC1698, "stock": 0x33000062, "val": 0xD503201F}]},
+            ],
+        },
+        {
+            "id": "r2y_lpf",
+            "name": "Softening Filters (Y, C)",
+            "group": "NR OFF",
+            "desc": "Brightness and color low-pass filters, off in every setting",
+            "probe": {"kind": "code32", "addr": 0x11DAC4F44},
+            "choices": [
+                {"label": "STOCK (AUTO)", "probe_val": 0xB9330002, "ops": []},
+                {
+                    "label": "DISABLED (SW OFF)",
+                    "probe_val": 0xB933001F,
+                    "ops": [
+                        {"kind": "code32", "addr": 0x11DAC4F44, "stock": 0xB9330002, "val": 0xB933001F},
+                        {"kind": "code32", "addr": 0x11DAC11D4, "stock": 0xB9340002, "val": 0xB934001F},
+                    ],
+                },
+            ],
+        },
         # --- SECTION 2: SHARP OFF ---
         {
             "id": "r2y_edge",
@@ -300,14 +321,21 @@ def build_patch_catalog() -> List[Dict[str, Any]]:
             ],
         },
         {
-            "id": "b2r_hpf",
-            "name": "B2R Demosaic HPF (Opt)",
+            "id": "r2y_edge_detail",
+            "name": "Edge Detail and Curve",
             "group": "SHARP OFF",
-            "desc": "Optional MMIO @0x16220970 (already OFF in stock V-Log)",
-            "probe": {"kind": "mmio32", "addr": 0x16220970},
+            "desc": "Rest of the sharpening block: edge detail and edge curve off",
+            "probe": {"kind": "code32", "addr": 0x11DAC09B8},
             "choices": [
-                {"label": "STOCK (V-Log OFF)", "probe_val": 0, "ops": []},
-                {"label": "FORCED OFF (MMIO)", "probe_val": 0, "ops": [{"kind": "mmio32_rmw", "addr": 0x16220970, "clear_mask": 1, "val": 0}]},
+                {"label": "STOCK (ACTIVE)", "probe_val": 0xB9310003, "ops": []},
+                {
+                    "label": "DISABLED (SW OFF)",
+                    "probe_val": 0xB931001F,
+                    "ops": [
+                        {"kind": "code32", "addr": 0x11DAC09B8, "stock": 0xB9310003, "val": 0xB931001F},
+                        {"kind": "code32", "addr": 0x11DAC0ECC, "stock": 0xB9321402, "val": 0xB932141F},
+                    ],
+                },
             ],
         },
         # --- SECTION 3: REC MODES ---
@@ -648,6 +676,17 @@ def build_patch_catalog() -> List[Dict[str, Any]]:
                 },
             ],
         },
+        {
+            "id": "rec_time_limit",
+            "name": "5.9K/6K Time Limit",
+            "group": "REC MODES",
+            "desc": "Stock: 5.9K and 6K at 25/30p stop after 30 min. Can get hot",
+            "probe": {"kind": "code32", "addr": 0x11CF7F9B4},
+            "choices": [
+                {"label": "STOCK (30 MIN)", "probe_val": 0x1A801294, "ops": []},
+                {"label": "NO LIMIT (LIKE 4K)", "probe_val": 0xD503201F, "ops": [{"kind": "code32", "addr": 0x11CF7F9B4, "stock": 0x1A801294, "val": 0xD503201F}]},
+            ],
+        },
         # --- SECTION 4: SENSOR LAB ---
         {
             "id": "rec_sensor_lab",
@@ -693,9 +732,16 @@ def _addr_allowed(kind: str, addr: int) -> bool:
         if (addr & 3) != 0:
             return False
         for lo, hi in (
+            (0x11CF7F9B4, 0x11CF7F9B8),
+            (0x11DA61254, 0x11DA61270),
             (0x11DA61530, 0x11DA61590),
             (0x11DA698C0, 0x11DA69D00),
             (0x11DABEEB0, 0x11DAC0700),
+            (0x11DAC09B8, 0x11DAC09BC),
+            (0x11DAC0ECC, 0x11DAC0ED0),
+            (0x11DAC11D4, 0x11DAC11D8),
+            (0x11DAC1698, 0x11DAC169C),
+            (0x11DAC4F44, 0x11DAC4F48),
             (0x11CE5A050, 0x11CE5A0C0),
             (0x11D153C90, 0x11D153CF0),
             (0x11D2AEA20, 0x11D2AEA50),
@@ -708,7 +754,6 @@ def _addr_allowed(kind: str, addr: int) -> bool:
         if (addr & align) != 0:
             return False
         for lo, hi in (
-            (0x10F870000, 0x10F8B0000),
             (0x10FA00300, 0x10FA00B00),
             (0x10FA4EC00, 0x10FA53600),
             (0x110C83000, 0x110CA0000),
@@ -763,6 +808,15 @@ class MockTransport:
             0x11DABF618: 0x330000C2,
             0x11DABFE28: 0x330000C2,
             0x11DAC0654: 0x330000A2,
+            0x10F883E54: 0x08800080,
+            0x11DA61254: 0x39400022,
+            0x11DA6126C: 0x39400422,
+            0x11DAC1698: 0x33000062,
+            0x11DAC4F44: 0xB9330002,
+            0x11DAC11D4: 0xB9340002,
+            0x11DAC09B8: 0xB9310003,
+            0x11DAC0ECC: 0xB9321402,
+            0x11CF7F9B4: 0x1A801294,
             0x11CE5A05C: 0x5282E000,
             0x11CE5A064: 0x52819E00,
             0x11D153C98: 0x5282E000,
@@ -801,7 +855,7 @@ class MockTransport:
 
     def read_bytes(self, va: int, length: int) -> bytes:
         if va == LOG_RING_UNCACHED:
-            msg = b"=== Lightbulb OS v1.3 (MC8223-FW3.7) MOCK LOG ===\nAUDIT: op66=0xaa0003e4 siteA=0x97fffcac siteB=0x97f09ebc -> PASS\nPATCH: 20 precompiled patches registered\n"
+            msg = b"=== Lightbulb OS v1.4 (MC8223-FW3.7) MOCK LOG ===\nAUDIT: op66=0xaa0003e4 siteA=0x97fffcac siteB=0x97f09ebc -> PASS\nPATCH: precompiled patches registered\n"
             return msg.ljust(min(length, 512), b"\x00")
         out = bytearray()
         for off in range(0, length, 4):
@@ -909,7 +963,7 @@ def cmd_catalog(_args: argparse.Namespace) -> Dict[str, Any]:
     bulb_exists = BULB_BIN.is_file()
     return {
         "ok": True,
-        "os_version": "Lightbulb OS v1.3",
+        "os_version": "Lightbulb OS v1.4",
         "fw_target": "MC8223 FW 3.7",
         "bulb_bin": {
             "path": str(BULB_BIN),
@@ -1171,7 +1225,7 @@ def cmd_isp_audit(args: argparse.Namespace) -> Dict[str, Any]:
             "ok": True,
             "mock": True,
             "active_count": 0,
-            "total_stages": 11,
+            "total_stages": 12,
             "stages": [
                 {"id": "1_B2B_ELF", "name": "PRO/B2B RAW Spatial ELF NR", "active": False, "detail": "elf_en=0x0"},
                 {"id": "2_B2R_HPF", "name": "B2R Demosaic High-Pass Filter", "active": False, "detail": "ctl=0x0"},
@@ -1181,8 +1235,9 @@ def cmd_isp_audit(args: argparse.Namespace) -> Dict[str, Any]:
                 {"id": "5a_R2Y_YNR", "name": "R2Y Luma Noise Reduction", "active": False, "detail": "ctl=0x0"},
                 {"id": "5b_R2Y_EDGENR", "name": "R2Y Edge Noise Reduction", "active": False, "detail": "ctl=0x0"},
                 {"id": "5c_R2Y_EDGE", "name": "R2Y Sharpening (High/Med/Low)", "active": False, "detail": "H=0 M=0 L=0"},
-                {"id": "5d_R2Y_EDGEDOT", "name": "R2Y Edge Dot Suppression", "active": False, "detail": "ctl=0x0"},
-                {"id": "5e_R2Y_COLOR", "name": "R2Y Color NR & Chroma Suppress", "active": False, "detail": "ColorNR=0"},
+                {"id": "5d_R2Y_EDGEDETAIL", "name": "R2Y Edge Detail & Curve", "active": False, "detail": "ctl=0x0"},
+                {"id": "5e_R2Y_LPF", "name": "R2Y Softening Filters (Y, C)", "active": False, "detail": "SLPF=0 CLPF=0"},
+                {"id": "5f_R2Y_COLORSUP", "name": "R2Y Color Suppression", "active": False, "detail": "ctl=0x0"},
                 {"id": "6_CNR_OTF", "name": "Post-R2Y OTF Chroma & Luma NR", "active": False, "detail": "OTF_C=0 OTF_Y=0"},
             ],
         }
@@ -1206,7 +1261,7 @@ def cmd_boot(args: argparse.Namespace) -> Dict[str, Any]:
     if args.warm:
         cmd.append("--warm")
     if args.mock:
-        return {"ok": True, "mock": True, "cmd": " ".join(cmd), "stdout": "[MOCK] Lightbulb OS v1.3 BG-OSAL booted cleanly!"}
+        return {"ok": True, "mock": True, "cmd": " ".join(cmd), "stdout": "[MOCK] Lightbulb OS v1.4 BG-OSAL booted cleanly!"}
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=45, cwd=str(REPO_ROOT))
     return {"ok": p.returncode == 0, "returncode": p.returncode, "stdout": p.stdout, "stderr": p.stderr}
 

@@ -52,7 +52,12 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
   sel_ = settings_.patch_selection;
   for (auto& p : builtin_catalog().patches)
     if (!sel_.count(p.id)) sel_[p.id] = 0;
+  sel_modes_ = {settings_.modes.begin(), settings_.modes.end()};
+  std::erase_if(sel_modes_, [](auto& id) { return !builtin_modes().find(id); });
+  patch_page_ = opt_.patch_page;
   if (opt_.demo_patches) {
+    sel_modes_ = {"full_height_48p", "6k_xpan_60p", "2k_og_120p"};
+    if (opt_.patch_page) sel_modes_ = {"6k_xpan_60p", "ff_12bit_48p", "3k_og_60p"};
     sel_["tdnr_alpha"] = 1;
     sel_["r2y_edge"] = 1;
     sel_["rec_cs6k"] = 2;
@@ -184,6 +189,7 @@ const SdCard* App::selected_card() const {
 
 void App::save_settings() {
   settings_.patch_selection = sel_;
+  settings_.modes = {sel_modes_.begin(), sel_modes_.end()};
   if (opt_.force_demo) return;
   settings_writer_.save(settings_);
 }
@@ -220,11 +226,14 @@ void App::frame() {
   jobs_.pump();
   net_.pump();
 
-  // Background refresh: cards every 4 s on the SD tab, camera every 2-5 s elsewhere.
+  // Background refresh:
+  //  - SD cards every 2 s on any tab that displays/uses SD cards (SD card, Patches -> SD, Diagnostics -> Card logs)
+  //  - Camera every 4 s on Patches (so idle polling doesn't contend with patch work), 2 s on Start/Diag, 5 s when disconnected
   auto now = Clock::now();
   if (!jobs_.busy()) {
-    if (tab_ == TabSd && !scanning_ && now - last_scan_ > 4s) scan_cards(true);
-    auto period = cam_connected_ ? 2s : 5s;
+    bool need_sd = tab_ == TabSd || (tab_ == TabPatches && patch_target_ == 1) || (tab_ == TabDiag && diag_tab_ == 1);
+    if (need_sd && !scanning_ && now - last_scan_ > 2s) scan_cards(true);
+    auto period = !cam_connected_ ? 5s : (tab_ == TabPatches ? 4s : 2s);
     if (tab_ != TabSd && !polling_ && now - last_poll_ > period) poll_camera();
   }
 
@@ -457,7 +466,7 @@ void App::draw_footer() {
   std::string quick;
   if (tab_ == TabPatches && !busy() && !top_action_visible_) {  // only once the big button scrolled away
     if (patch_target_ == 0 && cam_connected_ && cam_.pre.ok) {
-      size_t n = pending_changes().size();
+      size_t n = pending_changes().size() + size_t(pending_modes());
       if (n) quick = compact_ ? "Apply " + std::to_string(n) : "Apply " + std::to_string(n) + (n == 1 ? " change" : " changes");
     } else if (patch_target_ == 1 && selected_card()) {
       quick = compact_ ? "Save" : "Save to SD card";
@@ -589,7 +598,7 @@ void App::draw_settings() {
 
     SectionLabel("CAMERA AND BUILD");
     bool demo = settings_.demo_mode;
-    if (ImGui::Checkbox("Demo mode", &demo)) set_demo_mode(demo);
+    if (Check("Demo mode", &demo)) set_demo_mode(demo);
     TextSmallWrappedDim("Simulates the camera and an SD card so you can try everything safely.");
     VSpace(8);
 #ifndef __ANDROID__
@@ -693,7 +702,7 @@ void App::draw_settings() {
       if (platform::native_usb_available()) {
         VSpace(4);
         bool py = settings_.python_usb;
-        if (ImGui::Checkbox("Use the Python USB helper instead", &py)) {
+        if (Check("Use the Python USB helper instead", &py)) {
           settings_.python_usb = py;
           save_settings();
           reset_camera();
@@ -755,7 +764,8 @@ void App::commit_settings_fields() {
 void App::go_to_tab(int t) {
   tab_ = t;
   if (t != TabSd) last_poll_ = {};  // refresh right away
-  else last_scan_ = {};
+  if (t == TabSd || (t == TabPatches && patch_target_ == 1) || (t == TabDiag && diag_tab_ == 1))
+    last_scan_ = {};
 }
 
 void App::draw_confirm() {
@@ -815,6 +825,32 @@ void App::draw_tool_out() {
   }
   EndCard();
   if (clear) tool_out_.reset();
+}
+
+void App::draw_busy_card() {
+  auto v = jobs_.view();
+  if (!v.busy || v.quiet) return;
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  VSpace(8);
+  BeginCard("##busycard", {0, 0}, true);
+  Spinner(7);
+  ImGui::SameLine(0, 10 * sc);
+  ImGui::PushFont(fonts().bold, 0);
+  std::string head = v.title;
+  if (v.fraction >= 0) head += "  (" + std::to_string(int(v.fraction * 100.f)) + "%)";
+  ImGui::TextUnformatted(head.c_str());
+  ImGui::PopFont();
+  if (!v.stage.empty()) {
+    TextSmallWrappedDim("%s", v.stage.c_str());
+  }
+  VSpace(4);
+  float frac = v.fraction >= 0 ? v.fraction : float(0.15 + 0.70 * (0.5 + 0.5 * std::sin(ImGui::GetTime() * 3.0)));
+  Progress(frac, {ImGui::GetContentRegionAvail().x, 8 * sc});
+  if (v.cancellable) {
+    VSpace(4);
+    if (SecondaryButton("Cancel")) jobs_.cancel();
+  }
+  EndCard();
 }
 
 // ============================================================== actions
@@ -890,6 +926,12 @@ void App::scan_cards(bool quiet) {
         for (auto& c : cards)
           if (auto r = read_bulbcfg(c.vol.mount)) cfgs[c.vol.mount.string()] = *r;
         ctx.post([this, cards, build, cfgs] {
+          bool changed = cards.size() != cards_.size();
+          if (!changed) {
+            for (size_t i = 0; i < cards.size(); ++i)
+              if (cards[i].vol.mount != cards_[i].vol.mount) { changed = true; break; }
+          }
+          if (changed && !cards.empty()) ejected_label_.clear();
           cards_ = cards;
           build_ = build;
           card_cfg_ = cfgs;
@@ -974,10 +1016,13 @@ void App::poll_camera() {
   polling_ = true;
   last_poll_ = Clock::now();
   auto w = worker_;
+  bool was_connected = cam_connected_;
+  int streak = poll_fail_streak_;
   jobs_.submit(
       "Checking camera",
-      [this, w, env = CAM_ENV](JobContext& ctx) -> Status {
+      [this, w, was_connected, streak, env = CAM_ENV](JobContext& ctx) -> Status {
         Status s = ensure_camera(w->cam, env);
+        bool hard_gone = false;
         if (s) {
           auto st = w->cam->status();
           if (st) {
@@ -986,6 +1031,7 @@ void App::poll_camera() {
               cam_ = st;
               cam_connected_ = true;
               cam_checked_ = true;
+              poll_fail_streak_ = 0;
               cam_error_.clear();
               polling_ = false;
               if (!was) log_ok("Connected: " + st.link_name);
@@ -993,9 +1039,20 @@ void App::poll_camera() {
             return {};
           }
           s = err(st.error());
-          w->cam.reset();  // drop a broken link; the next poll reconnects
+          hard_gone = w->cam->link().gone();
+          // Only drop the USB handle if the device is physically gone or we've failed twice in a row.
+          if (hard_gone || !was_connected || streak >= 1) w->cam.reset();
+        } else {
+          hard_gone = true;
         }
-        ctx.post([this, e = s.error()] {
+        ctx.post([this, e = s.error(), hard_gone] {
+          ++poll_fail_streak_;
+          if (!hard_gone && cam_connected_ && poll_fail_streak_ == 1) {
+            // Single transient USB timeout while already connected: stay connected and retry on next poll.
+            log_warn("Camera poll hiccup (retrying): " + e);
+            polling_ = false;
+            return;
+          }
           if (cam_connected_) log_warn("Camera disconnected: " + e);
           cam_connected_ = false;
           cam_checked_ = true;
@@ -1016,6 +1073,7 @@ void App::reset_camera() {
     w->cam.reset();
     ctx.post([this] {
       cam_checked_ = cam_connected_ = false;
+      poll_fail_streak_ = 0;
       cam_error_.clear();
       ram_log_loaded_ = ram_log_tried_ = false;
       last_poll_ = {};
@@ -1029,12 +1087,24 @@ void App::boot(bool dry) {
   auto w = worker_;
   bool warm = settings_.warm_boot;
   jobs_.submit(dry ? "Checking boot" : "Starting Lightbulb", [this, w, dry, warm, env = CAM_ENV](JobContext& ctx) -> Status {
+    ctx.progress("Connecting to camera", 0.02f);
     LB_TRY(ensure_camera(w->cam, env));
+    ctx.progress("Checking camera identity", 0.05f);
     auto pre = w->cam->check_preconditions();
     if (!pre) return err(pre.error());
     if (!pre->ok) return err(pre->explain());
-    ctx.progress(dry ? "dry run" : "booting BULB.TXT", -1);
-    auto r = w->cam->link().boot(dry, warm);
+    auto st = w->cam->status();
+    if (!st) return err(st.error());
+    if (st->modes_active)
+      return err("Recording modes are on. Switch them off first (Patches, Restore camera to stock). "
+                 "Lightbulb can switch them on itself: on the camera in Camera Patches, or save them to the SD card here.");
+    if (!st->op66_stock)
+      return err("USB patches are armed on this session. Switch the camera off and on (or pull battery for 5 s), "
+                 "then start Lightbulb first.");
+    ctx.progress(dry ? "Checking boot plan" : "Starting BULB.TXT", 0.10f);
+    auto r = w->cam->link().boot(dry, warm, [&](const std::string& stage, float frac) {
+      ctx.progress(stage, frac < 0.f ? -1.f : 0.10f + 0.88f * std::clamp(frac, 0.f, 1.f));
+    });
     if (!r) { w->cam.reset(); return err(r.error()); }
     std::string text = tail(r->out, 6000) + (r->err.empty() ? "" : "\n" + tail(r->err, 3000));
     ctx.post([this, ok = r->ok, text, dry] {
@@ -1089,24 +1159,81 @@ Selections App::pending_changes() const {
   return out;
 }
 
+int App::pending_modes() const {
+  if (!cam_connected_ || !cam_.pre.ok) return int(sel_modes_.size());
+  int n = 0;
+  for (auto& m : builtin_modes().modes) n += sel_modes_.count(m.id) != cam_.modes.count(m.id);
+  if (n == 0 && cam_.modes_active && !cam_.modes_known) n = 1;
+  return n;
+}
+
+// Patches that share cells with the picked modes overwrite them, so the modes are written again.
+bool App::modes_to_write() const {
+  if (pending_modes()) return true;
+  if (sel_modes_.empty()) return false;
+  for (auto& [id, c] : pending_changes())
+    if (auto* p = builtin_catalog().find(id))
+      for (int i = 1; i < int(p->choices.size()); ++i)
+        if (patch_shares_cells(builtin_modes(), sel_modes_, *p, i)) return true;
+  return false;
+}
+
 void App::apply_patches(bool dry) {
   auto changes = pending_changes();
-  if (changes.empty()) return;
+  bool with_modes = modes_to_write();
+  if (changes.empty() && !with_modes) return;
   auto w = worker_;
   save_settings();
-  jobs_.submit(dry ? "Previewing patches" : "Applying patches", [this, w, changes, dry, env = CAM_ENV](JobContext& ctx) -> Status {
+  jobs_.submit(dry ? "Previewing patches" : "Applying patches", [this, w, changes, dry, with_modes, modes = sel_modes_, all = Selections(sel_.begin(), sel_.end()), env = CAM_ENV](JobContext& ctx) -> Status {
+    ctx.progress("Connecting to camera", 0.01f);
     LB_TRY(ensure_camera(w->cam, env));
-    ctx.progress(std::to_string(changes.size()) + " patches", -1);
-    auto r = w->cam->apply(changes, dry);
-    if (!r) return err(r.error());
-    ctx.post([this, rep = *r, dry] {
+    if (with_modes && !dry) {
+      ctx.progress("Checking recording mode state", 0.03f);
+      LB_TRY(w->cam->check_modes_possible());  // before any patch is written
+    }
+    const bool has_changes = !changes.empty();
+    const float patch_lo = 0.04f;
+    const float patch_hi = with_modes ? 0.54f : 0.98f;
+    const float mode_lo = has_changes ? 0.54f : 0.04f;
+    const float mode_hi = 0.98f;
+    Result<ApplyReport> r = ApplyReport{};
+    if (has_changes) {
+      ctx.progress("Preparing " + std::to_string(changes.size()) + " patch changes", patch_lo);
+      r = w->cam->apply(changes, dry, [&](const std::string& stage, float frac) {
+        ctx.progress(stage, patch_lo + (patch_hi - patch_lo) * std::clamp(frac, 0.f, 1.f));
+      });
+      if (!r) return err(r.error());
+    }
+    r->dry_run = dry;
+    int mode_writes = 0;
+    if (with_modes) {
+      ctx.progress("Preparing recording modes", mode_lo);
+      auto m = w->cam->set_modes(modes, all, dry, /*unarm_when_empty=*/true, [&](const std::string& stage, float frac) {
+        ctx.progress(stage, mode_lo + (mode_hi - mode_lo) * std::clamp(frac, 0.f, 1.f));
+      });
+      if (!m) {
+        ctx.post([this] { last_poll_ = {}; });
+        return err(m.error());
+      }
+      mode_writes = *m;
+    }
+    ctx.progress("Done", 1.0f);
+    ctx.post([this, rep = *r, dry, mode_writes, with_modes, any = !modes.empty()] {
       if (dry) {
         preview_ = rep;
+        preview_modes_ = mode_writes;
         open_preview_ = true;
       } else {
         std::string t = std::to_string(rep.ops.size()) + " writes, all verified.";
+        if (with_modes) {
+          t = std::to_string(rep.ops.size() + size_t(mode_writes)) + " writes done.";
+          t += any ? "\nThe new entries are in the MOV or ProRes list. Switch Rec File Format (MOV, MP4, MOV) once so they appear."
+                   : "\nAll recording modes are off.";
+        }
         if (!rep.skipped.empty()) t += "\n" + std::to_string(rep.skipped.size()) + " skipped (see Preview for details).";
-        if (rep.has_code_writes)
+        if (rep.has_code_writes && rep.caches_flushed)
+          t += "\nSwitch the recording mode or Photo Style once, so the camera takes over the new processing settings.";
+        else if (rep.has_code_writes)
           t += "\nCode patches take effect once Lightbulb OS flushes the CPU caches (or a mode change). "
                "For those, saving to the SD card is the most reliable.";
         tool_out_ = ToolView{"Patches applied", t, rep.verify_failed.empty(), TabPatches};
@@ -1122,12 +1249,26 @@ void App::apply_patches(bool dry) {
 void App::restore_stock() {
   auto w = worker_;
   jobs_.submit("Restoring stock values", [this, w, env = CAM_ENV](JobContext& ctx) -> Status {
+    ctx.progress("Connecting to camera", 0.02f);
     LB_TRY(ensure_camera(w->cam, env));
-    auto r = w->cam->restore_all(false);
+    // Keep commit handler armed across set_modes if restore_all still has backed-up cells to restore
+    // so OP66_VA isn't poisoned in the ARM64 I-cache before restore_all flushes its Code32 restores!
+    bool unarm_after_modes = !w->cam->has_backup_cells();
+    ctx.progress("Restoring recording modes", 0.05f);
+    auto m = w->cam->set_modes({}, {}, false, unarm_after_modes, [&](const std::string& stage, float frac) {
+      ctx.progress(stage, 0.05f + 0.40f * std::clamp(frac, 0.f, 1.f));
+    });
+    if (!m) return err(m.error());
+    ctx.progress("Restoring processing patches", 0.45f);
+    auto r = w->cam->restore_all(false, [&](const std::string& stage, float frac) {
+      ctx.progress(stage, 0.45f + 0.53f * std::clamp(frac, 0.f, 1.f));
+    });
     if (!r) return err(r.error());
-    ctx.post([this, n = *r] {
+    ctx.progress("Restored", 1.0f);
+    ctx.post([this, n = *r + *m] {
       tool_out_ = ToolView{"Camera back to stock", std::to_string(n) + " memory cells restored.", true, TabPatches};
       for (auto& [k, v] : sel_) v = 0;
+      sel_modes_.clear();
       save_settings();
       last_poll_ = {};
     });
@@ -1140,6 +1281,7 @@ void App::save_patches_to_sd() {
   if (!c) return;
   std::map<std::string, long long> vals;
   for (auto& [k, v] : sel_) vals["patch." + k] = v;
+  for (auto& m : builtin_modes().modes) vals["patch." + m.id] = sel_modes_.count(m.id);
   fs::path root = c->vol.mount;
   std::string label = c->vol.label;
   save_settings();
@@ -1163,6 +1305,10 @@ void App::load_patches_from_sd() {
     if (auto* p = builtin_catalog().find(id); p && v >= 0 && v < (long long)p->choices.size()) {
       sel_[id] = int(v);
       ++n;
+    } else if (builtin_modes().find(id)) {
+      if (v) sel_modes_.insert(id);
+      else sel_modes_.erase(id);
+      ++n;
     }
   }
   log_info("Loaded " + std::to_string(n) + " patch choices from the SD card");
@@ -1172,8 +1318,9 @@ void App::read_ram_log() {
   ram_log_tried_ = true;
   auto w = worker_;
   jobs_.submit("Reading camera log", [this, w, env = CAM_ENV](JobContext& ctx) -> Status {
+    ctx.progress("Connecting to camera", 0.02f);
     LB_TRY(ensure_camera(w->cam, env));
-    auto r = w->cam->read_logs();
+    auto r = w->cam->read_logs([&](const std::string& stage, float frac) { ctx.progress(stage, frac); });
     if (!r) return err(r.error());
     ctx.post([this, rep = *r] { ram_log_ = rep.ram_log; ram_diag_ = rep; ram_log_loaded_ = true; });
     return {};

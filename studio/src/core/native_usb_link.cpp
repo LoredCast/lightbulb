@@ -30,6 +30,28 @@ Result<S5Protocol*> NativeUsbLink::proto() {
   return proto_.get();
 }
 
+Result<uint16_t> NativeUsbLink::read16(uint64_t va) {
+  if (is_mmio(va)) return Link::read16(va);
+  auto idx = s5::index_from_va(va);
+  if (!idx) return err(idx.error());
+  auto p = proto();
+  if (!p) return err(p.error());
+  auto r = (*p)->read16_index(*idx);
+  if (r) (*p)->pace_read();
+  return r;
+}
+
+Status NativeUsbLink::write16(uint64_t va, uint16_t val) {
+  if (is_mmio(va)) return err("MMIO writes are not available over op 0x76 (" + hex(va) + ")");
+  auto idx = s5::index_from_va(va);
+  if (!idx) return err(idx.error());
+  auto p = proto();
+  if (!p) return err(p.error());
+  LB_TRY((*p)->write16_index(*idx, val));
+  (*p)->pace_write();
+  return {};
+}
+
 Result<uint32_t> NativeUsbLink::read32(uint64_t va) {
   auto p = proto();
   if (!p) return err(p.error());
@@ -54,13 +76,30 @@ Status NativeUsbLink::write32(uint64_t va, uint32_t val) {
   return (*p)->write_block(va, {uint8_t(val), uint8_t(val >> 8), uint8_t(val >> 16), uint8_t(val >> 24)});
 }
 
+Status NativeUsbLink::write_block(uint64_t va, const std::vector<uint8_t>& data, const ByteProgress& progress) {
+  auto p = proto();
+  if (!p) return err(p.error());
+  return (*p)->write_block(va, data, progress);
+}
+
+Status NativeUsbLink::run_op66() {
+  auto p = proto();
+  if (!p) return err(p.error());
+  return (*p)->trigger66(8000);
+}
+
 Result<ToolOutput> NativeUsbLink::boot(bool dry_run, bool warm) {
+  return boot(dry_run, warm, {});
+}
+
+Result<ToolOutput> NativeUsbLink::boot(bool dry_run, bool warm, const StepProgress& progress) {
   if (!lantern::check_tools(cfg_)) {  // no Lightbulb folder (always so on a phone)
     if (dry_run) return native::boot_plan();
     auto p = proto();
     if (!p) return err(p.error());
-    return native::boot(**p, warm);
+    return native::boot(**p, warm, progress);
   }
+  if (progress) progress(dry_run ? "Running boot check..." : "Running rig.py boot...", -1.f);
   release();  // rig.py opens its own USB session
   return lantern::boot(cfg_, dry_run, warm);
 }

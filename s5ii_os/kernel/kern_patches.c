@@ -1,31 +1,11 @@
 /*
- * Lumix Lightbulb OS v1.3 — Precompiled Extensible Camera Patch Engine
- * (kernel/kern_patches.c)
+ * Lightbulb OS: camera patch registry (kernel/kern_patches.c)
  *
- * ZERO external patch files; 100% volatile RAM (battery pull = 100% stock).
- * ZERO codec-path rewrites; recorder codec selection and behaviour are unchanged.
- *
- * v1.3 Major Upgrades:
- *   1. TRUE 0% 3D Temporal NR (ZERO temporal lag/ghosting!):
- *      - Removed broken FMDEN=0 (which killed motion detection and locked max blur!)
- *      - Added tdnr_bldof (0x1_0F88_1BD8..1BE6 -> 0x00FF = 100% incoming frame floor!)
- *      - Fixed tdnr_alpha inside IM_3DNR_Set_Alpha (0x11DA61544/70/74 ->
- *        ALPHASEL=1, ALPHAVAL=0x00FFFFFF = 100% incoming frame, 0% temporal lag!)
- *   2. Zero Recording Stalls:
- *      - Removed b2r_hpf live MMIO write from Master Preset -> 100% pure
- *        DRAM + PCLK-locked CODE32 driver bypasses, ZERO async MMIO writes!
- *   3. Full Camera GUI Sync (Bitrates + Resolution/Aspect/FPS Labels!):
- *      - Every [REC MODES] patch updates 0x10FA4ECE0 + 0x14 (mbps GUI field)
- *        AND static UTF-16LE Rec Quality menu labels (0x11F20xxxx) so the
- *        camera's own menu displays the exact new mode/bitrate!
- *   4. New Recording Modes & IMX410 Sensor Lab (ALL word-verified from rtdump.bin):
- *      - 6K CinemaScope (5952x2512 2.37:1 built-in DESC+TILE + optional 15ms 0x0B!)
- *      - CinemaScope 4K 48/60p (4096x1728 / 3840x1600 Full-Width 0x0B, ZERO crop!)
- *      - Oversampled 3:2 Open Gate (5.4K / 4.6K / 4.2K / 2.88K)
- *      - Extra MOV Menu Modes (+True 24.00p, 48.00p, 3.3K 60p, FHD 120p 10b,
- *        or experimental 4K/C4K 120p 10-bit right inside NTSC MOV Rec Quality!)
- *      - IMX410 Sensor Aspect Lab (2.57:1 Scope, 4.52:1 6K Pano, Fast 3K OG,
- *        120p Scope, 3.18:1 Ultra 3K, APS-C 4.1K OG, 3:1 Strip!)
+ * Every patch is built in. All changes are volatile as of now (battery pull = 100% stock).
+ *   - Noise reduction and sharpening: code and table changes only, no direct register writes
+ *   - Sizes, bitrates and the sensor lab also update the camera's own menu labels
+ *   - Recording modes, All-Intra and ProRes come from kern_modes.c (same data as Studio)
+ * Patches without a camera test are in the EXPERIMENTAL tab.
  */
 
 #include <stdint.h>
@@ -35,6 +15,7 @@
 #include <stdio.h>
 #include "lantern_internal.h"
 #include "lantern_patch.h"
+#include "lantern_modes.h"
 
 #define MAX_SAVED_CELLS 512U
 
@@ -52,7 +33,8 @@ static saved_cell_t    g_saved[MAX_SAVED_CELLS];
 static bool            g_tdnr_all_floor = true;
 
 #ifdef LANTERN_HOST_TEST
-#define HOST_SIM_CELLS 512U
+#define HOST_SIM_CELLS 4096U
+#define HOST_CODE_CELLS 256U
 static uint16_t  g_host_tdnr_tbl[21];
 static uint16_t  g_host_bldof_tbl[8];
 static bool      g_host_tdnr_ready = false;
@@ -60,14 +42,16 @@ static uint32_t  g_host_dram32[HOST_SIM_CELLS];
 static uintptr_t g_host_dram32_addr[HOST_SIM_CELLS];
 static uint32_t  g_host_dram32_n = 0;
 
-static uint32_t  g_host_code32[48];
-static uintptr_t g_host_code32_addr[48];
+static uint32_t  g_host_code32[HOST_CODE_CELLS];
+static uintptr_t g_host_code32_addr[HOST_CODE_CELLS];
 static uint32_t  g_host_code32_n = 0;
 static bool      g_host_code_ready = false;
 
 static void host_code_seed(uintptr_t addr, uint32_t stock_insn)
 {
-    if (g_host_code32_n < 48U) {
+    for (uint32_t i = 0; i < g_host_code32_n; i++)
+        if (g_host_code32_addr[i] == addr) return;
+    if (g_host_code32_n < HOST_CODE_CELLS) {
         g_host_code32_addr[g_host_code32_n] = addr;
         g_host_code32[g_host_code32_n]      = stock_insn;
         g_host_code32_n++;
@@ -120,6 +104,14 @@ static void host_tdnr_ensure_init(void)
         host_code_seed(S5II_SW_CNR_OTFC_P0_VA,    S5II_SW_CNR_OTFC_P0_STOCK);
         host_code_seed(S5II_SW_CNR_OTFC_P1_VA,    S5II_SW_CNR_OTFC_P1_STOCK);
         host_code_seed(S5II_SW_CNR_OTFC_P2_VA,    S5II_SW_CNR_OTFC_P2_STOCK);
+        host_code_seed(0x11DA61254UL, 0x39400022U);
+        host_code_seed(0x11DA6126CUL, 0x39400422U);
+        host_code_seed(0x11DAC1698UL, 0x33000062U);
+        host_code_seed(0x11DAC4F44UL, 0xB9330002U);
+        host_code_seed(0x11DAC11D4UL, 0xB9340002U);
+        host_code_seed(0x11DAC09B8UL, 0xB9310003U);
+        host_code_seed(0x11DAC0ECCUL, 0xB9321402U);
+        host_code_seed(0x11CF7F9B4UL, 0x1A801294U);
         /* MOVZ dimension sites for 5.9K/CS6K and 6K Open Gate */
         host_code_seed(0x11CE5A05CUL, 0x5282E000U); /* 5888 */
         host_code_seed(0x11CE5A064UL, 0x52819E00U); /* 3312 */
@@ -151,6 +143,8 @@ static void host_tdnr_ensure_init(void)
         host_dram_seed(0x11DD0CCF8UL, 0x1DD15BC0U);
         host_dram_seed(0x11EADA6C8UL, 0x1EAD9570U);
         host_dram_seed(0x11EADA788UL, 0x1EADA530U);
+        /* Recording modes: stock cells and menu pointers */
+        kern_modes_host_seed(host_code_seed, host_dram_seed);
         g_host_code_ready = true;
     }
 }
@@ -228,25 +222,48 @@ bool kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes
         if (addr >= 0x11DA61530UL && end <= 0x11DA61590UL) return true; /* IM_3DNR_Set_Alpha */
         if (addr >= 0x11DA698C0UL && end <= 0x11DA69D00UL) return true; /* IM_CNR OTF_C */
         if (addr >= 0x11DABEEB0UL && end <= 0x11DAC0700UL) return true; /* IM_R2Y */
-        if (addr >= 0x11CE5A050UL && end <= 0x11CE5A0C0UL) return true; /* MOVZ dim A */
-        if (addr >= 0x11D153C90UL && end <= 0x11D153CF0UL) return true; /* MOVZ dim B */
-        if (addr >= 0x11D2AEA20UL && end <= 0x11D2AEA50UL) return true; /* MOVZ dim C */
+        static const uint32_t k_code[][2] = { /* 0x1_0000_0000 + [lo, hi) */
+            { 0x1DA61254U, 0x1DA61270U }, /* Spatial NR */
+            { 0x1DAC09B8U, 0x1DAC09BCU }, { 0x1DAC0ECCU, 0x1DAC0ED0U }, /* Edge detail, curve */
+            { 0x1DAC11D4U, 0x1DAC11D8U }, { 0x1DAC4F44U, 0x1DAC4F48U }, /* Softening filters */
+            { 0x1DAC1698U, 0x1DAC169CU }, /* Color suppression */
+            { 0x1CF7F9B4U, 0x1CF7F9B8U }, /* 5.9K/6K time limit */
+            { 0x1D064EC8U, 0x1D064ECCU }, { 0x1D064F08U, 0x1D064F0CU }, /* ProRes size, All-Intra rate gates */
+            /* Recording modes: image size, live view, menu badge */
+            { 0x1CB4A2A0U, 0x1CB4A2E0U }, { 0x1CE59DD0U, 0x1CE5A0D0U }, { 0x1CF781B0U, 0x1CF782B0U },
+            { 0x1D061F00U, 0x1D061F70U }, { 0x1D14E300U, 0x1D14E340U },
+            { 0x1D14F800U, 0x1D14F840U }, { 0x1D153B70U, 0x1D153E00U }, { 0x1D157B20U, 0x1D157B50U },
+            { 0x1D158420U, 0x1D158450U }, { 0x1D15AF40U, 0x1D15AF60U }, { 0x1D15BC20U, 0x1D15BC50U },
+            { 0x1D253010U, 0x1D253050U }, { 0x1D2ACA20U, 0x1D2ACE00U }, { 0x1D2AEA10U, 0x1D2AEA50U },
+            { 0x1D2AEE70U, 0x1D2AEE90U }, { 0x1D2F5750U, 0x1D2F5780U }, { 0x1D3287E0U, 0x1D328820U },
+            { 0x1F5372A0U, 0x1F5374D0U }, { 0x1F560AA0U, 0x1F560AB0U }, { 0x1F7A3388U, 0x1F7A3398U },
+            { 0x1F8DCD58U, 0x1F8DCD68U },
+        };
+        for (uint32_t i = 0; i < sizeof(k_code) / sizeof(k_code[0]); i++)
+            if (addr >= 0x100000000UL + k_code[i][0] && end <= 0x100000000UL + k_code[i][1]) return true;
         return false;
     }
 
     if (kind == LPATCH_OP_DRAM16 || kind == LPATCH_OP_DRAM32) {
         uintptr_t align = (kind == LPATCH_OP_DRAM16) ? 1UL : 3UL;
         if ((addr & align) != 0UL) return false;
-        /* Strictly block cave/handler/TSK4302/flash; permit ONLY proven volatile data tables */
-        if (addr >= 0x10F870000UL && end <= 0x10F8B0000UL) return true; /* Low-DRAM PQ/TDNR tables */
+        /* Strictly block cave/handler/TSK4302/flash AND live EEPROM mirrors (0x10F810000..0x10F88FFFF);
+         * permit ONLY proven volatile data tables. */
         if (addr >= 0x10FA00300UL && end <= 0x10FA00B00UL) return true; /* NTSC/PAL MOV UI tables */
         if (addr >= 0x10FA4EC00UL && end <= 0x10FA53600UL) return true; /* 459-mode GUI descriptor table */
         if (addr >= 0x110C83000UL && end <= 0x110CA0000UL) return true; /* Live pq_drv context */
         if (addr >= 0x1172B0000UL && end <= 0x117880000UL) return true; /* Live sensor/pipe .bss */
         if (addr >= 0x117D1A510UL && end <= 0x117D1A538UL) return true; /* IM_R2Y Edge .bss shadow */
-        if (addr >= 0x11DC22600UL && end <= 0x11DC22A00UL) return true; /* HEVC BITRATE table */
-        if (addr >= 0x11DC30000UL && end <= 0x11DC40800UL) return true; /* HEVC DESC table */
-        if (addr >= 0x11DD08000UL && end <= 0x11DD16200UL) return true; /* HEVC Master Mode + TILE tables */
+        if (addr >= 0x1028CF000UL && end <= 0x1028D2000UL) return true; /* Copies of the recording menu tables */
+        if (addr >= 0x10F9FEF40UL && end <= 0x10F9FEF80UL) return true; /* Rec File Format list */
+        if (addr >= 0x11CB4A9F0UL && end <= 0x11CB4AA80UL) return true; /* Recording menu pointers */
+        if (addr >= 0x11D001AE0UL && end <= 0x11D001D60UL) return true; /* Whitelist pointers */
+        if (addr >= 0x11DC22600UL && end <= 0x11DC40800UL) return true; /* Bitrate and encoder settings */
+        if (addr >= 0x11DD08000UL && end <= 0x11DD17800UL) return true; /* HEVC Master Mode + TILE tables */
+        if (addr >= 0x11EAB4C00UL && end <= 0x11EAB4F00UL) return true; /* Sensor mode per slot */
+        if (addr >= 0x11EABEF00UL && end <= 0x11EABF1B0UL) return true; /* Sensor crop table */
+        if (addr >= 0x11EAC99E0UL && end <= 0x11EAC9A40UL) return true; /* Live view aspect */
+        if (addr >= 0x11EADAC00UL && end <= 0x11EADB0F0UL) return true; /* Sensor timing table */
         if (addr >= 0x11E757000UL && end <= 0x11E757400UL) return true; /* Rec Quality whitelists */
         if (addr >= 0x11EADA6B0UL && end <= 0x11EADA840UL) return true; /* IMX410 24-mode table */
         if (addr >= 0x11F200000UL && end <= 0x11F2C0000UL) return true; /* UTF-16LE GUI label strings */
@@ -362,6 +379,28 @@ static void cell_write(uint8_t kind, uintptr_t addr, uint32_t val)
 #endif
 }
 
+uint32_t kern_cell_read(uint8_t kind, uintptr_t addr)                { return cell_read(kind, addr); }
+void     kern_cell_write(uint8_t kind, uintptr_t addr, uint32_t val) { cell_write(kind, addr, val); }
+
+uint32_t kern_patches_cell_value(uint8_t kind, uintptr_t addr, uint32_t stock)
+{
+    uint32_t v = stock;
+    for (uint32_t i = 0; i < g_patch_count; i++) {
+        const lantern_patch_t *p = &g_patches[i];
+        if (p->cur_choice == 0U) continue;
+        const lantern_patch_choice_t *ch = &p->choices[p->cur_choice];
+        for (uint8_t k = 0; k < ch->op_count; k++) {
+            const lantern_patch_op_t *op = &ch->ops[k];
+            if (op->kind != kind) continue;
+            uint16_t stride = op->stride ? op->stride : ((kind == LPATCH_OP_DRAM16) ? 2U : 4U);
+            for (uint8_t n = 0; n < (op->count ? op->count : 1U); n++)
+                if (op->addr + (uintptr_t)n * stride == addr)
+                    v = (kind == LPATCH_OP_CODE32) ? op->set_val : ((v & ~op->clear_mask) | op->set_val);
+        }
+    }
+    return v;
+}
+
 static saved_cell_t *find_saved_cell(uint8_t kind, uintptr_t addr)
 {
     for (uint32_t i = 0; i < MAX_SAVED_CELLS; i++) {
@@ -380,7 +419,9 @@ static void save_cell_once(uint8_t kind, uintptr_t addr)
             g_saved[i].kind     = kind;
             g_saved[i].used     = 1U;
             g_saved[i].addr     = addr;
-            g_saved[i].orig_val = cell_read(kind, addr);
+            /* A recording mode may be using this cell right now: its stock value is known. */
+            if (!kern_modes_stock(kind, addr, &g_saved[i].orig_val))
+                g_saved[i].orig_val = cell_read(kind, addr);
             return;
         }
     }
@@ -389,7 +430,7 @@ static void save_cell_once(uint8_t kind, uintptr_t addr)
 static void restore_cell(uint8_t kind, uintptr_t addr)
 {
     saved_cell_t *sc = find_saved_cell(kind, addr);
-    if (!sc) return;
+    if (!sc || kern_modes_owns(kind, addr)) return; /* recording modes win */
     cell_write(kind, addr, sc->orig_val);
 }
 
@@ -411,6 +452,7 @@ static void apply_choice_ops(const lantern_patch_t *p, const lantern_patch_choic
             continue;
 
         if (op->kind == LPATCH_OP_CODE32) {
+            if (kern_modes_owns(op->kind, op->addr)) continue; /* recording modes win */
             uint32_t cur = cell_read(LPATCH_OP_CODE32, op->addr);
             if (cur != op->clear_mask && cur != op->set_val) {
                 lantern_log_printf("PATCH: CODE32 mismatch @0x%lx cur=0x%08x exp=0x%08x; skipped\n",
@@ -427,6 +469,7 @@ static void apply_choice_ops(const lantern_patch_t *p, const lantern_patch_choic
         for (uint8_t k = 0; k < cnt; k++) {
             uintptr_t a = op->addr + (uintptr_t)k * (uintptr_t)stride;
             if (!only_if_diff) save_cell_once(op->kind, a);
+            if (kern_modes_owns(op->kind, a)) continue;
             uint32_t cur = cell_read(op->kind, a);
             uint32_t tgt = (cur & ~op->clear_mask) | op->set_val;
             if (!only_if_diff || cur != tgt) {
@@ -606,28 +649,12 @@ static void register_builtin_patches(void)
     lantern_patch_choice_t *c;
 
     /* ========================================================================
-     * SECTION 1: NOISE REDUCTION — TRUE 0% NR Software/DRAM Bypasses (0 MMIO!)
+     * SECTION 1: NOISE REDUCTION — Pure Volatile Code32 Bypasses (0 MMIO, 0 EEPROM!)
+     * NOTE: Legacy DRAM16 patches (tdnr_wght, tdnr_bldof, raw_elf) targeted the live
+     * eep_fix EEPROM mirror (0x10F88xxxx) and were removed to guarantee zero persistence risk.
      * ======================================================================== */
 
-    /* 1) Temporal 3DNR WGHT scale table (0x1_0F88_3E7E..3E9A) — DRAM16 */
-    p = reg_patch(
-        "tdnr_wght", "Temporal 3DNR (WGHT)",
-        "MIN 3DNR = MAX 2047 (+6% grain); ZERO = heavy blur (-93% MAD)",
-        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (ACTIVE 1.0x)");
-    add_op(add_choice(p, "LESS NR (2.0x)"),     LPATCH_OP_DRAM16, S5II_TDNR_MOVIE_TBL_VA, 0xFFFFU, 0xFF80U, 15U, 2U);
-    add_op(add_choice(p, "LESS NR (4.0x)"),     LPATCH_OP_DRAM16, S5II_TDNR_MOVIE_TBL_VA, 0xFFFFU, 0xFF40U, 15U, 2U);
-    add_op(add_choice(p, "MIN 3DNR (MAX 2047)"),LPATCH_OP_DRAM16, S5II_TDNR_MOVIE_TBL_VA, 0xFFFFU, 0xFF10U, 15U, 2U);
-    add_op(add_choice(p, "MORE SMOOTH (0.5x)"), LPATCH_OP_DRAM16, S5II_TDNR_MOVIE_TBL_VA, 0xFFFFU, 0x4080U, 15U, 2U);
-    add_op(add_choice(p, "MAX SMOOTH (0.0x)"),  LPATCH_OP_DRAM16, S5II_TDNR_MOVIE_TBL_VA, 0xFFFFU, 0x0080U, 15U, 2U);
-
-    /* 2) Temporal 3DNR Blend Floor (0x1_0F88_1BD8..1BE6 -> 0x00FF = 100% incoming frame!) */
-    p = reg_patch(
-        "tdnr_bldof", "3DNR Blend Floor (DRAM)",
-        "Raises BLDOF[0..7] -> 0xFF (100% live frame, 0% temporal lag!)",
-        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (0..0xF0)");
-    add_op(add_choice(p, "0% LAG (BLDOF 0xFF)"), LPATCH_OP_DRAM16, S5II_TDNR_BLDOF_TBL_VA, 0xFFFFU, 0x00FFU, S5II_TDNR_BLDOF_SLOTS, 2U);
-
-    /* 3) Temporal 3DNR Manual Alpha 100% Bypass (IM_3DNR_Set_Alpha @0x11DA61544/70/74)
+    /* 1) Temporal 3DNR Manual Alpha 100% Bypass (IM_3DNR_Set_Alpha @0x11DA61544/70/74)
      *    Forces ALPHASEL=1, ALPHAVAL=0x00FFFFFF (Y=255,Cb=255,Cr=255 = 100% current frame!) */
     p = reg_patch(
         "tdnr_alpha", "3DNR Alpha 100% Live (SW)",
@@ -667,6 +694,32 @@ static void register_builtin_patches(void)
     add_code32(c, S5II_SW_CNR_OTFC_P1_VA, S5II_SW_CNR_OTFC_P1_STOCK, 0xD503201FU);
     add_code32(c, S5II_SW_CNR_OTFC_P2_VA, S5II_SW_CNR_OTFC_P2_STOCK, 0xD503201FU);
 
+    /* Spatial NR units 0 and 1 in the 3DNR block (SPNR0EN, SPNR1EN) */
+    p = reg_patch(
+        "tdnr_spnr", "Spatial NR",
+        "Second noise filter inside the 3DNR block (both units off)",
+        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (ACTIVE)");
+    c = add_choice(p, "DISABLED (SW OFF)");
+    add_code32(c, 0x11DA61254UL, 0x39400022U, 0x52800002U); /* mov w2, #0 */
+    add_code32(c, 0x11DA6126CUL, 0x39400422U, 0x52800002U);
+
+    /* Color suppression (CSYCTL bit 0) */
+    p = reg_patch(
+        "r2y_csy", "Color Suppression",
+        "Fades color in shadows and highlights. Off = color kept",
+        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (ACTIVE)");
+    c = add_choice(p, "DISABLED (SW OFF)");
+    add_code32(c, 0x11DAC1698UL, 0x33000062U, 0xD503201FU);
+
+    /* Low-pass filters on brightness (SLPFCTL) and color (CLPFCTL) */
+    p = reg_patch(
+        "r2y_lpf", "Softening Filters (Y, C)",
+        "Brightness and color low-pass filters, off in every setting",
+        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (AUTO)");
+    c = add_choice(p, "DISABLED (SW OFF)");
+    add_code32(c, 0x11DAC4F44UL, 0xB9330002U, 0xB933001FU); /* str wzr */
+    add_code32(c, 0x11DAC11D4UL, 0xB9340002U, 0xB934001FU);
+
     /* ========================================================================
      * SECTION 2: SHARPENING / EDGE ENHANCEMENT — Software-Level Bypasses
      * ======================================================================== */
@@ -684,12 +737,14 @@ static void register_builtin_patches(void)
     add_op(c, LPATCH_OP_DRAM32, S5II_R2Y_LOWEDGE_SHDW_VA,  0x1U, 0U, 1U, 4U);
     add_op(c, LPATCH_OP_DRAM32, S5II_R2Y_MEDEDGE_SHDW_VA,  0x1U, 0U, 1U, 4U);
 
-    /* 8) B2R Demosaic High-Pass Filter (optional; excluded from Master Preset for 0 MMIO!) */
+    /* 8) Edge detail (EGDTCTL) and edge curve (EGCRVCTL) */
     p = reg_patch(
-        "b2r_hpf", "B2R Demosaic HPF (Opt)",
-        "Optional MMIO @0x16220970 (already OFF in V-Log; skip for REC)",
-        LPATCH_GRP_SHARPEN, LPATCH_FLAG_NONE, "STOCK (V-Log OFF)");
-    add_op(add_choice(p, "FORCED OFF (MMIO)"), LPATCH_OP_MMIO32, S5II_B2R_HPF_CTL_MMIO, 0x1U, 0U, 1U, 4U);
+        "r2y_edge_detail", "Edge Detail and Curve",
+        "Rest of the sharpening block: edge detail and edge curve off",
+        LPATCH_GRP_SHARPEN, LPATCH_FLAG_NONE, "STOCK (ACTIVE)");
+    c = add_choice(p, "DISABLED (SW OFF)");
+    add_code32(c, 0x11DAC09B8UL, 0xB9310003U, 0xB931001FU);
+    add_code32(c, 0x11DAC0ECCUL, 0xB9321402U, 0xB932141FU);
 
     /* ========================================================================
      * SECTION 3: RECORDING MODES, CINEMASCOPE, HIGH-FPS & IMX410 SENSOR LAB
@@ -700,7 +755,7 @@ static void register_builtin_patches(void)
     p = reg_patch(
         "rec_cs6k", "6K CinemaScope (5.9K)",
         "Replaces 5.9K -> 5952x2512 2.37:1 CS6K (+optional 15ms 0x0B!)",
-        LPATCH_GRP_REC_MODE, LPATCH_FLAG_NONE, "STOCK (5.9K 16:9)");
+        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (5.9K 16:9)");
     for (int mode = 0; mode < 2; mode++) {
         c = add_choice(p, mode == 0 ? "CS6K 5952x2512 (2.37)" : "CS6K 15ms FAST (0x0B)");
         /* Repoint 5.9K 23.98/24/25/29.97p Master Table DESC ptrs -> built-in CS6K DESC */
@@ -733,7 +788,7 @@ static void register_builtin_patches(void)
     p = reg_patch(
         "rec_cs4k_60p", "CinemaScope 4K 48/60p",
         "Full-width 6064x2360 (0x0B) 48/60p: CS4K 4096x1728 or 3840x1600",
-        LPATCH_GRP_REC_MODE, LPATCH_FLAG_NONE, "STOCK (APS-C 4K60)");
+        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (APS-C 4K60)");
     c = add_choice(p, "CS4K 4096x1728 (FF)");
     add_dram32(c, 0x11EADA788UL, 0x1EADA3B0U); /* APS-C 0x0D -> Full-Width 0x0B (6064x2360, ~14.5ms) */
     add_dram32(c, 0x11DC3A588UL + 0x08UL, 1728U);
@@ -768,7 +823,7 @@ static void register_builtin_patches(void)
     p = reg_patch(
         "rec_og_size", "Open Gate Size (3:2)",
         "Oversampled 3:2 Open Gate (updates DESC + TILE + MOVZ + GUI)",
-        LPATCH_GRP_REC_MODE, LPATCH_FLAG_NONE, "STOCK (6K 5952x3968)");
+        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (6K 5952x3968)");
     add_og_size_choice(p, "5.4K (5376x3584)", 5376U, 3584U, 2688U, 2688U,
                        "5376x3584(3:2),23.98p", "5376x3584(3:2),24.00p");
     add_og_size_choice(p, "4.6K (4608x3072)", 4608U, 3072U, 2304U, 2304U,
@@ -784,7 +839,7 @@ static void register_builtin_patches(void)
     p = reg_patch(
         "rec_extra_menu", "Extra MOV Menu Modes",
         "Adds True 24p/48p/3.3K60/FHD120 or 4K120[EXP] into NTSC MOV!",
-        LPATCH_GRP_REC_MODE, LPATCH_FLAG_NONE, "STOCK (NTSC MOV)");
+        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (NTSC MOV)");
     c = add_choice(p, "+24p/48p/3.3K60/120p");
     add_ntsc_menu_swap(c, 0x10FA00718UL, 0x10FA00728UL, 0x11E757204UL, 0x11E757206UL, 0x013BU); /* 6K OG 24.00p */
     add_ntsc_menu_swap(c, 0x10FA00738UL, 0x10FA00748UL, 0x11E75720CUL, 0x11E75720EUL, 0x013FU); /* 5.9K/CS6K 24.00p */
@@ -805,7 +860,7 @@ static void register_builtin_patches(void)
     p = reg_patch(
         "rec_6k_og_br", "6K Open Gate Bitrate",
         "5952x3968 3:2 (all fps): 300M HQ, 150M Bal, or 100M Light",
-        LPATCH_GRP_REC_MODE, LPATCH_FLAG_NONE, "STOCK (200M)");
+        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (200M)");
     c = add_choice(p, "300M HIGH (+50%)");
     add_hevc_br(c, 0x11DD087C0UL, 0x11DC3F808UL, 0x10FA510E4UL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
     add_hevc_br(c, 0x11DD087A8UL, 0x11DC3F868UL, 0x10FA5110CUL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
@@ -826,7 +881,7 @@ static void register_builtin_patches(void)
     p = reg_patch(
         "rec_384k_og_br", "3.84K Open Gate 200M",
         "Raises MP4 Lite 3840x2560 3:2 from 50M to 200M HQ (4.0x!)",
-        LPATCH_GRP_REC_MODE, LPATCH_FLAG_NONE, "STOCK (50M LITE)");
+        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (50M LITE)");
     c = add_choice(p, "200M HQ (4.0x!)");
     add_hevc_br(c, 0x11DD0A0C8UL, 0x11DC37768UL, 0x10FA52B24UL, S5II_HEVC_BR_200M_LO32, 0U,   192000000U, 200000U, 200U);
     add_hevc_br(c, 0x11DD0A0E0UL, 0x11DC377C8UL, 0x10FA52B4CUL, S5II_HEVC_BR_200M_LO32, 0U,   192000000U, 200000U, 200U);
@@ -847,7 +902,7 @@ static void register_builtin_patches(void)
     p = reg_patch(
         "rec_59k_br", "5.9K / CS6K Bitrate",
         "5.9K & CS6K (24-30p): 300M HQ (+50%) or 100M Light + GUI sync",
-        LPATCH_GRP_REC_MODE, LPATCH_FLAG_NONE, "STOCK (200M)");
+        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (200M)");
     c = add_choice(p, "300M HIGH (+50%)");
     add_hevc_br(c, 0x11DD08850UL, 0x11DC3ED88UL, 0x10FA51184UL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
     add_hevc_br(c, 0x11DD08838UL, 0x11DC3EE48UL, 0x10FA511ACUL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
@@ -868,7 +923,7 @@ static void register_builtin_patches(void)
     p = reg_patch(
         "rec_6k_dci_br", "6K 17:9 DCI Bitrate",
         "5952x3136 17:9 DCI (24-30p): 300M HQ (+50%) or 100M Light",
-        LPATCH_GRP_REC_MODE, LPATCH_FLAG_NONE, "STOCK (200M)");
+        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (200M)");
     c = add_choice(p, "300M HIGH (+50%)");
     add_hevc_br(c, 0x11DD09DE0UL, 0x11DC3F688UL, 0x10FA5129CUL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
     add_hevc_br(c, 0x11DD09DF8UL, 0x11DC3F6E8UL, 0x10FA51274UL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
@@ -884,7 +939,7 @@ static void register_builtin_patches(void)
     p = reg_patch(
         "rec_4k24_br", "4K/C4K 24-30p Bitrate",
         "Boosts 4K & C4K 10-bit 4:2:2 24-30p from 150M to 200M/300M",
-        LPATCH_GRP_REC_MODE, LPATCH_FLAG_NONE, "STOCK (150M)");
+        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (150M)");
     c = add_choice(p, "200M HIGH (+33%)");
     add_hevc_br(c, 0x11DD083B8UL, 0x11DC32D88UL, 0x10FA51954UL, S5II_HEVC_BR_200M_LO32, 0U,   192000000U, 200000U, 200U);
     add_hevc_br(c, 0x11DD08E20UL, 0x11DC33868UL, 0x10FA5197CUL, S5II_HEVC_BR_200M_LO32, 0U,   192000000U, 200000U, 200U);
@@ -908,7 +963,7 @@ static void register_builtin_patches(void)
     p = reg_patch(
         "rec_4k60_br", "4K/C4K 48-60p Bitrate",
         "Boosts 4K & C4K 48/50/60p LongGOP from 200M to 300M (+50%)",
-        LPATCH_GRP_REC_MODE, LPATCH_FLAG_NONE, "STOCK (200M)");
+        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (200M)");
     c = add_choice(p, "300M HIGH (+50%)");
     add_hevc_br(c, 0x11DD08358UL, 0x11DC373A8UL, 0x10FA4FFB4UL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
     add_hevc_br(c, 0x11DD08370UL, 0x11DC368C8UL, 0x10FA4FFDCUL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
@@ -923,17 +978,25 @@ static void register_builtin_patches(void)
     p = reg_patch(
         "rec_300m_turbo", "300M -> 400M Turbo Cap",
         "Upgrades ALL 300M modes to 400 Mbps (needs V90 SD or USB-SSD)",
-        LPATCH_GRP_REC_MODE, LPATCH_FLAG_NONE, "STOCK (300M CAP)");
+        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (300M CAP)");
     c = add_choice(p, "400M TURBO (V90/SSD)");
     add_dram32(c, S5II_HEVC_BR_300M_VAL0_VA, 400000000U);
     add_dram32(c, S5II_HEVC_BR_300M_VAL1_VA, 400000000U);
     add_utf16_diff(c, 0x11F2097D0UL, "300Mbps", "400Mbps");
 
+    /* 5.9K/6K at 25/29.97p stop after 1800 s; without the csel the normal limit (359,999 s) stays */
+    p = reg_patch(
+        "rec_time_limit", "5.9K/6K Time Limit",
+        "Stock: 5.9K and 6K at 25/30p stop after 30 min. Can get hot",
+        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (30 MIN)");
+    c = add_choice(p, "NO LIMIT (LIKE 4K)");
+    add_code32(c, 0x11CF7F9B4UL, 0x1A801294U, 0xD503201FU);
+
     /* 20) IMX410 Sensor Aspect & High-Speed Readout Lab (experimental weird aspect ratios!) */
     p = reg_patch(
         "rec_sensor_lab", "IMX410 Sensor Lab [EXP]",
         "Swaps FF 6K readout (0x01/0A) to fast/ultra-wide IMX410 modes!",
-        LPATCH_GRP_REC_MODE, LPATCH_FLAG_NONE, "STOCK (6064x4040)");
+        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (6064x4040)");
     c = add_choice(p, "2.57:1 6K Scope 15ms");
     add_dram32(c, 0x11EADA6C8UL, 0x1EADA3B0U); add_dram32(c, 0x11EADA758UL, 0x1EADA3B0U);
     c = add_choice(p, "4.52:1 6K Pano 8ms");
@@ -952,10 +1015,33 @@ static void register_builtin_patches(void)
 
 /* ---------- Public Patch Engine API ---------- */
 
+/* Extra recording modes: one on/off patch each (see lantern_modes.h) */
+static void register_modes(void)
+{
+    for (uint32_t i = 0; i < kern_modes_count(); i++) {
+        const kmode_t *m = kern_modes_get(i);
+        lantern_patch_t *p = reg_patch(m->id, m->name, m->desc,
+                                       m->tested ? LPATCH_GRP_REC_MODE : LPATCH_GRP_EXPERIMENTAL,
+                                       LPATCH_FLAG_MODE, "OFF");
+        (void)add_choice(p, "ON");
+    }
+}
+
+static uint32_t modes_mask_with(const lantern_patch_t *p, bool on)
+{
+    uint32_t mask = kern_modes_mask();
+    for (uint32_t i = 0; i < kern_modes_count(); i++)
+        if (strcmp(kern_modes_get(i)->id, p->id) == 0)
+            mask = on ? (mask | (1U << i)) : (mask & ~(1U << i));
+    return mask;
+}
+
 void kern_patches_init(void)
 {
     g_tdnr_all_floor = true;
     register_builtin_patches();
+    register_modes();
+    kern_modes_init();
 }
 
 void kern_patches_set_tdnr_all_floor(bool all_floor)
@@ -1004,6 +1090,13 @@ int kern_patches_set_choice(uint32_t idx, uint8_t choice)
     uint8_t prev = p->cur_choice;
     if (prev == choice && choice == 0U) return 0;
 
+    if (p->flags & LPATCH_FLAG_MODE) {
+        int rc = kern_modes_apply(modes_mask_with(p, choice != 0U));
+        if (rc == 0) p->cur_choice = choice;
+        lantern_log_printf("PATCH: %s -> %s (rc=%d)\n", p->id, p->choices[choice].label, rc);
+        return rc;
+    }
+
     if (prev > 0U) {
         restore_choice_ops(p, &p->choices[prev]);
     }
@@ -1012,6 +1105,9 @@ int kern_patches_set_choice(uint32_t idx, uint8_t choice)
         apply_choice_ops(p, &p->choices[choice], false);
     }
     lantern_log_printf("PATCH: %s -> [%u] %s\n", p->id, (unsigned)choice, p->choices[choice].label);
+    /* The menu copies hold what the stock tables had; make them again if this patch changed those. */
+    if (kern_modes_mask() != 0U && strcmp(p->id, "rec_extra_menu") == 0)
+        (void)kern_modes_apply(kern_modes_mask());
     return 0;
 }
 
@@ -1031,10 +1127,23 @@ uint8_t kern_patches_active_count(void)
     return n;
 }
 
+int kern_patches_count_by_group_active(uint8_t group)
+{
+    int n = 0;
+    for (uint32_t i = 0; i < g_patch_count; i++)
+        if (g_patches[i].group == group && g_patches[i].cur_choice > 0U) n++;
+    return n;
+}
+
 void kern_patches_restore_all_stock(void)
 {
+    if (kern_modes_mask() != 0U) {
+        int rc = kern_modes_apply(0U);
+        for (uint32_t i = 0; rc == 0 && i < g_patch_count; i++)
+            if (g_patches[i].flags & LPATCH_FLAG_MODE) g_patches[i].cur_choice = 0U;
+    }
     for (int i = (int)g_patch_count - 1; i >= 0; i--) {
-        if (g_patches[i].cur_choice > 0U) {
+        if (g_patches[i].cur_choice > 0U && !(g_patches[i].flags & LPATCH_FLAG_MODE)) {
             restore_choice_ops(&g_patches[i], &g_patches[i].choices[g_patches[i].cur_choice]);
             g_patches[i].cur_choice = 0U;
         }
@@ -1062,6 +1171,7 @@ const char *kern_patches_group_label(uint8_t group)
         case LPATCH_GRP_ISP_NR:   return "NR OFF";
         case LPATCH_GRP_SHARPEN:  return "SHARP OFF";
         case LPATCH_GRP_REC_MODE: return "REC MODES";
+        case LPATCH_GRP_EXPERIMENTAL: return "EXPERIMENTAL";
         default:                  return "OTHER";
     }
 }

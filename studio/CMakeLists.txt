@@ -63,6 +63,7 @@ lb_embed_files(lb_assets
   NAMESPACE lb::assets
   FILES
     catalog_json  ${CMAKE_CURRENT_SOURCE_DIR}/assets/catalog/patches.json
+    modes_json    ${CMAKE_CURRENT_SOURCE_DIR}/assets/catalog/modes.json
     loader        ${CMAKE_CURRENT_SOURCE_DIR}/assets/loader/lantern_loader_payload.bin
     font_ui       ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Inter-Medium.otf
     font_ui_bold  ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Inter-SemiBold.otf
@@ -88,6 +89,8 @@ endif()
 # ---------------------------------------------------------------------------
 add_library(lb_core STATIC
   src/core/catalog.cpp
+  src/core/modes.cpp
+  src/core/camera_modes.cpp
   src/core/guardrails.cpp
   src/core/mock_transport.cpp
   src/core/helper_transport.cpp

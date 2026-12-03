@@ -69,7 +69,7 @@ void App::tab_start() {
       TextDim("Up %s   heartbeat %u", uptime(cam_.uptime_ms).c_str(), cam_.heartbeat);
     } else {
       Hero("Ready to start");
-      TextWrappedDim("Lumix S5 II, firmware 3.7. Lightbulb OS v1.3 boots from the SD card.");
+      TextWrappedDim("Lumix S5 II, firmware 3.7. Lightbulb OS v1.4 boots from the SD card.");
       if (cam_.os_state == CameraStatus::OsState::Error)
         TextColored(col::Bad, "The last Lightbulb session stopped with an error (%u errors logged). See Diagnostics, Camera log.",
                     cam_.err_count);
@@ -83,7 +83,7 @@ void App::tab_start() {
       Flow(200 * sc);
       ImGui::BeginGroup();
       ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 4 * sc);
-      if (ImGui::Checkbox("Warm start", &settings_.warm_boot)) save_settings();
+      if (Check("Warm start", &settings_.warm_boot)) save_settings();
       if (ImGui::IsItemHovered()) Tooltip("Skips uploading the loader when it is already in the camera");
       if (LinkButton("Check without starting")) { if (!b) boot(true); }
       if (ImGui::IsItemHovered()) Tooltip("Dry run: checks everything, boots nothing");
@@ -130,6 +130,7 @@ void App::tab_start() {
     }
   }
   EndCard();
+  draw_busy_card();
 
   // ---------------------------------------------------------------- camera facts
   if (cam_connected_) {
@@ -164,6 +165,7 @@ void App::tab_diagnostics() {
   int prev = diag_tab_;
   if (compact_) Segmented("diag", {"Camera", "Card", "ISP", "More"}, &diag_tab_);
   else Segmented("diag", {"Camera log", "Card logs", "ISP audit", "Details"}, &diag_tab_);
+  if (diag_tab_ != prev && diag_tab_ == 1) last_scan_ = {};
   const char* exp = narrow_ ? "Export bundle" : "Export support bundle";
   float ew = ButtonWidth(exp);
   float right_edge = RightEdge();
@@ -188,6 +190,7 @@ void App::tab_diagnostics() {
       }, true);
     }
   }
+  draw_busy_card();
   VSpace(4);
 
   bool b = busy();
