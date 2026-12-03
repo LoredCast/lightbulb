@@ -226,18 +226,28 @@ void App::tab_sd() {
     std::string meta = human_bytes(build_.size) + "   built " + build_.mtime.substr(0, 10);
     Flow(ImGui::CalcTextSize(meta.c_str()).x);
     TextDim("%s", meta.c_str());
-    TextSmallWrappedDim("%s", build_.path.string().c_str());
+    if (!os_version_.empty() && build_.path == downloaded_os_file()) TextSmallWrappedDim("Lightbulb OS %s, downloaded from GitHub", os_version_.c_str());
+    else TextSmallWrappedDim("%s", build_.path.string().c_str());
     TextSmallWrappedDim("sha256 %s", build_.sha256.c_str());
   } else if (build_.path.empty()) {
     TextColored(col::Warn, "No build selected");
-    if (phone) TextWrappedDim("Copy BULB.TXT to this phone, then choose it here.");
-    else TextWrappedDim("Choose a BULB.TXT, or set your Lightbulb folder in Settings.");
+    if (os_busy_) TextWrappedDim("Downloading it from GitHub");
+    else if (phone) TextWrappedDim("Download it from GitHub, or choose a BULB.TXT on this phone.");
+    else TextWrappedDim("Download it from GitHub, choose a BULB.TXT, or set your Lightbulb folder in Settings.");
   } else {
     TextColored(col::Warn, "BULB.TXT not found");
     TextSmallWrappedDim("%s", build_.path.string().c_str());
   }
   if (!settings_.demo_mode) {
     VSpace(2);
+    if (os_busy_) {
+      Spinner();
+      ImGui::SameLine();
+      TextDim("Downloading Lightbulb OS");
+    } else if (build_.path != downloaded_os_file() || !build_.exists) {
+      if (SecondaryButton("Use newest from GitHub")) use_downloaded_os();
+      if (!update_error_.empty()) TextSmallWrappedDim("%s", update_error_.c_str());
+    }
     if (SecondaryButton(build_.exists ? "Choose another BULB.TXT" : "Choose BULB.TXT", {0, 0}, !busy(), "Busy")) pick_build();
   }
   if (!phone && !settings_.demo_mode && !settings_.repo_root.empty()) {

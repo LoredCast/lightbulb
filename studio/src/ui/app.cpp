@@ -40,11 +40,13 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
   settings_ = Settings::load();
   // Worker threads post an (empty) SDL event to wake the main loop.
   const Uint32 wake_event = SDL_RegisterEvents(1);
-  jobs_.set_wake([wake_event] {
+  auto wake = [wake_event] {
     SDL_Event ev{};
     ev.type = wake_event;
     SDL_PushEvent(&ev);
-  });
+  };
+  jobs_.set_wake(wake);
+  net_.set_wake(wake);
   if (opt_.force_demo) settings_.demo_mode = true;
   tab_ = opt_.initial_tab;
   sel_ = settings_.patch_selection;
@@ -71,6 +73,7 @@ App::~App() {
     dialog_link_->app = nullptr;  // a file dialog may still be open and answer later
   }
   jobs_.cancel();
+  net_.cancel();
 }
 
 // True: close now. False: something important is running, so ask first.
@@ -156,7 +159,7 @@ void App::pick_build() {
 bool App::idle() const { return !jobs_.busy(); }
 
 bool App::animating() const {
-  return busy() || (tab_ == TabSd && !cards_scanned_) || (tab_ == TabStart && !cam_checked_);
+  return busy() || net_.view().user_work || (tab_ == TabSd && !cards_scanned_) || (tab_ == TabStart && !cam_checked_);
 }
 
 fs::path App::helper_script() const {
@@ -215,6 +218,7 @@ void App::prepare_demo_assets() {
 
 void App::frame() {
   jobs_.pump();
+  net_.pump();
 
   // Background refresh: cards every 4 s on the SD tab, camera every 2-5 s elsewhere.
   auto now = Clock::now();
@@ -223,6 +227,9 @@ void App::frame() {
     auto period = cam_connected_ ? 2s : 5s;
     if (tab_ != TabSd && !polling_ && now - last_poll_ > period) poll_camera();
   }
+
+  if (settings_.auto_update && !opt_.force_demo && !checking_updates_ && (!updates_checked_ || now - last_update_check_ > 6h))
+    check_updates();
 
   if (opt_.demo_deploy && cards_scanned_ && selected_card() && build_.exists && !jobs_.busy()) {
     opt_.demo_deploy = false;
@@ -262,6 +269,7 @@ void App::frame() {
 
   draw_header();
   if (settings_.demo_mode) draw_demo_banner();
+  draw_update_bar();
 
   // Scrollable content column (max 880 px wide, centered); footer stays pinned.
   float drawer_h = std::min(190 * sc, vp->WorkSize.y * 0.3f);
@@ -662,10 +670,13 @@ void App::draw_settings() {
     }
     VSpace(10);
 
+    draw_update_settings();
+    VSpace(10);
+
     if (ImGui::CollapsingHeader("Developer")) {
       VSpace(4);
       ImGui::TextUnformatted("BULB.TXT override");
-      TextSmallWrappedDim("Leave empty to use s5ii_os/build/BULB.TXT.");
+      TextSmallWrappedDim("Leave empty to use your own build in s5ii_os/build, or else the newest release from GitHub.");
       ImGui::SetNextItemWidth(-1);
       ImGui::InputTextWithHint("##bulb", "path/to/BULB.TXT", bulb_buf_, sizeof bulb_buf_);
       if (ImGui::IsItemDeactivatedAfterEdit()) commit_settings_fields();
@@ -673,7 +684,7 @@ void App::draw_settings() {
       VSpace(6);
       ImGui::TextUnformatted("Python");
       if (platform::native_usb_available())
-        TextSmallWrappedDim("USB is built in. With an Lightbulb folder set, Python runs its rig.py for starting and the ISP audit; without one, the built-in versions are used.");
+        TextSmallWrappedDim("USB is built in. With a Lightbulb folder set, Python runs its rig.py for starting and the ISP audit; without one, the built-in versions are used.");
       else
         TextSmallWrappedDim("This build has no native USB, so Python runs the USB helper (needs pyusb) and rig.py.");
       ImGui::SetNextItemWidth(-1);
@@ -726,6 +737,7 @@ void App::set_demo_mode(bool on) {
   save_settings();
   reset_camera();
   scan_cards(true);
+  if (!on) fetch_os();
 }
 
 void App::commit_settings_fields() {

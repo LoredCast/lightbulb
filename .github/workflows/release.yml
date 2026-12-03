@@ -1,24 +1,32 @@
-# Push a tag like v2.1.1 to build everything and make a draft release.
+# Pushing a tag builds, tests and publishes a release:
+#   studio-v2.2.0  Lightbulb Studio for Linux, Windows and Android
+#   os-v1.3        Lightbulb OS (BULB.TXT)
 name: Release
 on:
-  push: { tags: ['v*'] }
+  push: { tags: ['studio-v*', 'os-v*'] }
 permissions: { contents: read }
 
 jobs:
   version:
+    name: Tag matches the code
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - name: Tag must match the version in the code
-        run: |
-          v=${GITHUB_REF_NAME#v}
-          grep -q "VERSION $v " studio/CMakeLists.txt
-          grep -q "versionName=\"$v\"" studio/packaging/android/AndroidManifest.xml
-          grep -q "\"FileVersion\", \"$v\"" studio/packaging/windows/lightbulb.rc
+      - run: |
+          case "$GITHUB_REF_NAME" in
+            studio-v*)
+              v=${GITHUB_REF_NAME#studio-v}
+              grep -q "VERSION $v " studio/CMakeLists.txt
+              grep -q "versionName=\"$v\"" studio/packaging/android/AndroidManifest.xml
+              grep -q "\"FileVersion\", \"$v\"" studio/packaging/windows/lightbulb.rc ;;
+            os-v*)
+              v=${GITHUB_REF_NAME#os-v}
+              grep -q "\"Lightbulb OS v$v\"" s5ii_os/include/lantern_mem.h ;;
+          esac
   build:
     needs: version
     uses: ./.github/workflows/ci.yml
-    with: { release: true }
+    with: { release: "${{ startsWith(github.ref_name, 'studio-v') }}" }
     secrets: inherit
   publish:
     needs: build
@@ -26,9 +34,16 @@ jobs:
     permissions: { contents: write }
     steps:
       - uses: actions/download-artifact@v8
-        with: { path: files, merge-multiple: true }
+        with:
+          path: files
+          merge-multiple: true
+          pattern: ${{ startsWith(github.ref_name, 'os-v') && 'lightbulb-os' || 'studio-*' }}
       - run: cd files && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - name: Draft release
+      - name: Publish
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
-          gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes --title "Lightbulb $GITHUB_REF_NAME"
+          case "$GITHUB_REF_NAME" in
+            os-v*) title="Lightbulb OS ${GITHUB_REF_NAME#os-v}"; latest=false ;;
+            *) title="Lightbulb Studio ${GITHUB_REF_NAME#studio-v}"; latest=true ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$title" --latest=$latest

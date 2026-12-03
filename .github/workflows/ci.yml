@@ -47,7 +47,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends cmake ninja-build g++ git pkg-config libusb-1.0-0-dev libgl-dev libegl-dev \
             libwayland-dev libxkbcommon-dev wayland-protocols libdecor-0-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
             libxi-dev libxfixes-dev libxss-dev libxtst-dev
-      - run: cmake --preset release && cmake --build --preset release
+      - run: cmake --preset release -DLB_SELF_UPDATE=${{ inputs.release && 'ON' || 'OFF' }} && cmake --build --preset release
         working-directory: studio
       - run: ./build/release/lb_core_tests
         working-directory: studio
@@ -55,10 +55,12 @@ jobs:
         run: |
           d=lightbulb-studio-linux-x86_64; mkdir $d
           strip -o $d/lightbulb-studio studio/build/release/lightbulb-studio
+          cp $d/lightbulb-studio lightbulb-studio-linux-x86_64-bin
           cp studio/helper/lb_usb_helper.py studio/packaging/linux/70-lumix-s5ii.rules studio/packaging/linux/*.desktop LICENSE THIRD_PARTY.md $d/
           tar czf $d.tar.gz $d
+          rm -r $d && mv lightbulb-studio-linux-x86_64-bin $d   # the bare program, for self-updates
       - uses: actions/upload-artifact@v7
-        with: { name: studio-linux, path: lightbulb-studio-linux-x86_64.tar.gz, if-no-files-found: error }
+        with: { name: studio-linux, path: "lightbulb-studio-linux-x86_64*", if-no-files-found: error }
 
   studio-windows:
     name: Studio (Windows)
@@ -75,7 +77,7 @@ jobs:
           tar xf mingw.tar.xz -C "$RUNNER_TEMP"
       - run: |
           cmake -S studio -B studio/build/win -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_TOOLCHAIN_FILE="$PWD/studio/cmake/mingw.cmake" -DLB_MINGW="$RUNNER_TEMP/$MINGW"
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/studio/cmake/mingw.cmake" -DLB_MINGW="$RUNNER_TEMP/$MINGW" -DLB_SELF_UPDATE=${{ inputs.release && 'ON' || 'OFF' }}
           cmake --build studio/build/win
       - name: Tests (Wine)
         run: WINEDEBUG=-all wine studio/build/win/lb_core_tests.exe
@@ -106,6 +108,7 @@ jobs:
         env:
           LB_KEYSTORE_PASS: ${{ inputs.release && secrets.ANDROID_KEYSTORE_PASS || 'lightbulb' }}
         run: |
+          export LB_CMAKE_ARGS=-DLB_SELF_UPDATE=${{ inputs.release && 'ON' || 'OFF' }}
           export LB_KEYSTORE="${LB_KEYSTORE:-$RUNNER_TEMP/test.keystore}"
           export ANDROID_SDK="$ANDROID_HOME" ANDROID_NDK="$ANDROID_HOME/ndk/29.0.14206865"
           studio/packaging/android/build.sh

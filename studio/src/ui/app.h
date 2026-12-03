@@ -19,6 +19,7 @@
 #include "core/log.h"
 #include "core/sd_card.h"
 #include "core/settings.h"
+#include "core/updates.h"
 #include "nlohmann/json.hpp"
 
 struct SDL_Window;
@@ -117,6 +118,22 @@ class App {
   struct Confirm { std::string title, text, button; std::function<void()> action, cancel = {}; };
   std::optional<Confirm> confirm_;
 
+  // Updates (GitHub releases)
+  enum class AppUpdate { None, Available, Installing, Ready };
+  AppUpdate app_update_ = AppUpdate::None;
+  Releases releases_;
+  std::string os_version_;      // downloaded Lightbulb OS
+  bool os_busy_ = false, checking_updates_ = false, update_hidden_ = false;
+  bool updates_checked_ = false;
+  std::string update_error_;
+  Clock::time_point last_update_check_{};
+  void check_updates();
+  void fetch_os();
+  void use_downloaded_os();
+  void update_app();
+  void draw_update_bar();
+  void draw_update_settings();
+
   // Chrome
   bool quit_asked_ = false, quit_now_ = false, close_clicked_ = false, back_pressed_ = false;
   bool relayout_ = false, settings_combo_open_ = false;
@@ -190,6 +207,7 @@ class App {
   // Declared last so it is destroyed first: the worker thread is joined before
   // any other member goes away.
   JobRunner jobs_;
+  JobRunner net_;  // downloads, so they never hold up the camera or the card
 };
 
 }  // namespace lb::ui

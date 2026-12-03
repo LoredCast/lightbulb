@@ -3,6 +3,7 @@
 #include <fstream>
 
 #include "core/log.h"
+#include "core/updates.h"
 #include "nlohmann/json.hpp"
 #include "platform/platform.h"
 
@@ -21,8 +22,10 @@ fs::path Settings::lantern_dir() const { return repo_root.empty() ? fs::path{} :
 
 fs::path Settings::bulb_path() const {
   if (!bulb_override.empty()) return bulb_override;
-  if (repo_root.empty()) return {};
-  return lantern_dir() / "build" / "BULB.TXT";
+  std::error_code ec;
+  fs::path built = repo_root.empty() ? fs::path{} : lantern_dir() / "build" / "BULB.TXT";
+  if (!built.empty() && fs::exists(built, ec)) return built;
+  return fs::exists(downloaded_os_file(), ec) ? downloaded_os_file() : built;
 }
 
 fs::path Settings::file() { return platform::config_dir() / "settings.json"; }
@@ -43,6 +46,7 @@ Settings Settings::load() {
     s.manual_sd_paths = j.value("manual_sd_paths", std::vector<std::string>{});
     s.last_sd = j.value("last_sd", "");
     s.patch_selection = j.value("patch_selection", std::map<std::string, int>{});
+    s.auto_update = j.value("auto_update", true);
     s.ui_scale = j.value("ui_scale", 0.f);
     s.accent_kelvin = j.value("accent_kelvin", 2400.f);
   } catch (const std::exception& e) {
@@ -54,7 +58,7 @@ Settings Settings::load() {
 Status Settings::save() const {
   json j{{"repo_root", repo_root},       {"bulb_override", bulb_override}, {"python", python},
          {"demo_mode", demo_mode},       {"warm_boot", warm_boot}, {"python_usb", python_usb},         {"manual_sd_paths", manual_sd_paths},
-         {"last_sd", last_sd},           {"patch_selection", patch_selection}, {"ui_scale", ui_scale}, {"accent_kelvin", accent_kelvin}};
+         {"last_sd", last_sd},           {"patch_selection", patch_selection}, {"ui_scale", ui_scale}, {"auto_update", auto_update}, {"accent_kelvin", accent_kelvin}};
   std::error_code ec;
   fs::create_directories(file().parent_path(), ec);
   fs::path tmp = file();

@@ -25,9 +25,14 @@ Claims are marked `[PROVEN]` (measured), `[INFERRED]` (follows from evidence) or
 Add a short entry to [research/RESEARCH_LOG.md](research/RESEARCH_LOG.md).
 
 ## Making a release
-1. Set the new version in `studio/CMakeLists.txt`, `studio/packaging/android/AndroidManifest.xml` (also raise `versionCode`), and `studio/packaging/windows/lightbulb.rc` and `lightbulb.manifest`. Add it to `CHANGELOG.md`.
-2. Push a matching tag, such as `v2.1.1`.
-3. GitHub builds everything and makes a **draft** release. Check it, then press publish.
+Push a tag. GitHub builds, tests and **publishes it by itself**. Studio then finds it.
+
+| | Lightbulb OS | Lightbulb Studio |
+|---|---|---|
+| Tag | `os-v1.3` | `studio-v2.2.0` |
+| Set the version first in | `s5ii_os/include/lantern_mem.h` (`LANTERN_VERSION_STR`) | `studio/CMakeLists.txt`, `studio/packaging/android/AndroidManifest.xml` (also raise `versionCode`), `studio/packaging/windows/lightbulb.rc` and `lightbulb.manifest` |
+
+The release stops if the tag and the version in the code differ.
 
 One-time setup, so Android updates install over older versions. Add two repository secrets
 (Settings → Secrets and variables → Actions):
