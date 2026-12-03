@@ -24,6 +24,8 @@
 
 #include "lantern_internal.h"
 #include "lantern_mod.h"
+#include "lantern_modes.h"
+#include "lantern_patch.h"
 #include "../../s5ii_doom/s5ii_sound.h"
 
 extern void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0);
@@ -883,26 +885,23 @@ int main(int argc, char **argv)
               kern_broker_is_gr1_hidden() && kern_disp_get_backbuf()[0] != LCOL_TRANSP,
               "v0.5: Toggle OS -> VISIBLE re-hides GR1/GR2, re-enables suppression & redraws Home");
 
-        /* 4) V-Log 3DNR Floor presets (live-proven 0x1_0F88_3E7E..3E9A volatile RAM) */
+        /* 4) Verify EEPROM mirror (0x1_0F87_0000..0x1_0F8B_0000) is strictly blocked! */
         lantern_isp_status_t isp;
         kern_get_isp_status(&isp);
         CHECK(isp.preconditions_ok && isp.tdnr_nr0_word == 0x8080U && isp.tdnr0_wght0 == 1024U,
               "v0.5: ISP status reads stock V-Log 3DNR table (nr0=0x8080, Wght0=1024)");
+        CHECK(!kern_patches_addr_allowed(LPATCH_OP_DRAM16, S5II_TDNR_MOVIE_TBL_VA, 2U) &&
+              !kern_patches_addr_allowed(LPATCH_OP_DRAM16, S5II_TDNR_BLDOF_TBL_VA, 2U) &&
+              !kern_patches_addr_allowed(LPATCH_OP_DRAM16, 0x10F883E56UL, 2U),
+              "v1.4: EEPROM mirror 0x10F88xxxx (tdnr_wght/tdnr_bldof/raw_elf) is strictly blocked");
 
         cfg = *kern_get_settings();
         cfg.tdnr_preset = LTDNR_WGHT_MAX;
         cfg.tdnr_all_floor = 1;
         kern_apply_settings(&cfg);
         kern_get_isp_status(&isp);
-        CHECK(isp.tdnr_nr0_word == 0xFF10U && isp.tdnr0_wght0 == 2047U,
-              "v0.5: V-Log 3DNR WGHT_MAX sets 0xFF10 -> Wght0=2047 (hardware max)");
-
-        cfg.tdnr_preset = LTDNR_ZERO;
-        cfg.tdnr_all_floor = 0;
-        kern_apply_settings(&cfg);
-        kern_get_isp_status(&isp);
-        CHECK(isp.tdnr_nr0_word == 0x0080U && isp.tdnr0_wght0 == 0U,
-              "v0.5: V-Log 3DNR MAX SMOOTH sets 0x0080 -> Wght0=0");
+        CHECK(isp.tdnr_nr0_word == 0x8080U && isp.tdnr0_wght0 == 1024U,
+              "v1.4: Legacy tdnr_preset leaves EEPROM mirror 0x10F883E7E untouched");
 
         /* 5) SD Card Config Persistence (\DATA\BULBCFG.TXT) */
         cfg.theme_id = LTHEME_SLATE_MONO;
@@ -910,7 +909,7 @@ int main(int argc, char **argv)
         cfg.accent_override = LACCENT_ORANGE;
         cfg.toggle_hotkey = LTOGGLE_DISP_Q;
         cfg.show_isp_bar = 1;
-        cfg.tdnr_preset = LTDNR_WGHT_4X;
+        cfg.patch_tdnr_alpha_bypass = 1;
         kern_apply_settings(&cfg);
         CHECK(kern_settings_save_sd() == 0, "v0.5: Settings saved cleanly to \\DATA\\BULBCFG.TXT");
 
@@ -920,32 +919,36 @@ int main(int argc, char **argv)
         reset_cfg.bg_mode = LBG_SOLID_BLACK;
         reset_cfg.accent_override = LACCENT_DEFAULT;
         reset_cfg.toggle_hotkey = LTOGGLE_PLAY_HOLD;
-        reset_cfg.tdnr_preset = LTDNR_STOCK;
+        reset_cfg.patch_tdnr_alpha_bypass = 0;
         kern_apply_settings(&reset_cfg);
         CHECK(kern_settings_load_sd() == 0 &&
               kern_get_settings()->theme_id == LTHEME_SLATE_MONO &&
               kern_get_settings()->bg_mode == LBG_TINT_70 &&
               kern_get_settings()->accent_override == LACCENT_ORANGE &&
               kern_get_settings()->toggle_hotkey == LTOGGLE_DISP_Q &&
-              kern_get_settings()->tdnr_preset == LTDNR_WGHT_4X,
+              kern_get_settings()->patch_tdnr_alpha_bypass == 1,
               "v0.5: \\DATA\\BULBCFG.TXT reloaded all theme/bg/accent/hotkey/3DNR settings cleanly");
+        /* Reset alpha back to stock before Step 1H preset test */
+        reset_cfg.patch_tdnr_alpha_bypass = 0;
+        kern_apply_settings(&reset_cfg);
 
         /* ==================================================================
-         * STEP 1H: v0.6 Dedicated Camera Patches Menu & 6-Stage ISP Bypass
+         * STEP 1H: v0.6 Dedicated Camera Patches Menu & Pure Volatile Code32 Bypasses
          * ================================================================== */
-        printf("\n--- Step 1H: v0.6 Dedicated Camera Patches & 6-Stage ISP Bypass ---\n");
+        printf("\n--- Step 1H: v0.6 Dedicated Camera Patches & Pure Volatile Code32 Bypasses ---\n");
         CHECK(kern_launch_module(4) == 0 && kern_module_status(4) == MOD_RUNNING,
               "v0.6: Camera Patches module launched cleanly");
-        /* Row 0 = Master Clean Preset: STOCK -> CLEAN V-LOG -> RAW BYPASS */
-        tap_btn(LBTN_RIGHT); /* -> CLEAN V-LOG (WGHT 2047) */
+        /* Row 0 = Master Clean Preset: STOCK -> 3DNR OFF (ALPHA) -> ALL OFF */
+        tap_btn(LBTN_RIGHT); /* -> 3DNR OFF (IM_3DNR_Set_Alpha 100% live, 0 EEPROM writes) */
         kern_get_isp_status(&isp);
-        CHECK(isp.tdnr_nr0_word == 0xFF10U && isp.tdnr0_wght0 == 2047U && isp.active_patches == 1U,
-              "v0.6: Master Preset CLEAN V-LOG sets TDNR0 WGHT=2047 (1 patch active)");
+        CHECK(isp.tdnr_nr0_word == 0x8080U && isp.active_patches == 1U &&
+              kern_patches_host_read_code32(S5II_SW_TDNR_ALPHA_SEL_VA) == 0x52800023U,
+              "v1.4: Master Preset 3DNR OFF activates pure volatile tdnr_alpha (1 active, 0 EEPROM)");
 
-        tap_btn(LBTN_RIGHT); /* -> ALL NR+SHARP OFF (TRUE 0% 3DNR + SW CODE32, ZERO MMIO!) */
+        tap_btn(LBTN_RIGHT); /* -> ALL NR+SHARP OFF (9 pure volatile Code32 patches, 0 MMIO, 0 EEPROM!) */
         kern_get_isp_status(&isp);
-        CHECK(isp.active_patches == 7U &&
-              isp.tdnr0_wght0 == 2047U &&
+        CHECK(isp.active_patches == 9U &&
+              isp.tdnr_nr0_word == 0x8080U &&
               kern_patches_host_read_code32(S5II_SW_TDNR_ALPHA_SEL_VA) == 0x52800023U &&
               kern_patches_host_read_code32(S5II_SW_TDNR_ALPHA_LO_VA)  == 0x529FFFE2U &&
               kern_patches_host_read_code32(S5II_SW_TDNR_ALPHA_HI_VA)  == 0x72A01FE2U &&
@@ -957,8 +960,12 @@ int main(int argc, char **argv)
               kern_patches_host_read_code32(S5II_SW_CNR_OTFC_0_VA)     == 0xD503201FU &&
               kern_patches_host_read_code32(S5II_SW_CNR_OTFC_P0_VA)    == 0xD503201FU &&
               (kern_patches_host_read_dram32(S5II_R2Y_MEDEDGE_SHDW_VA) & 1U) == 0U &&
+              kern_patches_host_read_code32(0x11DA61254UL) == 0x52800002U && /* spatial NR */
+              kern_patches_host_read_code32(0x11DAC1698UL) == 0xD503201FU && /* color suppression */
+              kern_patches_host_read_code32(0x11DAC4F44UL) == 0xB933001FU && /* softening filters */
+              kern_patches_host_read_code32(0x11DAC0ECCUL) == 0xB932141FU && /* edge curve */
               (isp.b2r_hpf_ctl & 1U) == 1U, /* b2r_hpf NOT touched -> 0 live MMIO writes! */
-              "v1.3: Master Preset ALL OFF applies TRUE 0% 3DNR + all SW bypasses (0 MMIO!)");
+              "v1.4: Master Preset ALL OFF applies all 9 volatile SW bypasses (0 MMIO, 0 EEPROM!)");
 
         /* v1.0/v1.3 crash-prevention rule: kern_isp_patches_tick must NOT hammer live ISP MMIO
          * mid-frame during recording (prevents APB clock-gate / pipeline hangs). */
@@ -986,8 +993,8 @@ int main(int argc, char **argv)
               isp.b2r_hpf_ctl == 1U,
               "v1.3: Restore All Stock cleanly restored exact saved ARM64 opcodes + 3DNR values");
 
-        CHECK(kern_settings_load_sd() == 0 && kern_active_patch_count() == 7U,
-              "v1.3: Reloaded all 7 SW ISP bypass patch flags from \\DATA\\BULBCFG.TXT");
+        CHECK(kern_settings_load_sd() == 0 && kern_active_patch_count() == 9U,
+              "v1.4: Reloaded all 9 pure volatile SW ISP bypass patch flags from \\DATA\\BULBCFG.TXT");
 
         tap_btn(LBTN_Q);
         CHECK(kern_module_status(4) == MOD_IDLE, "v0.6: Camera Patches exited cleanly back to Home");
@@ -1004,7 +1011,8 @@ int main(int argc, char **argv)
     printf("\n--- Step 1I: v1.3 Patch Registry, CinemaScope, [REC MODES] & Boot Hook ---\n");
     {
         uint32_t base_cnt = kern_patches_count();
-        CHECK(base_cnt == 20U, "v1.3: 20 precompiled patches registered (8 ISP/Sharp + 12 REC MODES/Lab)");
+        CHECK(base_cnt == 22U + kern_modes_count() && base_cnt <= LANTERN_MAX_PATCHES,
+              "22 patches and every extra recording mode registered");
 
         /* Verify hardcoded volatile-only address guardrails */
         CHECK(kern_patches_addr_allowed(LPATCH_OP_MMIO32, S5II_R2Y_YNR_CTL_MMIO, 4U),
@@ -1049,6 +1057,51 @@ int main(int argc, char **argv)
               kern_patches_host_read_dram32(S5II_HEVC_BR_300M_VAL0_VA) == 400000000U,
               "v1.3: Extra MOV Menu Modes + 400M Turbo Cap apply cleanly");
 
+        /* Extra recording modes: they add up, and give everything back */
+        CHECK(kern_patches_host_read_dram32(0x11CB4AA68UL) == 0x0FA00338U, "Modes: menu is stock before any mode");
+        CHECK(kern_patches_set_by_id("2k_og_120p", 1U) == 0 && kern_patches_set_by_id("full_height_48p", 1U) == 0 &&
+              kern_patches_host_read_dram32(0x1028CF4C0UL) == 0x010100DBU &&
+              kern_patches_host_read_dram32(0x1028CF4F0UL) == 0x010100FBU &&
+              kern_patches_host_read_dram32(0x1028CF500UL) == 0xFFFFU &&
+              kern_patches_host_read_dram32(0x11CB4AA68UL) == 0x028CF000U &&
+              kern_patches_host_read_dram32(0x11D001D40UL) == 0x028D0A00U &&
+              kern_patches_host_read_dram32(0x1028D0F00UL) == 0x314D424CU,
+              "Modes: two modes add their entries to one menu copy");
+        CHECK(kern_patches_set_by_id("prores_c4k", 1U) == 0 && kern_patches_set_by_id("alli_4k_400", 1U) == 0 &&
+              kern_patches_host_read_code32(0x11D064EC8UL) == 0x7100201FU &&
+              kern_patches_host_read_dram32(0x10F9FEF48UL) == 9U &&
+              kern_patches_host_read_dram32(0x1028CF500UL) == 0x010100C9U &&
+              kern_patches_host_read_dram32(0x11CB4A9F8UL) == 0x028D1000U &&
+              kern_patches_host_read_dram32(0x1028D1260UL) == 0x010100D6U,
+              "Modes: ProRes and All-Intra entries, gate and 24 Hz list");
+        CHECK(kern_patches_count_by_group_active(LPATCH_GRP_EXPERIMENTAL) == 7 &&
+              kern_patches_count_by_group_active(LPATCH_GRP_REC_MODE) == 2, "Modes: tested and experimental groups");
+        /* A size patch and a mode want the same cells: the mode wins, then the patch gets them back */
+        CHECK(kern_patches_set_by_id("rec_og_size", 4U) == 0 && kern_patches_set_by_id("3k_og_24p", 1U) == 0 &&
+              kern_patches_host_read_dram32(0x11EADACC0UL) == 7U && kern_patches_set_by_id("3k_og_24p", 0U) == 0 &&
+              kern_patches_host_read_code32(0x11CE5A084UL) == (0x52800000U | (2880U << 5)) &&
+              kern_patches_host_read_dram32(0x11EADACC0UL) == 2U && kern_patches_set_by_id("rec_og_size", 0U) == 0 &&
+              kern_patches_host_read_code32(0x11CE5A084UL) == 0x5282E800U,
+              "Modes: shared cells go to the mode, back to the patch, back to stock");
+        /* Unexpected code: refused, nothing written */
+        kern_cell_write(LPATCH_OP_CODE32, 0x11D2AEA20UL, 0x12345678U);
+        CHECK(kern_patches_set_by_id("6k_xpan_60p", 1U) == -6 && kern_patches_get((uint32_t)kern_patches_find_by_id("6k_xpan_60p"))->cur_choice == 0U,
+              "Modes: refuses to write over unknown code");
+        kern_cell_write(LPATCH_OP_CODE32, 0x11D2AEA20UL, 0x52810E00U);
+        /* Everything at once fits, and everything goes back */
+        uint32_t all = (kern_modes_count() >= 32U) ? 0xFFFFFFFFU : ((1U << kern_modes_count()) - 1U);
+        CHECK(kern_modes_apply(all) == 0 && kern_modes_mask() == all, "Modes: all modes together fit");
+        CHECK(kern_modes_apply(0U) == 0 && kern_patches_host_read_dram32(0x11CB4AA68UL) == 0x0FA00338U &&
+              kern_patches_host_read_dram32(0x11D001D48UL) == 0x1E757060U &&
+              kern_patches_host_read_dram32(0x10F9FEF48UL) == 0xBU &&
+              kern_patches_host_read_code32(0x11D064EC8UL) == 0x7100101FU &&
+              kern_patches_host_read_dram32(0x11EADACA0UL) == 2U &&
+              kern_patches_host_read_dram32(0x1028D0F00UL) == 0U, "Modes: everything back to stock");
+        for (uint32_t i = 0; i < kern_modes_count(); i++) (void)kern_patches_set_by_id(kern_modes_get(i)->id, 0U);
+        CHECK(kern_patches_set_by_id("rec_time_limit", 1U) == 0 && kern_patches_host_read_code32(0x11CF7F9B4UL) == 0xD503201FU &&
+              kern_patches_set_by_id("rec_time_limit", 0U) == 0 && kern_patches_host_read_code32(0x11CF7F9B4UL) == 0x1A801294U,
+              "5.9K/6K time limit off and on");
+
         /* Restore all REC MODES patches back to stock and verify exact values */
         CHECK(kern_patches_set_by_id("rec_6k_og_br", 0U) == 0 &&
               kern_patches_set_by_id("rec_cs6k", 0U) == 0 &&
@@ -1069,14 +1122,17 @@ int main(int argc, char **argv)
         CHECK(dm == S5II_MODEL_EXPECTED && df == S5II_FW_LOW16_EXPECTED && dn == S5II_TDNR_MOVIE_NR10_STOCK,
               "v1.2: Precondition diag matches MC8223 FW 3.7 (0x0157 / 0x0374 / 0xA680)");
 
-        /* Verify Camera Patches UI 4 category tabs cycle cleanly via DISP */
+        /* Verify Camera Patches UI category tabs cycle cleanly via DISP */
         CHECK(kern_launch_module(4) == 0, "v1.2: Relaunched Camera Patches");
         tap_btn(LBTN_DISP); /* ALL -> NR OFF */
         tap_btn(LBTN_DISP); /* NR OFF -> SHARP OFF */
         tap_btn(LBTN_DISP); /* SHARP OFF -> REC MODES */
-        tap_btn(LBTN_DISP); /* REC MODES -> ALL */
+        tap_btn(LBTN_DISP); /* REC MODES -> EXPERIMENTAL */
+        for (int k = 0; k < 14; k++) tap_btn(LBTN_DOWN);
+        CHECK(strcmp(kern_patches_group_label(LPATCH_GRP_EXPERIMENTAL), "EXPERIMENTAL") == 0, "EXPERIMENTAL tab shown");
+        tap_btn(LBTN_DISP); /* EXPERIMENTAL -> ALL */
         tap_btn(LBTN_Q);
-        CHECK(kern_module_status(4) == MOD_IDLE, "v1.2: Camera Patches 4-tab UI cycled cleanly");
+        CHECK(kern_module_status(4) == MOD_IDLE, "Camera Patches 5-tab UI cycled cleanly");
 
         /* Leave all 7 SW ISP patches active with keep_on_exit=0 & keep_boot_hook=0 for Step 5! */
         lantern_settings_t keep0 = *kern_get_settings();
@@ -1220,7 +1276,7 @@ int main(int argc, char **argv)
     snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", sd_dir);
     (void)system(rm_cmd);
 
-    printf("\n=== Lightbulb OS v1.3 Release Test: %s (failures=%d) ===\n",
+    printf("\n=== Lightbulb OS v1.4 Release Test: %s (failures=%d) ===\n",
            g_failures == 0 ? "ALL GATES PASSED" : "FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

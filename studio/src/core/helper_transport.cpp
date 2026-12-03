@@ -136,6 +136,12 @@ Status HelperLink::write32(uint64_t va, uint32_t val) {
   return {};
 }
 
+Status HelperLink::run_op66() {
+  auto r = call(R"({"op":"run66"})");
+  if (!r) return err(r.error());
+  return {};
+}
+
 Result<ToolOutput> HelperLink::run_tool(const std::vector<std::string>& args, std::chrono::seconds timeout) {
   release();  // rig.py opens its own USB session; never share the device with it
   return lantern::run(cfg_, args, timeout);

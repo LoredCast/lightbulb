@@ -62,11 +62,13 @@ ToolOutput boot_plan() {
   return o;
 }
 
-Result<ToolOutput> boot(S5Protocol& cam, bool warm) {
+Result<ToolOutput> boot(S5Protocol& cam, bool warm, const StepProgress& progress) {
   ToolOutput o;
   o.command = "native boot";
   auto say = [&](const std::string& s) { o.out += s + "\n"; };
+  auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
 
+  prog("Checking camera state", 0.05f);
   NB_READ(w_h, cam.read32_48(HANDLER_VA));
   NB_READ(w_a0, cam.read32_48(SITE_A_VA));
   NB_READ(w_b, cam.read32_48(SITE_B_VA));
@@ -74,11 +76,15 @@ Result<ToolOutput> boot(S5Protocol& cam, bool warm) {
   say(fmt("Anchors: op66=0x%08x siteA=0x%08x siteB=0x%08x", w_h, w_a, w_b));
   if (w_h == HANDLER_STOCK && w_a == SITE_A_HOOK && w_b == SITE_B_OK) {
     say("Armed AF-ON+DISP boot hook found; disarming it first");
+    prog("Disarming button boot hook", 0.10f);
     LB_TRY(cam.write_block(SITE_A_VA, le(SITE_A_OK, 4)));
     LB_TRY(cam.write_block(0x11FCF0270, std::vector<uint8_t>(16, 0)));
     NB_READ(again, cam.read32_48(SITE_A_VA));
     w_a = again;
   }
+  if (w_h == BRANCH_WORD && w_a == SITE_A_OK && w_b == SITE_B_OK)
+    return err("USB patches or recording modes are armed in this camera session. "
+               "Switch the camera off and on (or pull the battery for 5 s), then start Lightbulb first.");
   if (w_h != HANDLER_STOCK || w_a != SITE_A_OK || w_b != SITE_B_OK)
     return err("The camera is not in a clean state. Switch it off and on, start service mode again and retry. "
                "(" + fmt("op66 0x%08x, siteA 0x%08x, siteB 0x%08x", w_h, w_a, w_b) + ")");
@@ -88,12 +94,20 @@ Result<ToolOutput> boot(S5Protocol& cam, bool warm) {
   std::vector<uint8_t> loader(blob.begin(), blob.end());
   bool skip = false;
   if (warm) {
+    prog("Checking warm-boot loader", 0.15f);
     NB_READ(first4, cam.read32_48(PAYLOAD_VA));
     NB_READ(path4, cam.read32_48(PAYLOAD_VA + 0x210));
     skip = first4 == u32(loader, 0) && path4 == 0x4C55425Cu;  // "\BUL"
     if (skip) say("Warm boot: the loader is already in the camera");
   }
-  if (!skip) LB_TRY(cam.write_block(PAYLOAD_VA, loader));
+  if (!skip) {
+    LB_TRY(cam.write_block(PAYLOAD_VA, loader, [&](size_t done, size_t total) {
+      if ((done & 15) == 0 || done == total)
+        prog("Uploading loader (" + std::to_string(done) + " / " + std::to_string(total) + " B)",
+             0.15f + 0.65f * float(done) / float(std::max<size_t>(1, total)));
+    }));
+  }
+  prog("Arming boot trigger", 0.85f);
   LB_TRY(cam.write_block(PARAM0_VA, le(PARAM0, 8)));
   LB_TRY(cam.write_block(0x11FCF02C0, le(0, 4)));
 
@@ -105,6 +119,7 @@ Result<ToolOutput> boot(S5Protocol& cam, bool warm) {
     if (u32(back, 0) != BRANCH_WORD) return err("Starting failed: the branch did not read back correctly");
   }
 
+  prog("Starting BULB.TXT on camera", 0.92f);
   auto reply = cam.trigger66(4000);
   o.ok = true;
   o.exit_code = 0;
@@ -112,6 +127,7 @@ Result<ToolOutput> boot(S5Protocol& cam, bool warm) {
     say("Start sent, but the camera did not answer in time. Watch the status: it may still be starting.");
     return o;
   }
+  prog("Reading loader report", 0.96f);
   auto d = cam.read_bytes75(0x11FCF02B0, 24);
   if (!d) {
     say("Start sent. Could not read the loader report: " + d.error());
@@ -148,9 +164,9 @@ constexpr Region kMmio[] = {
     {"tdnr0_fmden", 0x162C0400, 4},     {"tdnr0_bld", 0x162C0470, 36},      {"tdnr0_wght", 0x162C04B0, 88},
     {"tdnr0_spnr0_en", 0x162C0680, 4},  {"tdnr0_spnr1_en", 0x162C0700, 4},  {"tdnr0_alpha", 0x162C0780, 8},
     {"r2y_ynr", 0x16302F00, 32},        {"r2y_edge_nr", 0x16302F40, 8},     {"r2y_high_edge", 0x16302F80, 40},
-    {"r2y_med_edge", 0x16303000, 40},   {"r2y_low_edge", 0x16303080, 32},   {"r2y_edge_dot", 0x163030D0, 16},
-    {"r2y_edge_blend", 0x16303180, 16}, {"r2y_edge_blend2", 0x16303200, 16}, {"r2y_color_nr", 0x16303400, 24},
-    {"r2y_chroma_sup", 0x16303480, 64}, {"cnr_otf_c_en", 0x16405000, 4},    {"cnr_otf_c_sub", 0x16405038, 32},
+    {"r2y_med_edge", 0x16303000, 40},   {"r2y_low_edge", 0x16303080, 32},   {"r2y_edge_detail", 0x16303100, 8},
+    {"r2y_edge_comp", 0x16303180, 16}, {"r2y_edge_curve", 0x16303214, 12}, {"r2y_slpf", 0x16303300, 12}, {"r2y_clpf", 0x16303400, 24},
+    {"r2y_color_sup", 0x16303480, 64}, {"cnr_otf_c_en", 0x16405000, 4},    {"cnr_otf_c_sub", 0x16405038, 32},
     {"cnr_otf_c_mid", 0x16405080, 4},   {"cnr_otf_c_low", 0x164050B0, 4},   {"cnr_otf_c_edge", 0x16405100, 4},
     {"cnr_otf_y_en", 0x16405D00, 8},    {"cnr_ofl_c_en", 0x16402000, 4},    {"cnr_ofl_y_en", 0x16402D00, 8}};
 
@@ -214,11 +230,11 @@ Result<ToolOutput> isp_audit(S5Protocol& cam, std::string& raw_json_out) {
   uint32_t he = mm["r2y_high_edge"][0], me = mm["r2y_med_edge"][0], lo = mm["r2y_low_edge"][0];
   add("5c_R2Y_EDGE", "R2Y Sharpening (High/Med/Low Edge)", (he | me | lo) & 1,
       fmt("High=0x%08x(%d) Med=0x%08x(%d) Low=0x%08x(%d)", he, int(he & 1), me, int(me & 1), lo, int(lo & 1)), "0x1630_2F80 / 3000 / 3080");
-  uint32_t dot = mm["r2y_edge_dot"][0];
-  add("5d_R2Y_EDGEDOT", "R2Y Edge Dot Noise Suppression", dot & 1, fmt("ctl=0x%08x", dot), "0x1630_30D0");
-  uint32_t cn = mm["r2y_color_nr"][0], cs = mm["r2y_chroma_sup"][14];
-  add("5e_R2Y_COLOR", "R2Y Color NR & Chroma Suppress", (cn | cs) & 1,
-      fmt("ColorNR=0x%08x(%d) ChromaSup+38=0x%08x(%d)", cn, int(cn & 1), cs, int(cs & 1)), "0x1630_3400 / 0x1630_34B8");
+  uint32_t ed = mm["r2y_edge_detail"][0], ec = mm["r2y_edge_curve"][0];
+  add("5d_R2Y_EDGEDETAIL", "R2Y Edge Detail & Curve", (ed & 0x11) | (ec & 1), fmt("detail=0x%08x curve=0x%08x", ed, ec), "0x1630_3100 / 0x1630_3214");
+  uint32_t sl = mm["r2y_slpf"][0], cl = mm["r2y_clpf"][0], cs = mm["r2y_color_sup"][0];
+  add("5e_R2Y_LPF", "R2Y Softening Filters (Y, C)", (sl & 0x1110011) | (cl & 0x11), fmt("SLPF=0x%08x CLPF=0x%08x", sl, cl), "0x1630_3300 / 0x1630_3400");
+  add("5f_R2Y_COLORSUP", "R2Y Color Suppression", cs & 1, fmt("ctl=0x%08x", cs), "0x1630_3480");
   uint32_t oc = mm["cnr_otf_c_en"][0], oy = mm["cnr_otf_y_en"][0];
   add("6_CNR_OTF", "Post-R2Y OTF Chroma & Luma NR", (oc | oy) & 1,
       fmt("OTF_C=0x%x (mid=%u low=%u edge=%u) OTF_Y=0x%x", oc, mm["cnr_otf_c_mid"][0], mm["cnr_otf_c_low"][0],

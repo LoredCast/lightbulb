@@ -16,7 +16,7 @@ verifier packages.
 
 | Path | Contents |
 | :--- | :--- |
-| `kernel/` | Lightbulb kernel: broker, display, input, scanner, instruments |
+| `kernel/` | Lightbulb kernel: broker, display, input, scanner, instruments, patches (`kern_patches.c`), recording modes (`kern_modes.c`) |
 | `modules/` | Loadable modules: Doom, inspector, settings, workbench, scanner |
 | `include/` | Kernel/module headers and service table |
 | `runtime/` | AArch64 `crt0` and `lantern_libc` |
@@ -69,5 +69,6 @@ The Makefile now reaches the Doom tree at `../doom/s5ii_doom`,
 
 ## Safety
 
-As of now, everything is volatile: live experiments change only DRAM and the
-code cave. A battery pull is the recovery. The B13 card is preserved read-only.
+Live experiments change only DRAM and the code cave. A battery pull is the recovery.
+**Never write to `0x1_0F81_0000` to `0x1_0F91_63FF`:** the camera can save these copies
+of its settings permanently. See [research log B24](../research/RESEARCH_LOG_B24.md). The B13 card is preserved read-only.

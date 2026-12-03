@@ -17,13 +17,17 @@ import mode_lab as ml
 class TestModeLab(unittest.TestCase):
     def test_all_modes_bitrates_and_unified_all_pack_pass_guardrails(self):
         modes = ml.build_modes()
-        self.assertEqual(len(modes), 16)  # 15 individual modes + `all` pack
+        self.assertEqual(len(modes), 14 + len(ml.ALLI_MODES) + len(ml.PRORES_MODES) + 1)  # + `all` pack
         self.assertIn("all", modes)
+        self.assertNotIn("6k_pano_48p", modes)
         self.assertEqual(len(modes["all"]["append_qids"]), 6)
+        # Verify full_height_48p and 6k_xpan_60p have ZERO conflicting cells
+        fh_cells = {(o["kind"], o["addr"]): o["val"] for o in modes["full_height_48p"]["ops"]}
+        xp_cells = {(o["kind"], o["addr"]): o["val"] for o in modes["6k_xpan_60p"]["ops"]}
+        clashes = [k for k in fh_cells if k in xp_cells and fh_cells[k] != xp_cells[k]]
+        self.assertEqual(clashes, [], f"full_height_48p & 6k_xpan_60p should stack cleanly, got {clashes}")
         forbidden_stock_labels = (
             (0x11F200770, 0x11F20079E),  # C4K 59.94p
-            (0x11F2004A0, 0x11F2004CE),  # 4K 59.94p
-            (0x11F200560, 0x11F20058E),  # 4K 50.00p
             (0x11F200CB0, 0x11F200CDE),  # 4K 47.95p
             (0x11F2005F0, 0x11F20061E),  # 6K OG 23.98p
             (0x11F200680, 0x11F2006AE),  # 5.9K 23.98p
@@ -33,7 +37,7 @@ class TestModeLab(unittest.TestCase):
             for with_422 in (False, True):
                 bm = ml.build_modes(bitrate=br, with_422=with_422)
                 for key, m in bm.items():
-                    self.assertTrue(len(m.get("append_qids", [])) >= 1, f"{key} must append dedicated QID(s)")
+                    self.assertTrue(any(ml.menu_rows(m)), f"{key} must append dedicated QID(s)")
                     for op in m["ops"]:
                         self.assertTrue(
                             ml._addr_allowed(op["kind"], op["addr"]),
@@ -62,19 +66,73 @@ class TestModeLab(unittest.TestCase):
             0,
         )
 
+    def test_menu_tables_and_list_modes(self):
+        modes = ml.build_modes()
+        rows = [set(), set(), set(), set(), set(), set()]
+        for key, m in modes.items():
+            if key == "all":
+                continue
+            r = ml.menu_rows(m)
+            for i in range(0, 6, 2):
+                self.assertTrue(set(r[i]) <= set(r[i + 1]), key)  # shown entries are always allowed
+            for i in range(6):
+                rows[i] |= set(r[i])
+        sizes = [(0x1028CF000, 0x1028CFA00, 0x4C0), (0x1028CFA00, 0x1028D0000, 332), (0x1028D0000, 0x1028D0A00, 0x2A0),
+                 (0x1028D0A00, 0x1028D0F00, 212), (0x1028D1000, 0x1028D1A00, 0x260), (0x1028D1A00, 0x1028D2000, 124)]
+        for i, (lo, hi, stock) in enumerate(sizes):  # everything at once fits
+            self.assertLessEqual(lo + stock + (len(rows[i]) + 1) * (4 if i & 1 else 16), hi, i)
+        for key in ml.PRORES_MODES:
+            r = ml.menu_rows(modes[key])
+            self.assertFalse(r[0] or r[2] or r[4], "ProRes entries are never added to the MOV lists")
+        bus = ml._MockBus()
+        w = ml._build_menu_append_writes(bus, ml.menu_rows(modes["prores_c4k"]), {}, record_backup=False)
+        self.assertTrue(all(ml._addr_allowed("dram32", a) for a, _, _ in w))
+        self.assertIn((ml.RING_WL_24_VA + ml.WL_P000_24_BYTES, 0x81E801E8, 4), w)
+        self.assertFalse(any(a == ml.UI_MOV_24_PTR_VA for a, _, _ in w))
+
+    def test_sensor_timing_exists_for_fixed_modes(self):
+        dump = ml._LocalRtdump()
+        if dump.read(ml.TIMING_ROW_2K100, 4) is None:
+            self.skipTest("rtdump.bin not present")
+        rows, a = {}, 0x11EADAC00
+        while dump.read(a, 4) < 0x18:
+            rows[a] = (dump.read(a, 4), dump.read(a + 4, 2))
+            a += 16
+        dump.close()
+        fps_of = {0x16F: 11988, 0xFB: 10000, 0x13F: 2400, 0x13B: 2400, 0xB5: 5994, 0xB6: 5000, 0xB8: 4800,
+                  0x94: 4800, 0xA6: 4800, 0xDB: 4800, 0xD9: 5000, 0xFD: 5994, 0xFE: 5000}
+        for key, m in ml.build_modes().items():
+            if key in ("all", "3k_og_hfr") or not m["append_qids"]:
+                continue
+            now = dict(rows)
+            for op in m["ops"]:
+                if op["addr"] in now:
+                    now[op["addr"]] = (op["val"], now[op["addr"]][1])
+                elif op["addr"] - 4 in now:
+                    now[op["addr"] - 4] = (now[op["addr"] - 4][0], op["val"])
+            drv = {op["val"] for op in m["ops"] if ml.LUT_DRV_BASE <= op["addr"] < ml.LUT_DRV_BASE + 0x180}
+            self.assertEqual(len(drv), 1, key)
+            for q in m["append_qids"]:
+                self.assertIn((next(iter(drv)), fps_of[q]), now.values(), f"{key}: no sensor timing for 0x{q:x}")
+        for row in (ml.TIMING_ROW_2K100, ml.TIMING_ROW_XPAN24, ml.TIMING_ROW_3KOG24):
+            self.assertEqual(rows[row][0], 0x02)  # a sensor mode no recording uses
+
     def test_mock_sensor_and_verify_nr_pass(self):
         self.assertEqual(ml.cmd_sensor(Namespace(mock=True)), 0)
         self.assertEqual(ml.cmd_verify_nr(Namespace(mock=True)), 0)
 
     def test_commit_stub_v61_integrity_and_disassembly(self):
-        self.assertEqual(len(ml.COMMIT_STUB), 264)
+        self.assertEqual(len(ml.COMMIT_STUB), 496)
+        self.assertLessEqual(len(ml.COMMIT_STUB), 720)
         word0 = struct.unpack_from("<I", ml.COMMIT_STUB, 0)[0]
         word3 = struct.unpack_from("<I", ml.COMMIT_STUB, 12)[0]
         self.assertEqual(word0, ml.COMMIT_STUB_MAGIC)
         self.assertEqual(word3, 0xF2C00089)  # movk x9, #4, lsl #32 -> UNCACHED 0x4C8C04000!
-        self.assertNotEqual(word0, 0xD2805A0B)
-        self.assertNotEqual(word0, 0xD2880009)
-        self.assertNotEqual(word0, 0xD28AC6D0)
+        self.assertNotEqual(word0, 0xD28AC6F0)  # distinct from unguarded V7 stub
+        # EEPROM mirror must be blocked by guardrails
+        self.assertFalse(ml._addr_allowed("dram16", 0x10F883E7E))
+        self.assertFalse(ml._addr_allowed("dram16", 0x10F881BD8))
+        self.assertFalse(ml._addr_allowed("dram16", 0x10F883E56))
         if shutil.which("llvm-mc"):
             lines = [
                 " ".join(f"0x{ml.COMMIT_STUB[i+k]:02x}" for k in range(4))
@@ -85,12 +143,13 @@ class TestModeLab(unittest.TestCase):
                 input="\n".join(lines) + "\n",
                 text=True,
             )
-            self.assertIn("dc\tcivac, x10", dis)
             self.assertIn("dc\tcvac, x10", dis)
+            self.assertIn("dc\tcvac, x8", dis)
             self.assertIn("ic\tialluis", dis)
-            self.assertIn("tbz\tw12, #0", dis)
             self.assertIn("tbnz\tw10, #0", dis)
             self.assertIn("br\tx11", dis)
+            # V8 stub intentionally never restores OP66_STOCK (keeps hook armed until battery pull)
+            self.assertNotIn("dc\tcivac", dis)
 
     def test_export_cpp_produces_valid_studio_catalog_entries(self):
         with tempfile.TemporaryDirectory() as td:
@@ -104,7 +163,7 @@ class TestModeLab(unittest.TestCase):
             self.assertEqual(len(data[0]["choices"]), 2)
 
     def test_rtdump_verifies_all_v7_lut_desc_tiles_scalers_and_menu_ptrs(self):
-        dump_dir = Path(__file__).resolve().parents[2].joinpath("dumps/full_ram_dump_261MB_2026-11-28")
+        dump_dir = ml.RTDUMP_DIR
         if not (dump_dir / "rtdump.bin").is_file():
             self.skipTest("rtdump.bin not present")
         ranges = json.loads((dump_dir / "s5ii_rtdump_full_ranges.json").read_text())["ranges"]
@@ -182,13 +241,15 @@ class TestModeLab(unittest.TestCase):
                     self.assertEqual(r32(hdr), co, f"HDR codec mismatch @0x{hs:09x} -> 0x{hdr:09x}")
                     self.assertEqual(r32(hdr + 4), 3, f"HDR LongGOP flag mismatch @0x{hdr:09x}")
 
-            # Verify photo-only ROM slots (incl. ROM_SLOT_FHD_ROWS4) are zero-padded
+            # Verify ALL 14 ROM slots are zero-padded AND completely unreferenced in 0x11DD0C000..0x11DD12000
+            used_ptrs = {r64(va) for va in range(0x11DD0C000, 0x11DD12000, 8)}
             for slot in (
                 ml.ROM_SLOT_4K_COLS, ml.ROM_SLOT_4K_ROWS4, ml.ROM_SLOT_4K_ROWS8, ml.ROM_SLOT_4K_ROWS6,
-                ml.ROM_SLOT_C4K_COLS, ml.ROM_SLOT_C4K_ROWS4, ml.ROM_SLOT_C4K_ROWS8, ml.ROM_SLOT_C4K_ROWS6,
+                ml.ROM_SLOT_C4K_COLS, ml.ROM_SLOT_C4K_ROWS4, ml.ROM_SLOT_C4K_ROWS8,
                 ml.ROM_SLOT_33K_COLS, ml.ROM_SLOT_33K_ROWS4, ml.ROM_SLOT_33K_ROWS8,
                 ml.ROM_SLOT_6K_COLS, ml.ROM_SLOT_6K_ROWS4, ml.ROM_SLOT_59K_COLS, ml.ROM_SLOT_FHD_ROWS4,
             ):
+                self.assertNotIn(slot, used_ptrs, f"ROM slot 0x{slot:09x} is referenced by stock firmware!")
                 for idx in range(8, 33):
                     self.assertEqual(r16(slot + idx * 2), 0, f"ROM slot 0x{slot:09x}[{idx}] not zero!")
 
@@ -274,9 +335,11 @@ class TestModeLab(unittest.TestCase):
             r_before, w_before = bus.cam.op75_count, bus.cam.op76_count
             n2 = bus.commit_ops([(ml.LUT_DRV_BASE + 30 * 4, 0x0D, 4)], unarm_handler=True)
             self.assertEqual(n2, 1)
-            self.assertEqual(bus.cam.op75_count - r_before, 8)
+            # Full byte-for-byte readback of cave (496B = 248 reads) + stage (24B = 12 reads) + checks
+            self.assertGreaterEqual(bus.cam.op75_count - r_before, len(ml.COMMIT_STUB) // 2 + 12)
             self.assertEqual(bus.cam.op76_count - w_before, 12)
-            self.assertEqual(bus.read32(ml.HANDLER_VA), ml.HANDLER_STOCK)
+            # V8 keeps OP66_VA armed until battery pull to prevent ARM64 I-cache poison!
+            self.assertEqual(bus.read32(ml.HANDLER_VA), ml.HANDLER_BRANCH)
             bus.close()
             self.assertTrue(bus.cam.closed)
 

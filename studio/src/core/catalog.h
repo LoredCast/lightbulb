@@ -1,4 +1,4 @@
-// The Lightbulb OS v1.3 patch catalog (20 patches), loaded from the embedded
+// The Lightbulb OS patch catalog, loaded from the embedded
 // assets/catalog/patches.json. The JSON is generated 1:1 from the original
 // bridge's build_patch_catalog() by tools/gen_catalog.py, so the data stays
 // in one place and parity can be re-checked whenever the firmware side changes.

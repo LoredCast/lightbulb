@@ -21,12 +21,18 @@ class NativeUsbLink final : public Link {
 
   std::string describe() const override;
   bool is_mock() const override { return false; }
+  bool gone() const override { return proto_ && proto_->pipe().gone(); }
 
+  Result<uint16_t> read16(uint64_t va) override;
+  Status write16(uint64_t va, uint16_t val) override;
   Result<uint32_t> read32(uint64_t va) override;
   Result<std::vector<uint8_t>> read_bytes(uint64_t va, size_t len) override;
   Status write32(uint64_t va, uint32_t val) override;
+  Status write_block(uint64_t va, const std::vector<uint8_t>& data, const ByteProgress& progress = {}) override;
+  Status run_op66() override;
 
   Result<ToolOutput> boot(bool dry_run, bool warm) override;
+  Result<ToolOutput> boot(bool dry_run, bool warm, const StepProgress& progress) override;
   Result<ToolOutput> rig(RigAction a) override;
   Result<ToolOutput> isp_audit(std::string& raw_json_out) override;
 

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "core/catalog.h"
 #include "core/mock_transport.h"
 #include "core/s5_protocol.h"
 
@@ -37,6 +38,9 @@ class FramePipe : public lb::UsbPipe {
   int protocol_errors = 0;
   int drop_replies = 0;      // lose the next N replies (host sees a timeout)
   int corrupt_replies = 0;   // send the next N replies with a bad checksum
+  int late_replies = 0;      // next N ops time out, then inject stale 0xDEAD packets into IN FIFO
+  int late_stale_pairs = 5;  // >3 pairs (10 packets) so a partial 3-packet drain would desync
+  bool preserve_queue = false;
   bool unplugged = false;
 
   Status control(uint16_t w, int) override {
@@ -51,7 +55,7 @@ class FramePipe : public lb::UsbPipe {
     if (!expect_out_) ++protocol_errors;
     expect_out_ = false;
     if (!lb::s5::checksum_ok(f)) ++protocol_errors;
-    q_.clear();
+    if (!preserve_queue) q_.clear();
     std::vector<uint8_t> r(16, 0);
     r[0] = 0x08;
     r[2] = 0xFF;
@@ -59,6 +63,25 @@ class FramePipe : public lb::UsbPipe {
     unsigned sum = 0;
     for (int i = 1; i < 14; ++i) sum += r[i];
     r[14] = uint8_t(sum);
+    if (late_replies > 0) {
+      --late_replies;
+      // Host times out on the first bulk_in, then late_stale_pairs stale replies arrive in the IN queue.
+      std::vector<uint8_t> stale(16, 0);
+      stale[0] = 0x08;
+      stale[2] = 0xFF;
+      stale[3] = 0x36;
+      stale[4] = 0xAD;
+      stale[5] = 0xDE;  // 0xDEAD
+      unsigned ssum = 0;
+      for (int i = 1; i < 14; ++i) ssum += stale[i];
+      stale[14] = uint8_t(ssum);
+      pending_late_.clear();
+      for (int i = 0; i < late_stale_pairs; ++i) {
+        pending_late_.push_back({0x08});
+        pending_late_.push_back(stale);
+      }
+      return {};
+    }
     if (drop_replies > 0) {
       --drop_replies;
       return {};
@@ -73,7 +96,12 @@ class FramePipe : public lb::UsbPipe {
   }
   Result<std::vector<uint8_t>> bulk_in(size_t max_len, int) override {
     if (unplugged) return lb::err("The camera was disconnected");
-    if (q_.empty()) return lb::err("timeout (bulk in)");
+    if (q_.empty()) {
+      if (!pending_late_.empty()) {
+        q_.swap(pending_late_);
+      }
+      return lb::err("timeout (bulk in)");
+    }
     auto v = q_.front();
     q_.pop_front();
     if (v.size() > max_len) ++protocol_errors;
@@ -89,6 +117,7 @@ class FramePipe : public lb::UsbPipe {
  private:
   bool expect_out_ = false;
   std::deque<std::vector<uint8_t>> q_;
+  std::deque<std::vector<uint8_t>> pending_late_;
 };
 
 // Same answers as the recording fake in tests/data/s5_reference.json (generated
@@ -116,6 +145,21 @@ class ReferencePipe final : public FramePipe {
 // the RIG! mailbox, which (like the real poller) acts when seq changes.
 class EmulatedCamera final : public FramePipe {
  public:
+  EmulatedCamera() {
+    // Seed all static FW 3.7 stock values from the catalog so real-camera stock verification
+    // sees authentic FW 3.7 DRAM contents (including multi-cell patches like rec_cs6k).
+    for (auto& p : lb::builtin_catalog().patches)
+      for (auto& ch : p.choices)
+        for (auto& op : ch.ops)
+          if (op.stock) {
+            for (int k = 0; k < op.count; ++k) {
+              uint64_t a = op.addr + uint64_t(k) * op.effective_stride();
+              if (lb::is16(op.kind)) (void)mem.write16(a, uint16_t(*op.stock));
+              else (void)mem.write32(a, *op.stock);
+            }
+          }
+    mem.clear_writes();
+  }
   lb::MockLink mem;
   std::vector<uint32_t> rig_cmds;
   int32_t rig_rc = 0;
@@ -155,6 +199,9 @@ class EmulatedCamera final : public FramePipe {
         (void)mem.write32(MB + 0x20, 0x004B4F);  // "OK"
         (void)mem.write32(MB + 0x08, w);         // ack last
       }
+    } else if (f[3] == 0x66) {
+      (void)mem.run_op66();
+      r[3] = 0x01;
     }
   }
 };

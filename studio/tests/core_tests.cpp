@@ -12,6 +12,7 @@
 #include "core/camera.h"
 #include "core/catalog.h"
 #include "core/guardrails.h"
+#include "core/modes.h"
 #include "core/mock_transport.h"
 #include "core/native_boot.h"
 #include "core/native_usb_link.h"
@@ -59,13 +60,22 @@ static void test_sha256() {
 
 static void test_catalog() {
   auto& c = builtin_catalog();
-  CHECK(c.patches.size() == 20);
+  CHECK(c.patches.size() == 22);
+  CHECK(!c.find("b2r_hpf"));     // MMIO @0x16220970 cannot be written over USB (already OFF in V-Log)
+  CHECK(!c.find("tdnr_wght"));   // EEPROM mirror @0x10F883E7E removed
+  CHECK(!c.find("tdnr_bldof"));  // EEPROM mirror @0x10F881BD8 removed
+  CHECK(!c.find("raw_elf"));     // EEPROM mirror @0x10F883E56 removed
   CHECK(c.groups().size() == 4);
   CHECK(c.find("rec_cs6k") && c.find("rec_cs6k")->choices.size() == 3);
-  size_t ops = 0;
+  size_t ops = 0, with_stock = 0;
   for (auto& p : c.patches)
-    for (auto& ch : p.choices) ops += ch.ops.size();
-  CHECK(ops == 706);
+    for (auto& ch : p.choices)
+      for (auto& op : ch.ops) {
+        ++ops;
+        if (op.stock) ++with_stock;
+      }
+  CHECK(ops == 707);
+  CHECK(with_stock == 704);
 }
 
 static void test_guardrails() {
@@ -73,6 +83,11 @@ static void test_guardrails() {
   CHECK(!addr_allowed(OpKind::Dram32, 0x11FCF0270));
   CHECK(!addr_allowed(OpKind::Code32, 0x11D0ABA10));
   CHECK(!addr_allowed(OpKind::Mmio32, 0x40000000));
+  CHECK(!addr_allowed(OpKind::Dram16, 0x10F883E7E));   // eep_fix EEPROM mirror blocked for new writes
+  CHECK(!addr_allowed(OpKind::Dram16, 0x10F881BD8));
+  CHECK(!addr_allowed(OpKind::Dram16, 0x10F883E56));
+  CHECK(restore_addr_allowed(OpKind::Dram16, 0x10F883E7E));  // legacy backups may still restore
+  CHECK(!restore_addr_allowed(OpKind::Dram32, 0x11FCF0270)); // cave still forbidden even on restore
   CHECK(addr_allowed(OpKind::Code32, 0x11DA61544));
   CHECK(addr_allowed(OpKind::Dram32, 0x11DD08858));
   CHECK(addr_allowed(OpKind::Dram16, 0x11F200680));
@@ -102,18 +117,27 @@ static void test_apply_parity() {
     auto rep = cam.apply(sel, false);
     ++cases;
     bool same = rep.ok() && int(rep->ops.size()) == g["ops_count"].get<int>() &&
-                int(rep->skipped.size()) == g["skipped"].get<int>() && rep->verify_failed.empty() &&
-                raw->writes().size() == g["writes"].size();
-    if (same)
-      for (size_t i = 0; i < raw->writes().size(); ++i)
-        if (raw->writes()[i].first != g["writes"][i][0].get<uint64_t>() ||
-            raw->writes()[i].second != g["writes"][i][1].get<uint32_t>()) { same = false; break; }
+                int(rep->skipped.size()) == g["skipped"].get<int>() && rep->verify_failed.empty();
+    if (same && !rep->has_code_writes) {
+      same = raw->writes().size() == g["writes"].size();
+      if (same)
+        for (size_t i = 0; i < raw->writes().size(); ++i)
+          if (raw->writes()[i].first != g["writes"][i][0].get<uint64_t>() ||
+              raw->writes()[i].second != g["writes"][i][1].get<uint32_t>()) { same = false; break; }
+    } else if (same && rep->has_code_writes) {
+      // CODE32 writes go through the cache-flushing op 0x66 commit stub: verify flush + final memory state.
+      same = rep->caches_flushed;
+      std::map<uint64_t, uint32_t> expected;
+      for (auto& w : g["writes"]) expected[w[0].get<uint64_t>()] = w[1].get<uint32_t>();
+      for (auto& [a, v] : expected)
+        if (*raw->read32(a) != v) { same = false; break; }
+    }
     if (!same) {
       ++mismatched;
       std::printf("  parity mismatch for %s\n", g["selections"].dump().c_str());
     }
   }
-  CHECK(cases == 44);
+  CHECK(cases == 42);
   CHECK(mismatched == 0);
 }
 
@@ -124,11 +148,11 @@ static void test_status_and_restore() {
   CHECK(st->pre.ok);
   CHECK(st->boot_hook_armed == false);  // sitea stock
   CHECK(!st->os_running);
-  CHECK(st->patch_states.size() == 20);
+  CHECK(st->patch_states.size() == 22);
   CHECK(st->patch_states["rec_cs6k"] == 0);
 
   auto rep = cam.apply({{"rec_cs6k", 1}, {"tdnr_alpha", 1}}, false);
-  CHECK(rep.ok() && rep->has_code_writes);
+  CHECK(rep.ok() && rep->has_code_writes && rep->caches_flushed);
   st = cam.status();
   CHECK(st->patch_states["rec_cs6k"] == 1);
   CHECK(st->patch_states["tdnr_alpha"] == 1);
@@ -149,6 +173,44 @@ static void test_status_and_restore() {
   CHECK(dry.ok() && dry->ops.size() == 49);
   st = cam.status();
   CHECK(st->patch_states["rec_cs6k"] == 0);  // dry run wrote nothing
+
+  // Consecutive Code32 processing applies must keep OP66_VA armed (no I-cache poison) and flush every time,
+  // including the 4 patches that previously failed after a prior Code32 apply:
+  // tdnr_alpha, cnr_otf_c, r2y_edge, r2y_edge_detail.
+  Camera cam_proc(std::make_unique<MockLink>(), {});
+  int prog_calls = 0;
+  float last_frac = -1.f;
+  bool monotonic = true;
+  StepProgress track = [&](const std::string&, float f) {
+    ++prog_calls;
+    if (f < last_frac) monotonic = false;
+    last_frac = f;
+  };
+  for (const char* pid : {"r2y_ynr", "tdnr_alpha", "cnr_otf_c", "r2y_edge", "r2y_edge_detail"}) {
+    last_frac = -1.f;
+    auto r = cam_proc.apply({{pid, 1}}, false, track);
+    CHECK(r.ok() && r->has_code_writes && r->caches_flushed && r->verify_failed.empty());
+    CHECK(*cam_proc.link().read32(0x11FCF02D0) == 0x17FFFF4C);  // stays armed between applies
+  }
+  CHECK(prog_calls > 10 && monotonic);
+  auto st_proc = cam_proc.status();
+  CHECK(st_proc.ok() && st_proc->patch_states["tdnr_alpha"] == 1 && st_proc->patch_states["cnr_otf_c"] == 1 &&
+        st_proc->patch_states["r2y_edge"] == 1 && st_proc->patch_states["r2y_edge_detail"] == 1);
+  // Restore with modes + processing patches: hook stays armed until battery pull (no I-cache poison),
+  // so Restore -> Apply -> Restore works reliably in the same session!
+  CHECK(cam_proc.set_modes({"full_height_48p"}, {}, false).ok());
+  CHECK(cam_proc.set_modes({}, {}, false, /*unarm_when_empty=*/true).ok());
+  CHECK(*cam_proc.link().read32(0x11FCF02D0) == 0x17FFFF4C);
+  CHECK(cam_proc.restore_all(false).ok());
+  CHECK(*cam_proc.link().read32(0x11FCF02D0) == 0x17FFFF4C);  // stays armed until battery pull
+  // Follow-up Apply right after Restore must succeed cleanly and flush caches again:
+  auto re_apply = cam_proc.apply({{"tdnr_alpha", 1}, {"r2y_edge", 1}}, false);
+  CHECK(re_apply.ok() && re_apply->caches_flushed && re_apply->verify_failed.empty());
+  CHECK(cam_proc.set_modes({"full_height_48p"}, {{"tdnr_alpha", 1}, {"r2y_edge", 1}}, false).ok());
+  CHECK(cam_proc.status()->patch_states["tdnr_alpha"] == 1 && cam_proc.status()->modes.count("full_height_48p") == 1);
+  CHECK(cam_proc.set_modes({}, {}, false).ok());
+  CHECK(cam_proc.restore_all(false).ok());
+  CHECK(cam_proc.status()->patch_states["tdnr_alpha"] == 0 && !cam_proc.status()->modes_active);
 }
 
 static void test_boot_flow_and_logs() {
@@ -158,7 +220,7 @@ static void test_boot_flow_and_logs() {
   auto st = cam.status();
   CHECK(st->os_running);
   auto logs = cam.read_logs();
-  CHECK(logs.ok() && logs->ram_log.find("Lightbulb OS v1.3") != std::string::npos);
+  CHECK(logs.ok() && logs->ram_log.find("Lightbulb OS v1.4") != std::string::npos);
   auto seq = cam.unload_to_rec();
   CHECK(seq.ok());
   st = cam.status();
@@ -378,7 +440,12 @@ static void test_s5_retries() {
   cam->corrupt_replies = 1;
   auto r = proto.read_bytes75(0x4C8C0F000, 4);  // uncached alias -> same index
   CHECK(r.ok() && lbtest::rd32(*r, 0) == 0xA1B2C3D4);
-  CHECK(proto.retries() == 3);
+  CHECK(proto.retries() >= 1);
+  // Also verify a standalone bad-checksum reply triggers retry + resync cleanly.
+  auto retries_before = proto.retries();
+  cam->corrupt_replies = 1;
+  r = proto.read_bytes75(0x4C8C0F000, 4);
+  CHECK(r.ok() && lbtest::rd32(*r, 0) == 0xA1B2C3D4 && proto.retries() == retries_before + 1);
   cam->drop_replies = 50;
   r = proto.read_bytes75(0x1C8C0F000, 2);
   CHECK(!r.ok() && r.error().find("0x1c8c0f000") != std::string::npos);
@@ -411,13 +478,14 @@ static void test_native_link_camera() {
   auto st = cam.status();
   CHECK(st.ok() && st->pre.ok && !st->os_running);
 
-  // Patches: same end state as the Python bridge, written as halfword pairs.
+  // Patches: CODE32 ops go through the cache-flushing commit stub and read back cleanly.
   auto rep = cam.apply({{"rec_cs6k", 1}, {"tdnr_alpha", 1}}, false);
-  CHECK(rep.ok() && rep->verify_failed.empty());
+  CHECK(rep.ok() && rep->verify_failed.empty() && rep->caches_flushed);
   CHECK(cam.status()->patch_states["rec_cs6k"] == 1);
-  CHECK(emu.halfword_writes.size() == 2 * rep->ops.size());
+  CHECK(cam.status()->patch_states["tdnr_alpha"] == 1);
   CHECK(cam.restore_all(false).ok());
   CHECK(cam.status()->patch_states["rec_cs6k"] == 0);
+  CHECK(cam.status()->patch_states["tdnr_alpha"] == 0);
 
   // Lightbulb OS running: status page and RIG! commands natively.
   (void)emu.mem.write32(0x11D0ABA10, 0x94B911D8);  // siteA hooked while OS running
@@ -435,6 +503,12 @@ static void test_native_link_camera() {
 
   // MMIO writes are refused.
   CHECK(!raw->write32(0x16D00000, 1).ok());
+  // Native 16-bit read16/write16 use a single USB op 0x75 / op 0x76 transfer (not 2/4 via read32+write32).
+  auto xfers_before = raw->protocol()->transfers();
+  auto w16 = raw->read16(0x11F200682);
+  CHECK(w16.ok() && *w16 == 0x0038 && raw->protocol()->transfers() == xfers_before + 1);
+  xfers_before = raw->protocol()->transfers();
+  CHECK(raw->write16(0x11F200680, 0x1234).ok() && raw->protocol()->transfers() == xfers_before + 1);
   // Without the Lightbulb folder the built-in boot is used; a dry run writes nothing.
   auto writes = emu.halfword_writes.size();
   auto b = raw->boot(true, false);
@@ -605,14 +679,295 @@ static void test_updates() {
   CHECK(!platform::http_download("http://example.com/", t.p / "x", 100));  // never without https
 }
 
+// The numbers below come from running mode_lab.py (see the conflict table in its data).
+static void test_modes() {
+  auto& c = builtin_modes();
+  CHECK(c.modes.size() == 28 && c.cells.size() == 829 && c.stub.size() == 496);
+  std::set<std::string> groups;
+  for (auto& m : c.modes) {
+    std::set<uint16_t> ids;
+    for (auto& r : m.rows) ids.insert(r.begin(), r.end());
+    CHECK(m.entries.size() == ids.size() && !ids.empty() && !m.sensor.empty());
+    for (int t : {kRowsListNtsc, kRowsListPal, kRowsList24})  // every listed entry is allowed too
+      for (auto q : m.rows[t]) CHECK(std::count(m.rows[t + 1].begin(), m.rows[t + 1].end(), q) == 1);
+    groups.insert(m.group);
+  }
+  CHECK(groups.size() == 3 && !c.find("3k_og_hfr"));
+  auto& xp = c.find("6k_xpan_60p")->entries;
+  CHECK(xp[0].size == "3840x1600" && xp[0].fps == "59.94p" && xp[0].mbps == 200 && xp[1].fps == "50.00p");
+  CHECK(!c.find("6k_xpan_60p")->stock_impact.empty());
+  int tested = 0, blocked = 0;
+  for (auto& m : c.modes) tested += m.tested;
+  for (auto& x : c.cells) blocked += !addr_allowed(x.kind, x.addr);
+  CHECK(tested == 6 && blocked == 0);
+  auto conflict = [&](const char* a, const char* b) {
+    auto m = merge_modes(c, {a, b});
+    return m.conflicts.empty() ? 0 : m.conflicts[0].hard ? 2 : 1;
+  };
+  CHECK(conflict("full_height_48p", "2k_og_120p") == 0);
+  CHECK(conflict("full_height_48p", "ff_12bit_48p") == 0);
+  CHECK(conflict("full_height_48p", "6k_xpan_60p") == 0);  // zero crop clash after dropping asp=0!
+  CHECK(conflict("6k_xpan_60p", "2k_og_120p") == 1);
+  CHECK(conflict("6k_xpan_60p", "ff_12bit_48p") == 2);
+  CHECK(conflict("6k_xpan_60p", "3k_og_60p") == 2);
+  auto all = merge_modes(c, {"full_height_48p", "6k_xpan_60p", "ff_12bit_48p", "2k_og_120p"});
+  CHECK(all.rows[kRowsListNtsc].size() == 7 && all.rows[kRowsList24].empty());
+  ModeSet every;
+  for (auto& m : c.modes) every.insert(m.id);
+
+  auto link = std::make_unique<MockLink>();
+  auto* raw = link.get();
+  Camera cam(std::move(link), {});
+  auto cells_are = [&](const ModeMerge& m) {
+    for (size_t i = 0; i < c.cells.size(); ++i) {
+      auto& x = c.cells[i];
+      auto it = m.cells.find(int(i));
+      if (it == m.cells.end()) continue;
+      uint32_t v = is16(x.kind) ? *raw->read16(x.addr) : *raw->read32(x.addr);
+      if (v != it->second) return false;
+    }
+    return true;
+  };
+  CHECK(!cam.status()->modes_active);
+  auto dry = cam.set_modes({"2k_og_120p"}, {}, true);
+  CHECK(dry && *dry > 150 && !cam.status()->modes_active && raw->writes().empty());
+  ModeSet one{"2k_og_120p"}, two{"2k_og_120p", "full_height_48p"};
+  CHECK(cam.set_modes(one, {}, false) && cam.status()->modes == one);
+  CHECK(cam.set_modes(two, {}, false) && cam.status()->modes == two);  // stacks
+  CHECK(cells_are(merge_modes(c, two)));
+  CHECK(*raw->read32(0x1028CF4C0) == 0x010100DB && *raw->read32(0x1028CF4F0) == 0x010100FB && *raw->read32(0x1028CF500) == 0xFFFF);
+  CHECK(*raw->read32(0x11CB4AA68) == 0x028CF000 && *raw->read32(0x11D001D40) == 0x028D0A00);
+  CHECK(cam.set_modes(one, {}, false) && cam.status()->modes == one);  // one is taken away again
+  bool back = true;
+  for (auto& [i, v] : merge_modes(c, {"full_height_48p"}).cells)
+    if (!merge_modes(c, one).cells.count(i)) back &= (is16(c.cells[i].kind) ? *raw->read16(c.cells[i].addr) : *raw->read32(c.cells[i].addr)) == c.cells[i].stock;
+  CHECK(back);
+  CHECK(*raw->read32(0x11CB4A9F8) == 0x0FA000C8);  // no 24 Hz entries: that list stays stock
+  ModeSet mov{"alli_4k_400", "prores_c4k"};
+  CHECK(merge_modes(c, mov).conflicts.empty() && merge_modes(c, {"prores_c4k", "prores_fhd", "alli_c4k_400"}).conflicts.empty());
+  CHECK(cam.set_modes(mov, {}, false) && cam.status()->modes == mov);
+  CHECK(*raw->read32(0x1028CF4C0) == 0x010100C9 && *raw->read32(0x1028CF4E0) == 0xFFFF);       // All-Intra in the list
+  CHECK(*raw->read32(0x1028D02A0) == 0x010100CA && *raw->read32(0x1028D1260) == 0x010100D6);   // 25p and 24.00p in theirs
+  CHECK(*raw->read32(0x1028CFA00 + 332 + 8) == 0x81E601E6 && *raw->read32(0x1028D1A00 + 124 + 4) == 0x81E801E8);  // ProRes: allowed
+  CHECK(*raw->read16(0x10F9FEF48) == 9 && *raw->read32(0x11D064EC8) == 0x7100201F);
+  CHECK(*raw->read32(0x11CB4A9F8) == 0x028D1000 && *raw->read32(0x11D001D48) == 0x028D1A00);
+  CHECK(cam.set_modes({"prores_fhd"}, {}, false) && cam.status()->modes == ModeSet{"prores_fhd"});  // nothing added to the MOV list
+  CHECK(*raw->read32(0x11D064EC8) == 0x7100101F && *raw->read32(0x11CB4A9F8) == 0x0FA000C8 && *raw->read32(0x11D001AF8) == 0x028D1A00);
+  CHECK(cam.set_modes(every, {}, false) && cam.status()->modes == every);
+  (void)raw->write32(0x1028CF4C0, 0x01010000);  // another tool changed the menu
+  CHECK(cam.status()->modes_active && !cam.status()->modes_known);
+  CHECK(cam.set_modes({}, {}, false));
+  CHECK(!cam.status()->modes_active && *raw->read32(0x11CB4AA68) == 0x0FA00338 && *raw->read32(0x11FCF02D0) == 0x17FFFF4C);
+  bool stock = true;
+  for (auto& x : c.cells) stock &= (is16(x.kind) ? *raw->read16(x.addr) : *raw->read32(x.addr)) == x.stock;
+  CHECK(stock);
+  // A patch that stays on keeps its cells when a mode goes away.
+  CHECK(cam.apply({{"rec_og_size", 4}}, false));
+  CHECK(cam.set_modes({"3k_og_24p"}, {{"rec_og_size", 4}}, false) && cam.set_modes({}, {{"rec_og_size", 4}}, false));
+  CHECK(cam.status()->patch_states["rec_og_size"] == 4);
+  // Unknown code or a running Lightbulb: nothing is written.
+  Camera cam2(std::make_unique<MockLink>(), {});
+  (void)cam2.link().write32(0x11CE59E08, 0x12345678);
+  CHECK(!cam2.set_modes(one, {}, false) && !cam2.status()->modes_active);
+  Camera cam3(std::make_unique<MockLink>(), {});
+  (void)cam3.link().boot(false, false);
+  CHECK(!cam3.set_modes(one, {}, false) && !cam3.status()->modes_active);
+}
+
+// Fault-injecting non-mock link (seeded with authentic FW 3.7 stock values) for safety tests.
+class FaultLink : public MockLink {
+ public:
+  FaultLink() {
+    for (auto& p : builtin_catalog().patches)
+      for (auto& ch : p.choices)
+        for (auto& op : ch.ops)
+          if (op.stock) {
+            for (int k = 0; k < op.count; ++k) {
+              uint64_t a = op.addr + uint64_t(k) * op.effective_stride();
+              if (is16(op.kind)) (void)MockLink::write16(a, uint16_t(*op.stock));
+              else (void)MockLink::write32(a, *op.stock);
+            }
+          }
+    clear_writes();
+  }
+  bool is_mock() const override { return false; }
+
+  uint64_t ignore_write_va = 0;       // silently drop writes to this VA
+  uint64_t flip_read_va = 0;          // XOR read value on every 2nd read of this VA
+  int flip_reads_seen = 0;
+  uint64_t corrupt_block_va = 0;      // corrupt byte at corrupt_block_off during write_block(va)
+  size_t corrupt_block_off = 0;
+  int op66_calls = 0;
+
+  Result<uint32_t> read32(uint64_t va) override {
+    auto r = MockLink::read32(va);
+    if (r && flip_read_va && va == flip_read_va && (++flip_reads_seen % 2 == 0)) return *r ^ 0x100u;
+    return r;
+  }
+  Status write32(uint64_t va, uint32_t val) override {
+    if (ignore_write_va && va == ignore_write_va) return {};
+    return MockLink::write32(va, val);
+  }
+  Status write_block(uint64_t va, const std::vector<uint8_t>& data, const ByteProgress& progress = {}) override {
+    auto copy = data;
+    if (corrupt_block_va && va == corrupt_block_va && corrupt_block_off < copy.size())
+      copy[corrupt_block_off] ^= 0x5Au;
+    return MockLink::write_block(va, copy, progress);
+  }
+  Status run_op66() override {
+    ++op66_calls;
+    return MockLink::run_op66();
+  }
+};
+
+static void test_safety_hardening() {
+  // 1 & 2: USB pacing defaults + late/stale reply queue drain + anchor check + whole-block redo.
+  {
+    lb::S5Protocol::Options def;
+    CHECK(def.write_pace_us == 2000);
+    CHECK(def.read_pace_us == 1000);
+    CHECK(def.verify_anchors == true);
+
+    auto pipe = std::make_unique<lbtest::EmulatedCamera>();
+    auto* cam = pipe.get();
+    (void)cam->mem.write32(0x1C8C0F000, 0xA1B2C3D4);
+    cam->preserve_queue = true;
+    cam->late_replies = 1;       // first op times out and drops 5 stale pairs (10 packets!) into IN FIFO
+    cam->late_stale_pairs = 5;   // exceeds old 3-packet drain cap
+    lb::S5Protocol proto(std::move(pipe), no_sleep());
+    auto r = proto.read_bytes75(0x1C8C0F000, 4);
+    CHECK(r.ok() && lbtest::rd32(*r, 0) == 0xA1B2C3D4);
+    CHECK(proto.retries() >= 1);
+    CHECK(cam->protocol_errors == 0);
+  }
+
+  // 4: Restore verifies every cell, retains unverified cells in backup, and allows restoring legacy EEPROM cells.
+  {
+    TempDir td;
+    fs::path bk = td.p / "backup.json";
+    auto link = std::make_unique<FaultLink>();
+    FaultLink* raw = link.get();
+    Camera cam(std::move(link), bk);
+
+    // Apply a non-code DRAM patch and verify backup was saved.
+    auto r = cam.apply({{"rec_cs6k", 1}}, false);
+    CHECK(r.ok() && r->verify_failed.empty());
+    CHECK(fs::exists(bk));
+
+    // Drop writes to 0x11DD08858 during restore: restore MUST fail and KEEP that cell in backup!
+    raw->ignore_write_va = 0x11DD08858;
+    auto res = cam.restore_all(false);
+    CHECK(!res.ok() && res.error().find("0x11dd08858") != std::string::npos);
+    BackupStore partial(bk);
+    CHECK(partial.load().ok());
+    CHECK(partial.has("dram32:0x11dd08858"));  // failed cell retained!
+    CHECK(partial.cells().size() == 1);        // all verified cells were removed
+
+    // Once the cell becomes writable again, a retry restores it and empties the backup.
+    raw->ignore_write_va = 0;
+    auto res2 = cam.restore_all(false);
+    CHECK(res2.ok() && *res2 == 1);
+    BackupStore empty(bk);
+    CHECK(empty.load().ok() && empty.cells().empty());
+
+    // Legacy EEPROM cell in an old backup file (0x10F883E7E) is still allowed to restore!
+    (void)raw->write16(0x10F883E7E, 0x0000);  // pretend old tool zeroed it
+    BackupStore legacy(bk);
+    legacy.put(BackupStore::key(OpKind::Dram16, 0x10F883E7E), 0x8080);
+    CHECK(legacy.save().ok());
+    Camera cam2(std::make_unique<FaultLink>(), bk);
+    (void)cam2.link().write16(0x10F883E7E, 0x0000);
+    auto res3 = cam2.restore_all(false);
+    CHECK(res3.ok() && *res3 == 1);
+    CHECK(*cam2.link().read16(0x10F883E7E) == 0x8080);
+  }
+
+  // 6: Double-read catches unstable USB reads; already-patched cell saves real FW 3.7 stock; garbage refused.
+  {
+    TempDir td;
+    // Unstable double-read refuses before writing anything.
+    auto l1 = std::make_unique<FaultLink>();
+    l1->flip_read_va = 0x11DA61544;
+    FaultLink* r1 = l1.get();
+    Camera c1(std::move(l1), td.p / "b1.json");
+    auto a1 = c1.apply({{"tdnr_alpha", 1}}, false);
+    CHECK(!a1.ok() && a1.error().find("Unstable USB read") != std::string::npos);
+    CHECK(r1->writes().empty() && r1->op66_calls == 0);
+
+    // Already-patched cell with missing backup saves TRUE FW 3.7 stock (0x39400023), NOT patched 0x52800023!
+    auto l2 = std::make_unique<FaultLink>();
+    (void)l2->write32(0x11DA61544, 0x52800023);  // already patched from an earlier session
+    l2->clear_writes();
+    fs::path b2 = td.p / "b2.json";
+    Camera c2(std::move(l2), b2);
+    auto a2 = c2.apply({{"tdnr_alpha", 1}}, false);
+    CHECK(a2.ok());
+    BackupStore s2(b2);
+    CHECK(s2.load().ok());
+    CHECK(s2.has("code32:0x11da61544") && s2.cells().at("code32:0x11da61544") == 0x39400023u);  // true stock preserved!
+
+    // Unexpected garbage value refuses before writing anything.
+    auto l3 = std::make_unique<FaultLink>();
+    (void)l3->write32(0x11DD08858, 0xDEADBEEF);
+    l3->clear_writes();
+    FaultLink* r3 = l3.get();
+    Camera c3(std::move(l3), td.p / "b3.json");
+    auto a3 = c3.apply({{"rec_cs6k", 1}}, false);
+    CHECK(!a3.ok() && a3.error().find("Unexpected memory value") != std::string::npos);
+    CHECK(r3->writes().empty());
+  }
+
+  // 7: Full byte-for-byte CAVE & STAGE readback aborts before op 0x66 + V8 camera-side bounds (PAE6).
+  {
+    TempDir td;
+    // Corrupt 1 byte in the middle of CAVE (byte 200 of 496): full readback catches it before op 0x66!
+    auto l1 = std::make_unique<FaultLink>();
+    l1->corrupt_block_va = 0x11FCF0000;
+    l1->corrupt_block_off = 200;
+    FaultLink* r1 = l1.get();
+    Camera c1(std::move(l1), td.p / "c1.json");
+    auto a1 = c1.apply({{"tdnr_alpha", 1}}, false);
+    CHECK(!a1.ok() && a1.error().find("Readback mismatch") != std::string::npos);
+    CHECK(r1->op66_calls == 0);
+
+    // Corrupt 1 byte in the middle of STAGE (byte 20): full readback catches it, disarms magic, never runs op 0x66!
+    auto l2 = std::make_unique<FaultLink>();
+    l2->corrupt_block_va = 0x1C8C04000;
+    l2->corrupt_block_off = 20;
+    FaultLink* r2 = l2.get();
+    Camera c2(std::move(l2), td.p / "c2.json");
+    auto a2 = c2.apply({{"tdnr_alpha", 1}}, false);
+    CHECK(!a2.ok() && a2.error().find("Readback mismatch") != std::string::npos);
+    CHECK(r2->op66_calls == 0);
+    CHECK(*r2->read32(0x1C8C04000) == 0);  // stage magic disarmed
+
+    // Camera-side V8 stub rejects an out-of-range write (EEPROM mirror 0x10F883E7E) with PAE6!
+    MockLink m;
+    uint16_t orig_eep = *m.read16(0x10F883E7E);
+    (void)m.write32(0x11FCF02D0, 0x17FFFF4C);  // arm handler
+    (void)m.write32(0x1C8C04000, 0x50415436);  // STAGE_MAGIC
+    (void)m.write32(0x1C8C04004, 1);           // 1 op
+    (void)m.write32(0x1C8C04008, 0);           // flags = 0
+    (void)m.write32(0x1C8C0400C, 0);           // 0 copies
+    (void)m.write32(0x1C8C04010, 0x0F883E7Eu | 1u);  // forbidden EEPROM address (halfword)
+    (void)m.write32(0x1C8C04014, 0x0000);
+    CHECK(m.run_op66().ok());
+    CHECK(*m.read32(0x1C8C04008) == 0x50414536u);  // "PAE6"
+    CHECK(*m.read32(0x1C8C0400C) == 0u);           // 0 ops applied
+    CHECK(*m.read16(0x10F883E7E) == orig_eep);     // untouched!
+  }
+}
+
 int main() {
   struct { const char* name; void (*fn)(); } tests[] = {
       {"sha256", test_sha256},
       {"updates from GitHub", test_updates},
       {"catalog", test_catalog},
       {"guardrails", test_guardrails},
+      {"recording modes", test_modes},
       {"apply parity with original bridge", test_apply_parity},
       {"status, stock restore, dry run", test_status_and_restore},
+      {"safety hardening (all 7 fixes)", test_safety_hardening},
       {"boot flow and logs", test_boot_flow_and_logs},
       {"RIG! mailbox protocol (as rig.py)", test_rig_mailbox},
       {"status page layouts", test_status_layouts},

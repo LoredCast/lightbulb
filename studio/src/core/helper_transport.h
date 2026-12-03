@@ -29,6 +29,7 @@ class HelperLink final : public Link {
   Result<uint32_t> read32(uint64_t va) override;
   Result<std::vector<uint8_t>> read_bytes(uint64_t va, size_t len) override;
   Status write32(uint64_t va, uint32_t val) override;
+  Status run_op66() override;
 
   Result<ToolOutput> boot(bool dry_run, bool warm) override;
   Result<ToolOutput> rig(RigAction a) override;

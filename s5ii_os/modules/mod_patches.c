@@ -4,7 +4,7 @@
  *
  * 100% driven by the precompiled Kernel Patch Registry (kernel/kern_patches.c):
  *   - Category Filter Tabs (cycled with DISP):
- *       [ALL] | [NR OFF] | [SHARP OFF] | [REC MODES]
+ *       [ALL] | [NR OFF] | [SHARP OFF] | [REC MODES] | [EXPERIMENTAL]
  *   - Live hardware status strip for all 5 active V-Log ISP stages + GUARD check
  *   - Plain-English Master Preset + per-row descriptions explaining exact effect
  *   - Zero external patch files; volatile; auto-restores stock on exit
@@ -40,7 +40,7 @@ typedef struct {
 enum {
     MPRESET_STOCK       = 0, /* Camera default */
     MPRESET_CLEAN_3DNR  = 1, /* Reduces temporal 3DNR only (WGHT=2047) */
-    MPRESET_DISABLE_ALL = 2, /* Disables ALL 5 active V-Log NR & sharpening stages */
+    MPRESET_DISABLE_ALL = 2, /* Disables every NR, softening & sharpening stage */
     MPRESET_TEST_SMOOTH = 3, /* Debug test: max temporal blur (WGHT=0, -93% MAD) */
     MPRESET_CUSTOM      = 4,
 };
@@ -67,32 +67,34 @@ static uint8_t get_patch_choice_by_id(const char *id)
 
 static void sync_settings_from_patches(lantern_settings_t *s)
 {
-    s->tdnr_preset              = get_patch_choice_by_id("tdnr_wght");
+    s->tdnr_preset              = LTDNR_STOCK;
     s->patch_tdnr_alpha_bypass  = get_patch_choice_by_id("tdnr_alpha") ? 1U : 0U;
     s->patch_r2y_ynr_off        = get_patch_choice_by_id("r2y_ynr") ? 1U : 0U;
     s->patch_r2y_edge_off       = get_patch_choice_by_id("r2y_edge") ? 1U : 0U;
     s->patch_r2y_edgenr_cnr_off = get_patch_choice_by_id("r2y_edgenr_cnr") ? 1U : 0U;
     s->patch_cnr_otf_c_off      = get_patch_choice_by_id("cnr_otf_c") ? 1U : 0U;
-    s->patch_b2r_hpf_off        = get_patch_choice_by_id("b2r_hpf") ? 1U : 0U;
+    s->patch_b2r_hpf_off        = 0U;
 }
+
+static const char *const k_off_ids[] = { "tdnr_spnr", "r2y_csy", "r2y_lpf", "r2y_edge_detail" };
+#define N_OFF_IDS (sizeof(k_off_ids) / sizeof(k_off_ids[0]))
 
 static int detect_master_preset(void)
 {
-    uint8_t wght  = get_patch_choice_by_id("tdnr_wght");
-    uint8_t bldof = get_patch_choice_by_id("tdnr_bldof");
     uint8_t alpha = get_patch_choice_by_id("tdnr_alpha");
     uint8_t ynr   = get_patch_choice_by_id("r2y_ynr");
     uint8_t edge  = get_patch_choice_by_id("r2y_edge");
     uint8_t enr   = get_patch_choice_by_id("r2y_edgenr_cnr");
     uint8_t cnr   = get_patch_choice_by_id("cnr_otf_c");
 
-    bool no_sw  = !bldof && !alpha && !ynr && !edge && !enr && !cnr;
-    bool all_sw =  bldof &&  alpha &&  ynr &&  edge &&  enr &&  cnr;
+    int  off    = 0; /* the stages without their own setting */
+    for (uint32_t i = 0; i < N_OFF_IDS; i++) off += get_patch_choice_by_id(k_off_ids[i]) != 0U;
+    bool no_other  = !ynr && !edge && !enr && !cnr && off == 0;
+    bool all_other =  ynr &&  edge &&  enr &&  cnr && off == (int)N_OFF_IDS;
 
-    if (wght == LTDNR_STOCK    && no_sw)  return MPRESET_STOCK;
-    if (wght == LTDNR_WGHT_MAX && no_sw)  return MPRESET_CLEAN_3DNR;
-    if (wght == LTDNR_WGHT_MAX && all_sw) return MPRESET_DISABLE_ALL;
-    if (wght == LTDNR_ZERO     && no_sw)  return MPRESET_TEST_SMOOTH;
+    if (!alpha && no_other)  return MPRESET_STOCK;
+    if ( alpha && no_other)  return MPRESET_CLEAN_3DNR;
+    if ( alpha && all_other) return MPRESET_DISABLE_ALL;
     return MPRESET_CUSTOM;
 }
 
@@ -100,7 +102,7 @@ static void apply_master_preset(int preset)
 {
     lantern_settings_t s = *kern_get_settings();
     sync_settings_from_patches(&s);
-    uint8_t want_bldof = 0U;
+    uint8_t want_extra = 0U;
     switch (preset) {
         case MPRESET_STOCK:
             s.tdnr_preset              = LTDNR_STOCK;
@@ -110,44 +112,35 @@ static void apply_master_preset(int preset)
             s.patch_r2y_edgenr_cnr_off = 0;
             s.patch_cnr_otf_c_off      = 0;
             s.patch_b2r_hpf_off        = 0;
-            want_bldof                 = 0;
+            want_extra                 = 0;
             break;
         case MPRESET_CLEAN_3DNR:
-            s.tdnr_preset              = LTDNR_WGHT_MAX;
-            s.patch_tdnr_alpha_bypass  = 0;
+            /* Pure volatile Code32 3DNR bypass (IM_3DNR_Set_Alpha -> 100% live, 0 EEPROM writes) */
+            s.tdnr_preset              = LTDNR_STOCK;
+            s.patch_tdnr_alpha_bypass  = 1;
             s.patch_r2y_ynr_off        = 0;
             s.patch_r2y_edge_off       = 0;
             s.patch_r2y_edgenr_cnr_off = 0;
             s.patch_cnr_otf_c_off      = 0;
             s.patch_b2r_hpf_off        = 0;
-            want_bldof                 = 0;
+            want_extra                 = 0;
             break;
         case MPRESET_DISABLE_ALL:
-            /* v1.3: 100% pure software/DRAM (ZERO MMIO writes -> ZERO REC stalls!)
-             * + TRUE 0% 3DNR (BLDOF=0xFF + ALPHASEL=1/0xFFFFFF, NO FMDEN=0 lag!). */
-            s.tdnr_preset              = LTDNR_WGHT_MAX;
+            /* Pure volatile Code32 bypasses (ZERO MMIO writes, ZERO EEPROM-mirror writes!) */
+            s.tdnr_preset              = LTDNR_STOCK;
             s.patch_tdnr_alpha_bypass  = 1;
             s.patch_r2y_ynr_off        = 1;
             s.patch_r2y_edge_off       = 1;
             s.patch_r2y_edgenr_cnr_off = 1;
             s.patch_cnr_otf_c_off      = 1;
             s.patch_b2r_hpf_off        = 0;
-            want_bldof                 = 1;
-            break;
-        case MPRESET_TEST_SMOOTH:
-            s.tdnr_preset              = LTDNR_ZERO;
-            s.patch_tdnr_alpha_bypass  = 0;
-            s.patch_r2y_ynr_off        = 0;
-            s.patch_r2y_edge_off       = 0;
-            s.patch_r2y_edgenr_cnr_off = 0;
-            s.patch_cnr_otf_c_off      = 0;
-            s.patch_b2r_hpf_off        = 0;
-            want_bldof                 = 0;
+            want_extra                 = 1;
             break;
         default:
             break;
     }
-    (void)kern_patches_set_by_id("tdnr_bldof", want_bldof);
+    for (uint32_t i = 0; i < N_OFF_IDS; i++)
+        (void)kern_patches_set_by_id(k_off_ids[i], want_extra);
     kern_apply_settings(&s);
 }
 
@@ -169,7 +162,7 @@ static void rebuild_rows(void)
         }
     }
 
-    if (matched == 0 && g_group == LPATCH_GRP_REC_MODE) {
+    if (matched == 0 && (g_group == LPATCH_GRP_REC_MODE || g_group == LPATCH_GRP_EXPERIMENTAL)) {
         g_rows[g_row_count++] = (patch_row_t){ RK_EMPTY_HINT, 0U };
     }
 
@@ -206,7 +199,7 @@ static void update_banner_for_selection(void)
     switch (r->kind) {
         case RK_MASTER_PRESET:
             snprintf(g_banner, sizeof(g_banner),
-                     "Pick DISABLE ALL NR+SHARP to turn off all 5 active V-Log stages");
+                     "ALL NR+SHARP OFF turns every stage off (closest to RAW)");
             g_banner_col = LCOL_CYAN;
             break;
         case RK_PATCH: {
@@ -219,7 +212,7 @@ static void update_banner_for_selection(void)
         }
         case RK_EMPTY_HINT:
             snprintf(g_banner, sizeof(g_banner),
-                     "Precompiled REC MODES slots ready in kernel/kern_patches.c");
+                     "Nothing in this tab yet");
             g_banner_col = LCOL_YELLOW;
             break;
         case RK_TDNR_SCOPE:
@@ -258,9 +251,8 @@ static void refresh_summary(void)
     int mp = detect_master_preset();
     uint8_t cnt = kern_active_patch_count();
     if (cnt == 0U)                        snprintf(g_summary, sizeof(g_summary), "STOCK (0 patches)");
-    else if (mp == MPRESET_CLEAN_3DNR)    snprintf(g_summary, sizeof(g_summary), "CLEAN 3DNR ONLY (WGHT 2047)");
+    else if (mp == MPRESET_CLEAN_3DNR)    snprintf(g_summary, sizeof(g_summary), "3DNR OFF (100%% LIVE ALPHA)");
     else if (mp == MPRESET_DISABLE_ALL)   snprintf(g_summary, sizeof(g_summary), "ALL NR + SHARP DISABLED (%u)", (unsigned)cnt);
-    else if (mp == MPRESET_TEST_SMOOTH)   snprintf(g_summary, sizeof(g_summary), "TEST SMOOTH (WGHT 0)");
     else                                  snprintf(g_summary, sizeof(g_summary), "CUSTOM (%u patches ON)", (unsigned)cnt);
 }
 
@@ -316,8 +308,8 @@ static void render_patches(void)
     kern_disp_draw_text_ex(22, s->ui_large_font ? 49 : 53, line1, isp.preconditions_ok ? th->accent : th->err, LCOL_TRANSP, 1, sy_font);
     kern_disp_draw_text_ex(22, s->ui_large_font ? 69 : 72, line2, th->fg, LCOL_TRANSP, 1, sy_font);
 
-    /* 4 Category Filter Tabs Bar (y=94..120) */
-    static const int k_tab_w[LPATCH_GRP_COUNT] = { 116, 174, 186, 202 };
+    /* Category Filter Tabs Bar (y=94..120) */
+    static const int k_tab_w[LPATCH_GRP_COUNT] = { 84, 124, 144, 144, 176 };
     int tx = 12;
     for (uint8_t g = 0; g < LPATCH_GRP_COUNT; g++) {
         bool act = (g == g_group);
@@ -325,7 +317,7 @@ static void render_patches(void)
         uint8_t tfg = act ? th->sel_fg : th->fg_dim;
         kern_disp_fill_rect(tx, 94, k_tab_w[g], 26, tbg);
         kern_disp_draw_rect(tx, 94, k_tab_w[g], 26, act ? th->sel_border : th->border);
-        kern_disp_draw_text_ex(tx + 12, s->ui_large_font ? 99 : 103, kern_patches_group_label(g), tfg, LCOL_TRANSP, 1, sy_font);
+        kern_disp_draw_text_ex(tx + 14, s->ui_large_font ? 99 : 103, kern_patches_group_label(g), tfg, LCOL_TRANSP, 1, sy_font);
         tx += k_tab_w[g] + 6;
     }
 
@@ -371,8 +363,8 @@ static void render_patches(void)
                 break;
             }
             case RK_EMPTY_HINT:
-                snprintf(label, sizeof(label), "Recording Mode patches");
-                snprintf(val, sizeof(val), "COMING SOON (C TABLE)");
+                snprintf(label, sizeof(label), "Nothing here yet");
+                snprintf(val, sizeof(val), "-");
                 if (!sel) vfg = th->fg_dim;
                 break;
             case RK_TDNR_SCOPE:
@@ -446,12 +438,11 @@ static void adjust_selected_row(int dir)
             }
             int cur = detect_master_preset();
             if (cur == MPRESET_CUSTOM) cur = 0;
-            int nxt = (cur + dir + 4) % 4;
+            int nxt = (cur + dir + 3) % 3;
             apply_master_preset(nxt);
             snprintf(g_banner, sizeof(g_banner),
-                     nxt == MPRESET_DISABLE_ALL ? "ALL OFF: Disabled 3DNR + YNR + EdgeNR + Sharp + ChromaNR"
-                   : nxt == MPRESET_CLEAN_3DNR  ? "CLEAN 3DNR: Raised WGHT to max 2047 (+6%% grain, less blur)"
-                   : nxt == MPRESET_TEST_SMOOTH ? "TEST SMOOTH: WGHT=0 (-93%% temporal motion noise)"
+                     nxt == MPRESET_DISABLE_ALL ? "ALL OFF: every volatile NR, softening and sharpening stage"
+                   : nxt == MPRESET_CLEAN_3DNR  ? "3DNR OFF: 100%% live frame via IM_3DNR_Set_Alpha (0 EEPROM)"
                                                 : "STOCK: All camera patches restored to Panasonic stock");
             g_banner_col = (nxt == MPRESET_STOCK) ? LCOL_GREEN : LCOL_YELLOW;
             break;
@@ -465,8 +456,15 @@ static void adjust_selected_row(int dir)
                 lantern_settings_t s = *kern_get_settings();
                 sync_settings_from_patches(&s);
                 kern_apply_settings(&s);
-                snprintf(g_banner, sizeof(g_banner), "%s -> %s", p->name, p->choices[nxt].label);
+                if (p->flags & LPATCH_FLAG_MODE)
+                    snprintf(g_banner, sizeof(g_banner), "%s %s: switch Rec File Format once to see it",
+                             p->name, p->choices[nxt].label);
+                else
+                    snprintf(g_banner, sizeof(g_banner), "%s -> %s", p->name, p->choices[nxt].label);
                 g_banner_col = (nxt == 0U) ? LCOL_GREEN : LCOL_YELLOW;
+            } else if (p->flags & LPATCH_FLAG_MODE) {
+                snprintf(g_banner, sizeof(g_banner), "Not changed: the camera's memory isn't as expected (%d)", rc);
+                g_banner_col = LCOL_RED;
             } else {
                 uint16_t m = 0, f = 0, n = 0;
                 kern_patches_get_precond_diag(&m, &f, &n);
@@ -478,8 +476,7 @@ static void adjust_selected_row(int dir)
             break;
         }
         case RK_EMPTY_HINT:
-            snprintf(g_banner, sizeof(g_banner),
-                     "Add new recording modes directly in kernel/kern_patches.c");
+            snprintf(g_banner, sizeof(g_banner), "Nothing in this tab yet");
             g_banner_col = LCOL_YELLOW;
             break;
         case RK_TDNR_SCOPE: {

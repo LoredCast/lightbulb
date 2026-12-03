@@ -11,10 +11,12 @@ import lightbulb_bridge as lb
 
 
 class TestLightbulbBridge(unittest.TestCase):
-    def test_catalog_has_all_20_patches_and_bulb_sha(self):
+    def test_catalog_has_all_22_patches_and_bulb_sha(self):
         res = lb.cmd_catalog(Namespace(mock=True))
         self.assertTrue(res["ok"])
-        self.assertEqual(len(res["patches"]), 20)
+        self.assertEqual(len(res["patches"]), 22)
+        ids = {p["id"] for p in res["patches"]}
+        self.assertFalse(ids & {"tdnr_wght", "tdnr_bldof", "raw_elf"})
         self.assertTrue(res["bulb_bin"]["exists"])
         self.assertEqual(len(res["bulb_bin"]["sha256"]), 64)
 
@@ -22,6 +24,9 @@ class TestLightbulbBridge(unittest.TestCase):
         self.assertFalse(lb._addr_allowed("dram32", 0x11FCF0270))
         self.assertFalse(lb._addr_allowed("code32", 0x11D0ABA10))
         self.assertFalse(lb._addr_allowed("mmio32", 0x40000000))
+        self.assertFalse(lb._addr_allowed("dram16", 0x10F883E7E))
+        self.assertFalse(lb._addr_allowed("dram16", 0x10F881BD8))
+        self.assertFalse(lb._addr_allowed("dram16", 0x10F883E56))
         self.assertTrue(lb._addr_allowed("code32", 0x11DA61544))
         self.assertTrue(lb._addr_allowed("dram32", 0x11DD08858))
         self.assertTrue(lb._addr_allowed("dram16", 0x11F200680))
@@ -33,10 +38,10 @@ class TestLightbulbBridge(unittest.TestCase):
         self.assertEqual(st["btn_boot_diag"]["magic"], "0x424f4f54")
         logs = lb.cmd_logs_read(Namespace(mock=True))
         self.assertTrue(logs["ok"])
-        self.assertIn("Lightbulb OS v1.3", logs["ram_log"])
+        self.assertIn("Lightbulb OS v1.4", logs["ram_log"])
 
     def test_mock_patch_apply_dry_and_live(self):
-        sel = json.dumps({"tdnr_bldof": 1, "tdnr_alpha": 1, "rec_cs6k": 2, "rec_extra_menu": 1})
+        sel = json.dumps({"r2y_ynr": 1, "tdnr_alpha": 1, "rec_cs6k": 2, "rec_extra_menu": 1})
         res = lb.cmd_patch_apply(Namespace(mock=True, selections=sel, dry_run=False))
         self.assertTrue(res["ok"])
         self.assertGreater(res["ops_count"], 40)

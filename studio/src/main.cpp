@@ -47,6 +47,7 @@ Args parse(int argc, char** argv) {
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
     if (s == "--demo") a.app.force_demo = true;
     else if (s == "--demo-boot") a.app.demo_boot = true;
+    else if (s == "--experimental") a.app.patch_page = 1;
     else if (s == "--demo-patches") a.app.demo_patches = true;
     else if (s == "--demo-deploy") a.app.demo_deploy = true;
     else if (s == "--settings") a.app.open_settings = true;

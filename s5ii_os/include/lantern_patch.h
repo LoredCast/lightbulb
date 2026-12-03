@@ -19,7 +19,7 @@
  *   - Hardcoded volatile-only address guardrails & MC8223 FW 3.7 preconditions
  * ============================================================================ */
 
-#define LANTERN_MAX_PATCHES          32U
+#define LANTERN_MAX_PATCHES          64U
 #define LANTERN_MAX_PATCH_CHOICES    8U
 #define LANTERN_MAX_PATCH_OPS        64U
 
@@ -27,8 +27,9 @@ typedef enum {
     LPATCH_GRP_ALL      = 0,
     LPATCH_GRP_ISP_NR   = 1, /* Noise reduction (3DNR, R2Y YNR, EdgeNR, CNR) */
     LPATCH_GRP_SHARPEN  = 2, /* Edge sharpening & demosaic HPF */
-    LPATCH_GRP_REC_MODE = 3, /* Recording modes, HEVC bitrates, oversampled Open Gate */
-    LPATCH_GRP_COUNT    = 4,
+    LPATCH_GRP_REC_MODE = 3, /* Recording modes that were tested on a camera */
+    LPATCH_GRP_EXPERIMENTAL = 4, /* Recording modes, sizes, bitrates, All-Intra, ProRes: not tested yet */
+    LPATCH_GRP_COUNT    = 5,
 } lantern_patch_group_t;
 
 typedef enum {
@@ -42,10 +43,11 @@ typedef enum {
 #define LPATCH_FLAG_NONE        0U
 #define LPATCH_FLAG_REASSERT    (1U << 0) /* Re-assert in background tick if firmware overwrites */
 #define LPATCH_FLAG_INFO_ONLY   (1U << 1) /* Read-only / placeholder entry (cannot mutate HW) */
+#define LPATCH_FLAG_MODE        (1U << 2) /* Extra recording mode, see lantern_modes.h */
 
 typedef struct {
     uint8_t   kind;       /* lantern_patch_op_kind_t */
-    uint8_t   count;      /* 1..15 slots (for DRAM16/DRAM32 ranges; 1 for MMIO32) */
+    uint8_t   count;      /* 1..20 slots (for DRAM16/DRAM32 ranges; 1 for MMIO32) */
     uint16_t  stride;     /* byte stride between slots (e.g. 2 for u16, 4 for u32) */
     uintptr_t addr;       /* target volatile DRAM or MMIO VA */
     uint32_t  clear_mask; /* bits to clear before ORing set_val (0xFFFF/0xFFFFFFFF = full write) */
@@ -81,6 +83,11 @@ void     kern_patches_restore_all_stock(void);
 void     kern_patches_tick(void);
 bool     kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes);
 const char *kern_patches_group_label(uint8_t group);
+int      kern_patches_count_by_group_active(uint8_t group);
+/* What a cell should hold with the patches that are on now, starting from its stock value. */
+uint32_t kern_patches_cell_value(uint8_t kind, uintptr_t addr, uint32_t stock);
+uint32_t kern_cell_read(uint8_t kind, uintptr_t addr);
+void     kern_cell_write(uint8_t kind, uintptr_t addr, uint32_t val);
 bool     kern_patches_preconditions_ok(void);
 void     kern_patches_get_precond_diag(uint16_t *model_out, uint16_t *fw16_out, uint16_t *nr10_out);
 void     kern_patches_set_tdnr_all_floor(bool all_floor);

@@ -1,0 +1,64 @@
+// Extra recording modes, generated from s5ii_os/tools/mode_lab.py by tools/gen_modes.py.
+// Modes add up: the cells of all picked modes are merged and written in one go.
+#pragma once
+
+#include <array>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "core/catalog.h"
+
+namespace lb {
+
+struct ModeCell { OpKind kind; uint64_t addr; uint32_t stock; };
+
+// One entry in the camera's recording list.
+struct ModeEntry {
+  std::string size, fps, codec, label;  // label: text in the list
+  int mbps = 0;
+};
+
+// Menu tables in the camera: list and whitelist for 59.94, 50 and 24 Hz. An entry needs both;
+// ProRes lists already contain theirs, so those modes only add to the whitelists.
+enum { kRowsListNtsc, kRowsWhiteNtsc, kRowsListPal, kRowsWhitePal, kRowsList24, kRowsWhite24, kMenuTables };
+using MenuRows = std::array<std::vector<uint16_t>, kMenuTables>;
+
+struct RecMode {
+  std::string id, name, desc, sensor, stock_impact;
+  std::string group;  // RECORDING MODES, ALL-INTRA or PRORES
+  std::vector<ModeEntry> entries;
+  bool tested = false;
+  MenuRows rows;                               // entries added to the camera's menu tables
+  std::vector<std::pair<int, uint32_t>> ops;   // cell index -> value
+};
+
+struct ModeCatalog {
+  std::vector<uint8_t> stub;  // the commit program from mode_lab
+  std::vector<ModeCell> cells;
+  std::vector<RecMode> modes;  // earlier modes win shared cells
+  const RecMode* find(const std::string& id) const;
+  const ModeCell* cell(OpKind k, uint64_t addr) const;
+};
+
+Result<ModeCatalog> parse_modes(const std::string& json_text);
+const ModeCatalog& builtin_modes();
+
+// `winner` keeps its value. hard: the loser needs the same sensor, scaler or menu entry
+// and will probably record wrong. Otherwise only framing or preview may be off.
+struct ModeConflict { std::string winner, loser; bool hard; };
+
+struct ModeMerge {
+  std::map<int, uint32_t> cells;  // cell index -> value
+  MenuRows rows;
+  std::vector<ModeConflict> conflicts;
+};
+using ModeSet = std::set<std::string>;
+ModeMerge merge_modes(const ModeCatalog& cat, const ModeSet& ids);
+
+// Do this patch choice and these modes write the same cells?
+bool patch_shares_cells(const ModeCatalog& cat, const ModeSet& ids, const Patch& p, int choice);
+
+}  // namespace lb

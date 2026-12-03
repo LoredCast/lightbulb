@@ -27,6 +27,12 @@ bool LinkButton(const char* label);
 // Slider drawn over the color ramp it picks from. True while the value changes.
 bool KelvinSlider(const char* id, float* kelvin);
 
+// A small box with its label; the whole row can be clicked.
+bool Check(const char* label, bool* on);
+float CheckWidth(const char* label);
+// On/off switch at the right end of a row that starts with `label`. The whole row can be clicked.
+bool SwitchRow(const char* label, bool* on);
+
 // Status
 // frame=true centers on a frame-height row (next to AlignTextToFramePadding text or buttons).
 void Dot(ImU32 color, float radius = 5.f, bool frame = true);

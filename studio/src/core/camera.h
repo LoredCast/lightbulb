@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "core/catalog.h"
+#include "core/modes.h"
 #include "core/transport.h"
 
 namespace lb {
@@ -45,6 +46,10 @@ struct CameraStatus {
   uint64_t imx_ptr = 0;
   // patch id -> live choice index
   std::map<std::string, int> patch_states;
+  // Recording modes
+  bool modes_active = false;  // the camera uses an extended recording menu
+  bool modes_known = true;    // false: set by another tool, so which ones is unknown
+  ModeSet modes;
 };
 
 struct OpRecord {
@@ -59,7 +64,8 @@ struct ApplyReport {
   std::vector<OpRecord> ops;
   std::vector<std::string> skipped;   // guardrail / code mismatch, not fatal
   std::vector<std::string> verify_failed;
-  bool has_code_writes = false;       // live CODE32 needs an I-cache flush on the camera
+  bool has_code_writes = false;       // CODE32 writes occurred
+  bool caches_flushed = false;        // CPU D/I-caches flushed via one-step commit stub
 };
 
 struct LogsReport {
@@ -78,6 +84,7 @@ class BackupStore {
   Status save() const;  // atomic replace
   bool has(const std::string& k) const { return cells_.count(k) != 0; }
   void put(const std::string& k, uint32_t v) { cells_[k] = v; }
+  void erase(const std::string& k) { cells_.erase(k); }
   const std::map<std::string, uint32_t>& cells() const { return cells_; }
   void clear() { cells_.clear(); }
   static std::string key(OpKind k, uint64_t addr);
@@ -94,9 +101,14 @@ class Camera {
 
   Result<Preconditions> check_preconditions();
   Result<CameraStatus> status();
-  Result<ApplyReport> apply(const Selections& sel, bool dry_run);
-  Result<int> restore_all(bool dry_run);
-  Result<LogsReport> read_logs();
+  Result<ApplyReport> apply(const Selections& sel, bool dry_run, const StepProgress& progress = {});
+  // Makes exactly these recording modes active (camera_modes.cpp). Returns the number of writes.
+  // `patches`: choices that stay on, so taking a mode away doesn't undo them.
+  Status check_modes_possible();
+  Result<int> set_modes(const ModeSet& ids, const Selections& patches, bool dry_run,
+                        bool unarm_when_empty = true, const StepProgress& progress = {});
+  Result<int> restore_all(bool dry_run, const StepProgress& progress = {});
+  Result<LogsReport> read_logs(const StepProgress& progress = {});
   // RIG! mailbox command, same protocol as rig.py send_rig_cmd(): write id/args,
   // set magic if missing, ring the doorbell (seq) and wait up to 5 s for the ACK.
   struct RigReply { uint32_t seq = 0; int32_t rc = 0; std::string body; };
@@ -105,10 +117,15 @@ class Camera {
   Result<ToolOutput> rig(RigAction a);
   // Back to REC, keep patches, arm AF-ON + DISP SD reboot.
   Result<uint32_t> unload_to_rec();
+  bool has_backup_cells() const { return !backup_.cells().empty(); }
 
  private:
+  struct StubWrite { uint64_t addr; uint32_t val; bool half; };
   Result<uint32_t> read_cell(OpKind k, uint64_t addr);
+  Status read_modes(CameraStatus& s);
   Status write_cell(OpKind k, uint64_t addr, uint32_t v);
+  Status commit_stub_writes(const std::vector<StubWrite>& writes, bool unarm_after,
+                            const StepProgress& progress = {});
 
   std::unique_ptr<Link> link_;
   BackupStore backup_;

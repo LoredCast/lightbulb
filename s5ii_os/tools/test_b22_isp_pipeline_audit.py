@@ -70,7 +70,7 @@ class TestB22IspPipelineAudit(unittest.TestCase):
         s_stock = audit.capture_audit(MockReadOnlyTransport(bypassed=False), label="stock")
         s_clean = audit.capture_audit(MockReadOnlyTransport(bypassed=True), label="clean")
         self.assertTrue(s_stock["identity"]["identity_ok"])
-        self.assertEqual(s_stock["decoded"]["stage_count"], 11)
+        self.assertEqual(s_stock["decoded"]["stage_count"], 12)
         # Stock mock has 4 active stages: TDNR_TEMP, R2Y_YNR, R2Y_EDGE, CNR_OTF
         self.assertEqual(s_stock["decoded"]["active_count"], 4)
         # Clean bypassed mock has 0 active stages!

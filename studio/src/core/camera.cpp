@@ -34,7 +34,7 @@ std::string Preconditions::explain() const {
   if (ok) return "Lumix S5 II on firmware 3.7, stock noise tables: ready.";
   std::string s;
   if (model != MODEL_EXPECTED) s += "This is not a Lumix S5 II (model " + hex(model, 4) + "). ";
-  if (fw16 != FW_LOW16_EXPECTED) s += "Firmware is not 3.7 (" + hex(fw16, 4) + "). Lightbulb OS v1.3 only supports FW 3.7. ";
+  if (fw16 != FW_LOW16_EXPECTED) s += "Firmware is not 3.7 (" + hex(fw16, 4) + "). Lightbulb OS v1.4 only supports FW 3.7. ";
   if (nr10 != TDNR_NR10_STOCK) s += "Noise tables are not stock (" + hex(nr10, 4) + "); power-cycle the camera. ";
   return s;
 }
@@ -145,40 +145,55 @@ Result<CameraStatus> Camera::status() {
   s.sitea_stock = sitea == SITEA_STOCK;
   s.siteb_stock = siteb == SITEB_STOCK;
 
-  LB_READ(btn, link_->read_bytes(BTN_DIAG_BASE_UNCACHED, 28));
-  for (int i = 0; i < 7; ++i) s.btn[i] = le32(btn, 4 * i);
-  s.boot_hook_armed = s.btn[1] == BOOT_MAGIC && !s.sitea_stock;
+  // Fast status probe: read only the 4-byte status magic first. When the camera is in
+  // clean stock Service Mode (siteA stock + magic == 0), skip reading 148 B of empty status
+  // page + 52 B of boot/stage1 diagnostics (saves ~100 USB op 0x75 transfers per poll!).
+  LB_READ(magic_bytes, link_->read_bytes(STATUS_PAGE_UNCACHED, 4));
+  s.status_magic = le32(magic_bytes, 0);
+  bool known_rig = s.status_magic == STATUS_RUNNING || s.status_magic == STATUS_CLEAN_EXIT || s.status_magic == STATUS_ERROR;
+  bool any_os_info = known_rig || s.status_magic == STATUS_MAGIC;
 
-  LB_READ(s1, link_->read_bytes(STAGE1_DIAG_BASE_UNCACHED, 24));
-  for (int i = 0; i < 6; ++i) s.stage1[i] = le32(s1, 4 * i);
+  if (!s.sitea_stock || any_os_info) {
+    LB_READ(btn, link_->read_bytes(BTN_DIAG_BASE_UNCACHED, 28));
+    for (int i = 0; i < 7; ++i) s.btn[i] = le32(btn, 4 * i);
+    s.boot_hook_armed = s.btn[1] == BOOT_MAGIC && !s.sitea_stock;
 
-  LB_READ(st, link_->read_bytes(STATUS_PAGE_UNCACHED, 152));
-  s.status_magic = le32(st, 0);
-  if (s.status_magic == STATUS_RUNNING || s.status_magic == STATUS_CLEAN_EXIT || s.status_magic == STATUS_ERROR) {
-    // rig.py decode_status() layout ("<18Ii13I2Q2I")
-    s.heartbeat = le32(st, 4);
-    s.uptime_ms = le32(st, 8);
-    s.active_mod_id = le32(st, 12);
-    s.active_mod_state = le32(st, 16);
-    s.log_len = le32(st, 32);
-    s.loaded_size = le32(st, 36);
-    s.last_cmd_rc = int32_t(le32(st, 72));
-    s.err_count = le32(st, 92);
-    s.os_state = s.status_magic == STATUS_RUNNING ? CameraStatus::OsState::Running
-               : s.status_magic == STATUS_CLEAN_EXIT ? CameraStatus::OsState::CleanExit
-                                                     : CameraStatus::OsState::Error;
-    // Match kern_main.c:1435: DRAM can retain stale STATUS_RUNNING across a power cycle
-    // while siteA reverts to stock, so only treat Lightbulb OS as live if siteA is hooked.
-    s.os_running = (s.os_state == CameraStatus::OsState::Running) && !s.sitea_stock && !s.boot_hook_armed;
+    LB_READ(s1, link_->read_bytes(STAGE1_DIAG_BASE_UNCACHED, 24));
+    for (int i = 0; i < 6; ++i) s.stage1[i] = le32(s1, 4 * i);
+  }
+
+  if (any_os_info) {
+    LB_READ(st, link_->read_bytes(STATUS_PAGE_UNCACHED, 152));
+    s.status_magic = le32(st, 0);
+    if (known_rig) {
+      // rig.py decode_status() layout ("<18Ii13I2Q2I")
+      s.heartbeat = le32(st, 4);
+      s.uptime_ms = le32(st, 8);
+      s.active_mod_id = le32(st, 12);
+      s.active_mod_state = le32(st, 16);
+      s.log_len = le32(st, 32);
+      s.loaded_size = le32(st, 36);
+      s.last_cmd_rc = int32_t(le32(st, 72));
+      s.err_count = le32(st, 92);
+      s.os_state = s.status_magic == STATUS_RUNNING ? CameraStatus::OsState::Running
+                 : s.status_magic == STATUS_CLEAN_EXIT ? CameraStatus::OsState::CleanExit
+                                                       : CameraStatus::OsState::Error;
+      // Match kern_main.c:1435: DRAM can retain stale STATUS_RUNNING across a power cycle
+      // while siteA reverts to stock, so only treat Lightbulb OS as live if siteA is hooked.
+      s.os_running = (s.os_state == CameraStatus::OsState::Running) && !s.sitea_stock && !s.boot_hook_armed;
+    } else {
+      // Legacy layout as read by the old Studio bridge
+      s.os_running = s.status_magic == STATUS_MAGIC && !s.sitea_stock && s.btn[1] != BOOT_MAGIC;
+      s.os_state = s.os_running ? CameraStatus::OsState::Running : CameraStatus::OsState::NotLoaded;
+      s.heartbeat = le32(st, 8);
+      s.uptime_ms = le32(st, 12);
+      s.active_mod_id = le32(st, 16);
+      s.log_len = le32(st, 36);
+      s.loaded_size = le32(st, 40);
+    }
   } else {
-    // Legacy layout as read by the old Studio bridge
-    s.os_running = s.status_magic == STATUS_MAGIC && !s.sitea_stock && s.btn[1] != BOOT_MAGIC;
-    s.os_state = s.os_running ? CameraStatus::OsState::Running : CameraStatus::OsState::NotLoaded;
-    s.heartbeat = le32(st, 8);
-    s.uptime_ms = le32(st, 12);
-    s.active_mod_id = le32(st, 16);
-    s.log_len = le32(st, 36);
-    s.loaded_size = le32(st, 40);
+    s.os_running = false;
+    s.os_state = CameraStatus::OsState::NotLoaded;
   }
 
   LB_READ(lo, link_->read32(IMX410_MODE_PTR_VA));
@@ -195,15 +210,119 @@ Result<CameraStatus> Camera::status() {
       if (p.choices[i].probe_val == v) { matched = int(i); break; }
     s.patch_states[p.id] = matched;
   }
+  LB_TRY(read_modes(s));
   return s;
 }
 
-Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run) {
+Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const StepProgress& progress) {
+  auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
+  prog("Checking camera identity", 0.02f);
   LB_READ(pre, check_preconditions());
   if (!pre.ok) return err("Camera check failed. " + pre.explain());
 
   ApplyReport rep;
   rep.dry_run = dry_run;
+  // Use the one-step op 0x66 commit stub (dc cvac + ic ialluis across all cores) for CODE32
+  // and cached R2Y .bss shadows whenever the camera is in clean Service Mode without Lightbulb OS.
+  bool can_stub_flush = !dry_run && check_modes_possible().ok();
+  auto is_bss_shadow = [](OpKind k, uint64_t a) {
+    return (k == OpKind::Dram32 || k == OpKind::Dram32Rmw) && a >= 0x117D1A510ull && a < 0x117D1A538ull;
+  };
+
+  // Pre-count work items and snapshot any not-yet-backed-up cells once before writing anything.
+  struct BackupCandidate {
+    OpKind kind;
+    uint64_t addr;
+    std::optional<uint32_t> known_stock;
+    std::set<uint32_t> known_patched;
+  };
+  size_t total_cells = 0;
+  std::vector<BackupCandidate> to_backup;
+  std::map<std::string, size_t> backup_idx;
+  for (auto& [pid, choice] : sel) {
+    const Patch* p = cat_.find(pid);
+    if (!p || choice < 0 || choice >= int(p->choices.size())) continue;
+    if (choice == 0) {
+      std::set<std::pair<int, uint64_t>> cells;
+      for (size_t c = 1; c < p->choices.size(); ++c)
+        for (auto& op : p->choices[c].ops)
+          for (int k = 0; k < op.count; ++k) cells.insert({int(op.kind), op.addr + uint64_t(k) * op.effective_stride()});
+      total_cells += cells.size();
+    } else {
+      for (auto& op : p->choices[choice].ops) {
+        total_cells += size_t(op.count);
+        if (!dry_run) {
+          for (int k = 0; k < op.count; ++k) {
+            uint64_t addr = op.addr + uint64_t(k) * op.effective_stride();
+            if (!addr_allowed(op.kind, addr)) continue;
+            auto key = BackupStore::key(op.kind, addr);
+            if (backup_.has(key)) continue;
+            auto [it, inserted] = backup_idx.emplace(key, to_backup.size());
+            if (inserted) to_backup.push_back({op.kind, addr, op.stock, {}});
+            auto& cand = to_backup[it->second];
+            if (!cand.known_stock && op.stock) cand.known_stock = op.stock;
+            // Collect every known non-stock value across all patches and modes so an already-patched
+            // cell (from a prior session or a stacked mode) is never mistaken for "stock".
+            for (auto& ap : cat_.patches)
+              for (size_t c = 1; c < ap.choices.size(); ++c)
+                for (auto& cop : ap.choices[c].ops)
+                  for (int ck = 0; ck < cop.count; ++ck)
+                    if (cop.kind == op.kind && cop.addr + uint64_t(ck) * cop.effective_stride() == addr) {
+                      cand.known_patched.insert(cop.val);
+                      if (!cand.known_stock && cop.stock) cand.known_stock = cop.stock;
+                    }
+            auto& mcat = builtin_modes();
+            if (auto* mc = mcat.cell(op.kind, addr)) {
+              if (!cand.known_stock) cand.known_stock = mc->stock;
+              for (auto& m : mcat.modes)
+                for (auto& [ci, mv] : m.ops)
+                  if (mcat.cells[ci].kind == op.kind && mcat.cells[ci].addr == addr) cand.known_patched.insert(mv);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Read every cell to back up TWICE, compare with known stock values, and persist ALL stock
+  // originals in ONE atomic save BEFORE touching camera memory.
+  if (!dry_run && !to_backup.empty()) {
+    for (size_t i = 0; i < to_backup.size(); ++i) {
+      auto& cand = to_backup[i];
+      if ((i & 3) == 0 || i + 1 == to_backup.size())
+        prog("Verifying stock values (" + std::to_string(i + 1) + "/" + std::to_string(to_backup.size()) + ")",
+             0.04f + 0.16f * float(i + 1) / float(to_backup.size()));
+      LB_READ(r1, read_cell(cand.kind, cand.addr));
+      LB_READ(r2, read_cell(cand.kind, cand.addr));
+      if (r1 != r2)
+        return err("Unstable USB read at " + hex(cand.addr, 9) + " while backing up stock value (" +
+                   hex(r1) + " vs " + hex(r2) + "). Nothing was written.");
+      uint32_t stock_val = r1;
+      if (cand.known_stock && !link_->is_mock()) {
+        if (r1 == *cand.known_stock) {
+          stock_val = *cand.known_stock;
+        } else if (cand.known_patched.count(r1)) {
+          // Cell already holds a known patched/mode value: save the true FW 3.7 stock value!
+          stock_val = *cand.known_stock;
+        } else {
+          // Unexpected value (neither known FW 3.7 stock nor any known patch/mode value): refuse to guess.
+          return err("Unexpected memory value at " + hex(cand.addr, 9) + " (got " + hex(r1) + ", expected stock " +
+                     hex(*cand.known_stock) + "). Nothing was written.");
+        }
+      }
+      backup_.put(BackupStore::key(cand.kind, cand.addr), stock_val);
+    }
+    prog("Saving stock backup", 0.21f);
+    if (auto s = backup_.save(); !s)
+      return err("Could not save the stock-value backup, nothing was written: " + s.error());
+  }
+
+  std::vector<StubWrite> stub_writes;
+  struct VerifyItem { std::string pid; OpKind kind; uint64_t addr; };
+  std::vector<VerifyItem> stub_verify;
+  size_t done_cells = 0;
+  const float work_lo = to_backup.empty() ? 0.05f : 0.22f;
+  const float work_hi = 0.72f;
 
   for (auto& [pid, choice] : sel) {
     const Patch* p = cat_.find(pid);
@@ -224,12 +343,22 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run) {
       for (auto& [k, a] : cells) ordered.push_back({kind_name(OpKind(k)), a});
       std::sort(ordered.begin(), ordered.end());
       for (auto& [kname, addr] : ordered) {
+        ++done_cells;
+        if (total_cells > 0 && ((done_cells & 3) == 1 || done_cells == total_cells))
+          prog("Restoring " + p->name + " (" + std::to_string(done_cells) + "/" + std::to_string(total_cells) + ")",
+               work_lo + (work_hi - work_lo) * float(done_cells) / float(total_cells));
         OpKind kind = *parse_kind(kname);
         auto key = BackupStore::key(kind, addr);
         if (!backup_.has(key)) continue;
         uint32_t orig = backup_.cells().at(key);
+        if (kind == OpKind::Code32) rep.has_code_writes = true;
         if (!dry_run) {
-          if (auto w = write_cell(kind, addr, orig); !w) return err("Restore failed at " + hex(addr, 9) + ": " + w.error());
+          if (can_stub_flush && (kind == OpKind::Code32 || is_bss_shadow(kind, addr))) {
+            stub_writes.push_back({addr, orig, false});
+            stub_verify.push_back({pid, kind, addr});
+          } else {
+            if (auto w = write_cell(kind, addr, orig); !w) return err("Restore failed at " + hex(addr, 9) + ": " + w.error());
+          }
         }
         rep.ops.push_back({pid, "restore", kind, addr, 0, orig});
       }
@@ -238,6 +367,10 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run) {
 
     for (auto& op : p->choices[choice].ops) {
       for (int k = 0; k < op.count; ++k) {
+        ++done_cells;
+        if (total_cells > 0 && ((done_cells & 3) == 1 || done_cells == total_cells))
+          prog((dry_run ? "Checking " : "Applying ") + p->name + " (" + std::to_string(done_cells) + "/" + std::to_string(total_cells) + ")",
+               work_lo + (work_hi - work_lo) * float(done_cells) / float(total_cells));
         uint64_t addr = op.addr + uint64_t(k) * op.effective_stride();
         if (!addr_allowed(op.kind, addr)) {
           rep.skipped.push_back(std::string("guardrail blocked ") + kind_name(op.kind) + " @" + hex(addr, 9));
@@ -248,67 +381,161 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run) {
           rep.skipped.push_back("CODE32 mismatch @" + hex(addr, 9) + " cur=" + hex(cur) + " exp=" + hex(*op.stock));
           continue;
         }
-        auto key = BackupStore::key(op.kind, addr);
-        if (!dry_run && !backup_.has(key)) {
-          backup_.put(key, cur);
-          // Persist the original BEFORE touching the camera so a crash can never lose it.
-          if (auto s = backup_.save(); !s) return err("Could not save the stock-value backup, nothing more was written: " + s.error());
-        }
         uint32_t tgt = (op.kind == OpKind::Dram32Rmw || op.kind == OpKind::Mmio32Rmw) ? ((cur & ~op.clear_mask) | op.val) : op.val;
-        if (!dry_run) {
-          if (auto w = write_cell(op.kind, addr, tgt); !w)
-            return err("Write failed at " + hex(addr, 9) + " (" + pid + "): " + w.error() +
-                       ". Earlier writes are kept; use Restore stock to undo them.");
-          auto rb = read_cell(op.kind, addr);
-          if (!rb || *rb != tgt) rep.verify_failed.push_back(pid + " @" + hex(addr, 9));
-        }
         if (op.kind == OpKind::Code32) rep.has_code_writes = true;
+        if (!dry_run) {
+          if (can_stub_flush && (op.kind == OpKind::Code32 || is_bss_shadow(op.kind, addr))) {
+            stub_writes.push_back({addr, tgt, false});
+            stub_verify.push_back({pid, op.kind, addr});
+          } else {
+            if (auto w = write_cell(op.kind, addr, tgt); !w)
+              return err("Write failed at " + hex(addr, 9) + " (" + pid + "): " + w.error() +
+                         ". Earlier writes are kept; use Restore stock to undo them.");
+            auto rb = read_cell(op.kind, addr);
+            if (!rb || *rb != tgt) rep.verify_failed.push_back(pid + " @" + hex(addr, 9));
+          }
+        }
         rep.ops.push_back({pid, "write", op.kind, addr, cur, tgt});
       }
     }
   }
+
+  if (!dry_run && !stub_writes.empty()) {
+    // CRITICAL: Keep HANDLER_BRANCH armed (unarm_after = false) across apply() calls!
+    // Unarming restores OP66_STOCK at 0x11FCF02D0 and jumps to 0x11FCF02D4 in the SAME
+    // 64-byte ARM64 I-cache line, poisoning I-cache so the next op 0x76 re-arm is ignored!
+    // COMMIT_STUB is a transparent passthrough whenever STAGE lacks STAGE_MAGIC.
+    auto sub = [&](const std::string& s, float f) {
+      prog(s, work_hi + (0.90f - work_hi) * std::clamp(f, 0.f, 1.f));
+    };
+    LB_TRY(commit_stub_writes(stub_writes, /*unarm_after=*/false, sub));
+    rep.caches_flushed = true;
+    for (size_t i = 0; i < stub_writes.size(); ++i) {
+      auto& v = stub_verify[i];
+      if ((i & 3) == 0 || i + 1 == stub_writes.size())
+        prog("Verifying writes (" + std::to_string(i + 1) + "/" + std::to_string(stub_writes.size()) + ")",
+             0.90f + 0.09f * float(i + 1) / float(stub_writes.size()));
+      auto rb = read_cell(v.kind, stub_writes[i].addr);
+      if (!rb || *rb != stub_writes[i].val)
+        rep.verify_failed.push_back(v.pid + " @" + hex(stub_writes[i].addr, 9));
+    }
+  }
+  prog("Done", 1.0f);
   return rep;
 }
 
-Result<int> Camera::restore_all(bool dry_run) {
-  int restored = 0;
+Result<int> Camera::restore_all(bool dry_run, const StepProgress& progress) {
+  auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
+  struct RestoreEntry {
+    std::string key;
+    OpKind kind;
+    uint64_t addr;
+    uint32_t orig;
+  };
+  std::vector<RestoreEntry> entries;
   for (auto& [key, orig] : backup_.cells()) {
     auto colon = key.find(':');
     auto kind = parse_kind(key.substr(0, colon));
     if (!kind) continue;
     uint64_t addr = std::stoull(key.substr(colon + 1), nullptr, 16);
-    if (!addr_allowed(*kind, addr)) continue;
-    if (!dry_run) {
-      if (auto w = write_cell(*kind, addr, orig); !w)
-        return err("Restore stopped at " + hex(addr, 9) + ": " + w.error() + " (" + std::to_string(restored) + " cells restored so far)");
+    // Still allow restoring previously backed-up legacy cells (e.g. 0x10F88xxxx) even though new writes are blocked!
+    if (!restore_addr_allowed(*kind, addr)) continue;
+    entries.push_back({key, *kind, addr, orig});
+  }
+  if (dry_run) return int(entries.size());
+
+  std::vector<StubWrite> stub_writes;
+  bool can_stub_flush = check_modes_possible().ok();
+  auto is_bss_shadow = [](OpKind k, uint64_t a) {
+    return (k == OpKind::Dram32 || k == OpKind::Dram32Rmw) && a >= 0x117D1A510ull && a < 0x117D1A538ull;
+  };
+
+  int written = 0;
+  const size_t total = entries.size();
+  for (size_t i = 0; i < total; ++i) {
+    auto& e = entries[i];
+    bool use_stub = can_stub_flush && (e.kind == OpKind::Code32 || is_bss_shadow(e.kind, e.addr));
+    if (use_stub) {
+      stub_writes.push_back({e.addr, e.orig, false});
+    } else {
+      if (total > 0 && ((i & 3) == 0 || i + 1 == total))
+        prog("Restoring cells (" + std::to_string(i + 1) + "/" + std::to_string(total) + ")",
+             0.05f + 0.45f * float(i + 1) / float(total));
+      if (auto w = write_cell(e.kind, e.addr, e.orig); !w)
+        return err("Restore stopped at " + hex(e.addr, 9) + ": " + w.error() + " (" + std::to_string(written) +
+                   " cells written so far; backup kept intact)");
     }
-    ++restored;
+    ++written;
   }
-  if (!dry_run) {
-    backup_.clear();
-    LB_TRY(backup_.save());
+  if (!stub_writes.empty()) {
+    // Keep OP66_VA armed (unarm_after = false) until battery pull so Restore -> Apply never hits I-cache poison!
+    auto sub = [&](const std::string& s, float f) { prog(s, 0.50f + 0.25f * std::clamp(f, 0.f, 1.f)); };
+    LB_TRY(commit_stub_writes(stub_writes, /*unarm_after=*/false, sub));
   }
-  return restored;
+
+  // Read back EVERY SINGLE restored cell before removing it from backup_.
+  // Keep any unverified cells in backup_ so a failed/partial restore never loses stock originals!
+  std::vector<std::string> verified_keys;
+  std::vector<std::string> failed_cells;
+  for (size_t i = 0; i < total; ++i) {
+    auto& e = entries[i];
+    if (total > 0 && ((i & 3) == 0 || i + 1 == total))
+      prog("Verifying restored cells (" + std::to_string(i + 1) + "/" + std::to_string(total) + ")",
+           0.76f + 0.21f * float(i + 1) / float(total));
+    auto rb = read_cell(e.kind, e.addr);
+    if (rb && *rb == e.orig) {
+      verified_keys.push_back(e.key);
+    } else {
+      std::string detail = rb ? ("got " + hex(*rb) + ", exp " + hex(e.orig)) : rb.error();
+      failed_cells.push_back(hex(e.addr, 9) + " (" + detail + ")");
+    }
+  }
+
+  for (auto& k : verified_keys) backup_.erase(k);
+  prog("Updating backup", 0.98f);
+  LB_TRY(backup_.save());
+
+  if (!failed_cells.empty()) {
+    return err("Restore verification failed on " + std::to_string(failed_cells.size()) + " of " +
+               std::to_string(total) + " cells (e.g. " + failed_cells[0] +
+               "). Those cells were KEPT in the backup; retry Restore stock or pull the battery.");
+  }
+  prog("Restored", 1.0f);
+  return int(verified_keys.size());
 }
 
-Result<LogsReport> Camera::read_logs() {
+Result<LogsReport> Camera::read_logs(const StepProgress& progress) {
+  auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
   LogsReport r;
+  prog("Reading status header", 0.05f);
   LB_READ(st, link_->read_bytes(STATUS_PAGE_UNCACHED, 152));
   uint32_t magic = le32(st, 0);
   bool rig_layout = magic == STATUS_RUNNING || magic == STATUS_CLEAN_EXIT || magic == STATUS_ERROR;
   uint32_t log_len = std::min(le32(st, rig_layout ? 32 : 36), LOG_RING_SIZE);
   if (link_->is_mock() && log_len == 0) log_len = 256;
-  // op 0x75 moves 2 bytes per USB request, so read the tail like rig.py does (4 KB).
+  // op 0x75 moves 2 bytes per USB request, so read the tail like rig.py does (4 KB) in chunks for live progress.
   size_t n = log_len > 0 ? log_len : 4096;
   size_t start = n > 4096 ? n - 4096 : 0;
   size_t read_len = std::max<size_t>(256, n - start);
-  LB_READ(raw, link_->read_bytes(LOG_RING_UNCACHED + start, read_len));
+  std::vector<uint8_t> raw;
+  raw.reserve(read_len);
+  constexpr size_t kChunk = 256;
+  for (size_t off = 0; off < read_len; off += kChunk) {
+    size_t want = std::min(kChunk, read_len - off);
+    LB_READ(part, link_->read_bytes(LOG_RING_UNCACHED + start + off, want));
+    raw.insert(raw.end(), part.begin(), part.end());
+    prog("Reading camera log (" + std::to_string(raw.size()) + " / " + std::to_string(read_len) + " B)",
+         0.10f + 0.80f * float(raw.size()) / float(read_len));
+    if (std::find(part.begin(), part.end(), uint8_t(0)) != part.end()) break;
+  }
   auto nul = std::find(raw.begin(), raw.end(), uint8_t(0));
   r.ram_log.assign(raw.begin(), nul);
+  prog("Reading boot diagnostics", 0.94f);
   LB_READ(btn, link_->read_bytes(BTN_DIAG_BASE_UNCACHED, 28));
   for (int i = 0; i < 7; ++i) r.btn[i] = le32(btn, 4 * i);
   LB_READ(s1, link_->read_bytes(STAGE1_DIAG_BASE_UNCACHED, 24));
   for (int i = 0; i < 6; ++i) r.stage1[i] = le32(s1, 4 * i);
+  prog("Done", 1.0f);
   return r;
 }
 

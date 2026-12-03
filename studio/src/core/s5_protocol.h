@@ -68,7 +68,10 @@ Result<uint32_t> index_from_va(uint64_t va);
 class S5Protocol {
  public:
   struct Options {
-    int timeout_ms = 8000;  // rig.py opens S5IIReadOnly(timeout=8000)
+    int timeout_ms = 2000;     // normal 2-byte op 0x75/0x76/0x48 timeout (trigger66 uses its own)
+    int write_pace_us = 2000;  // inter-halfword write pacing (2 ms)
+    int read_pace_us = 1000;   // inter-halfword read pacing (1 ms)
+    bool verify_anchors = true;  // after timeout/error, drain queue & verify immutable model/FW anchors
     std::function<void(std::chrono::milliseconds)> sleep;  // injectable for tests
   };
   explicit S5Protocol(std::unique_ptr<UsbPipe> pipe);
@@ -87,11 +90,14 @@ class S5Protocol {
   Result<uint32_t> read32_48(uint64_t va);  // op 0x48 mode 3; refuses VAs with bit 31 set
   Status write16_index(uint32_t index, uint16_t value);
   Result<std::vector<uint8_t>> read_bytes75(uint64_t va, size_t len);
-  Status write_block(uint64_t va, const std::vector<uint8_t>& data);
+  Status write_block(uint64_t va, const std::vector<uint8_t>& data,
+                     const std::function<void(size_t done, size_t total)>& progress = {});
 
   // op 0x66 (fbscan.trigger): one try, its own reply timeout.
   Status trigger66(int timeout_ms);
   void pause(std::chrono::milliseconds d) { opt_.sleep(d); }
+  void pace_write();
+  void pace_read();
 
   UsbPipe& pipe() { return *pipe_; }
   uint64_t transfers() const { return transfers_; }
@@ -99,10 +105,12 @@ class S5Protocol {
 
  private:
   Result<std::vector<uint8_t>> read_bulk_exact(size_t expected);
+  bool check_anchors_once();
   void drain_and_wait(int attempt, int base_ms);
 
   std::unique_ptr<UsbPipe> pipe_;
   Options opt_;
+  bool custom_sleep_ = false;
   uint64_t transfers_ = 0, retries_ = 0;
 };
 

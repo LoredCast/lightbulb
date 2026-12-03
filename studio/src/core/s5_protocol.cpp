@@ -3,6 +3,7 @@
 #include <thread>
 #include <utility>
 
+#include "core/camera_consts.h"
 #include "core/log.h"
 #include "core/shutdown.h"
 
@@ -62,8 +63,25 @@ void put_u32(std::vector<uint8_t>& v, uint32_t x) {
 
 S5Protocol::S5Protocol(std::unique_ptr<UsbPipe> pipe) : S5Protocol(std::move(pipe), Options{}) {}
 
-S5Protocol::S5Protocol(std::unique_ptr<UsbPipe> pipe, Options o) : pipe_(std::move(pipe)), opt_(std::move(o)) {
+S5Protocol::S5Protocol(std::unique_ptr<UsbPipe> pipe, Options o)
+    : pipe_(std::move(pipe)), opt_(std::move(o)), custom_sleep_(bool(opt_.sleep)) {
   if (!opt_.sleep) opt_.sleep = [](std::chrono::milliseconds d) { std::this_thread::sleep_for(d); };
+}
+
+void S5Protocol::pace_write() {
+  if (custom_sleep_) {
+    opt_.sleep(std::chrono::milliseconds(0));
+  } else if (opt_.write_pace_us > 0) {
+    std::this_thread::sleep_for(std::chrono::microseconds(opt_.write_pace_us));
+  }
+}
+
+void S5Protocol::pace_read() {
+  if (custom_sleep_) {
+    opt_.sleep(std::chrono::milliseconds(0));
+  } else if (opt_.read_pace_us > 0) {
+    std::this_thread::sleep_for(std::chrono::microseconds(opt_.read_pace_us));
+  }
 }
 
 Result<std::vector<uint8_t>> S5Protocol::read_bulk_exact(size_t expected) {
@@ -105,10 +123,38 @@ Result<S5Protocol::Reply> S5Protocol::xfer(uint8_t cls, uint8_t op, const std::v
   return r;
 }
 
+bool S5Protocol::check_anchors_once() {
+  auto read_anchor = [&](uint64_t va, uint16_t expected) -> bool {
+    auto idx = s5::index_from_va(va);
+    if (!idx) return false;
+    std::vector<uint8_t> ops;
+    put_u32(ops, *idx);
+    auto r = xfer(0x08, s5::OP_READ16, ops);
+    if (!r || !r->csum_ok || r->frame.size() < 6 || r->frame[3] != s5::OP_READ16_REPLY) return false;
+    uint16_t got = uint16_t(r->frame[4] | r->frame[5] << 8);
+    return got == expected;
+  };
+  return read_anchor(fw::MODEL_VA, fw::MODEL_EXPECTED) && read_anchor(fw::FW_VA, fw::FW_LOW16_EXPECTED);
+}
+
 void S5Protocol::drain_and_wait(int attempt, int base_ms) {
   ++retries_;
-  (void)pipe_->bulk_in(pipe_->max_packet(), 15);  // drop a stale reply packet, if any
+  auto drain_queue = [&] {
+    // Empty the entire USB IN queue until timeout/empty so late replies cannot shift future reads.
+    for (int i = 0; i < 32 && !pipe_->gone() && !stopping(); ++i) {
+      auto d = pipe_->bulk_in(pipe_->max_packet(), 20);
+      if (!d || d->empty()) break;
+    }
+  };
+  drain_queue();
   opt_.sleep(std::chrono::milliseconds(base_ms * (attempt + 1)));
+  if (!opt_.verify_anchors || pipe_->gone() || stopping()) return;
+  // Replies carry no address: prove stream alignment by reading two immutable firmware anchors.
+  for (int k = 0; k < 3 && !pipe_->gone() && !stopping(); ++k) {
+    if (check_anchors_once()) return;
+    drain_queue();
+    opt_.sleep(std::chrono::milliseconds(base_ms));
+  }
 }
 
 Result<uint16_t> S5Protocol::read16_index(uint32_t index) {
@@ -165,16 +211,30 @@ Status S5Protocol::write16_index(uint32_t index, uint16_t value) {
 Result<std::vector<uint8_t>> S5Protocol::read_bytes75(uint64_t va, size_t len) {
   auto base = s5::index_from_va(va);
   if (!base) return err(base.error());
-  std::vector<uint8_t> out;
-  out.reserve(len + 1);
-  for (size_t i = 0; i < (len + 1) / 2; ++i) {
-    auto w = read16_index(*base + uint32_t(i));
-    if (!w) return err(w.error());
-    out.push_back(uint8_t(*w));
-    out.push_back(uint8_t(*w >> 8));
+  const size_t n_words = (len + 1) / 2;
+  for (int pass = 0; pass < 3; ++pass) {
+    uint64_t start_retries = retries_;
+    std::vector<uint8_t> out;
+    out.reserve(len + 1);
+    bool clean = true;
+    for (size_t i = 0; i < n_words; ++i) {
+      auto w = read16_index(*base + uint32_t(i));
+      if (!w) return err(w.error());
+      out.push_back(uint8_t(*w));
+      out.push_back(uint8_t(*w >> 8));
+      if (i + 1 < n_words) pace_read();
+      if (retries_ != start_retries && pass < 2) {
+        // A timeout/resync happened mid-block: redo the entire block so no stale reply can slip in.
+        clean = false;
+        break;
+      }
+    }
+    if (clean) {
+      out.resize(len);
+      return out;
+    }
   }
-  out.resize(len);
-  return out;
+  return err("USB block read could not complete cleanly at " + hex(va, 9));
 }
 
 Status S5Protocol::trigger66(int timeout_ms) {
@@ -187,15 +247,27 @@ Status S5Protocol::trigger66(int timeout_ms) {
   return s;
 }
 
-Status S5Protocol::write_block(uint64_t va, const std::vector<uint8_t>& data) {
+Status S5Protocol::write_block(uint64_t va, const std::vector<uint8_t>& data,
+                               const std::function<void(size_t done, size_t total)>& progress) {
   if (data.size() & 1) return err("write_block needs an even length");
   auto base = s5::index_from_va(va);
   if (!base) return err(base.error());
-  for (size_t off = 0; off < data.size(); off += 2) {
-    LB_TRY(write16_index(*base + uint32_t(off / 2), uint16_t(data[off] | data[off + 1] << 8)));
-    opt_.sleep(std::chrono::milliseconds(2));
+  for (int pass = 0; pass < 3; ++pass) {
+    uint64_t start_retries = retries_;
+    bool clean = true;
+    for (size_t off = 0; off < data.size(); off += 2) {
+      LB_TRY(write16_index(*base + uint32_t(off / 2), uint16_t(data[off] | data[off + 1] << 8)));
+      if (progress) progress(off + 2, data.size());
+      pace_write();
+      if (retries_ != start_retries && pass < 2) {
+        // A timeout/resync happened mid-block: redo the entire block cleanly from byte 0.
+        clean = false;
+        break;
+      }
+    }
+    if (clean) return {};
   }
-  return {};
+  return err("USB block write could not complete cleanly at " + hex(va, 9));
 }
 
 }  // namespace lb

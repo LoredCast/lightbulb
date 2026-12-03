@@ -40,7 +40,8 @@ Settings Settings::load() {
     s.repo_root = j.value("repo_root", "");
     s.bulb_override = j.value("bulb_override", "");
     s.python = j.value("python", s.python);
-    s.demo_mode = j.value("demo_mode", true);
+    s.demo_mode = j.value("demo", false);  // "demo_mode" was saved as true by default before 2.3
+    s.modes = j.value("modes", std::vector<std::string>{});
     s.warm_boot = j.value("warm_boot", false);
     s.python_usb = j.value("python_usb", false);
     s.manual_sd_paths = j.value("manual_sd_paths", std::vector<std::string>{});
@@ -57,7 +58,7 @@ Settings Settings::load() {
 
 Status Settings::save() const {
   json j{{"repo_root", repo_root},       {"bulb_override", bulb_override}, {"python", python},
-         {"demo_mode", demo_mode},       {"warm_boot", warm_boot}, {"python_usb", python_usb},         {"manual_sd_paths", manual_sd_paths},
+         {"demo", demo_mode}, {"modes", modes},       {"warm_boot", warm_boot}, {"python_usb", python_usb},         {"manual_sd_paths", manual_sd_paths},
          {"last_sd", last_sd},           {"patch_selection", patch_selection}, {"ui_scale", ui_scale}, {"auto_update", auto_update}, {"accent_kelvin", accent_kelvin}};
   std::error_code ec;
   fs::create_directories(file().parent_path(), ec);

@@ -14,10 +14,22 @@ namespace lb::ui {
 static const char* friendly_group(const std::string& g) {
   if (g == "NR OFF") return "NOISE REDUCTION";
   if (g == "SHARP OFF") return "SHARPENING";
-  if (g == "REC MODES") return "RECORDING MODES AND BITRATES";
-  if (g == "SENSOR LAB") return "SENSOR LAB (EXPERIMENTAL)";
+  if (g == "REC MODES") return "SIZES AND BITRATES";
+  if (g == "SENSOR LAB") return "SENSOR LAB";
   return g.c_str();
 }
+
+static bool is_processing(const Patch& p) { return p.group == "NR OFF" || p.group == "SHARP OFF"; }
+
+// Patches with a recorded camera test. The rest are on the Experimental page.
+static bool tested(const Patch& p) {
+  for (const char* id : {"tdnr_spnr", "r2y_csy", "r2y_lpf", "r2y_edge_detail"})
+    if (p.id == id) return false;
+  return is_processing(p);
+}
+
+// The choice that takes the most processing away.
+static int off_choice(const Patch&) { return 1; }
 
 static std::string clean_name(std::string n) {
   for (const char* tag : {" [EXP]", "[EXP]"})
@@ -39,13 +51,15 @@ void App::tab_patches() {
 
   // ---------------------------------------------------------------- target + actions
   BeginCard("##ptop", {0, 0}, true);
+  int prev_target = patch_target_;
   if (compact_) Segmented("target", {"Camera now", "SD card"}, &patch_target_);
   else Segmented("target", {"Apply to camera now", "Save to SD card"}, &patch_target_);
+  if (patch_target_ != prev_target && patch_target_ == 1) last_scan_ = {};
   VSpace(4);
 
   auto changes = pending_changes();
   bool action_visible = true;
-  int n_changes = int(changes.size());
+  int n_changes = int(changes.size()) + pending_modes();
   if (patch_target_ == 0) {
     const char* why = nullptr;
     if (b) why = "Busy";
@@ -66,14 +80,15 @@ void App::tab_patches() {
     Flow(ButtonWidth("Copy from camera"));
     if (SecondaryButton("Copy from camera", {0, 48 * sc}, live && !b, "Connect the camera first")) {
       for (auto& [id, v] : cam_.patch_states) sel_[id] = v;
+      if (cam_.modes_known) sel_modes_ = cam_.modes;
       save_settings();
     }
     if (live && !b && ImGui::IsItemHovered()) Tooltip("Set every choice below to what the camera has now");
     if (why && !b) TextSmallWrappedDim("%s", why);
-    else if (live) TextSmallWrappedDim("Live values are read back and verified. Stock values are backed up before the first write.");
-    if (code)
-      TextColored(col::Warn, "Some selected patches change code. They take effect once Lightbulb OS flushes the CPU "
-                             "caches; saving to the SD card is the most reliable way for those.");
+    else if (live) TextSmallWrappedDim("Values are read back and verified. Stock values are backed up before the first write.");
+    if (code && live && !cam_.sitea_stock)
+      TextColored(col::Warn, "Lightbulb OS is already running, so code changes won't flush the CPU caches over USB. "
+                             "Restart the camera (or save to the SD card) to apply code patches immediately.");
   } else {
     const char* why = nullptr;
     if (b) why = "Busy";
@@ -90,6 +105,7 @@ void App::tab_patches() {
   }
   EndCard();
   top_action_visible_ = action_visible;
+  draw_busy_card();
   draw_tool_out();
   VSpace(10);
 
@@ -112,27 +128,144 @@ void App::tab_patches() {
     int s = stored(p);
     return sel_[p.id] != (s >= 0 ? s : 0);
   };
+  {
+    auto& mc = builtin_modes();
+    int n[2] = {};
+    for (auto& p : cat.patches) n[!tested(p)] += sel_[p.id] != 0;
+    for (auto& id : sel_modes_) n[!mc.find(id)->tested]++;
+    std::string a = "Tested", e = "Experimental";
+    if (n[0]) a += " (" + std::to_string(n[0]) + " on)";
+    if (n[1]) e += " (" + std::to_string(n[1]) + " on)";
+    Segmented("page", {a.c_str(), e.c_str()}, &patch_page_);
+    if (patch_page_ == 1)
+      TextSmallWrappedDim("Not confirmed on a camera yet. They may record wrong or crash the camera.");
+    VSpace(4);
+  }
   const char* changed_label = "Only changed";
-  float cb_w = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(changed_label).x;
+  float cb_w = CheckWidth(changed_label);
   float row_w = ImGui::GetContentRegionAvail().x;
   ImGui::SetNextItemWidth(compact_ ? row_w : row_w - cb_w - ImGui::GetStyle().ItemSpacing.x);
   ImGui::InputTextWithHint("##filter", "Search patches", patch_filter_, sizeof patch_filter_, ImGuiInputTextFlags_EscapeClearsAll);
   Flow(cb_w);
-  ImGui::Checkbox(changed_label, &changed_only_);
+  Check(changed_label, &changed_only_);
   auto contains = [](const std::string& h, const std::string& n) {
     auto eq = [](char x, char y) { return std::tolower((unsigned char)x) == std::tolower((unsigned char)y); };
     return std::search(h.begin(), h.end(), n.begin(), n.end(), eq) != h.end();
   };
   auto shown = [&](const Patch& p) {
+    if (tested(p) != (patch_page_ == 0)) return false;
     std::string f = patch_filter_;
     if (!f.empty() && !contains(p.name, f) && !contains(p.desc, f) && !contains(p.id, f) && !contains(friendly_group(p.group), f)) return false;
     return !changed_only_ || is_changed(p);
   };
-  if (std::none_of(cat.patches.begin(), cat.patches.end(), shown)) {
+  auto mode_shown = [&](const RecMode& m) {
+    std::string f = patch_filter_;
+    if (m.tested != (patch_page_ == 0)) return false;
+    if (!f.empty() && !contains(m.name, f) && !contains(m.desc, f) && !contains(m.id, f) && !contains(m.sensor, f) &&
+        std::none_of(m.entries.begin(), m.entries.end(), [&](auto& e) { return contains(e.size, f) || contains(e.fps, f) || contains(e.codec, f) || contains(e.label, f); }) && !contains(m.group, f)) return false;
+    return !changed_only_ || sel_modes_.count(m.id) != (live ? cam_.modes.count(m.id) : 0);
+  };
+  bool any_mode = false;
+  for (auto& m : builtin_modes().modes) any_mode |= mode_shown(m);
+  if (!changed_only_ && std::any_of(cat.patches.begin(), cat.patches.end(), [&](const Patch& p) { return is_processing(p) && shown(p); })) {
+    bool all_off = std::all_of(cat.patches.begin(), cat.patches.end(), [&](const Patch& p) { return !is_processing(p) || sel_[p.id] == off_choice(p); });
+    VSpace(4);
+    if (SecondaryButton(all_off ? "All processing is set to off" : "Set all processing to off", {compact_ ? ImGui::GetContentRegionAvail().x : 0, 0}, !all_off, "Already set")) {
+      for (auto& p : cat.patches)
+        if (is_processing(p)) sel_[p.id] = off_choice(p);
+      save_settings();
+    }
+    TextSmallWrappedDim("Noise reduction and sharpening, on both pages. Closest to RAW.");
+  }
+  if (!any_mode && std::none_of(cat.patches.begin(), cat.patches.end(), shown)) {
     TextWrappedDim(changed_only_ && !patch_filter_[0] ? "Nothing is changed." : "No patch matches.");
     if (LinkButton("Show all patches")) { patch_filter_[0] = 0; changed_only_ = false; }
   }
   VSpace(6);
+
+  // ---------------------------------------------------------------- recording modes
+  for (const char* group : {"RECORDING MODES", "ALL-INTRA", "PRORES"}) {
+    auto& mc = builtin_modes();
+    if (std::none_of(mc.modes.begin(), mc.modes.end(), [&](auto& m) { return m.group == group && mode_shown(m); })) continue;
+    bool prores = !std::strcmp(group, "PRORES");
+    SectionLabel(group);
+    BeginCard((std::string("##") + group).c_str());
+    TextSmallWrappedDim("%s", prores ? "ProRes takes the place of MP4 Lite in Rec File Format, with every mode you switch on. Go back to MOV before you switch ProRes off."
+                                     : "Modes add up: each one you switch on is added to the MOV list.");
+    TextSmallWrappedDim("%s", patch_target_ ? "Lightbulb switches them on when it starts." : "Set them before starting Lightbulb; they clear when the battery is out.");
+    if (live && cam_.modes_active && !cam_.modes_known)
+      TextColored(col::Warn, "Another tool set recording modes on this camera. Applying replaces them.");
+    auto merged = merge_modes(mc, sel_modes_);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, 4 * sc});
+    auto small = [&](ImU32 c, const std::string& t) {
+      ImGui::PushFont(fonts().body, size::Small);
+      ImGui::PushStyleColor(ImGuiCol_Text, c);
+      ImGui::TextWrapped("%s", t.c_str());
+      ImGui::PopStyleColor();
+      ImGui::PopFont();
+    };
+    for (auto& m : mc.modes) {
+      if (m.group != group || !mode_shown(m)) continue;
+      ImGui::PushID(m.id.c_str());
+      VSpace(8);
+      ImVec2 a = ImGui::GetCursorScreenPos();
+      ImGui::GetWindowDrawList()->AddLine(a, {a.x + ImGui::GetContentRegionAvail().x, a.y}, col::Line);
+      VSpace(8);
+      bool on = sel_modes_.count(m.id) != 0;
+      if (SwitchRow(m.name.c_str(), &on)) {
+        if (on) sel_modes_.insert(m.id);
+        else sel_modes_.erase(m.id);
+        save_settings();
+      }
+      // What each entry records: one line, in columns when there is room.
+      std::vector<ModeEntry> lines;  // entries that differ only in speed share a line
+      for (auto& e : m.entries) {
+        auto it = std::find_if(lines.begin(), lines.end(), [&](auto& l) { return !prores && e.label.empty() && l.size == e.size && l.codec == e.codec && l.mbps == e.mbps; });
+        if (it == lines.end()) lines.push_back(e);
+        else it->fps.insert(it->fps.size() - 1, ", " + e.fps.substr(0, e.fps.size() - 1));
+      }
+      for (auto& e : lines) {
+        std::string rate = std::to_string(e.mbps) + " Mbps";
+        if (narrow_) {
+          small(col::Text, e.size + ", " + e.fps + ", " + rate);
+          small(col::TextDim, e.codec);
+        } else {
+          ImGui::PushFont(fonts().body, size::Small);
+          float x = ImGui::GetCursorPosX();
+          ImGui::TextUnformatted(e.size.c_str());
+          // A long list of speeds goes last.
+          bool many = e.fps.find(',') != std::string::npos;
+          ImGui::SameLine(x + 110 * sc);
+          ImGui::TextUnformatted((many ? rate : e.fps).c_str());
+          ImGui::SameLine(x + (many ? 210 : 190) * sc);
+          ImGui::TextUnformatted((many ? e.codec : rate).c_str());
+          ImGui::SameLine(x + (many ? 400 : 290) * sc);
+          ImGui::TextUnformatted((many ? e.fps : e.codec).c_str());
+          ImGui::PopFont();
+        }
+      }
+      small(col::TextDim, "Sensor: " + m.sensor);
+      std::string names;
+      for (auto& e : m.entries)
+        if (!e.label.empty() && names.find("\"" + e.label + "\"") == std::string::npos) names += (names.empty() ? "\"" : ", \"") + e.label + "\"";
+      if (m.entries[0].label.empty()) names = prores ? "" : "at the bottom";
+      if (!names.empty()) small(col::TextDim, "In the MOV list: " + names);
+      if (!m.desc.empty()) small(col::TextDim, m.desc);
+      if (!m.stock_impact.empty()) small(col::Warn, m.stock_impact);
+      if (live && cam_.modes_known && cam_.modes.count(m.id) != sel_modes_.count(m.id))
+        small(col::Accent, cam_.modes.count(m.id) ? "On the camera now. Apply to switch it off." : "Not on the camera yet. Apply to switch it on.");
+      for (auto& c : merged.conflicts) {
+        if (c.loser != m.id) continue;
+        std::string w = mc.find(c.winner)->name;
+        if (c.hard) small(col::Warn, "Needs the same settings as \"" + w + "\", which wins. This one will probably record wrong.");
+        else small(col::TextDim, "Shares framing with \"" + w + "\", which wins. The crop or preview may be off.");
+      }
+      ImGui::PopID();
+    }
+    ImGui::PopStyleVar();
+    EndCard();
+    VSpace(10);
+  }
 
   // ---------------------------------------------------------------- patch list
   for (auto& group : cat.groups()) {
@@ -161,14 +294,6 @@ void App::tab_patches() {
       ImGui::PushFont(fonts().bold, 0);
       ImGui::TextUnformatted(clean_name(p.name).c_str());
       ImGui::PopFont();
-      if (p.experimental()) {
-        float bw = TextWidth("EXPERIMENTAL", size::Small) + 16 * sc;
-        if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + bw <= ImGui::GetCursorScreenPos().x + text_w) {
-          ImGui::SameLine();
-          ImGui::SetCursorPosY(ImGui::GetCursorPosY() - 6 * sc);
-        }
-        Badge("EXPERIMENTAL", col::Warn);
-      }
       ImGui::PushFont(fonts().body, size::Small);
       ImGui::PushStyleColor(ImGuiCol_Text, col::TextDim);
       ImGui::TextWrapped("%s", p.desc.c_str());
@@ -196,6 +321,11 @@ void App::tab_patches() {
         ImGui::EndCombo();
       }
       if (not_stock) ImGui::PopStyleColor();
+      if (cur > 0 && !sel_modes_.empty() && patch_shares_cells(builtin_modes(), sel_modes_, p, cur)) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + combo_w);
+        TextColored(col::Warn, "Overlaps a recording mode, which wins.");
+        ImGui::PopTextWrapPos();
+      }
       if (int st = stored(p); st >= 0 && st != cur) {
         Dot(col::Accent, 3.5f, false);
         ImGui::SameLine(0, 6 * sc);
@@ -216,6 +346,7 @@ void App::tab_patches() {
     confirm_ = Confirm{"Set all choices to stock?", "Clears every choice on this page. Nothing is written until you apply or save.",
                        "Set to stock", [this] {
                          for (auto& [k, v] : sel_) v = 0;
+                         sel_modes_.clear();
                          save_settings();
                        }};
   Flow(ButtonWidth("Restore camera to stock"));
@@ -238,6 +369,7 @@ void App::draw_preview_popup() {
   if (ImGui::BeginPopupModal("Preview", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize)) {
     Title("What would be written");
     if (preview_) {
+      if (preview_modes_) TextDim("Recording modes: %d writes in one step (not listed below).", preview_modes_);
       TextDim("%zu memory writes, %zu skipped. Nothing has been written yet.", preview_->ops.size(), preview_->skipped.size());
       ImGui::BeginChild("##ops", {0, -60 * sc}, ImGuiChildFlags_Borders);
       ImGui::PushFont(fonts().mono, size::Small);

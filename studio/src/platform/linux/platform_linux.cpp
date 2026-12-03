@@ -62,7 +62,10 @@ std::vector<Volume> list_candidate_volumes() {
   std::vector<Volume> out;
   std::ifstream f("/proc/self/mountinfo");
   std::string line;
-  static const std::set<std::string> kFs = {"vfat", "exfat", "msdos", "fuseblk", "ntfs3"};
+  static const std::set<std::string> kFs = {
+      "vfat", "exfat", "msdos", "fat", "fuseblk", "fuse.exfat", "fuse.vfat", "ntfs3",
+  };
+  static const std::set<std::string> kRemovableOnlyFs = {"ext4", "f2fs"};
   while (std::getline(f, line)) {
     auto dash = line.find(" - ");
     if (dash == std::string::npos) continue;
@@ -71,7 +74,8 @@ std::vector<Volume> list_candidate_volumes() {
     pre >> id >> parent >> majmin >> root >> mnt >> opts;
     std::string fstype, source, superopts;
     post >> fstype >> source >> superopts;
-    if (!kFs.count(fstype)) continue;
+    bool rem = sysfs_removable(source);
+    if (!kFs.count(fstype) && !(rem && kRemovableOnlyFs.count(fstype))) continue;
     mnt = unescape(mnt);
     // Never offer the EFI system partition or other system mounts.
     if (mnt == "/" || mnt.rfind("/boot", 0) == 0 || mnt.rfind("/efi", 0) == 0) continue;
@@ -80,7 +84,7 @@ std::vector<Volume> list_candidate_volumes() {
     v.label = fs::path(mnt).filename().string();
     v.device = source;
     v.fs_type = fstype;
-    v.removable = sysfs_removable(source);
+    v.removable = rem;
     v.read_only = (opts.rfind("ro", 0) == 0 && (opts.size() == 2 || opts[2] == ','));
     out.push_back(v);
   }

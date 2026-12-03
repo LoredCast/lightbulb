@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+**Lightbulb OS 1.4**
+- New **Experimental** tab in Camera Patches.
+- 28 extra recording modes, All-Intra and ProRes included. They add up and can be saved to the SD card.
+- **Removed for safety:** temporal noise reduction weight and blend floor, and the RAW noise filter. They changed a copy of the fixed settings that the camera can save permanently.
+- All-off preset now turns 9 processing steps off. New are spatial noise reduction, color suppression, softening filters, edge detail and curve.
+- 5.9K/6K time limit can be taken away (experimental).
+- The demosaic high-pass patch is gone; the filter is already 0.
+
+**Studio**
+- 28 extra recording modes, applied like `mode_lab.py`. Picked modes add up.
+- All-Intra (Full HD to C4K, 200 to 800 Mbps) and ProRes (Full HD, C4K, 3.3K) as experimental modes.
+- Recording modes can be saved to the SD card; Lightbulb OS 1.4 switches them on.
+- One button sets all noise reduction and sharpening to off.
+- Patches has a Tested and an Experimental page. Demo mode is off at first start.
+- Patch data and the camera program are read back in full before they run.
+- Backups are read twice and compared with known stock values. Restore keeps a value's backup until it reads back correctly.
+- After a USB timeout, the reply queue is emptied and known values are checked.
+- The start hook stays on until the battery is out, so a second patch no longer fails.
+- Progress for each step. SD cards are found and removed more reliably.
+- None of these USB changes has been tested on a camera yet.
+- The processing audit reads the right registers and shows 12 stages.
+
+**Recording modes**
+- Fixed: 3K CinemaScope and UltraScope used a sensor mode without 120p timing. Not tested again yet.
+- Fixed: missing sensor timing for 2K Open Gate 100p, 6K XPan 24p and 3K Open Gate 24p. Not tested yet.
+- Removed: 3K Open Gate 100p, which has no sensor timing.
+- Changed, not tested: live view shape for Open Gate and XPan, and the crop of the 4:3 48p mode (strip in the middle).
+
+**Tools**
+- New: `s5ii_os/dump_tool` copies camera memory to the SD card. Run once on a camera; the file hasn't been compared yet.
+
 ## Studio 2.2.0
 - Downloads Lightbulb OS from GitHub by itself.
 - Finds its own updates. Release builds can install them.

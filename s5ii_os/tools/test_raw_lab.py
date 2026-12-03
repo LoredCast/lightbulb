@@ -17,7 +17,7 @@ class TestRawLab(unittest.TestCase):
         self.assertEqual(rl.cmd_plan(Namespace()), 0)
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "frame.dng"
-            rc = rl.cmd_grab(Namespace(mock=True, pace=0.0, out=str(out), addr="", width=64, rows=16, stride=96, packing="12p"))
+            rc = rl.cmd_grab(Namespace(mock=True, pace=0.0, out=str(out), addr="", width=64, rows=16, stride=96, packing="12p", force=False))
             self.assertEqual(rc, 0)
             blob = out.read_bytes()
             # Valid little-endian TIFF header + 19 ascending IFD tags + DNG 1.4 version tag
@@ -45,8 +45,19 @@ class TestRawLab(unittest.TestCase):
         p0, p1 = struct.unpack("<HH", out)
         self.assertEqual((p0, p1), (0xABC, 0x123))
 
+    def test_normalize_ddr_va_handles_32bit_offsets_and_b2r_placeholder(self):
+        va, warn = rl.normalize_ddr_va(0x00FC00000)
+        self.assertEqual(va, 0x10FC00000)
+        self.assertIsNotNone(warn)
+        va2, warn2 = rl.normalize_ddr_va(0x543D2000)
+        self.assertEqual(va2, 0x1543D2000)
+        self.assertIsNone(warn2)
+        va3, warn3 = rl.normalize_ddr_va(0x4A0000000)
+        self.assertEqual(va3, 0x1A0000000)
+        self.assertIsNone(warn3)
+
     def test_rtdump_verifies_b2r_and_sro_pwch_mmio_anchors(self):
-        dump_dir = Path(__file__).resolve().parents[2].joinpath("dumps/full_ram_dump_261MB_2026-11-28")
+        dump_dir = rl.ml.RTDUMP_DIR
         if not (dump_dir / "rtdump.bin").is_file():
             self.skipTest("rtdump.bin not present")
         ranges = json.loads((dump_dir / "s5ii_rtdump_full_ranges.json").read_text())["ranges"]

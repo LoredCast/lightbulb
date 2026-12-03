@@ -1,0 +1,412 @@
+// Applies recording modes exactly like s5ii_os/tools/mode_lab.py: all changes are staged in
+// memory, then a small program on the camera writes them in one go and flushes the caches.
+// A marker next to the menu tables says which modes are on.
+#include <set>
+
+#include "core/camera.h"
+#include "core/camera_consts.h"
+#include "core/guardrails.h"
+#include "core/log.h"
+
+namespace lb {
+
+using namespace fw;
+
+namespace {
+
+// Menu tables & Studio marker live in verified static unused slram1 padding (0x1028CF000+,
+// completely outside the 180 MiB video ring 0x1C27E0000..0x1CDBE0000).
+constexpr uint64_t CAVE = 0x11FCF0000, STAGE = 0x1C8C04000, MARKER = 0x1028D0F00;
+constexpr uint32_t STUB_WORD0 = 0xD28AC710, HANDLER_BRANCH = 0x17FFFF4C;
+constexpr uint32_t STAGE_MAGIC = 0x50415436, STAGE_DONE = 0x50414F36, STAGE_DONE_ERR = 0x50414536;
+constexpr uint32_t MARK_MAGIC = 0x314D424C;  // "LBM1"
+constexpr size_t MAX_OPS = 1800;
+
+struct MenuTable {  // order: kRowsListNtsc ... kRowsWhite24
+  uint64_t stock, ring, limit;
+  uint32_t bytes;
+  std::vector<uint64_t> ptrs;
+  bool ui;
+  bool always;  // moved even without new entries, so the first pointer tells that modes are on
+};
+const std::vector<MenuTable>& tables() {
+  static const std::vector<MenuTable> t = {
+      {0x10FA00338, 0x1028CF000, 0x1028CFA00, 0x4C0, {0x11CB4AA68}, true, true},
+      {0x11E7570E0, 0x1028CFA00, 0x1028D0000, 332, {0x11D001B00, 0x11D001D50}, false, true},
+      {0x10FA00808, 0x1028D0000, 0x1028D0A00, 0x2A0, {0x11CB4AA30}, true, true},
+      {0x11E757230, 0x1028D0A00, MARKER, 212, {0x11D001AF0, 0x11D001D40}, false, true},
+      {0x10FA000C8, 0x1028D1000, 0x1028D1A00, 0x260, {0x11CB4A9F8}, true, false},
+      {0x11E757060, 0x1028D1A00, 0x1028D2000, 124, {0x11D001AF8, 0x11D001D48}, false, false},
+  };
+  return t;
+}
+
+struct W { uint64_t addr; uint32_t val; bool half; };
+
+void put32(std::vector<uint8_t>& b, uint32_t v) {
+  for (int i = 0; i < 4; ++i) b.push_back(uint8_t(v >> (8 * i)));
+}
+
+// Reads back every single byte of a staged buffer or program before allowing op 0x66 to run.
+Status verify_bytes(Link& link, uint64_t va, const std::vector<uint8_t>& want, const std::string& label,
+                    float p0, float p1, const StepProgress& progress) {
+  constexpr size_t kChunk = 64;
+  for (size_t off = 0; off < want.size(); off += kChunk) {
+    size_t n = std::min(kChunk, want.size() - off);
+    auto got = link.read_bytes(va + off, n);
+    if (!got) return err("Readback failed while " + label + " at " + hex(va + off, 9) + ": " + got.error());
+    if (got->size() != n)
+      return err("Short readback while " + label + " at " + hex(va + off, 9));
+    for (size_t i = 0; i < n; ++i) {
+      if ((*got)[i] != want[off + i]) {
+        return err("Readback mismatch while " + label + " at " + hex(va + off + i, 9) + " (byte " +
+                   std::to_string(off + i) + " of " + std::to_string(want.size()) + ")");
+      }
+    }
+    if (progress) {
+      size_t done = off + n;
+      progress(label + " (" + std::to_string(done) + " / " + std::to_string(want.size()) + " B)",
+               p0 + (p1 - p0) * float(done) / float(std::max<size_t>(1, want.size())));
+    }
+  }
+  return {};
+}
+
+uint32_t mask_of(const ModeCatalog& cat, const ModeSet& ids) {
+  uint32_t m = 0;
+  for (size_t i = 0; i < cat.modes.size() && i < 32; ++i)
+    if (ids.count(cat.modes[i].id)) m |= 1u << i;
+  return m;
+}
+
+// Changes when the generated catalog changes, so marks from another Studio version count as unknown.
+uint32_t catalog_id(const ModeCatalog& cat) {
+  uint32_t h = 2166136261u;
+  auto mix = [&](uint32_t v) { h = (h ^ v) * 16777619u; };
+  for (auto& m : cat.modes) {
+    for (char c : m.id) mix(uint8_t(c));
+    for (auto& [i, v] : m.ops) { mix(uint32_t(cat.cells[i].addr)); mix(v); }
+    for (int t = 0; t < kMenuTables; ++t)
+      for (auto q : m.rows[t]) mix(uint32_t(t) << 16 | q);
+  }
+  return h;
+}
+
+}  // namespace
+
+Status Camera::read_modes(CameraStatus& s) {
+  auto& cat = builtin_modes();
+  auto& t = tables()[0];
+  auto lo = link_->read32(t.ptrs[0]);
+  if (!lo) return err(lo.error());
+  s.modes_active = *lo == uint32_t(t.ring);
+  s.modes_known = true;
+  s.modes.clear();
+  if (!s.modes_active) return {};
+  uint32_t w[4];
+  for (int i = 0; i < 4; ++i) {
+    auto r = link_->read32(MARKER + 4 * i);
+    if (!r) return err(r.error());
+    w[i] = *r;
+  }
+  s.modes_known = w[0] == MARK_MAGIC && w[1] == ~w[2] && w[3] == catalog_id(cat);
+  if (!s.modes_known) return {};
+  for (size_t i = 0; i < cat.modes.size() && i < 32; ++i)
+    if (w[1] >> i & 1) s.modes.insert(cat.modes[i].id);
+  // mode_lab.py rewrites the same menu table without touching the marker: compare the entries too.
+  auto qids = merge_modes(cat, s.modes).rows[kRowsListNtsc];
+  for (size_t i = 0; i <= qids.size() && s.modes_known; ++i) {
+    auto r = link_->read32(t.ring + t.bytes + i * 16);
+    if (!r) return err(r.error());
+    s.modes_known = *r == (i < qids.size() ? 0x01010000u | qids[i] : 0xFFFFu);
+  }
+  if (!s.modes_known) s.modes.clear();
+  return {};
+}
+
+Status Camera::check_modes_possible() {
+  auto rd = [&](uint64_t va, uint32_t& out) -> Status {
+    auto r = link_->read32(va);
+    if (!r) return err(r.error());
+    out = *r;
+    return {};
+  };
+  uint32_t site_a = 0, word0 = 0, handler = 0;
+  LB_TRY(rd(SITEA_VA, site_a));
+  LB_TRY(rd(CAVE, word0));
+  LB_TRY(rd(OP66_VA, handler));
+  if (site_a != SITEA_STOCK)
+    return err("Lightbulb OS is running or armed. Recording modes need a freshly started camera: take the battery out for 5 seconds, "
+               "then connect in Service Mode without starting Lightbulb.");
+  if (handler != OP66_STOCK && handler != HANDLER_BRANCH) return err("The camera is in an unknown state. Take the battery out for 5 seconds.");
+  if (word0 != 0 && word0 != STUB_WORD0)
+    return err("Another program is in the camera's memory (Lightbulb was started before). Take the battery out for 5 seconds, then set the modes first.");
+  if (word0 == 0 && handler != OP66_STOCK) return err("The camera is in an unknown state. Take the battery out for 5 seconds.");
+  return {};
+}
+
+Result<int> Camera::set_modes(const ModeSet& ids, const Selections& patches, bool dry_run,
+                              bool unarm_when_empty, const StepProgress& progress) {
+  auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
+  auto& cat = builtin_modes();
+  prog("Checking camera state", 0.02f);
+  auto pre = check_preconditions();
+  if (!pre) return err(pre.error());
+  if (!pre->ok) return err("Camera check failed. " + pre->explain());
+  CameraStatus now;
+  LB_TRY(read_modes(now));
+  if (!now.modes_active && ids.empty()) return 0;
+
+  // Cells to write: those of the picked modes, and those to give back.
+  auto merged = merge_modes(cat, ids);
+  std::set<int> touch;
+  for (auto& [i, v] : merged.cells) touch.insert(i);
+  if (now.modes_active && !now.modes_known)
+    for (int i = 0; i < int(cat.cells.size()); ++i) touch.insert(i);
+  else
+    for (auto& [i, v] : merge_modes(cat, now.modes).cells) touch.insert(i);
+
+  std::map<std::pair<bool, uint64_t>, uint32_t> patched;  // what the ordinary patches want
+  std::map<uint64_t, std::set<uint32_t>> known;           // values a code cell may hold
+  for (auto& p : cat_.patches) {
+    int on = 0;
+    for (auto& [id, c] : patches)
+      if (id == p.id) on = c;
+    for (int c = 0; c < int(p.choices.size()); ++c)
+      for (auto& op : p.choices[c].ops)
+        for (int k = 0; k < op.count; ++k) {
+          uint64_t a = op.addr + uint64_t(k) * op.effective_stride();
+          if (op.kind == OpKind::Code32) known[a].insert(op.val);
+          if (c == on && c > 0) patched[{is16(op.kind), a}] = op.val;
+        }
+  }
+  for (auto& m : cat.modes)
+    for (auto& [i, v] : m.ops)
+      if (cat.cells[i].kind == OpKind::Code32) known[cat.cells[i].addr].insert(v);
+
+  std::vector<W> writes;
+  for (int i : touch) {
+    auto& c = cat.cells[i];
+    if (!addr_allowed(c.kind, c.addr)) return err("Blocked address " + hex(c.addr, 9) + " in a recording mode");
+    uint32_t v = c.stock;
+    if (auto m = merged.cells.find(i); m != merged.cells.end()) v = m->second;
+    else if (auto p = patched.find({is16(c.kind), c.addr}); p != patched.end()) v = p->second;
+    writes.push_back({c.addr, v, is16(c.kind)});
+  }
+
+  // Recording menu: copy the stock tables and add our entries, or point back at the stock tables.
+  std::vector<uint8_t> copies;
+  uint32_t n_copies = 0;
+  for (size_t ti = 0; ti < tables().size(); ++ti) {
+    auto& t = tables()[ti];
+    auto& rows = merged.rows[ti];
+    bool moved = !ids.empty() && (t.always || !rows.empty());
+    uint64_t target = moved ? t.ring : t.stock;
+    if (moved) {
+      put32(copies, uint32_t(t.ring));
+      put32(copies, uint32_t(t.stock));
+      put32(copies, t.bytes);
+      ++n_copies;
+      uint64_t a = t.ring + t.bytes;
+      auto add = [&](uint32_t v) { writes.push_back({a, v, false}); a += 4; };
+      for (auto q : rows) {
+        if (t.ui) { add(0x01010000u | q); add(0); add(0); add(0); }
+        else add(q | uint32_t(0x8000 | q) << 16);
+      }
+      if (t.ui) { add(0xFFFF); add(0); add(0); add(0); }
+      else add(0xFFFFFFFF);
+      if (a > t.limit) return err("Too many recording modes for the camera menu");
+    }
+    for (auto p : t.ptrs) {
+      writes.push_back({p, uint32_t(target), false});
+      writes.push_back({p + 4, uint32_t(target >> 32), false});
+    }
+  }
+  uint32_t mask = mask_of(cat, ids);
+  writes.push_back({MARKER, ids.empty() ? 0 : MARK_MAGIC, false});
+  writes.push_back({MARKER + 4, mask, false});
+  writes.push_back({MARKER + 8, ~mask, false});
+  writes.push_back({MARKER + 12, catalog_id(cat), false});
+  for (auto& w : writes)
+    if (!w.half && (w.addr >= 0x1C8C00000 || (w.addr >= 0x1028CF000 && w.addr < 0x1028D2000)) &&
+        !addr_allowed(OpKind::Dram32, w.addr))
+      return err("Blocked address " + hex(w.addr, 9));
+  if (writes.size() > MAX_OPS) return err("Too many changes for one step (" + std::to_string(writes.size()) + ")");
+  if (dry_run) return int(writes.size());
+
+  // Nothing is written unless the camera is in a state we know.
+  auto rd = [&](uint64_t va, uint32_t& out) -> Status {
+    auto r = link_->read32(va);
+    if (!r) return err(r.error());
+    out = *r;
+    return {};
+  };
+  LB_TRY(check_modes_possible());
+  uint32_t word0, handler;
+  LB_TRY(rd(CAVE, word0));
+  LB_TRY(rd(OP66_VA, handler));
+  if (!now.modes_active)
+    for (auto& t : tables())
+      for (auto p : t.ptrs) {
+        uint32_t lo, hi;
+        LB_TRY(rd(p, lo));
+        LB_TRY(rd(p + 4, hi));
+        if ((uint64_t(hi) << 32 | lo) != t.stock) return err("The camera's recording menu isn't stock at " + hex(p, 9));
+      }
+  size_t code_total = 0;
+  for (int i : touch)
+    if (cat.cells[i].kind == OpKind::Code32) ++code_total;
+  size_t code_checked = 0;
+  for (int i : touch) {
+    auto& c = cat.cells[i];
+    if (c.kind != OpKind::Code32) continue;
+    ++code_checked;
+    if (code_total > 0 && ((code_checked & 3) == 1 || code_checked == code_total))
+      prog("Checking code anchors (" + std::to_string(code_checked) + "/" + std::to_string(code_total) + ")",
+           0.05f + 0.12f * float(code_checked) / float(code_total));
+    uint32_t cur;
+    LB_TRY(rd(c.addr, cur));
+    if (cur != c.stock && !known[c.addr].count(cur))
+      return err("Unexpected code at " + hex(c.addr, 9) + " (" + hex(cur) + "). Nothing was changed.");
+  }
+
+  if (word0 == 0) {
+    LB_TRY(link_->write_block(CAVE, cat.stub, [&](size_t done, size_t total) {
+      if ((done & 15) == 0 || done == total)
+        prog("Uploading commit stub (" + std::to_string(done) + " / " + std::to_string(total) + " B)",
+             0.18f + 0.10f * float(done) / float(std::max<size_t>(1, total)));
+    }));
+  }
+  // Always read back EVERY byte of the commit program in CAVE before arming/executing op 0x66.
+  LB_TRY(verify_bytes(*link_, CAVE, cat.stub, "Verifying commit stub", 0.28f, 0.36f, progress));
+  if (handler != HANDLER_BRANCH) {
+    prog("Arming commit handler", 0.37f);
+    LB_TRY(link_->write32(OP66_VA, HANDLER_BRANCH));
+    LB_TRY(rd(OP66_VA, handler));
+    if (handler != HANDLER_BRANCH) return err("Could not prepare the camera. Nothing was changed.");
+  }
+
+  (void)unarm_when_empty;  // Keep OP66_VA armed until battery pull to avoid ARM64 I-cache poison.
+  std::vector<uint8_t> buf;
+  put32(buf, STAGE_MAGIC);
+  put32(buf, uint32_t(writes.size()));
+  put32(buf, 0);
+  put32(buf, n_copies);
+  buf.insert(buf.end(), copies.begin(), copies.end());
+  for (auto& w : writes) {
+    put32(buf, uint32_t(w.addr) | (w.half ? 1 : 0));
+    put32(buf, w.val);
+  }
+  LB_TRY(link_->write_block(STAGE, buf, [&](size_t done, size_t total) {
+    if ((done & 31) == 0 || done == total)
+      prog("Staging mode writes (" + std::to_string(done) + " / " + std::to_string(total) + " B)",
+           0.38f + 0.24f * float(done) / float(std::max<size_t>(1, total)));
+  }));
+  // Read back EVERY byte of the staged address/value list before executing op 0x66.
+  if (auto v = verify_bytes(*link_, STAGE, buf, "Verifying stage buffer", 0.62f, 0.80f, progress); !v) {
+    (void)link_->write32(STAGE, 0);  // disarm magic so nothing can execute
+    return err(v.error() + ". Aborted before running op 0x66; nothing was applied.");
+  }
+  prog("Committing " + std::to_string(writes.size()) + " writes & flushing caches", 0.82f);
+  auto run = link_->run_op66();  // the answer may get lost; the report below decides
+  uint32_t done, applied;
+  LB_TRY(rd(STAGE + 8, done));
+  LB_TRY(rd(STAGE + 12, applied));
+  if (done == STAGE_DONE_ERR)
+    return err("The camera commit stub rejected an out-of-range address (PAE6, " + std::to_string(applied) +
+               " of " + std::to_string(writes.size()) + "). Take the battery out for 5 seconds.");
+  if (done != STAGE_DONE || applied != writes.size())
+    return err("The camera did not confirm the recording modes (" + hex(done) + ", " + std::to_string(applied) + " of " +
+               std::to_string(writes.size()) + ")" + (run ? "" : ": " + run.error()) + ". Take the battery out for 5 seconds.");
+  prog("Verifying mode state", 0.86f);
+  CameraStatus after;
+  LB_TRY(read_modes(after));
+  if (after.modes_active == ids.empty() || !after.modes_known || after.modes != ids)
+    return err("The recording modes did not read back correctly. Take the battery out for 5 seconds.");
+  size_t code_verified = 0;
+  for (int i : touch) {
+    auto& c = cat.cells[i];
+    if (c.kind != OpKind::Code32) continue;
+    ++code_verified;
+    if (code_total > 0 && ((code_verified & 3) == 1 || code_verified == code_total))
+      prog("Verifying code (" + std::to_string(code_verified) + "/" + std::to_string(code_total) + ")",
+           0.88f + 0.11f * float(code_verified) / float(code_total));
+    uint32_t cur;
+    LB_TRY(rd(c.addr, cur));
+    auto m = merged.cells.find(i);
+    auto p = patched.find({false, c.addr});
+    if (cur != (m != merged.cells.end() ? m->second : p != patched.end() ? p->second : c.stock))
+      return err("A change did not read back correctly at " + hex(c.addr, 9) + ". Take the battery out for 5 seconds.");
+  }
+  prog("Modes applied", 1.0f);
+  return int(writes.size());
+}
+
+Status Camera::commit_stub_writes(const std::vector<StubWrite>& writes, bool unarm_after,
+                                  const StepProgress& progress) {
+  auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
+  if (writes.empty()) return {};
+  if (writes.size() > MAX_OPS) return err("Too many changes for one commit step");
+  auto& cat = builtin_modes();
+  auto rd = [&](uint64_t va, uint32_t& out) -> Status {
+    auto r = link_->read32(va);
+    if (!r) return err(r.error());
+    out = *r;
+    return {};
+  };
+  prog("Preparing cache-flush stub", 0.05f);
+  LB_TRY(check_modes_possible());
+  uint32_t word0 = 0, handler = 0;
+  LB_TRY(rd(CAVE, word0));
+  LB_TRY(rd(OP66_VA, handler));
+  if (word0 == 0) {
+    LB_TRY(link_->write_block(CAVE, cat.stub, [&](size_t done, size_t total) {
+      if ((done & 15) == 0 || done == total)
+        prog("Uploading commit stub (" + std::to_string(done) + " / " + std::to_string(total) + " B)",
+             0.08f + 0.16f * float(done) / float(std::max<size_t>(1, total)));
+    }));
+  }
+  // Always read back EVERY byte of the commit program in CAVE before arming/executing op 0x66.
+  LB_TRY(verify_bytes(*link_, CAVE, cat.stub, "Verifying commit stub", 0.24f, 0.36f, progress));
+  if (handler != HANDLER_BRANCH) {
+    prog("Arming commit handler", 0.38f);
+    LB_TRY(link_->write32(OP66_VA, HANDLER_BRANCH));
+    LB_TRY(rd(OP66_VA, handler));
+    if (handler != HANDLER_BRANCH) return err("Could not arm the cache-flush commit handler.");
+  }
+  (void)unarm_after;  // Keep OP66_VA armed until battery pull to avoid ARM64 I-cache poison.
+  std::vector<uint8_t> buf;
+  put32(buf, STAGE_MAGIC);
+  put32(buf, uint32_t(writes.size()));
+  put32(buf, 0);
+  put32(buf, 0);
+  for (auto& w : writes) {
+    put32(buf, uint32_t(w.addr) | (w.half ? 1 : 0));
+    put32(buf, w.val);
+  }
+  LB_TRY(link_->write_block(STAGE, buf, [&](size_t done, size_t total) {
+    if ((done & 15) == 0 || done == total)
+      prog("Staging code patch (" + std::to_string(done) + " / " + std::to_string(total) + " B)",
+           0.40f + 0.24f * float(done) / float(std::max<size_t>(1, total)));
+  }));
+  // Read back EVERY byte of the staged address/value list before executing op 0x66.
+  if (auto v = verify_bytes(*link_, STAGE, buf, "Verifying stage buffer", 0.64f, 0.86f, progress); !v) {
+    (void)link_->write32(STAGE, 0);  // disarm magic so nothing can execute
+    return err(v.error() + ". Aborted before running op 0x66; nothing was applied.");
+  }
+  prog("Flushing CPU caches (op 0x66)", 0.88f);
+  auto run = link_->run_op66();
+  uint32_t done, applied;
+  LB_TRY(rd(STAGE + 8, done));
+  LB_TRY(rd(STAGE + 12, applied));
+  if (done == STAGE_DONE_ERR)
+    return err("The camera commit stub rejected an out-of-range address (PAE6, " + std::to_string(applied) +
+               " of " + std::to_string(writes.size()) + ").");
+  if (done != STAGE_DONE || applied != writes.size())
+    return err("The camera did not confirm the code commit (" + hex(done) + ", " + std::to_string(applied) + " of " +
+               std::to_string(writes.size()) + ")" + (run ? "" : ": " + run.error()) + ".");
+  prog("Caches flushed", 1.0f);
+  return {};
+}
+
+}  // namespace lb
