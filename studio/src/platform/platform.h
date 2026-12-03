@@ -84,6 +84,16 @@ class LineProcess {
 Result<std::unique_ptr<LineProcess>> spawn_line_process(const std::vector<std::string>& argv,
                                                         const fs::path& cwd);
 
+// ---------------------------------------------------------------- updates
+// HTTPS download to a file. Fails when it is larger than max_bytes.
+Status http_download(const std::string& url, const fs::path& dst, uint64_t max_bytes);
+fs::path update_file();  // where a new version of this app is downloaded to
+// Puts the downloaded version in place (Android: asks the system to install it).
+Status install_update(const fs::path& file, const std::string& version);
+void prepare_restart();      // start the new version when main() ends
+void restart_if_prepared();
+void clean_old_update();     // at start: remove leftovers
+
 // Default Python interpreter name for this OS ("python3" or "py").
 std::string default_python();
 

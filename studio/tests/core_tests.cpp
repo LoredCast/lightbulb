@@ -20,6 +20,9 @@
 #include "fake_s5_camera.h"
 #include "core/sd_card.h"
 #include "core/sha256.h"
+#include "core/updates.h"
+#include "core/settings.h"
+#include "platform/platform.h"
 #include "nlohmann/json.hpp"
 
 namespace fs = std::filesystem;
@@ -562,9 +565,50 @@ static void test_stop() {
   CHECK(raw->log.empty() && proto.retries() == 0);
 }
 
+static void test_updates() {
+  CHECK(version_newer("1.10", "1.9") && version_newer("2.0.1", "2.0") && !version_newer("1.3", "1.3.0") && !version_newer("1.2", "1.3"));
+  CHECK(!version_newer("2-beta", "1.0") && !version_newer("", "1") && !version_newer("1..2", "1"));
+  std::string body(5000, 'x');
+  std::string sha = Sha256::hex_of({reinterpret_cast<const unsigned char*>(body.data()), body.size()});
+  const std::string base = "https://github.com/LoredCast/lightbulb/releases/download/";
+  auto rel = [&](const std::string& tag, const std::string& file, const std::string& url, const std::string& digest, size_t size, const char* extra = "") {
+    return nlohmann::json{{"tag_name", tag}, {"draft", std::string(extra) == "draft"}, {"prerelease", std::string(extra) == "pre"},
+                          {"assets", {{{"name", file}, {"browser_download_url", url}, {"digest", digest}, {"size", size}}}}};
+  };
+  nlohmann::json list = nlohmann::json::array();
+  list.push_back(rel("os-v1.3", "BULB.TXT", base + "os-v1.3/BULB.TXT", "sha256:" + sha, body.size()));
+  list.push_back(rel("os-v1.10", "BULB.TXT", base + "os-v1.10/BULB.TXT", "sha256:" + sha, body.size()));
+  list.push_back(rel("os-v1.4", "BULB.TXT", base + "os-v1.4/BULB.TXT", "sha256:" + sha, body.size()));
+  list.push_back(rel("os-v9", "BULB.TXT", base + "os-v9/BULB.TXT", "sha256:" + sha, body.size(), "draft"));
+  list.push_back(rel("os-v8", "BULB.TXT", base + "os-v8/BULB.TXT", "sha256:" + sha, body.size(), "pre"));
+  list.push_back(rel("os-v7", "BULB.TXT", "https://example.com/BULB.TXT", "sha256:" + sha, body.size()));
+  list.push_back(rel("os-v6", "BULB.TXT", base + "x", "", body.size()));
+  list.push_back(rel("os-v5", "BULB.TXT", base + "x", "sha256:" + sha, 900u << 20));
+  list.push_back(rel("studio-v3.0.0", "app", base + "studio-v3.0.0/app", "sha256:" + sha, body.size()));
+  list.push_back(7);
+  auto r = parse_releases(list.dump(), "app");
+  CHECK(r && r->os && r->os->version == "1.10" && r->studio && r->studio->version == "3.0.0");
+  CHECK(parse_releases("[]", "app") && !parse_releases("[]", "app")->os);
+  CHECK(!parse_releases("{\"message\":\"Not Found\"}", "app") && !parse_releases("<html>", "app"));
+  CHECK(parse_releases(R"([{"tag_name":null,"assets":3},{"tag_name":"os-v1","assets":[{"name":5}]}])", "app"));
+  TempDir t;
+  fs::path dst = t.p / "sub" / "BULB.TXT";
+  auto good = [&](const std::string&, const fs::path& p, uint64_t) { write_file(p, body); return Status{}; };
+  auto bad = [&](const std::string&, const fs::path& p, uint64_t) { write_file(p, std::string(5000, 'y')); return Status{}; };
+  auto off = [&](const std::string&, const fs::path&, uint64_t) { return Status(err("offline")); };
+  CHECK(download_release(*r->os, dst, good) && read_file(dst) == body);
+  write_file(dst, "keep me");
+  CHECK(!download_release(*r->os, dst, bad) && read_file(dst) == "keep me");
+  CHECK(!download_release(*r->os, dst, off) && read_file(dst) == "keep me");
+  std::error_code ec;
+  CHECK(!fs::exists(dst.string() + ".part", ec));
+  CHECK(!platform::http_download("http://example.com/", t.p / "x", 100));  // never without https
+}
+
 int main() {
   struct { const char* name; void (*fn)(); } tests[] = {
       {"sha256", test_sha256},
+      {"updates from GitHub", test_updates},
       {"catalog", test_catalog},
       {"guardrails", test_guardrails},
       {"apply parity with original bridge", test_apply_parity},

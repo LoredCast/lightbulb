@@ -59,6 +59,84 @@ public class MainActivity extends SDLActivity {
         System.exit(0);  // native state must not survive into the next start
     }
 
+    // -------------------------------------------------------------- updates
+    /** "" when done, otherwise what went wrong. */
+    public static String download(String url, String file, long max) {
+        if (!url.startsWith("https://")) return "Not a secure address.";
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();  // follows https redirects only
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(15000);
+            c.setRequestProperty("User-Agent", "lightbulb-studio");
+            int code = c.getResponseCode();
+            if (code == 404) return "Nothing to download there yet.";
+            if (code != 200) return "GitHub answered with error " + code + ".";
+            try (java.io.InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(file)) {
+                byte[] buf = new byte[65536];
+                long total = 0;
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    if ((total += n) > max) return "The download has the wrong size.";
+                    out.write(buf, 0, n);
+                }
+            }
+            return "";
+        } catch (Exception e) {
+            return "No connection to GitHub.";
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static android.content.BroadcastReceiver installResult;
+
+    /** Hands the file to Android, which asks the user. It must be signed with the same key as this app. */
+    public static String installApk(String file) {
+        try {
+            android.content.pm.PackageInstaller pi = self.getPackageManager().getPackageInstaller();
+            android.content.pm.PackageInstaller.SessionParams p = new android.content.pm.PackageInstaller.SessionParams(
+                    android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            p.setAppPackageName(self.getPackageName());
+            String action = self.getPackageName() + ".INSTALL";
+            if (installResult == null) {
+                installResult = new android.content.BroadcastReceiver() {
+                    @Override public void onReceive(Context ctx, Intent i) {
+                        int s = i.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS, -1);
+                        if (s == android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                            Intent ask = (Intent) i.getParcelableExtra(Intent.EXTRA_INTENT);
+                            if (ask != null) self.startActivity(ask);
+                        } else if (s != android.content.pm.PackageInstaller.STATUS_SUCCESS
+                                && s != android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED) {
+                            String m = i.getStringExtra(android.content.pm.PackageInstaller.EXTRA_STATUS_MESSAGE);
+                            android.widget.Toast.makeText(self, "Update not installed: " + m, android.widget.Toast.LENGTH_LONG).show();
+                        }
+                    }
+                };
+                android.content.IntentFilter f = new android.content.IntentFilter(action);
+                if (Build.VERSION.SDK_INT >= 33) self.registerReceiver(installResult, f, Context.RECEIVER_NOT_EXPORTED);
+                else self.registerReceiver(installResult, f);
+            }
+            int id = pi.createSession(p);
+            try (android.content.pm.PackageInstaller.Session s = pi.openSession(id)) {
+                try (FileInputStream in = new FileInputStream(file);
+                     java.io.OutputStream out = s.openWrite("app", 0, new java.io.File(file).length())) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    s.fsync(out);
+                }
+                Intent i = new Intent(action).setPackage(self.getPackageName());
+                int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
+                                                        : PendingIntent.FLAG_UPDATE_CURRENT;
+                s.commit(PendingIntent.getBroadcast(self, id, i, flags).getIntentSender());
+            }
+            return "";
+        } catch (Exception e) {
+            return "Android could not start the installation: " + e.getMessage();
+        }
+    }
+
     // ------------------------------------------------------------------ USB
     private static UsbDeviceConnection conn;
     private static String askedFor = "";

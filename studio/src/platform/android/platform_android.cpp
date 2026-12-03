@@ -235,6 +235,33 @@ fs::path executable_dir() { return app_dir(); }
 void reveal_in_file_manager(const fs::path&) {}
 std::string default_python() { return ""; }
 
+Status http_download(const std::string& url, const fs::path& dst, uint64_t max_bytes) {
+  JNIEnv* e = env();
+  if (!e) return err("not ready");
+  Frame f(e);
+  auto r = e->CallStaticObjectMethod(g_cls, method(e, "download", "(Ljava/lang/String;Ljava/lang/String;J)Ljava/lang/String;"),
+                                     e->NewStringUTF(url.c_str()), e->NewStringUTF(dst.c_str()), jlong(max_bytes));
+  if (e->ExceptionCheck()) return err("No connection to GitHub.");
+  std::string s = str(e, r);
+  return s.empty() ? Status{} : Status(err(s));
+}
+fs::path update_file() { return app_dir() / "update.apk"; }
+Status install_update(const fs::path& file, const std::string&) {
+  JNIEnv* e = env();
+  if (!e) return err("not ready");
+  Frame f(e);
+  auto r = e->CallStaticObjectMethod(g_cls, method(e, "installApk", "(Ljava/lang/String;)Ljava/lang/String;"), e->NewStringUTF(file.c_str()));
+  if (e->ExceptionCheck()) return err("Android could not start the installation.");
+  std::string s = str(e, r);
+  return s.empty() ? Status{} : Status(err(s));
+}
+void prepare_restart() {}  // Android closes and updates the app itself
+void restart_if_prepared() {}
+void clean_old_update() {
+  std::error_code ec;
+  fs::remove(update_file(), ec);
+}
+
 void android_pick_card(std::function<void(std::string)> done) {
   {
     std::lock_guard lk(g_pick_mu);

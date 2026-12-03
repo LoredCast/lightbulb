@@ -65,6 +65,15 @@ The UI reflows instead of clipping, down to a 360 x 480 window (phone sized), so
 
 Screenshots at 380, 560, 900 and 1600 px wide are in `docs/screenshots/` (`phone.png` puts the four screens side by side at 380 px).
 
+## Updates
+
+Studio asks GitHub for new releases at start and every 6 hours. You can turn this off in Settings.
+
+- **Lightbulb OS:** the newest `BULB.TXT` is downloaded by itself. It's used unless you chose a file or have your own build. It goes onto a card only when you press Install or Update.
+- **Studio:** a bar offers the new version. Release builds install it: Windows and Linux swap the program file, and Android asks you first. Builds you made yourself only open the download page.
+- Each download must match the SHA-256 that GitHub lists for it. Otherwise, nothing changes.
+- Linux uses `curl` or `wget`. macOS has no update builds yet.
+
 ## How the camera link works (important)
 
 The uploaded `rig.py`, `b22_isp_pipeline_audit.py` and `s5ii_m5_fbscan.py` are now the reference:

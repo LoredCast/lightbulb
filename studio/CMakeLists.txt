@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(lightbulb_studio VERSION 2.1.1 LANGUAGES C CXX)
+project(lightbulb_studio VERSION 2.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -78,9 +78,9 @@ elseif(WIN32)
   list(APPEND LB_PLATFORM_SOURCES src/platform/windows/platform_windows.cpp)
   enable_language(RC)
 elseif(APPLE)
-  list(APPEND LB_PLATFORM_SOURCES src/platform/macos/platform_macos.cpp src/platform/posix/process_posix.cpp src/platform/posix/fs_posix.cpp)
+  list(APPEND LB_PLATFORM_SOURCES src/platform/macos/platform_macos.cpp src/platform/posix/update_posix.cpp src/platform/posix/process_posix.cpp src/platform/posix/fs_posix.cpp)
 else()
-  list(APPEND LB_PLATFORM_SOURCES src/platform/linux/platform_linux.cpp src/platform/posix/process_posix.cpp src/platform/posix/fs_posix.cpp)
+  list(APPEND LB_PLATFORM_SOURCES src/platform/linux/platform_linux.cpp src/platform/posix/update_posix.cpp src/platform/posix/process_posix.cpp src/platform/posix/fs_posix.cpp)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -100,6 +100,7 @@ add_library(lb_core STATIC
   src/core/sha256.cpp
   src/core/support_bundle.cpp
   src/core/settings.cpp
+  src/core/updates.cpp
   src/core/jobs.cpp
   src/core/log.cpp
   ${LB_PLATFORM_SOURCES})
@@ -108,6 +109,7 @@ target_include_directories(lb_core PUBLIC src third_party)
 # Native USB (libusb-1.0). Without it the app still builds and uses the Python helper.
 if(WIN32)
   target_compile_definitions(lb_core PUBLIC _WIN32_WINNT=0x0A00)
+  target_link_libraries(lb_core PUBLIC winhttp)
 endif()
 option(LB_NATIVE_USB "Talk to the camera with libusb instead of the Python helper" ON)
 set(LB_HAVE_LIBUSB OFF)
@@ -179,6 +181,7 @@ set(LB_APP_SOURCES
   src/ui/app.cpp
   src/ui/theme.cpp
   src/ui/widgets.cpp
+  src/ui/updates_ui.cpp
   src/ui/tab_sd.cpp
   src/ui/tab_start.cpp
   src/ui/tab_patches.cpp
@@ -198,6 +201,11 @@ else()
 endif()
 target_link_libraries(${LB_APP_TARGET} PRIVATE lb_core imgui SDL3::SDL3)
 target_compile_definitions(${LB_APP_TARGET} PRIVATE LB_VERSION="${PROJECT_VERSION}")
+# Release builds may replace themselves with a newer release. Your own builds only tell you about it.
+option(LB_SELF_UPDATE "Let the app install its own updates (official releases)" OFF)
+if(LB_SELF_UPDATE)
+  target_compile_definitions(${LB_APP_TARGET} PRIVATE LB_SELF_UPDATE)
+endif()
 if(APPLE)
   set_target_properties(${LB_APP_TARGET} PROPERTIES MACOSX_BUNDLE TRUE)
 endif()

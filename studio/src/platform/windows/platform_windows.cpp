@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <winhttp.h>
 #include <winioctl.h>
 
 #include <algorithm>
@@ -269,6 +270,87 @@ Result<std::unique_ptr<LineProcess>> spawn_line_process(const std::vector<std::s
   auto h = spawn(argv, cwd, true);
   if (!h) return err(h.error());
   return std::unique_ptr<LineProcess>(std::make_unique<WinLineProcess>(*h));
+}
+
+namespace {
+struct Net {  // closes WinHTTP handles
+  HINTERNET h = nullptr;
+  ~Net() { if (h) WinHttpCloseHandle(h); }
+};
+fs::path exe_path() {
+  std::wstring buf(32768, L'\0');
+  buf.resize(GetModuleFileNameW(nullptr, buf.data(), DWORD(buf.size())));
+  return fs::path(buf);
+}
+fs::path old_exe() { fs::path p = exe_path(); p += L".old"; return p; }
+fs::path g_restart;
+}  // namespace
+
+Status http_download(const std::string& url, const fs::path& dst, uint64_t max_bytes) {
+  std::wstring w = widen(url), host(256, L'\0'), path(4096, L'\0');
+  URL_COMPONENTS u{};
+  u.dwStructSize = sizeof u;
+  u.lpszHostName = host.data(); u.dwHostNameLength = DWORD(host.size());
+  u.lpszUrlPath = path.data(); u.dwUrlPathLength = DWORD(path.size());
+  if (!WinHttpCrackUrl(w.c_str(), 0, 0, &u) || u.nScheme != INTERNET_SCHEME_HTTPS) return err("Not a secure address: " + url);
+  Net s{WinHttpOpen(L"lightbulb-studio", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0)};
+  if (!s.h) s.h = WinHttpOpen(L"lightbulb-studio", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
+  if (!s.h) return last_err("Network");
+  WinHttpSetTimeouts(s.h, 10000, 10000, 15000, 15000);
+  Net c{WinHttpConnect(s.h, host.c_str(), u.nPort, 0)};
+  Net r{c.h ? WinHttpOpenRequest(c.h, L"GET", path.c_str(), nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE) : nullptr};
+  if (!r.h || !WinHttpSendRequest(r.h, nullptr, 0, nullptr, 0, 0, 0) || !WinHttpReceiveResponse(r.h, nullptr))
+    return err("No connection to GitHub.");
+  DWORD code = 0, n = sizeof code;
+  WinHttpQueryHeaders(r.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &code, &n, nullptr);
+  if (code != 200) return err(code == 404 ? "Nothing to download there yet." : "GitHub answered with error " + std::to_string(code) + ".");
+  HANDLE f = CreateFileW(dst.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return last_err("Write " + dst.string());
+  Status st;
+  uint64_t total = 0;
+  std::string buf(65536, '\0');
+  for (;;) {
+    DWORD got = 0, put = 0;
+    if (stopping()) st = err("Lightbulb Studio is closing");
+    else if (!WinHttpReadData(r.h, buf.data(), DWORD(buf.size()), &got)) st = err("The connection broke off.");
+    else if ((total += got) > max_bytes) st = err("The download has the wrong size.");
+    else if (got && (!WriteFile(f, buf.data(), got, &put, nullptr) || put != got)) st = last_err("Write " + dst.string());
+    if (!st || !got) break;
+  }
+  CloseHandle(f);
+  return st;
+}
+
+fs::path update_file() { fs::path p = exe_path(); p += L".new"; return p; }
+
+// A running .exe cannot be overwritten, but it can be renamed.
+Status install_update(const fs::path& file, const std::string&) {
+  g_restart = exe_path();
+  if (!MoveFileExW(g_restart.c_str(), old_exe().c_str(), MOVEFILE_REPLACE_EXISTING)) return last_err("Replace this program");
+  if (!MoveFileExW(file.c_str(), g_restart.c_str(), MOVEFILE_WRITE_THROUGH)) {
+    Error e = last_err("Install the new version");
+    MoveFileExW(old_exe().c_str(), g_restart.c_str(), 0);
+    return e;
+  }
+  return {};
+}
+
+void prepare_restart() {}
+void restart_if_prepared() {
+  if (g_restart.empty()) return;
+  STARTUPINFOW si{};
+  si.cb = sizeof si;
+  PROCESS_INFORMATION pi{};
+  std::wstring cl = L"\"" + g_restart.wstring() + L"\"";
+  if (CreateProcessW(g_restart.c_str(), cl.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+}
+void clean_old_update() {
+  std::error_code ec;
+  fs::remove(old_exe(), ec);
+  fs::remove(update_file(), ec);
 }
 
 std::string default_python() { return "py"; }

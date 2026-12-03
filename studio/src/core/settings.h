@@ -29,6 +29,7 @@ struct Settings {
   std::string last_sd;
   std::map<std::string, int> patch_selection;  // remembered patch picks
   float accent_kelvin = 2400.f;                // accent color, as a light temperature
+  bool auto_update = true;                     // ask GitHub for new versions
   float ui_scale = 0.f;                        // 0 => follow the display
 
   std::filesystem::path bulb_path() const;

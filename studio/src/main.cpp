@@ -17,6 +17,7 @@
 
 #include "core/log.h"
 #include "core/settings.h"
+#include "platform/platform.h"
 #include "core/shutdown.h"
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
@@ -56,7 +57,10 @@ Args parse(int argc, char** argv) {
     else if (s == "--size") std::sscanf(next().c_str(), "%dx%d", &a.width, &a.height);
     else if (s == "--scale") a.scale = std::stof(next());
     else if (s == "--frames") a.frames = std::stoi(next());
-    else if (s == "--help" || s == "-h") {
+    else if (s == "--version") {
+      std::printf("Lightbulb Studio %s\n", LB_VERSION);
+      std::exit(0);
+    } else if (s == "--help" || s == "-h") {
       std::printf("lightbulb-studio [--demo] [--tab sd|camera|patches|diagnostics] [--screenshot out.png --size WxH --scale F]\n");
       std::exit(0);
     }
@@ -110,6 +114,9 @@ struct TouchScroll {
       clear_hover = false;
       velocity = 0;
       start = pos = {e.button.x, e.button.y};
+      // SDL sends no motion for a tap on the same spot as the last one, but hover() cleared the position.
+      ImGui::GetIO().AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+      ImGui::GetIO().AddMousePosEvent(pos.x, pos.y);
       last_y = pos.y;
       window = 0;
       samples.assign(1, {SDL_GetTicksNS(), pos.y});
@@ -221,6 +228,7 @@ int main(int argc, char** argv) {
   SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait PortraitUpsideDown LandscapeLeft LandscapeRight");
   if (const char* dir = SDL_GetAndroidInternalStoragePath()) setenv("LB_ANDROID_DATA_DIR", dir, 1);
 #endif
+  lb::platform::clean_old_update();
   SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
   std::signal(SIGINT, on_signal);
   std::signal(SIGTERM, on_signal);
@@ -456,5 +464,6 @@ int main(int argc, char** argv) {
   SDL_GL_DestroyContext(gl);
   SDL_DestroyWindow(window);
   SDL_Quit();
+  lb::platform::restart_if_prepared();
   return rc;
 }
