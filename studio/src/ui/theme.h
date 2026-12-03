@@ -1,0 +1,52 @@
+// AMOLED theme: true black background, a single warm accent, high-contrast text.
+#pragma once
+
+#include "imgui.h"
+
+namespace lb::ui {
+
+namespace col {
+constexpr ImU32 Black = IM_COL32(0, 0, 0, 255);
+constexpr ImU32 Surface = IM_COL32(10, 10, 10, 255);      // cards
+constexpr ImU32 SurfaceHi = IM_COL32(20, 20, 20, 255);    // hover
+constexpr ImU32 Line = IM_COL32(30, 30, 30, 255);         // hairlines
+constexpr ImU32 Text = IM_COL32(236, 236, 236, 255);
+constexpr ImU32 TextDim = IM_COL32(140, 140, 140, 255);
+constexpr ImU32 TextFaint = IM_COL32(90, 90, 90, 255);
+inline ImU32 Accent = IM_COL32(255, 184, 0, 255);         // set by set_accent_kelvin(); default is lightbulb amber
+inline ImU32 AccentHover = IM_COL32(255, 204, 77, 255);
+constexpr ImU32 Ok = IM_COL32(61, 220, 132, 255);
+constexpr ImU32 Warn = IM_COL32(255, 159, 67, 255);
+constexpr ImU32 Bad = IM_COL32(255, 84, 89, 255);
+}  // namespace col
+
+struct Fonts {
+  ImFont* body = nullptr;
+  ImFont* bold = nullptr;
+  ImFont* mono = nullptr;
+};
+Fonts& fonts();
+
+namespace size {
+constexpr float Body = 16.f;
+constexpr float Small = 13.5f;
+constexpr float Title = 21.f;
+constexpr float Hero = 27.f;
+}  // namespace size
+
+void load_fonts();
+void apply_theme(float scale);
+
+// Accent as a light temperature: low is candle orange, 6500 is white, high is bluish.
+// A hand-tuned ramp rather than true blackbody colors, so every step looks clean on black.
+constexpr float kKelvinMin = 1800.f, kKelvinMax = 10000.f, kKelvinDefault = 2400.f;
+ImU32 kelvin_color(float k);
+void set_accent_kelvin(float k);
+ImU32 accent_alpha(int alpha);
+
+// The interface size can't change in the middle of a frame: request it here and the
+// main loop applies it before the next one. 0 = follow the display.
+void request_scale(float scale);
+bool take_scale_request(float* scale);
+
+}  // namespace lb::ui

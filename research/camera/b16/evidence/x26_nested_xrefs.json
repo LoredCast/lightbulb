@@ -1,0 +1,33 @@
+{
+  "va_lo": "0x117862ea8",
+  "va_hi": "0x117862ea8",
+  "ptr64_count": 4,
+  "ptr64": [
+    {
+      "file_off": "0x7f49508",
+      "va": "0x11786f508",
+      "range": "bss",
+      "target": "0x117862ea8"
+    },
+    {
+      "file_off": "0x7f49b60",
+      "va": "0x11786fb60",
+      "range": "bss",
+      "target": "0x117862ea8"
+    },
+    {
+      "file_off": "0x83a58b8",
+      "va": "0x117ccb8b8",
+      "range": "bss",
+      "target": "0x117862ea8"
+    },
+    {
+      "file_off": "0xd110d58",
+      "va": "0x11d4df868",
+      "range": "app",
+      "target": "0x117862ea8"
+    }
+  ],
+  "adrp_count": 0,
+  "adrp": []
+}

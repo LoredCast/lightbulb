@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+"""
+Lumix S5 II (MC8223 FW 3.7) — Internal Bayer RAW Video Lab (Milestone 1: Live DDR Probe & DNG Grabber)
+(s5ii_os/tools/raw_lab.py)
+
+100% READ-ONLY against camera hardware (uses only op 0x48 MMIO reads & op 0x75 DRAM reads).
+Volatile as of now.
+
+PROVEN S5 II BAYER RAW HARDWARE DMA REGISTERS (verified in rtdump.bin):
+  1. IM_PRO_SRO_PWCH (Sensor Readout -> DDR Bayer Pixel Write Channels, 0x11DAAFC20 / 0x11DAA4FF0):
+     - Unit 0 Ch 0: 0x16103E00   Unit 0 Ch 1: 0x16103F00
+     - Unit 1 Ch 0: 0x1610BE00   Unit 1 Ch 1: 0x1610BF00
+     - Unit 2 Ch 0: 0x16113E00   Unit 2 Ch 1: 0x16113F00
+     - Offsets: +0x08 PWTRG, +0x10 PWCTL (width/bits), +0x14 PWCIR (circular ring),
+                +0x18 PWBANK (bank count/en), +0x40..+0x58 PWSA[0..3] (4x64b DDR addrs),
+                +0x60..+0x78 PWSB[0..3], +0x80 PWSFS (line stride in bytes!)
+  2. IM_B2R (Bayer-to-RGB Input DDR DMA, 0x11DA64AD8):
+     - Pipe 0: 0x16220A90 (64-bit Bayer DDR addr)   shadow .bss @ 0x117D18BC0
+     - Pipe 1: 0x16221A90 (64-bit Bayer DDR addr)   shadow .bss @ 0x117D18C18
+"""
+
+from __future__ import annotations
+
+import argparse
+import struct
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent.parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+import mode_lab as ml  # noqa: E402
+
+# Proven IM_PRO_SRO_PWCH & IM_B2R hardware MMIO bases
+SRO_PWCH_CHANNELS: List[Tuple[str, int]] = [
+    ("SRO0_PWCH0", 0x16103E00),
+    ("SRO0_PWCH1", 0x16103F00),
+    ("SRO1_PWCH0", 0x1610BE00),
+    ("SRO1_PWCH1", 0x1610BF00),
+    ("SRO2_PWCH0", 0x16113E00),
+    ("SRO2_PWCH1", 0x16113F00),
+]
+
+B2R_INADDR_MMIO: List[Tuple[str, int, int]] = [
+    ("B2R_PIPE0", 0x16220A90, 0x117D18BC0),
+    ("B2R_PIPE1", 0x16221A90, 0x117D18C18),
+]
+
+# IMX410 (W, H, bits) lookup by drv_id for RAW frame sizing
+DRV_RAW_GEOM: Dict[int, Tuple[int, int, int]] = {
+    0x00: (6064, 4040, 14),
+    0x01: (6064, 4040, 12),
+    0x04: (2020, 1352, 12),
+    0x05: (2020, 1352, 11),
+    0x07: (3032, 2012, 12),
+    0x08: (3032, 2012, 11),
+    0x0B: (6064, 2360, 11),
+    0x12: (3032, 1718, 12),
+    0x13: (3032, 962, 11),
+    0x14: (3032, 1152, 11),
+    0x16: (3032, 1186, 11),
+    0x17: (6064, 1342, 12),
+}
+
+
+def _read64_mmio(bus: Any, base: int) -> int:
+    lo = bus.read32(base)
+    hi = bus.read32(base + 4)
+    return (hi << 32) | lo
+
+
+def probe_bayer_dma(bus: Any) -> Dict[str, Any]:
+    """Read live IMX410 mode + SRO_PWCH Bayer write rings + B2R Bayer read addresses."""
+    sensor_ptr = bus.read64(ml.IMX410_ACTIVE_PTR_VA)
+    drv_id, sensor_desc = ml.IMX410_PTR_TO_INFO.get(sensor_ptr, (-1, f"unknown @0x{sensor_ptr:09x}"))
+    geom = DRV_RAW_GEOM.get(drv_id, (3032, 2012, 12))
+
+    pwch_list = []
+    for name, base in SRO_PWCH_CHANNELS:
+        pwtrg = bus.read32(base + 0x08)
+        pwctl = bus.read32(base + 0x10)
+        pwcir = bus.read32(base + 0x14)
+        pwbank = bus.read32(base + 0x18)
+        pwsfs = bus.read32(base + 0x80)
+        pwsa = [_read64_mmio(bus, base + 0x40 + i * 8) for i in range(4)]
+        pwsb = [_read64_mmio(bus, base + 0x60 + i * 8) for i in range(4)]
+        pwch_list.append({
+            "name": name,
+            "base": base,
+            "pwtrg": pwtrg,
+            "pwctl": pwctl,
+            "pwcir": pwcir,
+            "pwbank": pwbank,
+            "stride_bytes": pwsfs,
+            "pwsa": pwsa,
+            "pwsb": pwsb,
+            "active": any(a != 0 for a in pwsa) or pwsfs != 0,
+        })
+
+    b2r_list = []
+    for name, mmio_va, bss_va in B2R_INADDR_MMIO:
+        b2r_list.append({
+            "name": name,
+            "mmio_va": mmio_va,
+            "mmio_addr": _read64_mmio(bus, mmio_va),
+            "bss_va": bss_va,
+            "bss_addr": bus.read64(bss_va),
+        })
+
+    w, h, bits = geom
+    raw12_frame_mb = (w * h * 12 / 8) / 1e6
+    raw16_frame_mb = (w * h * 2) / 1e6
+    return {
+        "sensor_ptr": sensor_ptr,
+        "drv_id": drv_id,
+        "sensor_desc": sensor_desc,
+        "width": w,
+        "height": h,
+        "bits": bits,
+        "raw12_mb_per_frame": raw12_frame_mb,
+        "raw12_mbps_24p": raw12_frame_mb * 24.0,
+        "raw16_mb_per_frame": raw16_frame_mb,
+        "pwch": pwch_list,
+        "b2r": b2r_list,
+    }
+
+
+def unpack_bayer_12le_packed(raw: bytes, width: int, height: int, stride: int) -> bytes:
+    """Unpack 12-bit tightly-packed little-endian Bayer (3 bytes = 2 pixels) -> 16-bit LE samples."""
+    out = bytearray(width * height * 2)
+    dst = 0
+    for y in range(height):
+        row_off = y * stride
+        for x in range(0, width - 1, 2):
+            off = row_off + (x // 2) * 3
+            if off + 3 > len(raw):
+                break
+            b0, b1, b2 = raw[off], raw[off + 1], raw[off + 2]
+            p0 = b0 | ((b1 & 0x0F) << 8)
+            p1 = (b1 >> 4) | (b2 << 4)
+            struct.pack_into("<HH", out, dst, p0, p1)
+            dst += 4
+    return bytes(out)
+
+
+def write_dng_16bit(
+    path: Path,
+    pixels_u16le: bytes,
+    width: int,
+    height: int,
+    bits: int = 12,
+    cfa_pattern: bytes = b"\x00\x01\x01\x02",  # RGGB
+    black_level: int = 256,
+) -> None:
+    """
+    Write a valid uncompressed 16-bit CFA Adobe DNG 1.4 (.dng) file directly from Bayer pixels.
+    Compatible with Darktable, RawTherapee, DaVinci Resolve, and dcraw/LibRaw!
+    """
+    expected = width * height * 2
+    if len(pixels_u16le) != expected:
+        raise ValueError(f"Expected {expected} bytes of 16-bit pixels, got {len(pixels_u16le)}")
+
+    white_level = (1 << bits) - 1
+    # Standard sRGB-like IMX410 starter ColorMatrix1 (D65 XYZ -> camera RGB, 9 SRATIONALs)
+    cm1 = [
+        (6800, 10000), (-1800, 10000), (-700, 10000),
+        (-4200, 10000), (12200, 10000), (2200, 10000),
+        (-900, 10000), (1900, 10000), (6500, 10000),
+    ]
+    model_bytes = b"Lumix S5 II (ModeLab RAW)\x00"
+    if len(model_bytes) & 1:
+        model_bytes += b"\x00"
+
+    # Layout: 8B TIFF hdr | IFD (19 entries * 12B + 6B = 234B) | extra tag values | pixel strip
+    ifd_off = 8
+    entries: List[Tuple[int, int, int, bytes]] = []
+    extra = bytearray()
+    extra_base = ifd_off + 2 + 19 * 12 + 4
+
+    def add_extra(blob: bytes) -> int:
+        pos = extra_base + len(extra)
+        extra.extend(blob)
+        if len(extra) & 1:
+            extra.append(0)
+        return pos
+
+    def put_inline(tag: int, typ: int, cnt: int, val_bytes: bytes) -> None:
+        assert len(val_bytes) <= 4
+        entries.append((tag, typ, cnt, val_bytes.ljust(4, b"\x00")))
+
+    def put_ref(tag: int, typ: int, cnt: int, blob: bytes) -> None:
+        off = add_extra(blob)
+        entries.append((tag, typ, cnt, struct.pack("<I", off)))
+
+    # TIFF/DNG tags MUST be sorted strictly ascending by tag ID!
+    put_inline(254, 4, 1, struct.pack("<I", 0))                # NewSubfileType = full-res RAW
+    put_inline(256, 4, 1, struct.pack("<I", width))            # ImageWidth
+    put_inline(257, 4, 1, struct.pack("<I", height))           # ImageLength
+    put_inline(258, 3, 1, struct.pack("<H", 16))               # BitsPerSample = 16
+    put_inline(259, 3, 1, struct.pack("<H", 1))                # Compression = Uncompressed
+    put_inline(262, 3, 1, struct.pack("<H", 32803))            # PhotometricInterpretation = CFA
+    put_ref(272, 2, len(model_bytes), model_bytes)             # Model
+    # Placeholder for StripOffsets (tag 273) — patched once extra length is final
+    strip_idx = len(entries)
+    put_inline(273, 4, 1, b"\x00\x00\x00\x00")
+    put_inline(274, 3, 1, struct.pack("<H", 1))                # Orientation = TopLeft
+    put_inline(277, 3, 1, struct.pack("<H", 1))                # SamplesPerPixel = 1
+    put_inline(278, 4, 1, struct.pack("<I", height))           # RowsPerStrip
+    put_inline(279, 4, 1, struct.pack("<I", expected))         # StripByteCounts
+    put_inline(33421, 3, 2, struct.pack("<HH", 2, 2))          # CFARepeatPatternDim = 2x2
+    put_inline(33422, 1, 4, cfa_pattern)                       # CFAPattern = RGGB
+    put_inline(50706, 1, 4, bytes([1, 4, 0, 0]))               # DNGVersion = 1.4.0.0
+    put_inline(50714, 4, 1, struct.pack("<I", black_level))    # BlackLevel
+    put_inline(50717, 4, 1, struct.pack("<I", white_level))    # WhiteLevel
+    cm_blob = b"".join(struct.pack("<ii", n, d) for n, d in cm1)
+    put_ref(50721, 10, 9, cm_blob)                             # ColorMatrix1
+    put_ref(50728, 5, 3, struct.pack("<IIIIII", 5000, 10000, 10000, 10000, 6200, 10000))  # AsShotNeutral
+
+    assert len(entries) == 19
+    pixel_off = extra_base + len(extra)
+    entries[strip_idx] = (273, 4, 1, struct.pack("<I", pixel_off))
+
+    out = bytearray(struct.pack("<2sHI", b"II", 42, ifd_off))
+    out.extend(struct.pack("<H", len(entries)))
+    for tag, typ, cnt, val in entries:
+        out.extend(struct.pack("<HHII", tag, typ, cnt, struct.unpack("<I", val)[0]))
+    out.extend(struct.pack("<I", 0))  # next IFD = 0
+    out.extend(extra)
+    out.extend(pixels_u16le)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(bytes(out))
+
+
+class _MockRawBus(ml._MockBus):
+    def __init__(self) -> None:
+        super().__init__()
+        # Simulate live 3K Open Gate 12-bit 2x2 (drv=0x07, 3032x2012) writing to 0x1A0000000!
+        self.mem[ml.IMX410_ACTIVE_PTR_VA] = 0x1EAD9DB0
+        self.mem[ml.IMX410_ACTIVE_PTR_VA + 4] = 1
+        self.mem[0x16103E08] = 1
+        self.mem[0x16103E10] = 0x00000021
+        self.mem[0x16103E14] = 0x07DC0001
+        self.mem[0x16103E18] = 0x00000031
+        self.mem[0x16103E40] = 0xA0000000
+        self.mem[0x16103E44] = 0x00000001
+        self.mem[0x16103E48] = 0xA1000000
+        self.mem[0x16103E4C] = 0x00000001
+        self.mem[0x16103E80] = 3032 * 3 // 2  # 4548 bytes/line (12-bit packed!)
+        self.mem[0x16220A90] = 0xA0000000
+        self.mem[0x16220A94] = 0x00000001
+        self.mem[0x117D18BC0] = 0xA0000000
+        self.mem[0x117D18BC4] = 0x00000001
+
+    def read_bytes(self, va: int, length: int) -> bytes:
+        # Return deterministic smooth synthetic 12-bit packed gradient for offline DNG tests
+        return bytes((i * 13) & 0xFF for i in range(length))
+
+
+def _open_raw_bus(mock: bool, pace_ms: float):
+    return _MockRawBus() if mock else ml._LiveBus(pace_ms=pace_ms)
+
+
+def cmd_probe(args: argparse.Namespace) -> int:
+    bus = _open_raw_bus(args.mock, args.pace)
+    try:
+        info = probe_bayer_dma(bus)
+        print("=== S5 II Internal Bayer RAW Hardware DMA Probe (READ-ONLY) ===")
+        print(f"  Active Sensor: drv=0x{info['drv_id']:02x} ({info['sensor_desc']})")
+        print(f"  RAW Geometry:  {info['width']}x{info['height']} @ {info['bits']}-bit")
+        print(f"  12b Packed:    {info['raw12_mb_per_frame']:.2f} MB/frame -> {info['raw12_mbps_24p']:.1f} MB/s @ 24p")
+        print("  SRO_PWCH Bayer Write Channels (0x16103E00..0x16113F00):")
+        for ch in info["pwch"]:
+            tag = "ACTIVE" if ch["active"] else "idle  "
+            addrs = ", ".join(f"0x{a:09x}" for a in ch["pwsa"] if a)
+            print(
+                f"    [{tag}] {ch['name']:10s} @0x{ch['base']:08x}: "
+                f"trg={ch['pwtrg']} ctl=0x{ch['pwctl']:03x} bank=0x{ch['pwbank']:03x} "
+                f"stride={ch['stride_bytes']}B addrs=[{addrs}]"
+            )
+        print("  B2R Bayer-to-RGB Input Channels (0x16220A90 / 0x16221A90):")
+        for b in info["b2r"]:
+            print(f"    {b['name']:9s}: MMIO=0x{b['mmio_addr']:09x}  BSS@0x{b['bss_va']:09x}=0x{b['bss_addr']:09x}")
+        return 0
+    finally:
+        bus.close()
+
+
+def cmd_grab(args: argparse.Namespace) -> int:
+    bus = _open_raw_bus(args.mock, args.pace)
+    try:
+        info = probe_bayer_dma(bus)
+        addr = int(args.addr, 16) if args.addr else 0
+        stride = args.stride
+        if addr == 0:
+            for ch in info["pwch"]:
+                if ch["active"] and ch["pwsa"][0]:
+                    addr = ch["pwsa"][0]
+                    if stride <= 0:
+                        stride = ch["stride_bytes"]
+                    break
+        if addr == 0:
+            for b in info["b2r"]:
+                if b["mmio_addr"]:
+                    addr = b["mmio_addr"]
+                    break
+        if addr == 0:
+            print("ERROR: No active Bayer DDR address detected in SRO_PWCH or B2R (is camera in live view / movie mode?).")
+            return 1
+
+        w = args.width if args.width > 0 else info["width"]
+        h = args.rows if args.rows > 0 else min(64, info["height"])
+        if stride <= 0:
+            stride = (w * 3) // 2 if args.packing == "12p" else w * 2
+        total_bytes = stride * h
+        print(f"Grabbing {w}x{h} ({args.packing}, stride={stride}B, {total_bytes/1024:.1f} KiB) from 0x{addr:09x}...")
+        raw = bytearray()
+        chunk = 1024
+        for off in range(0, total_bytes, chunk):
+            n = min(chunk, total_bytes - off)
+            raw.extend(bus.read_bytes(addr + off, n))
+        if args.packing == "12p":
+            pixels = unpack_bayer_12le_packed(bytes(raw), w, h, stride)
+        else:
+            # 16-bit LE per pixel
+            pixels = b"".join(bytes(raw[y * stride:y * stride + w * 2]) for y in range(h))
+        out_path = Path(args.out)
+        write_dng_16bit(out_path, pixels, w, h, bits=info["bits"])
+        print(f"Wrote valid DNG 1.4 file: {out_path} ({out_path.stat().st_size / 1024:.1f} KiB)")
+        return 0
+    finally:
+        bus.close()
+
+
+def cmd_plan(_args: argparse.Namespace) -> int:
+    print("=== S5 II Internal Bayer RAW Video Roadmap (100% Volatile RAM, ZERO HDMI RAW Bypass) ===")
+    print("  Milestone 1 [READY NOW]:  `raw_lab.py probe` + `raw_lab.py grab --rows 64 --out test.dng`")
+    print("     - Verifies live SRO_PWCH (0x16103E00) & B2R (0x16220A90) DDR ring addresses,")
+    print("       line stride (PWSFS), 12-bit packing & RGGB Bayer phase directly on your S5 II.")
+    print("  Milestone 2 [NEXT]:       2K Open Gate 24p Internal RAW (drv=0x04, 2020x1352 12-bit)")
+    print("     - 4.10 MB/frame * 24 fps = 98.3 MB/s -> fits easily on standard UHS-II V60/V90 SD!")
+    print("     - Resident volatile ARM64 hook taps SRO_PWCH bank-done IRQ & streams packed Bayer to SD.")
+    print("  Milestone 3 [GOAL]:       3K Open Gate 24p Internal RAW (drv=0x07, 3032x2012 12-bit)")
+    print("     - 9.15 MB/frame * 24 fps = 219.6 MB/s (or 2880x1920 cropped = 199 MB/s -> V90 UHS-II SD!).")
+    return 0
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="S5 II Internal Bayer RAW Lab (Read-Only Probe & DNG Grabber)")
+    ap.add_argument("--mock", action="store_true", help="Run against synthetic in-memory mock camera")
+    ap.add_argument("--pace", type=float, default=0.5, help="USB pacing in ms")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("probe", help="Read live SRO_PWCH & B2R Bayer RAW DDR addresses, stride & bandwidth")
+    p_grab = sub.add_parser("grab", help="Grab live Bayer strip/frame from DDR into a valid .DNG file")
+    p_grab.add_argument("--out", required=True, help="Output .dng path")
+    p_grab.add_argument("--addr", default="", help="Override hex DDR address (auto-detected from SRO_PWCH/B2R if omitted)")
+    p_grab.add_argument("--width", type=int, default=0, help="Override width in pixels")
+    p_grab.add_argument("--rows", type=int, default=64, help="Number of rows to grab (default 64 for fast ~5s USB verify!)")
+    p_grab.add_argument("--stride", type=int, default=0, help="Override line stride in bytes")
+    p_grab.add_argument("--packing", choices=["12p", "16le"], default="12p", help="Bayer packing (default: 12p packed)")
+    sub.add_parser("plan", help="Print the 3-milestone Internal CinemaDNG RAW roadmap")
+
+    args = ap.parse_args(argv)
+    return {"probe": cmd_probe, "grab": cmd_grab, "plan": cmd_plan}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

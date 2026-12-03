@@ -1,0 +1,28 @@
+EVTSCAN v2 press order (user-reported, corrected)
+1.  Joystick Up
+2.  Joystick Down
+3.  Joystick Left
+4.  Joystick Right
+5.  MENU
+6.  D-pad Up
+7.  D-pad Down
+8.  D-pad Left
+9.  D-pad Right
+10. Joystick Press
+11. AF-ON
+12. Q
+13. DISP
+14. PLAY
+15. REC (red) — started recording
+16. Shutter half
+17. Shutter full
+18. Front dial CW
+19. Front dial CCW
+20. Rear dial CW
+21. Rear dial CCW
+22. Control wheel CW
+23. Control wheel CCW
+24. REC stop (at the end)
+
+Note: user requests a visual "scan active / timer running" indicator
+(e.g. green top bar) so they know the window is open.

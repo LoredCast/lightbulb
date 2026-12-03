@@ -1,0 +1,17 @@
+Native-control DOOM.TXT edge-fix build (360,064 B, SHA 877852b9...4ec0)
+param0=0x0005012C (no Z-order), live test
+
+RESULT: PASS — PLAYABLE, UI SUPPRESSED.
+- E1M1 loaded and gameplay worked fine.
+- Camera UI/HUD suppressed except the small center AF-focus-area overlay.
+- The host USB debug device drops at launch ("04DA:2370 not found"), but the
+  game keeps running on the LCD; this is a USB/debug-connection drop, NOT a
+  game or camera crash (the earlier "auto-WAD crash" interpretation was wrong).
+- D-pad press/release no longer sticks; the save -> zero p[0..11] -> stock
+  ACC0 -> restore -> return 1 scheme preserves TSK1019's ACK/release cycle
+  while feeding stock zero button banks.
+
+REMAINING POLISH:
+- Small center AF focusing-area HUD still overdraws the game.
+- Z-order swap (bit 21) removed; do not use as-is.
+- Confirm DISP+Q clean exit and untethered play (unplug USB after E1M1).

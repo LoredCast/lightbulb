@@ -1,0 +1,159 @@
+{
+  "schema_version": "b18-offline-v1",
+  "rtdump_sha256": "b38ad07a5566b1ac523efb3ba98084da14d4e12da4cabe015d27d03acf1e44d2",
+  "read_only_host_analysis": true,
+  "policy_note": "Strictly read-only architectural audit. No feature-unlock or bypass design.",
+  "encode_init_prores": {
+    "signature_va_hex": "0x11f95ed10",
+    "signature": "VCL_ER VclVideoEncodeManager::SetInitParamEncode(const VCL_INIT_PARAM&, SAvpiVen_Init_Prores*, bool)",
+    "function_body_anchor_va_hex": "0x11f5a5f90",
+    "assert_site_va_hex": "0x11f5a6144",
+    "bayer_support_proven_in_init": true,
+    "proven_bayer_fields": {
+      "bit_depth_switch_va": "0x11f5a5fd8 (w25==1 -> 10-bit; w25==2 -> RAW/12-bit branch)",
+      "raw_enable_flag_check_va": "0x11f5a6118 (ldr w0, [sp, #0x68]; cbz skips RAW block)",
+      "bayer_cfa_pattern_switch_va": "0x11f5a6124 (w24 in {0,1,2,3} -> [x28+0x38])",
+      "wb_factors_3x_u16_copy_va": "0x11f5a6178..0x11f5a6198 (-> [x28+0x58][0..2])",
+      "color_meta_4x_u8_copy_va": "0x11f5a619c..0x11f5a61c8 (-> [x28+0x60][0..3])",
+      "codec_profile_id_va": "0x11f5a61cc..0x11f5a61e0 (writes 8 to [x28+0x30])"
+    },
+    "silicon_or_microcode_execution_status": "UNKNOWN (requires live hardware observation; firmware code presence != silicon enablement)"
+  },
+  "muxer_fourcc_support": {
+    "fourccs": {
+      "apcn": {
+        "va_hex": "0x11f9eedc0",
+        "file_off_hex": "0xf6202b0"
+      },
+      "apch": {
+        "va_hex": "0x11f9eedc8",
+        "file_off_hex": "0xf6202b8"
+      },
+      "aprn": {
+        "va_hex": "0x11f9eedd0",
+        "file_off_hex": "0xf6202c0"
+      },
+      "aprh": {
+        "va_hex": "0x11f9eedd8",
+        "file_off_hex": "0xf6202c8"
+      }
+    },
+    "fourcc_mapper_va_hex": "0x11f761990",
+    "fourcc_enum_mapping": {
+      "apcn": 1,
+      "apch": 2,
+      "aprn": 3,
+      "aprh": 4
+    },
+    "apple_proresraw_qt_metadata_keys": [
+      {
+        "va_hex": "0x11f9a4940",
+        "file_off_hex": "0xf5d5e30",
+        "string": "com.apple.proresraw.whitebalance.bycct.whitebalancefactors"
+      },
+      {
+        "va_hex": "0x11f9a4980",
+        "file_off_hex": "0xf5d5e70",
+        "string": "com.apple.proresraw.whitebalance.bycct.colormatrices"
+      },
+      {
+        "va_hex": "0x11f9a53d8",
+        "file_off_hex": "0xf5d68c8",
+        "string": "com.apple.proresraw.whitebalance.bycct.colormatrices"
+      }
+    ]
+  },
+  "dual_chip_decode_stub_clarification": {
+    "open_va_hex": "0x11f579350",
+    "open_signature": "virtual VCL_ER VclDirectorDecMov::open(VclCmd*, const VCL_INIT_PARAM&, const VCL_BUFF_PARAM&)",
+    "opensub_va_hex": "0x11f5749d0",
+    "opensub_signature": "VCL_ER VclDirectorDecMov::openSub(const VCL_INIT_PARAM&, const VCL_BUFF_PARAM&)",
+    "null_getter_va_hex": "0x11f563920",
+    "null_getter_insns": [
+      "mov x0, #0",
+      "ret"
+    ],
+    "assert_stub_va_hex": "0x11f7e5820",
+    "assert_stub_signature": "virtual VCL_ER VclChipCommunicatorIf::sendCmdOpen(VCL_HANDLE, const VCL_INIT_PARAM&, const VCL_BUFF_PARAM&, bool)",
+    "clarification": "0x1_1F57_9350 and 0x1_1F57_49D0 belong to VclDirectorDecMov (decode + compiled-out dual-chip communicator), NOT ProRes encode init (0x1_1F5A_5F90)."
+  },
+  "prores_raw_id_filter": {
+    "filter_va_hex": "0x11d063fb0",
+    "filter_file_off_hex": "0xcc954a0",
+    "caller_count": 12,
+    "callers": [
+      {
+        "caller_va_hex": "0x11cb55d24",
+        "caller_file_off_hex": "0xc787214",
+        "role": "top_level_mode_guard_466",
+        "effect": "Rejects/branches when filter returns non-zero"
+      },
+      {
+        "caller_va_hex": "0x11cfee7dc",
+        "caller_file_off_hex": "0xcc1fccc",
+        "role": "menu_mode_predicate_1",
+        "effect": "Clears eligibility if filter != 0 and [x20+0xC] in {10,11}"
+      },
+      {
+        "caller_va_hex": "0x11cfee83c",
+        "caller_file_off_hex": "0xcc1fd2c",
+        "role": "menu_mode_predicate_2",
+        "effect": "Branches to filter-restricted check when filter != 0"
+      },
+      {
+        "caller_va_hex": "0x11cfee8c8",
+        "caller_file_off_hex": "0xcc1fdb8",
+        "role": "menu_mode_predicate_3",
+        "effect": "Returns 0 (disallowed) via csel when filter != 0"
+      },
+      {
+        "caller_va_hex": "0x11cfee8f4",
+        "caller_file_off_hex": "0xcc1fde4",
+        "role": "menu_mode_predicate_4",
+        "effect": "Returns 0 (disallowed) via csel when filter != 0"
+      },
+      {
+        "caller_va_hex": "0x11cfeeb84",
+        "caller_file_off_hex": "0xcc20074",
+        "role": "menu_mode_predicate_5",
+        "effect": "Early-returns current flag when filter != 0"
+      },
+      {
+        "caller_va_hex": "0x11cfff010",
+        "caller_file_off_hex": "0xcc30500",
+        "role": "rec_mode_validator_1",
+        "effect": "Checks filter before reading [ctx+0x5E0C]"
+      },
+      {
+        "caller_va_hex": "0x11d00045c",
+        "caller_file_off_hex": "0xcc3194c",
+        "role": "rec_mode_validator_2",
+        "effect": "Evaluates filter on current mode ID"
+      },
+      {
+        "caller_va_hex": "0x11d0005d4",
+        "caller_file_off_hex": "0xcc31ac4",
+        "role": "rec_mode_validator_3",
+        "effect": "Returns !(filter(current_mode)) boolean"
+      },
+      {
+        "caller_va_hex": "0x11d0019ac",
+        "caller_file_off_hex": "0xcc32e9c",
+        "role": "rec_mode_validator_4",
+        "effect": "Rejects mode if filter != 0 before checking 1/2 state"
+      },
+      {
+        "caller_va_hex": "0x11d00420c",
+        "caller_file_off_hex": "0xcc356fc",
+        "role": "rec_mode_validator_5",
+        "effect": "Guards state read at [ctx+0x5xxx] when filter != 0"
+      },
+      {
+        "caller_va_hex": "0x11d016818",
+        "caller_file_off_hex": "0xcc47d08",
+        "role": "rec_state_flag_writer",
+        "effect": "Stores filter result byte to [ctx+0x1751]"
+      }
+    ]
+  }
+}

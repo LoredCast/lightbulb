@@ -1,0 +1,8 @@
+=== Lightbulb OS v0.4 (MC8223-FW3.7) boot loaded=420496 param0=0x640000 bg=1 ===
+AUDIT: op66=0xaa0003e4 siteA=0x97fffcac siteB=0x97f09ebc -> PASS
+DISP: hide GR1 0x17 -> 0x7 rc=0
+INPUT: TSK4302 hooked (suppress=1)
+RECIPE[0] MARK rt_dump_start @22358547970
+DFS: read '\DATA\DUMP.STATE' off=0x100 rc=0xa407
+DFS: write '\manifest.json' ok (581 B)
+RECIPE[0]: done ok=3 err=0 manifest=\manifest.json

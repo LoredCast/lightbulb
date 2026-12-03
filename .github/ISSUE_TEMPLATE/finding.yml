@@ -1,0 +1,10 @@
+name: Research finding
+description: You found or tested something on a camera
+body:
+  - type: textarea
+    attributes: { label: What did you find? }
+    validations: { required: true }
+  - type: dropdown
+    attributes: { label: How sure are you?, options: ["Proven: measured on a camera", "Inferred: follows from other evidence", "Unknown: just an idea"] }
+  - type: textarea
+    attributes: { label: How can someone else repeat it? }

@@ -1,0 +1,74 @@
+{
+  "schema": "s5ii-b20-tdnr-floor-probe-v1",
+  "action": "check-retention",
+  "executed_write": false,
+  "expected_preset": "zero",
+  "expected_hex": "0x0080",
+  "actual": {
+    "raw_u16": 32896,
+    "raw_hex": "0x8080",
+    "denom_lo": 128,
+    "numer_hi": 128,
+    "ratio": 1.0,
+    "fast_path_lo80": true,
+    "preset": "stock"
+  },
+  "verdict": "RELOADED_TO_STOCK_0x8080",
+  "identity_and_table": {
+    "model_u16": 343,
+    "model_hex": "0x0157",
+    "fw_low16": 884,
+    "fw_low16_hex": "0x0374",
+    "table_va_hex": "0x10f883e7e",
+    "nr0": {
+      "raw_u16": 32896,
+      "raw_hex": "0x8080",
+      "denom_lo": 128,
+      "numer_hi": 128,
+      "ratio": 1.0,
+      "fast_path_lo80": true,
+      "preset": "stock"
+    },
+    "nr05": {
+      "raw_u16": 32896,
+      "raw_hex": "0x8080",
+      "denom_lo": 128,
+      "numer_hi": 128,
+      "ratio": 1.0,
+      "fast_path_lo80": true,
+      "preset": "stock"
+    },
+    "nr10": {
+      "raw_u16": 42624,
+      "raw_hex": "0xa680",
+      "denom_lo": 128,
+      "numer_hi": 166,
+      "ratio": 1.296875,
+      "fast_path_lo80": true,
+      "preset": null
+    },
+    "all_words_hex": [
+      "0x8080",
+      "0x8080",
+      "0x8080",
+      "0x8080",
+      "0x8080",
+      "0x8080",
+      "0x8080",
+      "0x8080",
+      "0x8080",
+      "0x8080",
+      "0x8080",
+      "0x8080",
+      "0x8080",
+      "0x8080",
+      "0x8080",
+      "0x8680",
+      "0x8c80",
+      "0x9380",
+      "0x9980",
+      "0xa080",
+      "0xa680"
+    ]
+  }
+}

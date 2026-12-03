@@ -1,0 +1,17 @@
+# R2 — offline baseline, not camera baseline
+
+Historical R2 change summary, corrected by R2.1. The original external Lightbulb handoff had 496 checksum entries; this count is not for the included ui/handoff subtree. See R2_1_RELEASE.md for current packaging and test status. It retains NRF2 and the portable recorder. All 280 camera modes remain unverified. No camera access or hardware probe was performed.
+
+## Changes
+- Portable Python monotonic wall-time wrapper replaces `/usr/bin/time`; dependency preflight records tool versions and probes C zlib; Python package versions are listed in requirements-tested.txt. Compiler and OS are not hermetically pinned; object hashes may differ.
+- Legacy POSIX recorder checks source byte count, exact packed stride, packing, geometry, depth, CFA and flags before encoding. Legacy remains compatibility-only.
+- DNG exporter adds ActiveArea and DefaultCropOrigin/Size with bounds checks and correct CFA phase for odd active-area origins. TIFF-level exact samples tested; actual calibration and professional application interoperability remain open.
+- Lightbulb recorder screen uses only control messages/snapshots. ABI 2 uses a try-lock for status copies, not the original unsafe concurrent plain-struct seqlock. Both endpoints must use the revised header. Worker bridge calls n_submit/n_drain, handles STOP priority and error latch; no camera backend is bound. Host test uses a mock source/sink, 64x32, 24 frames, not a paced 10-second full-resolution run. The UI module and bridge are separate build artifacts, not a deployed end-to-end camera application.
+- Separate general-register-only freestanding worker object includes a compiler-generated aggregate-copy support routine; linked with no undefined symbols. ARM64 execution not tested. No sensor or persistent writes added by the recorder UI.
+- 2K48 remains a research target. Historical adaptive encode-only maximum 21.26755 ms exceeds 20.83333 ms budget; faster runs do not establish worst-case timing. Lossy codec quality and camera throughput remain unproven.
+
+## Reproduction
+`./run_offline.sh /tmp/neon-r2-core-fresh` (full suite previously completed, exit 0; evidence/r2_offline.log). `./run_ui_offline.sh /tmp/neon-r2-ui-fresh` (bridge, independent file validation, DNG tags and ARM64 link; evidence/r2_final_ui.log). `cd ui/src/s5ii_lantern && make build/BULB.TXT` (build passed; 433968 bytes (shipped and fresh Clang 17 build)). `python3 tools/verify_layout.py` from that directory checks layout; full audit is NOT green because original golden DOOM.TXT absent. The included WAD passes headroom and the fresh historical host regression passes in R2.1; the standalone golden DOOM.TXT is still external. Real camera UI/worker scheduling is not tested. Build products in UI source are not included except the separately labeled UI artifacts. Do not deploy on camera based on these results.
+
+## Remaining gates
+UI end-to-end button/render/worker timing regression, full historical Doom regression (requires omitted assets), ARM64 execution, professional DNG compatibility, actual camera Bayer lease, live geometry/stride/CFA/shift, DMA coherency, DFS throughput/latency, OSAL task isolation, sustained capture and actual interruption recovery. The next physical gate remains the read-only PWSAA[0]/PWBANKMONI before/after PWF observation; it is not evidence of ownership by itself. Keep 22/64 acquisition checksum discrepancies visible. The supplied firmware and stock patch remain separate research evidence.

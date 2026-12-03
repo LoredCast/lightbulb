@@ -1,0 +1,294 @@
+{
+  "dump": "research/evidence/rtdump_full_2026-11-28/rtdump.bin",
+  "writes": [
+    {
+      "name": "master 0x0158",
+      "va": "0x10fa52138",
+      "offset": "+0x8",
+      "stock": "0x0000000a",
+      "patch": "0x00000004",
+      "note": "raster f2 0xA (5.7K) -> 4 (FHD)"
+    },
+    {
+      "name": "master 0x0158 bitrate",
+      "va": "0x10fa52138",
+      "offset": "+0x14",
+      "stock": "0x000008a7",
+      "patch": "0x000000fa",
+      "note": "2215 -> 250 Mbps"
+    },
+    {
+      "name": "descriptor 0x3B1 bitrate",
+      "va": "0x11e6ca8d8",
+      "offset": "+0x18",
+      "stock": "0x840637c0",
+      "patch": "0x0ee6b280",
+      "note": "2215 -> 250 Mbps"
+    },
+    {
+      "name": "four-ID reject predicate",
+      "va": "0x11d063fcc",
+      "stock": "0xd2804861",
+      "patch": "0xd2804821",
+      "note": "mask 0x243 -> 0x241; removes 0x0158; requires I-cache invalidate"
+    },
+    {
+      "name": "P001 sentinel",
+      "va": "0x11e75722c",
+      "stock": "ff ff 00 00",
+      "patch": "58 01 ff ff",
+      "note": "u16 0x0158 then 0xFFFF; flat scanner stops before P002"
+    },
+    {
+      "name": "UI hidden alternate",
+      "va": "0x10fa016d8",
+      "stock": "ef 81 01 01",
+      "patch": "58 01 01 01",
+      "note": "replaces 0x81EF, preserves visible 0x01EF"
+    },
+    {
+      "name": "ProRes format buffer",
+      "va": "0x10f9fef48",
+      "stock": "0b 00 04 00",
+      "patch": "09 00 04 00",
+      "note": "fmt=9 ProRes; static and Stage 3a agree"
+    }
+  ],
+  "checks": [
+    {
+      "name": "model",
+      "ok": true,
+      "got": 343,
+      "expect": 343
+    },
+    {
+      "name": "firmware_low16",
+      "ok": true,
+      "got": 884,
+      "expect": 884
+    },
+    {
+      "name": "master record",
+      "ok": true,
+      "got": [
+        344,
+        9,
+        10,
+        0,
+        1,
+        2215,
+        1,
+        2,
+        3,
+        2
+      ],
+      "expect": [
+        344,
+        9,
+        10,
+        0,
+        1,
+        2215,
+        1,
+        2,
+        3,
+        2
+      ]
+    },
+    {
+      "name": "master ID",
+      "ok": true,
+      "got": 344,
+      "expect": 344
+    },
+    {
+      "name": "master raster f2",
+      "ok": true,
+      "got": 10,
+      "expect": 10
+    },
+    {
+      "name": "master fps f3",
+      "ok": true,
+      "got": 0,
+      "expect": 0
+    },
+    {
+      "name": "master bitrate",
+      "ok": true,
+      "got": 2215,
+      "expect": 2215
+    },
+    {
+      "name": "descriptor ID",
+      "ok": true,
+      "got": 945,
+      "expect": 945
+    },
+    {
+      "name": "descriptor bitrate +0x18",
+      "ok": true,
+      "got": 2215000000,
+      "expect": 2215000000
+    },
+    {
+      "name": "gate immediate word",
+      "ok": true,
+      "got": 3531622497,
+      "expect": 3531622497
+    },
+    {
+      "name": "gate stock predicate set",
+      "ok": true,
+      "got": [
+        343,
+        344,
+        349,
+        352
+      ],
+      "expect": [
+        343,
+        344,
+        349,
+        352
+      ]
+    },
+    {
+      "name": "gate patched predicate set",
+      "ok": true,
+      "got": [
+        343,
+        349,
+        352
+      ],
+      "expect": [
+        343,
+        349,
+        352
+      ]
+    },
+    {
+      "name": "gate instruction before",
+      "ok": true,
+      "got": 2596282400,
+      "expect": 2596282400
+    },
+    {
+      "name": "gate instruction tst",
+      "ok": true,
+      "got": 3925934111,
+      "expect": 3925934111
+    },
+    {
+      "name": "gate instruction cset",
+      "ok": true,
+      "got": 446629856,
+      "expect": 446629856
+    },
+    {
+      "name": "gate instruction ret",
+      "ok": true,
+      "got": 3596551104,
+      "expect": 3596551104
+    },
+    {
+      "name": "P001 pair[1]",
+      "ok": true,
+      "got": [
+        56,
+        32824
+      ],
+      "expect": [
+        56,
+        32824
+      ]
+    },
+    {
+      "name": "P001 pair[10] duplicate",
+      "ok": true,
+      "got": [
+        56,
+        32824
+      ],
+      "expect": [
+        56,
+        32824
+      ]
+    },
+    {
+      "name": "P001 sentinel+padding",
+      "ok": true,
+      "got": 65535,
+      "expect": 65535
+    },
+    {
+      "name": "P001 next table",
+      "ok": true,
+      "got": [
+        505,
+        33273
+      ],
+      "expect": [
+        505,
+        33273
+      ]
+    },
+    {
+      "name": "UI visible 0x01EF",
+      "ok": true,
+      "got": [
+        495,
+        1,
+        1
+      ],
+      "expect": [
+        495,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "UI hidden 0x81EF",
+      "ok": true,
+      "got": [
+        33263,
+        1,
+        1
+      ],
+      "expect": [
+        33263,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "format buffer",
+      "ok": true,
+      "got": 262155,
+      "expect": 262155
+    },
+    {
+      "name": "format pre-sentinel",
+      "ok": true,
+      "got": 65535,
+      "expect": 65535
+    },
+    {
+      "name": "format post-sentinel",
+      "ok": true,
+      "got": 65535,
+      "expect": 65535
+    },
+    {
+      "name": "gate BL callers",
+      "ok": true,
+      "got": 12,
+      "expect": 12
+    }
+  ],
+  "dump_sha256": "b38ad07a5566b1ac523efb3ba98084da14d4e12da4cabe015d27d03acf1e44d2",
+  "patched_master_hex": "5801000009000000040000000000000001000000fa00000001000000020000000300000002000000",
+  "patched_descriptor_hex": "b10300000a0000000000000010000000040000000400000080b2e60e0200000016000000010000000000000001300000013000005244470042000000",
+  "ok": true,
+  "failures": []
+}

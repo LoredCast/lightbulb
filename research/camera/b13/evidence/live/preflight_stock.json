@@ -1,0 +1,27 @@
+{
+  "ok": true,
+  "fails": [],
+  "errors": [],
+  "state": {
+    "model": "0x157",
+    "fw_low16": "0x374",
+    "sys_freq": "0x0",
+    "active_fmt": "0x6",
+    "handler": "0xaa0003e4",
+    "cave_first4": "0x0",
+    "gate": "0xd2804861",
+    "p001": "0xffff",
+    "ui": "0x10181ef",
+    "fmtbuf": "0x4000b",
+    "master_f2": "0xa",
+    "master_f5": "0x8a7",
+    "desc_bps": "0x840637c0",
+    "desc_profile": "0x42",
+    "mode_w": "0x1660",
+    "mode_h": "0xbd0",
+    "mode_f3c": "0x9",
+    "mode_bps": "0x840533eb",
+    "eep_fmt": "0x206",
+    "eep_qual": "0x1ef"
+  }
+}

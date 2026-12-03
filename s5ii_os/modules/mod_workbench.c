@@ -1,0 +1,397 @@
+/*
+ * Lumix Lightbulb OS v0.2 — Module 1: Research Workbench (modules/mod_workbench.c)
+ *
+ * High-contrast, large-font PWCH-BASELINE research workflow.
+ * Least-privilege: DISP | INPUT | FILE_WRITE | CAPTURE | DATASET | JOBS.
+ */
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <string.h>
+#include <stdio.h>
+#include "lantern_mod.h"
+
+typedef enum {
+    WB_TAB_WORKFLOW = 0,
+    WB_TAB_DIFF     = 1,
+    WB_TAB_DATASETS = 2,
+} wb_tab_t;
+
+typedef enum {
+    WB_FILTER_ALL     = 0,
+    WB_FILTER_CHANGED = 1,
+    WB_FILTER_MISSING = 2,
+} wb_filter_t;
+
+static const lantern_svc_table_t *g_svc = NULL;
+static mod_status_t g_status       = MOD_IDLE;
+static wb_tab_t     g_tab          = WB_TAB_WORKFLOW;
+static wb_filter_t  g_filter       = WB_FILTER_ALL;
+static int          g_menu_sel     = 0;
+static int          g_diff_scroll  = 0;
+static uint32_t     g_base_snap_id = 0;
+static uint32_t     g_foll_snap_id = 0;
+static uint32_t     g_last_exp_job = 0;
+static bool         g_have_diff    = false;
+static lantern_regdiff_t g_diff;
+static char         g_last_export_path[64];
+static char         g_msg[96];
+static uint8_t      g_msg_col      = LCOL_CYAN;
+static char         g_summary[64]  = "PWCH-BASELINE ready";
+
+static void wb_refresh_summary(void)
+{
+    uint32_t n = (g_svc && g_svc->dataset_count) ? g_svc->dataset_count() : 0;
+    if (g_have_diff) {
+        snprintf(g_summary, sizeof(g_summary), "Snaps:%u Chg:%u Miss:%u %s",
+                 (unsigned)n, (unsigned)g_diff.changed_count, (unsigned)g_diff.missing_count,
+                 g_last_export_path[0] ? g_last_export_path : "");
+    } else {
+        snprintf(g_summary, sizeof(g_summary), "PWCH-BASELINE | Snaps: %u", (unsigned)n);
+    }
+}
+
+static void wb_do_baseline(void)
+{
+    if (!g_svc || !g_svc->capture_regsnap) return;
+    const lantern_theme_t *th = g_svc->get_theme();
+    uint32_t jid = 0, sid = 0;
+    int rc = g_svc->capture_regsnap("PWCH-BASE", &jid, &sid);
+    if (rc == 0) {
+        g_base_snap_id = sid;
+        g_foll_snap_id = 0;
+        g_have_diff    = false;
+        const lantern_regsnap_t *s = g_svc->dataset_find_by_id ? g_svc->dataset_find_by_id(sid) : NULL;
+        snprintf(g_msg, sizeof(g_msg), "Baseline #%u OK (%s, miss=%u). Next: Follow-up.",
+                 (unsigned)sid,
+                 (s && s->quality == LANTERN_CAP_COMPLETE) ? "COMPLETE" : "PARTIAL",
+                 s ? (unsigned)s->missing_count : 0U);
+        g_msg_col = (s && s->quality == LANTERN_CAP_COMPLETE) ? th->ok : th->warn;
+        g_menu_sel = 1;
+    } else {
+        snprintf(g_msg, sizeof(g_msg), "Baseline capture FAILED rc=%d", rc);
+        g_msg_col = th->err;
+    }
+    wb_refresh_summary();
+}
+
+static void wb_do_followup(void)
+{
+    if (!g_svc || !g_svc->capture_regsnap || !g_svc->capture_regdiff) return;
+    const lantern_theme_t *th = g_svc->get_theme();
+    if (g_base_snap_id == 0) {
+        snprintf(g_msg, sizeof(g_msg), "Capture Baseline first before Follow-up");
+        g_msg_col = th->warn;
+        return;
+    }
+    uint32_t jid = 0, sid = 0;
+    int rc = g_svc->capture_regsnap("PWCH-FOLLOW", &jid, &sid);
+    if (rc != 0) {
+        snprintf(g_msg, sizeof(g_msg), "Follow-up capture FAILED rc=%d", rc);
+        g_msg_col = th->err;
+        return;
+    }
+    g_foll_snap_id = sid;
+    rc = g_svc->capture_regdiff(g_base_snap_id, g_foll_snap_id, &g_diff);
+    if (rc == 0) {
+        g_have_diff   = true;
+        g_diff_scroll = 0;
+        const char *q = (g_diff.quality == LANTERN_CAP_COMPLETE) ? "COMPLETE" :
+                        (g_diff.quality == LANTERN_CAP_PARTIAL ? "PARTIAL" : "INVALID");
+        snprintf(g_msg, sizeof(g_msg), "Diff #%u->#%u: %s | CHG=%u MISS=%u",
+                 (unsigned)g_base_snap_id, (unsigned)g_foll_snap_id,
+                 q, (unsigned)g_diff.changed_count, (unsigned)g_diff.missing_count);
+        g_msg_col = (g_diff.quality == LANTERN_CAP_COMPLETE) ? th->ok :
+                    (g_diff.quality == LANTERN_CAP_PARTIAL ? th->warn : th->err);
+        g_menu_sel = 2;
+    } else {
+        g_have_diff = false;
+        snprintf(g_msg, sizeof(g_msg), "Diff FAILED rc=%d", rc);
+        g_msg_col = th->err;
+    }
+    wb_refresh_summary();
+}
+
+static void wb_do_export(void)
+{
+    if (!g_svc || !g_svc->dataset_export_diff) return;
+    const lantern_theme_t *th = g_svc->get_theme();
+    if (!g_have_diff) {
+        snprintf(g_msg, sizeof(g_msg), "Capture Baseline + Follow-up before export");
+        g_msg_col = th->warn;
+        return;
+    }
+    uint32_t jid = 0;
+    char path[64];
+    path[0] = '\0';
+    int rc = g_svc->dataset_export_diff(g_base_snap_id, g_foll_snap_id, &jid, path, sizeof(path));
+    g_last_exp_job = jid;
+    if (rc == 0) {
+        strncpy(g_last_export_path, path, sizeof(g_last_export_path) - 1);
+        g_last_export_path[sizeof(g_last_export_path) - 1] = '\0';
+        snprintf(g_msg, sizeof(g_msg), "EXPORT OK (job #%u): %s", (unsigned)jid, g_last_export_path);
+        g_msg_col = th->ok;
+    } else {
+        snprintf(g_msg, sizeof(g_msg), "EXPORT FAILED (job #%u) rc=%d", (unsigned)jid, rc);
+        g_msg_col = th->err;
+    }
+    wb_refresh_summary();
+}
+
+static void wb_render(void)
+{
+    if (!g_svc || !g_svc->disp_clear) return;
+    const lantern_theme_t    *th  = g_svc->get_theme();
+    const lantern_settings_t *cfg = g_svc->get_settings();
+    int sy_row = cfg->ui_large_font ? 2 : 1;
+
+    g_svc->disp_clear(th->bg);
+
+    /* Header */
+    g_svc->disp_fill_rect(0, 0, 720, 46, th->header_bg);
+    g_svc->disp_fill_rect(0, 46, 720, 2, th->accent);
+    g_svc->disp_draw_text_ex(16, 8, "WORKBENCH : PWCH-BASELINE", th->fg, LCOL_TRANSP, 2, 2);
+
+    /* Tab bar */
+    const char *tabs[3] = { "1:WORKFLOW", "2:REGDIFF", "3:DATASETS" };
+    for (int i = 0; i < 3; i++) {
+        bool act = ((int)g_tab == i);
+        int tx = 16 + i * 232;
+        g_svc->disp_fill_rect(tx, 54, 220, 30, act ? th->sel_bg : th->card_bg);
+        g_svc->disp_draw_rect(tx, 54, 220, 30, act ? th->sel_border : th->border);
+        g_svc->disp_draw_text_ex(tx + 18, 61, tabs[i],
+                                 act ? th->sel_fg : th->fg, LCOL_TRANSP, 1, 2);
+    }
+
+    /* Status message bar */
+    g_svc->disp_fill_rect(16, 90, 688, 30, th->panel_bg);
+    g_svc->disp_draw_rect(16, 90, 688, 30, g_msg_col);
+    g_svc->disp_draw_text_ex(26, 97, g_msg[0] ? g_msg : "Select an action below",
+                             g_msg_col, LCOL_TRANSP, 1, 2);
+
+    if (g_tab == WB_TAB_WORKFLOW) {
+        const char *items[5] = {
+            "1. Capture Baseline RegSnap",
+            "2. Capture Follow-up RegSnap",
+            "3. Inspect Register Diff",
+            "4. Export Diff to SD (PWCHnn.TXT)",
+            "5. Return to Home",
+        };
+        for (int i = 0; i < 5; i++) {
+            bool sel = (g_menu_sel == i);
+            int y = 130 + i * 44;
+            g_svc->disp_fill_rect(20, y, 680, 38, sel ? th->sel_bg : th->card_bg);
+            g_svc->disp_draw_rect(20, y, 680, 38, sel ? th->sel_border : th->border);
+            g_svc->disp_draw_text_ex(34, y + 11, items[i],
+                                     sel ? th->sel_fg : th->fg, LCOL_TRANSP, 1, 2);
+        }
+
+        char s1[96];
+        snprintf(s1, sizeof(s1), "Base:#%u  Follow:#%u  Stored:%u  Export:%s",
+                 (unsigned)g_base_snap_id, (unsigned)g_foll_snap_id,
+                 g_svc->dataset_count ? (unsigned)g_svc->dataset_count() : 0U,
+                 g_last_export_path[0] ? g_last_export_path : "(none)");
+        g_svc->disp_fill_rect(20, 362, 680, 56, th->panel_bg);
+        g_svc->disp_draw_rect(20, 362, 680, 56, th->border);
+        g_svc->disp_draw_text_ex(30, 380, s1, th->accent, LCOL_TRANSP, 1, 2);
+
+    } else if (g_tab == WB_TAB_DIFF) {
+        size_t nregs = 0;
+        const lantern_reg_desc_t *tbl = g_svc->capture_reg_table ? g_svc->capture_reg_table(&nregs) : NULL;
+        if (!g_have_diff || !tbl) {
+            g_svc->disp_draw_text_ex(28, 148, "No diff yet. Capture Baseline + Follow-up first.",
+                                     th->warn, LCOL_TRANSP, 1, 2);
+        } else {
+            const char *fnames[3] = { "ALL", "CHANGED", "MISSING" };
+            char hdr[96];
+            snprintf(hdr, sizeof(hdr), "%s | CHG=%u MISS=%u | FILTER [PLAY]: %s",
+                     g_diff.quality == LANTERN_CAP_COMPLETE ? "COMPLETE" :
+                     (g_diff.quality == LANTERN_CAP_PARTIAL ? "PARTIAL" : "INVALID"),
+                     (unsigned)g_diff.changed_count, (unsigned)g_diff.missing_count,
+                     fnames[g_filter]);
+            uint8_t hcol = g_diff.quality == LANTERN_CAP_COMPLETE ? th->ok :
+                           (g_diff.quality == LANTERN_CAP_PARTIAL ? th->warn : th->err);
+            g_svc->disp_draw_text_ex(20, 128, hdr, hcol, LCOL_TRANSP, 1, 2);
+            g_svc->disp_draw_text_ex(20, 152, "GRP    NAME           BASE        FOLLOW      STATE",
+                                     th->accent, LCOL_TRANSP, 1, 2);
+
+            int row_h   = (sy_row == 2) ? 20 : 14;
+            int max_vis = (sy_row == 2) ? 12 : 18;
+            int shown = 0, skipped = 0;
+            for (uint8_t i = 0; i < g_diff.reg_count && i < nregs; i++) {
+                uint8_t k = g_diff.kind[i];
+                if (g_filter == WB_FILTER_CHANGED && k != LANTERN_DIFF_CHANGED) continue;
+                if (g_filter == WB_FILTER_MISSING &&
+                    k != LANTERN_DIFF_MISSING_BASE &&
+                    k != LANTERN_DIFF_MISSING_FOLLOW &&
+                    k != LANTERN_DIFF_MISSING_BOTH) continue;
+
+                if (skipped < g_diff_scroll) { skipped++; continue; }
+                if (shown >= max_vis) break;
+
+                char bstr[16], fstr[16], line[96];
+                const char *st = "SAME";
+                uint8_t col = th->fg_dim;
+                snprintf(bstr, sizeof(bstr), "0x%08x", (unsigned)g_diff.base_val[i]);
+                snprintf(fstr, sizeof(fstr), "0x%08x", (unsigned)g_diff.follow_val[i]);
+
+                if (k == LANTERN_DIFF_CHANGED) {
+                    st = "CHANGED"; col = th->warn;
+                } else if (k == LANTERN_DIFF_MISSING_BASE) {
+                    strcpy(bstr, "MISSING"); st = "MISS_BASE"; col = th->err;
+                } else if (k == LANTERN_DIFF_MISSING_FOLLOW) {
+                    strcpy(fstr, "MISSING"); st = "MISS_FOLL"; col = th->err;
+                } else if (k == LANTERN_DIFF_MISSING_BOTH) {
+                    strcpy(bstr, "MISSING"); strcpy(fstr, "MISSING");
+                    st = "MISS_BOTH"; col = th->err;
+                }
+
+                snprintf(line, sizeof(line), "%-6s %-14s %-10s  %-10s  %s",
+                         tbl[i].group, tbl[i].name, bstr, fstr, st);
+                g_svc->disp_draw_text_ex(20, 176 + shown * row_h, line, col, LCOL_TRANSP, 1, sy_row);
+                shown++;
+            }
+        }
+    } else {
+        uint32_t n = g_svc->dataset_count ? g_svc->dataset_count() : 0;
+        g_svc->disp_draw_text_ex(20, 130, "ID  JOB  LABEL         UPTIME_MS  QUALITY   MISS",
+                                 th->accent, LCOL_TRANSP, 1, 2);
+        int row_h   = (sy_row == 2) ? 22 : 16;
+        int max_vis = (sy_row == 2) ? 11 : 16;
+        for (uint32_t i = 0; i < n && (int)i < max_vis; i++) {
+            const lantern_regsnap_t *s = g_svc->dataset_get ? g_svc->dataset_get(i) : NULL;
+            if (!s) continue;
+            char line[96];
+            const char *q = s->quality == LANTERN_CAP_COMPLETE ? "COMPLETE" :
+                            (s->quality == LANTERN_CAP_PARTIAL ? "PARTIAL" : "INVALID");
+            snprintf(line, sizeof(line), "#%-2u #%-3u %-13s %-10u %-9s %u",
+                     (unsigned)s->id, (unsigned)s->job_id, s->label,
+                     (unsigned)s->uptime_ms, q, (unsigned)s->missing_count);
+            uint8_t col = (s->quality == LANTERN_CAP_COMPLETE) ? th->ok : th->warn;
+            g_svc->disp_draw_text_ex(20, 158 + (int)i * row_h, line, col, LCOL_TRANSP, 1, sy_row);
+        }
+    }
+
+    /* Footer */
+    g_svc->disp_fill_rect(0, 434, 720, 46, th->header_bg);
+    g_svc->disp_fill_rect(0, 434, 720, 2, th->border);
+    g_svc->disp_draw_text_ex(16, 449,
+        "L/R: Tab   U/D: Move   SET: Run   PLAY: Filter   DISP+Q: Home",
+        th->fg, LCOL_TRANSP, 1, 2);
+
+    g_svc->disp_commit();
+}
+
+static int wb_start(const lantern_svc_table_t *svc)
+{
+    g_svc = svc;
+    if (!g_svc || !g_svc->disp_acquire || !g_svc->capture_regsnap) {
+        g_status = MOD_FAILED;
+        return -1;
+    }
+    g_svc->disp_acquire(NULL, NULL);
+    g_status = MOD_RUNNING;
+    if (g_base_snap_id && (!g_svc->dataset_find_by_id || !g_svc->dataset_find_by_id(g_base_snap_id)))
+        g_base_snap_id = 0;
+    if (g_foll_snap_id && (!g_svc->dataset_find_by_id || !g_svc->dataset_find_by_id(g_foll_snap_id)))
+        g_foll_snap_id = 0;
+    if (g_base_snap_id && g_foll_snap_id && g_svc->capture_regdiff) {
+        g_have_diff = (g_svc->capture_regdiff(g_base_snap_id, g_foll_snap_id, &g_diff) == 0);
+    }
+    wb_refresh_summary();
+    wb_render();
+    return 0;
+}
+
+static bool wb_tick(void)
+{
+    if (!g_svc || g_status != MOD_RUNNING)
+        return false;
+
+    bool dirty = false;
+    lantern_input_ev_t ev;
+    while (g_svc->input_poll && g_svc->input_poll(&ev)) {
+        if (!ev.pressed) continue;
+        dirty = true;
+        switch ((lantern_btn_t)ev.btn) {
+            case LBTN_LEFT:
+                g_tab = (wb_tab_t)(((int)g_tab + 2) % 3);
+                break;
+            case LBTN_RIGHT:
+                g_tab = (wb_tab_t)(((int)g_tab + 1) % 3);
+                break;
+            case LBTN_UP:
+                if (g_tab == WB_TAB_WORKFLOW) g_menu_sel = (g_menu_sel + 4) % 5;
+                else if (g_tab == WB_TAB_DIFF && g_diff_scroll > 0) g_diff_scroll--;
+                break;
+            case LBTN_DOWN:
+                if (g_tab == WB_TAB_WORKFLOW) g_menu_sel = (g_menu_sel + 1) % 5;
+                else if (g_tab == WB_TAB_DIFF) g_diff_scroll++;
+                break;
+            case LBTN_PLAY:
+                if (g_tab == WB_TAB_DIFF) {
+                    g_filter = (wb_filter_t)(((int)g_filter + 1) % 3);
+                    g_diff_scroll = 0;
+                }
+                break;
+            case LBTN_SET:
+            case LBTN_JOY_PRESS:
+                if (g_tab == WB_TAB_WORKFLOW) {
+                    if (g_menu_sel == 0) wb_do_baseline();
+                    else if (g_menu_sel == 1) wb_do_followup();
+                    else if (g_menu_sel == 2) g_tab = WB_TAB_DIFF;
+                    else if (g_menu_sel == 3) wb_do_export();
+                    else if (g_menu_sel == 4) {
+                        g_status = g_have_diff ? MOD_RESULT_READY : MOD_IDLE;
+                        return false;
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    if (dirty) wb_render();
+    return g_status == MOD_RUNNING;
+}
+
+static int wb_request_stop(void)
+{
+    g_status = g_have_diff ? MOD_RESULT_READY : MOD_IDLE;
+    return 0;
+}
+
+static mod_status_t wb_get_status(void)  { return g_status; }
+static const char  *wb_get_summary(void) { return g_summary; }
+
+static void wb_release(void)
+{
+    if (g_svc && g_svc->disp_release) g_svc->disp_release();
+    g_svc = NULL;
+    if (g_status == MOD_RUNNING || g_status == MOD_STOPPING)
+        g_status = g_have_diff ? MOD_RESULT_READY : MOD_IDLE;
+}
+
+uint32_t mod_workbench_base_id(void)   { return g_base_snap_id; }
+uint32_t mod_workbench_follow_id(void) { return g_foll_snap_id; }
+const lantern_regdiff_t *mod_workbench_last_diff(void) { return g_have_diff ? &g_diff : NULL; }
+const char *mod_workbench_last_export_path(void) { return g_last_export_path; }
+uint32_t mod_workbench_last_export_job(void) { return g_last_exp_job; }
+
+const lantern_module_t g_mod_workbench = {
+    .id            = 0,
+    .name          = "Workbench",
+    .category      = LANTERN_MOD_CAT_RESEARCH,
+    .min_abi_major = 0,
+    .min_abi_minor = 2,
+    .svc_mask      = LANTERN_SVC_DISP | LANTERN_SVC_INPUT | LANTERN_SVC_FILE_WRITE |
+                     LANTERN_SVC_CAPTURE | LANTERN_SVC_DATASET | LANTERN_SVC_JOBS,
+    .start         = wb_start,
+    .tick          = wb_tick,
+    .request_stop  = wb_request_stop,
+    .get_status    = wb_get_status,
+    .get_summary   = wb_get_summary,
+    .release       = wb_release,
+};

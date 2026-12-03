@@ -1,0 +1,3 @@
+Connected 04DA:2370 cfg=1 timeout=80ms OUT=0x01 BULK-IN=0x81 INT-IN=0x82
+0x48 peek @0x115cb8180 (16B in 13.8ms):
+  115cb8180  00 00 00 00 07 00 00 00 00 00 00 00 00 00 00 00  ................

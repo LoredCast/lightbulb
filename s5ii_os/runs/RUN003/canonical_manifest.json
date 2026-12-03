@@ -1,0 +1,21 @@
+{
+  "body": "DC-S5M2 (MC8223)",
+  "capture_status": "COMPLETE",
+  "changed_count": 0,
+  "cntvct_hz": 24000000,
+  "control_run_id": "none",
+  "export_state": "exported",
+  "fw_id": "MC8223-FW3.7",
+  "missing_bitmap": "0x00000000000000000000000000000000",
+  "missing_count": 0,
+  "mode_tag": "service",
+  "os": "Lightbulb OS v0.4",
+  "overrun_flags": 0,
+  "recipe": "app-scan",
+  "reg_count": 63,
+  "result_vocab": "OK",
+  "run_id": "RUN003",
+  "schema": "lightbulb-manifest-v0.4",
+  "snap_base_id": 0,
+  "snap_follow_id": 0
+}

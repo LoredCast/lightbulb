@@ -1,0 +1,27 @@
+Native-control DOOM.TXT (360,288 B, SHA 8a62...) live test 2 — param0=0x0005012C
+
+PASS:
+- Engine loaded 360,288 B; WAD valid (immediate spawn); tskid 0x10001FD.
+- E1M1 loaded.
+
+FAIL:
+- Camera HUD/OSD still overdraws the game (bit 21 Z-order swap not enabled in this run).
+- ONE D-pad Right press STUCK: the character turned continuously.
+- No other button worked afterward. The engine KEPT RUNNING AND RENDERING (no crash);
+  only the input hook stopped processing. This is an input-state failure, not an engine crash.
+
+ROOT-CAUSE HYPOTHESIS:
+The new suppression path skips stock 0x1D0A_ACC0(msg) entirely. Stock ACC0 is also what
+updates the K19 0x58-byte slot's held bitmask (p+0x00 / p+0x10 / p+0x20). The hook then reads
+the stale held bit, sees it still set forever, never emits the release, and stops processing
+new bits. Fix: drive the hook from the EDGE words p+0x04 (pressed) and p+0x0C (released)
+(or p+0x14/0x1C, p+0x24/0x2C), not the held word; or call stock ACC0 for state but suppress
+the camera UI at an earlier/later path that does not depend on skipping ACC0.
+
+REQUESTED:
+1. Fix press/release edge handling so keys cannot stick (critical).
+2. Keep UI suppression effective (menus/photos/REC).
+3. Test the OSD Z-order separately if possible: param0 bit 21 (0x00200000) swaps
+   0x1648_5480 0x2310<->0x3210 (GR0 CLUT8 above GR1 ARGB OSD). Can also run with
+   bit 20 (0x00100000) to disable the native hook while validating the HUD swap
+   with the USB keyboard.

@@ -1,0 +1,101 @@
+{
+  "anchors": {
+    "op66_handler": "0xaa0003e4",
+    "stock_match": true,
+    "trampoline_word": "0x00000000",
+    "tsk4302_site_a": "0x97fffcac",
+    "tsk4302_site_b": "0x97f09ebc"
+  },
+  "body": "DC-S5M2 (MC8223)",
+  "build_sha256": "224d1abe2aa905c7a3af70325b0d1cacf4214f120fd73fe0c508ad34062d2dc2",
+  "camera_state": {
+    "active_jobs": 0,
+    "active_mod_id": 4294967295,
+    "active_mod_state": 0,
+    "anchor_audit_ok": 1,
+    "audio_active": 0,
+    "audio_cb_hits": 24,
+    "dataset_count": 2,
+    "doom_arena_peak": 16777216,
+    "doom_launches": 0,
+    "err_count": 0,
+    "exit_code": 0,
+    "gr1_hidden": 0,
+    "heartbeat": 104,
+    "home_active_ms": 240,
+    "home_idle_ms": 3200,
+    "kheap_used": 128000,
+    "last_cmd_rc": 0,
+    "last_cmd_seq": 0,
+    "last_frame_status": 1,
+    "loaded_size": 407520,
+    "log_len": 124,
+    "magic": 1279414018,
+    "param0": 6553600,
+    "recipe_runs": 1,
+    "runtime_degraded": 0,
+    "shell_tskid": 16777725,
+    "state": "CLEAN_EXIT",
+    "total_jobs": 3,
+    "tsk4302_hooked": 0,
+    "uptime_ms": 1250,
+    "wb_exports": 0
+  },
+  "canonical_schema": "lightbulb-manifest-v0.4",
+  "control_run_id": "none",
+  "finished_utc": "2026-11-28T00:40:45Z",
+  "fw_id": "MC8223-FW3.7",
+  "link_recovery": {
+    "recovered": false,
+    "resets": 0,
+    "transport_timeouts": 0
+  },
+  "loader_sha256": "ce622522630a93bfd9fd9d781b4d5e0c26fd911baa66138f1f6d6d8874e4c33e",
+  "mode_tag": "service",
+  "param0": "0x00640000",
+  "recipe": "rt-dump",
+  "recipe_body": "# Lightbulb read-only RTOS code/data dump (~249 MB, 4 MiB chunks)\nmark rt_dump_start\nrtdump\nstatus\n",
+  "result": {
+    "artifacts": [
+      "\\DATA\\RTDMP*.BIN",
+      "\\DATA\\RTDMP.TXT"
+    ],
+    "audio_active_on_boot": true,
+    "audio_cb_hits": 24,
+    "ok": true,
+    "recipe_summary": {
+      "audio_cb_hits": 24,
+      "audio_enabled": true,
+      "frame_status": 1,
+      "manifest": "\\DATA\\RUN00\\manifest.json",
+      "run_id": 0,
+      "snaps": 2,
+      "steps_err": 0,
+      "steps_ok": 7
+    },
+    "sd_artifacts": [
+      "\\DATA\\RTDMP*.BIN",
+      "\\DATA\\RTDMP.TXT"
+    ],
+    "warm_boot": false
+  },
+  "run_id": "RUN006",
+  "run_outcome": {
+    "duplicate_suppressed": false,
+    "export_state": "exported",
+    "ok": true,
+    "result_vocab": "OK"
+  },
+  "schema": "lightbulb-run-v0.4",
+  "started_utc": "2026-11-28T00:40:45Z",
+  "verified_restoration": {
+    "audio_stopped": true,
+    "gr1_restored": true,
+    "sd_artifacts_persistent": true,
+    "stock_anchors": true,
+    "trampoline_cleared": true,
+    "tsk4302_unhooked": true,
+    "verified": true
+  },
+  "write_class": 2
+}

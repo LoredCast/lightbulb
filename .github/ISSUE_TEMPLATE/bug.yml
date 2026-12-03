@@ -1,0 +1,13 @@
+name: Bug report
+description: Something doesn't work
+body:
+  - type: markdown
+    attributes: { value: "Original photos contain your camera's serial number." }
+  - type: dropdown
+    attributes: { label: Part, options: [Lightbulb OS, Studio on Linux, Studio on Windows, Studio on Android, Python tools, Docs] }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Camera and firmware version, placeholder: "S5 II, firmware 3.7" }
+  - type: textarea
+    attributes: { label: What happened, and what did you do before it? }
+    validations: { required: true }

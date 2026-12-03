@@ -1,0 +1,18 @@
+Z-order (OSD swap) test — param0=0x0025012C (bit21=0x00200000, hook on)
+
+RESULT: HARD CRASH.
+- Stock words verified (0x97FFFCAC / 0x97F09EBC), trampoline zeroed, loader armed.
+- Trigger returned after 0.7 s (not the ~30 s auto-WAD load), then the camera
+  disappeared from USB (04DA:2370 not found) and did NOT re-enumerate.
+- Previous run with 0x0005012C (no bit21) loaded E1M1 fine, so the crash is in
+  the Z-order swap path (0x1648_5480 0x2310<->0x3210 and/or the
+  0x1_1DA7_6E90(1,0)->write->0x1_1DA7_6E90(1,1) latch) or its timing vs the
+  auto-WAD load, not the engine/loader.
+
+REQUEST:
+- Do not use the bit21 Z-order swap as-is; either move it to a safer context/
+  sequence or abandon it. The OSD overlay is cosmetic; the input edge fix is
+  the critical path.
+- The stuck-key/held-state report (native_doom_test2_report.txt) still stands:
+  drive the hook from p+0x04/p+0x0C (pressed/released) or keep stock ACC0 for
+  state and suppress the UI elsewhere.

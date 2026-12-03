@@ -1,0 +1,48 @@
+// Live camera over native USB (S5Protocol on a UsbPipe). No Python needed for
+// memory access, patches, status, logs or RIG! module commands. Boot and the
+// ISP audit still run the s5ii_os tools; the device is released first.
+#pragma once
+
+#include <functional>
+#include <memory>
+
+#include "core/helper_transport.h"
+#include "core/s5_protocol.h"
+#include "core/transport.h"
+
+namespace lb {
+
+class NativeUsbLink final : public Link {
+ public:
+  using PipeOpener = std::function<Result<std::unique_ptr<UsbPipe>>()>;
+
+  static Result<std::unique_ptr<NativeUsbLink>> open(LiveConfig cfg, PipeOpener opener,
+                                                     S5Protocol::Options opt = {});
+
+  std::string describe() const override;
+  bool is_mock() const override { return false; }
+
+  Result<uint32_t> read32(uint64_t va) override;
+  Result<std::vector<uint8_t>> read_bytes(uint64_t va, size_t len) override;
+  Status write32(uint64_t va, uint32_t val) override;
+
+  Result<ToolOutput> boot(bool dry_run, bool warm) override;
+  Result<ToolOutput> rig(RigAction a) override;
+  Result<ToolOutput> isp_audit(std::string& raw_json_out) override;
+
+  void release() { proto_.reset(); }
+  const S5Protocol* protocol() const { return proto_.get(); }
+
+ private:
+  NativeUsbLink(LiveConfig cfg, PipeOpener o, S5Protocol::Options opt)
+      : cfg_(std::move(cfg)), opener_(std::move(o)), opt_(std::move(opt)) {}
+  Result<S5Protocol*> proto();
+
+  LiveConfig cfg_;
+  PipeOpener opener_;
+  S5Protocol::Options opt_;
+  std::unique_ptr<S5Protocol> proto_;
+  std::string last_pipe_ = "not connected";
+};
+
+}  // namespace lb

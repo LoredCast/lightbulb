@@ -1,0 +1,11 @@
+{
+  "schema": "s5ii-b20-active-recording-v1",
+  "label": "fhd120_recording",
+  "regions": {},
+  "mmio": {},
+  "errors": [
+    "imx410_timing_bss: USBTimeoutError: [Errno 110] Operation timed out"
+  ],
+  "model": "0x157",
+  "fw_low16": "0x374"
+}

@@ -1,0 +1,120 @@
+// Camera operations ported from the original bridge, with stricter failure handling:
+//  * every USB read/write is checked; the first failure stops the operation and is reported
+//  * original values are persisted to the backup file BEFORE a cell is overwritten
+//  * every write is read back and verified
+#pragma once
+
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "core/catalog.h"
+#include "core/transport.h"
+
+namespace lb {
+
+struct Preconditions {
+  bool ok = false;
+  uint16_t model = 0, fw16 = 0, nr10 = 0;
+  std::string explain() const;
+};
+
+struct CameraStatus {
+  bool mock = false;
+  std::string link_name;
+  Preconditions pre;
+  uint32_t op66 = 0, sitea = 0, siteb = 0;
+  bool op66_stock = false, sitea_stock = false, siteb_stock = false;
+  // Lightbulb OS status page
+  uint32_t status_magic = 0, heartbeat = 0, uptime_ms = 0, active_mod_id = 0, log_len = 0, loaded_size = 0;
+  bool os_running = false;
+  enum class OsState { NotLoaded, Running, CleanExit, Error } os_state = OsState::NotLoaded;
+  uint32_t err_count = 0, active_mod_state = 0;
+  int32_t last_cmd_rc = 0;
+  // AF-ON + DISP button boot hook breadcrumbs
+  uint32_t btn[7] = {};
+  bool boot_hook_armed = false;
+  // Stage-1 loader diagnostics
+  uint32_t stage1[6] = {};
+  // IMX410
+  int imx_idx = -1;
+  std::string imx_label;
+  uint64_t imx_ptr = 0;
+  // patch id -> live choice index
+  std::map<std::string, int> patch_states;
+};
+
+struct OpRecord {
+  std::string patch, action;  // action: write | restore
+  OpKind kind;
+  uint64_t addr;
+  uint32_t prev = 0, val = 0;
+};
+
+struct ApplyReport {
+  bool dry_run = false;
+  std::vector<OpRecord> ops;
+  std::vector<std::string> skipped;   // guardrail / code mismatch, not fatal
+  std::vector<std::string> verify_failed;
+  bool has_code_writes = false;       // live CODE32 needs an I-cache flush on the camera
+};
+
+struct LogsReport {
+  std::string ram_log;
+  uint32_t btn[7] = {};
+  uint32_t stage1[6] = {};
+};
+
+using Selections = std::vector<std::pair<std::string, int>>;  // ordered (patch id, choice)
+
+// Original values of every cell the app has touched (so "Restore stock" works across restarts).
+class BackupStore {
+ public:
+  explicit BackupStore(std::filesystem::path p) : path_(std::move(p)) {}
+  Status load();
+  Status save() const;  // atomic replace
+  bool has(const std::string& k) const { return cells_.count(k) != 0; }
+  void put(const std::string& k, uint32_t v) { cells_[k] = v; }
+  const std::map<std::string, uint32_t>& cells() const { return cells_; }
+  void clear() { cells_.clear(); }
+  static std::string key(OpKind k, uint64_t addr);
+
+ private:
+  std::filesystem::path path_;  // empty => memory only (demo mode)
+  std::map<std::string, uint32_t> cells_;
+};
+
+class Camera {
+ public:
+  Camera(std::unique_ptr<Link> link, std::filesystem::path backup_path);
+  Link& link() { return *link_; }
+
+  Result<Preconditions> check_preconditions();
+  Result<CameraStatus> status();
+  Result<ApplyReport> apply(const Selections& sel, bool dry_run);
+  Result<int> restore_all(bool dry_run);
+  Result<LogsReport> read_logs();
+  // RIG! mailbox command, same protocol as rig.py send_rig_cmd(): write id/args,
+  // set magic if missing, ring the doorbell (seq) and wait up to 5 s for the ACK.
+  struct RigReply { uint32_t seq = 0; int32_t rc = 0; std::string body; };
+  Result<RigReply> rig_command(uint32_t cid, uint32_t arg0 = 0, uint32_t arg1 = 0);
+  // Module control. Demo camera: simulated; real camera: the mailbox above.
+  Result<ToolOutput> rig(RigAction a);
+  // Back to REC, keep patches, arm AF-ON + DISP SD reboot.
+  Result<uint32_t> unload_to_rec();
+
+ private:
+  Result<uint32_t> read_cell(OpKind k, uint64_t addr);
+  Status write_cell(OpKind k, uint64_t addr, uint32_t v);
+
+  std::unique_ptr<Link> link_;
+  BackupStore backup_;
+  const Catalog& cat_;
+};
+
+std::pair<int, std::string> imx410_label(uint64_t mode_ptr);
+
+}  // namespace lb

@@ -1,0 +1,25 @@
+T2 joystick mapping — LIVE SUCCESS (2026-11-27)
+
+Build: DOOM.TXT 364,368 B, SHA-256 e8bcd58b671f9165dac7440a0f9e25b46406247cd6171b052bcb52c03ff0147c
+param0: 0x0025012C (BG, -warp 1 1, OSAL GR1 hide, 300 s, no audio)
+Live task: tskid 0x1000202, cave marker 0x44444444.
+
+EVTSCAN v3.1 controlled mapping (K19 Bank2 p+0x20 held):
+  Up    = 0x04
+  Down  = 0x08
+  Left  = 0x01
+  Right = 0x02
+  Press = 0x10  (ENTER)
+This is identical to the stock D-pad bit order in Bank0.
+
+Wired into s5ii_poll_native_keys() with diff2 edge detection and
+native_q_push(); the existing TSK4302 hook continues to suppress stock UI
+actions. User reports the joystick works fine in E1M1.
+
+Dials (front/rear/control wheel) remain to be mapped; the joystick is done.
+
+AF note: with the T1 GR1 hide active, the camera AF HUD is not visible, so
+"the joystick no longer moves the AF point" could not be judged visually. The
+joystick drives Doom correctly and causes no visible camera UI interference.
+If needed, a later run with GR1 visible (param0=0x0005012C) can check the
+underlying AF point.

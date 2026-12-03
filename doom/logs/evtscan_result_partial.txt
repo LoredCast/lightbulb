@@ -1,0 +1,16 @@
+EVTSCAN partial result (S5 II, 2026-11-27)
+Status: scan ran 60 s; camera rebooted to PID 0x2381 at end, then off USB.
+Full log_len was 2,034 B; only the first 678 B were read before the drop.
+Key finding: in_hits=5411, out_hits=0, num_lumps=16 unique keys.
+The visible log lines are TSK1041 (src 0x29) heartbeats 0x11f003 / 0x11f10b.
+
+TELEM magic=0xe7000002 stage=7 in_hits=5411 out_hits=0 num_lumps=16 log_len=2034
+--- LOG (678 bytes) ---
+EVTSCAN v1: bg=1 dur=60s HOOKED IN=0x94b11218 OUT=0x94b111c0 -- press buttons/dials!
+      7ms IN  src=0x0029(TSK1041) evt=0x0011f10b type=0 p=0x15d913a0 [00000000 00000000 00000000 00000000 00000000 00000000]
+      8ms IN  src=0x0029(TSK1041) evt=0x0011f003 type=0 p=0x0
+     23ms IN  src=0x0029(TSK1041) evt=0x0011f003 type=0 p=0x0
+     37ms IN  src=0x0029(TSK1041) evt=0x0011f003 type=0 p=0x0
+     51ms IN  src=0x0029(TSK1041) evt=0x0011f10b type=0 p=0x15d913a0 [00000000 00000000 00000000 00000000 00000000 00000000]
+     52ms IN  src=0x0029(TSK1041) evt=0x0011f003 type=0 p=0x0
+     96ms IN  src=0x0029(TSK1041) evt=0x0011f10b type=0 p=0x15d913a0 [00000000 00000000 0000000

@@ -1,0 +1,21 @@
+T13 route-after-start audio test — FAILURE (2026-11-27)
+
+Build: DOOM.TXT 364,528 B, SHA-256 6e5392623b2facb12d09d83d36989efdddb35ae4cfd6da1aa87e9ff257d257be
+Param0: 0x01E5000F (15 s, BG, E1M1, GR1 hide, 24b/4ch audio, tone, route-after bit 24)
+Env: cold Service Mode (no stock sound), handler stock, Site A/B stock.
+
+g_audio_diag (0x1_C445_99E8):
+  started=1  running=0  stop_req=1  stopped=0
+  cb_entered=0  cb_hits=0  cb_bad=0
+  route_rc=0  play_rc=0
+
+Result:
+- No tone.
+- Doom exited to the camera OSD early (game-level crash/exit).
+- Camera stayed alive in Service Mode with stock handler; no reset.
+- Route-after did not make the DMA drain; no callbacks.
+
+Conclusion: route-after-start is not viable. Audio is ON HOLD until Neon
+analyzes Batch 12 (A1C0/A1D0, AUD_OUT start tail, AUIF I2S config) and the
+warm-route `play_rc=2` / route-after crash. Do not rerun audio route/start
+experiments.

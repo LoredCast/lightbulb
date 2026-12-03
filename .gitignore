@@ -1,0 +1,43 @@
+# Build output
+build/
+dist/
+!doom/s5ii_doom/build/
+doom/s5ii_doom/build/*
+!doom/s5ii_doom/build/DOOM.TXT
+compile_commands.json
+.cache/
+__pycache__/
+*.py[co]
+.venv/
+venv/
+*.o
+*.elf
+
+# Never publish: firmware, memory dumps, recordings, keys
+/dumps/
+/local/
+*.bin
+!studio/assets/loader/lantern_loader_payload.bin
+*.upd
+*.UPD
+*.wad
+*.WAD
+*.keystore
+*.jks
+*.MOV
+*.mov
+*.MP4
+*.mp4
+*.RW2
+*.JPG
+*.dis
+*exiv2*
+.env
+
+# Personal state
+.mode_lab_backup.json
+.live_usb_patch_backup.json
+.savegame/
+.vscode/
+.idea/
+.DS_Store

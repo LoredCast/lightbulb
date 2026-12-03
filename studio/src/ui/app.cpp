@@ -1,0 +1,1247 @@
+#include "ui/app.h"
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <utility>
+#include <vector>
+
+#include "core/helper_transport.h"
+#include "core/log.h"
+#include "core/mock_transport.h"
+#include "core/native_usb_link.h"
+#include "core/sha256.h"
+#include "core/support_bundle.h"
+#include "imgui.h"
+#include "platform/platform.h"
+#include "platform/usb/usb.h"
+#ifdef __ANDROID__
+#include "platform/platform_android.h"
+#endif
+#include "ui/theme.h"
+#include "ui/widgets.h"
+
+namespace lb::ui {
+
+namespace fs = std::filesystem;
+using namespace std::chrono_literals;
+
+static void copy_to(char* buf, size_t n, const std::string& s) {
+  std::strncpy(buf, s.c_str(), n - 1);
+  buf[n - 1] = 0;
+}
+
+App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
+  dialog_link_->app = this;
+  settings_ = Settings::load();
+  // Worker threads post an (empty) SDL event to wake the main loop.
+  const Uint32 wake_event = SDL_RegisterEvents(1);
+  jobs_.set_wake([wake_event] {
+    SDL_Event ev{};
+    ev.type = wake_event;
+    SDL_PushEvent(&ev);
+  });
+  if (opt_.force_demo) settings_.demo_mode = true;
+  tab_ = opt_.initial_tab;
+  sel_ = settings_.patch_selection;
+  for (auto& p : builtin_catalog().patches)
+    if (!sel_.count(p.id)) sel_[p.id] = 0;
+  if (opt_.demo_patches) {
+    sel_["tdnr_alpha"] = 1;
+    sel_["r2y_edge"] = 1;
+    sel_["rec_cs6k"] = 2;
+    sel_["rec_59k_br"] = 1;
+  }
+  set_accent_kelvin(settings_.accent_kelvin);
+  log_info(std::string("Lightbulb Studio ") + LB_VERSION + " started" + (settings_.demo_mode ? " in demo mode" : ""));
+  if (settings_.demo_mode) prepare_demo_assets();
+  scan_cards(true);
+  poll_camera();
+  if (opt_.demo_boot) boot(false);
+  if (opt_.open_settings) open_settings();
+}
+
+App::~App() {
+  {
+    std::lock_guard lk(dialog_link_->mu);
+    dialog_link_->app = nullptr;  // a file dialog may still be open and answer later
+  }
+  jobs_.cancel();
+}
+
+// True: close now. False: something important is running, so ask first.
+bool App::request_quit() {
+  auto v = jobs_.view();
+  if (quit_asked_ || !v.user_work) return true;
+  quit_asked_ = true;
+  if (show_settings_) { commit_settings_fields(); show_settings_ = false; }
+  confirm_ = Confirm{"Close while working?",
+                     (v.title.empty() ? std::string("A task") : v.title) +
+                         " is still running. Closing stops it before it is finished.",
+                     "Close anyway", [this] { quit_now_ = true; }, [this] { quit_asked_ = false; }};
+  return false;
+}
+
+// Back key / gesture on a phone. True when it was used up inside the app.
+bool App::go_back() {
+  if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+    back_pressed_ = true;  // the open dialog handles it like Esc
+    return true;
+  }
+  if (show_activity_) { show_activity_ = false; return true; }
+  if (tab_ != TabSd) { go_to_tab(TabSd); return true; }
+  return false;
+}
+
+void App::folder_picked(std::function<void(App&, std::string)> fn) {
+#ifdef __ANDROID__
+  platform::android_pick_card([link = dialog_link_, fn](std::string s) {
+    std::lock_guard lk(link->mu);
+    if (App* app = link->app) app->jobs_.post([app, fn, s] { fn(*app, s); });
+  });
+  return;
+#endif
+  show_dialog(true, std::move(fn));
+}
+
+void App::show_dialog(bool folder, std::function<void(App&, std::string)> fn) {
+  struct Ud { std::shared_ptr<DialogLink> link; std::function<void(App&, std::string)> fn; };
+  auto cb = [](void* p, const char* const* list, int) {
+        std::unique_ptr<Ud> ud(static_cast<Ud*>(p));
+        if (!list || !list[0]) return;
+        std::lock_guard lk(ud->link->mu);
+        if (App* app = ud->link->app) app->jobs_.post([app, fn = ud->fn, s = std::string(list[0])] { fn(*app, s); });
+  };
+  auto* ud = new Ud{dialog_link_, std::move(fn)};
+  if (folder) SDL_ShowOpenFolderDialog(cb, ud, window_, nullptr, false);
+  else SDL_ShowOpenFileDialog(cb, ud, window_, nullptr, 0, nullptr, false);
+}
+
+// Uses another BULB.TXT. Android hands out a temporary link, so keep a copy there.
+void App::pick_build() {
+  show_dialog(false, [](App& a, std::string picked) {
+    if (picked.rfind("content://", 0) != 0) {
+      a.settings_.bulb_override = picked;
+      copy_to(a.bulb_buf_, sizeof a.bulb_buf_, picked);
+      a.save_settings();
+      a.scan_cards(true);
+      return;
+    }
+    a.jobs_.submit("Copying BULB.TXT", [&a, picked](JobContext& ctx) -> Status {
+      size_t n = 0;
+      void* data = SDL_LoadFile(picked.c_str(), &n);
+      if (!data || n == 0 || n > 64u * 1024 * 1024) {
+        SDL_free(data);
+        return err(data ? "That file does not look like a BULB.TXT." : std::string("Could not read the file: ") + SDL_GetError());
+      }
+      fs::path dst = platform::data_dir() / "build" / "BULB.TXT";
+      Status s = write_file_safely(dst, {static_cast<unsigned char*>(data), n}, "BULB.OLD");
+      SDL_free(data);
+      if (!s) return s;
+      ctx.post([&a, dst] {
+        a.settings_.bulb_override = dst.string();
+        copy_to(a.bulb_buf_, sizeof a.bulb_buf_, dst.string());
+        a.save_settings();
+        a.scan_cards(true);
+      });
+      return {};
+    });
+  });
+}
+
+bool App::idle() const { return !jobs_.busy(); }
+
+bool App::animating() const {
+  return busy() || (tab_ == TabSd && !cards_scanned_) || (tab_ == TabStart && !cam_checked_);
+}
+
+fs::path App::helper_script() const {
+  fs::path exe = platform::executable_dir();
+  for (auto p : {exe / "lb_usb_helper.py", exe / ".." / "share" / "lightbulb-studio" / "lb_usb_helper.py",
+                 exe / ".." / "Resources" / "lb_usb_helper.py"})
+    if (std::error_code ec; fs::exists(p, ec)) return p;
+  return exe / "lb_usb_helper.py";
+}
+
+fs::path App::bulb_path() const {
+  if (settings_.demo_mode && settings_.repo_root.empty() && settings_.bulb_override.empty())
+    return platform::data_dir() / "demo" / "build" / "BULB.TXT";
+  return settings_.bulb_path();
+}
+
+const SdCard* App::selected_card() const {
+  for (auto& c : cards_)
+    if (c.vol.mount.string() == sel_card_) return &c;
+  return nullptr;
+}
+
+void App::save_settings() {
+  settings_.patch_selection = sel_;
+  if (opt_.force_demo) return;
+  settings_writer_.save(settings_);
+}
+
+// A fake card and a fake build so demo mode exercises the real deploy code.
+void App::prepare_demo_assets() {
+  fs::path root = platform::data_dir() / "demo";
+  fs::path sd = root / "LUMIX_SD";
+  fs::path build = root / "build" / "BULB.TXT";
+  std::error_code ec;
+  fs::create_directories(sd / "DCIM" / "100_PANA", ec);
+  fs::create_directories(sd / "DATA", ec);
+  fs::create_directories(build.parent_path(), ec);
+  auto make = [](const fs::path& p, int version, size_t size) {
+    std::string s = "LIGHTBULB DEMO BUILD v" + std::to_string(version) + "\n";
+    s.resize(size);
+    for (size_t i = 64; i < size; ++i) s[i] = char((i * 2654435761u + unsigned(version)) >> 11);
+    std::ofstream(p, std::ios::binary) << s;
+  };
+  if (!fs::exists(build, ec)) make(build, 13, 1536 * 1024 + 321);
+  if (!fs::exists(sd / "BULB.TXT", ec)) make(sd / "BULB.TXT", 12, 1480 * 1024 + 77);
+  if (!fs::exists(sd / "DATA" / "CRASH00.TXT", ec))
+    std::ofstream(sd / "DATA" / "CRASH00.TXT") << "BG-OSAL demo crash log\nstage1 rc=0x0000 bytes=1572864\n";
+  if (!fs::exists(sd / "DATA" / "BULBCFG.TXT", ec))
+    std::ofstream(sd / "DATA" / "BULBCFG.TXT") << "version=9\nkeep_boot_hook=1\npatch.rec_cs6k=1\n";
+  if (std::find(settings_.manual_sd_paths.begin(), settings_.manual_sd_paths.end(), sd.string()) ==
+      settings_.manual_sd_paths.end())
+    settings_.manual_sd_paths.insert(settings_.manual_sd_paths.begin(), sd.string());
+}
+
+// ============================================================== frame
+
+void App::frame() {
+  jobs_.pump();
+
+  // Background refresh: cards every 4 s on the SD tab, camera every 2-5 s elsewhere.
+  auto now = Clock::now();
+  if (!jobs_.busy()) {
+    if (tab_ == TabSd && !scanning_ && now - last_scan_ > 4s) scan_cards(true);
+    auto period = cam_connected_ ? 2s : 5s;
+    if (tab_ != TabSd && !polling_ && now - last_poll_ > period) poll_camera();
+  }
+
+  if (opt_.demo_deploy && cards_scanned_ && selected_card() && build_.exists && !jobs_.busy()) {
+    opt_.demo_deploy = false;
+    deploy();
+  }
+
+  ImGuiViewport* vp = ImGui::GetMainViewport();
+  // Responsive column: centered, max 880 px, tight margins on small windows.
+  // Computed from the root window's inner area (minus room for the scrollbar),
+  // so the column never shifts when the scrollbar appears or disappears.
+  float s0 = ImGui::GetStyle().FontScaleDpi;
+  float margin = vp->WorkSize.x < 760 * s0 ? 14 * s0 : 28 * s0;
+  {
+    float inner_x = vp->WorkPos.x + margin;
+    float inner_w = vp->WorkSize.x - 2 * margin;
+    float reserve = ImGui::GetStyle().ScrollbarSize + 6 * s0;
+    col_w_ = std::max(200 * s0, std::min(inner_w - reserve, 880 * s0));
+    col_x_ = inner_x + std::max(0.f, (inner_w - reserve - col_w_) * 0.5f);
+    narrow_ = col_w_ < 640 * s0;
+    compact_ = col_w_ < 470 * s0;
+  }
+  ImGui::SetNextWindowPos(vp->WorkPos);
+  ImGui::SetNextWindowSize(vp->WorkSize);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {margin, 16 * s0});
+  ImGui::Begin("##root", nullptr,
+               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                   ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar);
+  ImGui::PopStyleVar();
+  float sc = ImGui::GetStyle().FontScaleDpi;
+
+  // Ctrl+1..4 switches tabs, Ctrl+, opens Settings.
+  if (ImGui::GetIO().KeyCtrl && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
+    for (int i = 0; i < 4; ++i)
+      if (ImGui::IsKeyPressed(ImGuiKey(ImGuiKey_1 + i), false)) go_to_tab(i);
+    if (ImGui::IsKeyPressed(ImGuiKey_Comma, false)) open_settings();
+  }
+
+  draw_header();
+  if (settings_.demo_mode) draw_demo_banner();
+
+  // Scrollable content column (max 880 px wide, centered); footer stays pinned.
+  float drawer_h = std::min(190 * sc, vp->WorkSize.y * 0.3f);
+  float footer_h = 58 * sc + (show_activity_ ? drawer_h : 0);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+  ImGui::PushID(tab_);  // each tab keeps its own scroll position
+  ImGui::BeginChild("##content", {0, -footer_h}, ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+  ImGui::PopStyleVar();
+  float colw = col_w_;
+  // Absolute x so the column never shifts when the scrollbar appears.
+  ImGui::SetCursorScreenPos({col_x_, ImGui::GetCursorScreenPos().y});
+  ImGui::BeginGroup();
+  ImGui::PushItemWidth(colw);
+  ImGui::BeginChild("##column", {colw, 0}, ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoBackground);
+  switch (tab_) {
+    case TabSd: tab_sd(); break;
+    case TabStart: tab_start(); break;
+    case TabPatches: tab_patches(); break;
+    case TabDiag: tab_diagnostics(); break;
+  }
+  VSpace(24);
+  ImGui::EndChild();
+  ImGui::PopItemWidth();
+  ImGui::EndGroup();
+  ImGui::EndChild();
+  ImGui::PopID();
+
+  draw_footer();
+  draw_settings();
+  draw_preview_popup();
+  draw_confirm();
+  back_pressed_ = false;
+  ImGui::End();
+}
+
+void App::draw_header() {
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  auto* dl = ImGui::GetWindowDrawList();
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  float W = ImGui::GetContentRegionAvail().x;
+  float h = 40 * sc;
+  std::vector<const char*> tabs{"SD card", "Camera", "Patches", compact_ ? "Debug" : "Diagnostics"};
+
+  // Measure everything first, then pick a layout that fits:
+  //   wide   : [bulb Lightbulb] [tabs] .......... [dot status] [Settings]
+  //   medium : same, status shrinks to a dot (text in tooltip)
+  //   narrow : [bulb Lightbulb] ...... [dot] [Settings]   /   [tabs] on a second row
+  ImGui::PushFont(fonts().bold, size::Title);
+  float th = ImGui::GetTextLineHeight();
+  float wordmark_w = 34 * sc + ImGui::CalcTextSize("Lightbulb").x;
+  ImGui::PopFont();
+  float tabs_w = 0;
+  for (size_t i = 0; i < tabs.size(); ++i) tabs_w += TextWidth(tabs[i], size::Body + 1) + (i ? 28 * sc : 0);
+
+  std::string pill;
+  ImU32 pill_col;
+  if (!cam_checked_) { pill = "Checking camera"; pill_col = col::TextDim; }
+  else if (!cam_connected_) { pill = "No camera"; pill_col = col::TextFaint; }
+  else if (!cam_.pre.ok) { pill = "Camera not supported"; pill_col = col::Bad; }
+  else if (cam_.os_running) { pill = "Lightbulb running"; pill_col = col::Ok; }
+  else { pill = "Camera ready"; pill_col = col::Ok; }
+  const char* settings_label = "Settings";
+  float btn_w = ButtonWidth(settings_label);
+  float dot_w = 9 * sc;
+  float pill_text_w = 8 * sc + ImGui::CalcTextSize(pill.c_str()).x;
+
+  // Systems that draw no title bar (tiling Wayland desktops) need a close button here.
+  float close_w = 0;
+#if defined(__linux__) && !defined(__ANDROID__)
+  close_w = ImGui::GetFrameHeight() + 8 * sc;
+#endif
+  float gap = 40 * sc;
+  bool show_pill_text = wordmark_w + gap + tabs_w + gap + dot_w + pill_text_w + 20 * sc + btn_w + close_w <= W;
+  bool one_row = wordmark_w + gap + tabs_w + gap + dot_w + 20 * sc + btn_w + close_w <= W;
+  if (!one_row) show_pill_text = wordmark_w + gap + dot_w + pill_text_w + 20 * sc + btn_w + close_w <= W;
+
+  // Wordmark
+  ImVec2 c{p.x + 11 * sc, p.y + h * 0.5f};
+  dl->AddCircleFilled(c, 13 * sc, accent_alpha(40));
+  dl->AddCircleFilled(c, 6.5f * sc, col::Accent);
+  ImGui::PushFont(fonts().bold, size::Title);
+  dl->AddText({p.x + 34 * sc, p.y + (h - th) * 0.5f}, col::Text, "Lightbulb");
+  ImGui::PopFont();
+
+  // Status + settings, right-aligned on the first row
+  float fh = ImGui::GetFrameHeight();
+  float right = p.x + W - close_w;
+  float y = p.y + (h - fh) * 0.5f;
+  float status_w = dot_w + (show_pill_text ? pill_text_w : 0);
+  ImGui::SetCursorScreenPos({right - btn_w - 20 * sc - status_w, y});
+  Dot(pill_col, 4.5f);
+  if (ImGui::IsItemClicked()) go_to_tab(TabStart);
+  if (ImGui::IsItemHovered()) Tooltip("%s%s%s", pill.c_str(), cam_error_.empty() ? "" : "\n", cam_error_.c_str());
+  if (show_pill_text) {
+    ImGui::SameLine(0, 8 * sc);
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushStyleColor(ImGuiCol_Text, cam_connected_ ? col::Text : col::TextDim);
+    ImGui::TextUnformatted(pill.c_str());
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemClicked()) go_to_tab(TabStart);
+    if (ImGui::IsItemHovered() && !cam_error_.empty()) Tooltip("%s", cam_error_.c_str());
+  }
+  ImGui::SetCursorScreenPos({right - btn_w, y});
+  if (SecondaryButton(settings_label)) open_settings();
+  if (close_w > 0) {
+    ImVec2 cp{p.x + W - fh, y};
+    ImGui::SetCursorScreenPos(cp);
+    if (ImGui::InvisibleButton("##close", {fh, fh})) close_clicked_ = true;
+    bool hov = ImGui::IsItemHovered();
+    if (hov || ImGui::IsItemFocused()) dl->AddRectFilled(cp, {cp.x + fh, cp.y + fh}, hov ? IM_COL32(190, 45, 45, 255) : col::SurfaceHi, 10 * sc);
+    ImVec2 m{cp.x + fh * 0.5f, cp.y + fh * 0.5f};
+    float r = 5.5f * sc;
+    dl->AddLine({m.x - r, m.y - r}, {m.x + r, m.y + r}, hov ? IM_COL32_WHITE : col::TextDim, 1.8f * sc);
+    dl->AddLine({m.x - r, m.y + r}, {m.x + r, m.y - r}, hov ? IM_COL32_WHITE : col::TextDim, 1.8f * sc);
+    if (hov) Tooltip("Close (Ctrl+Q)");
+  }
+
+  // Tabs: inline when they fit, otherwise on their own row
+  float row2 = one_row ? 0 : h + 6 * sc;
+  ImGui::SetCursorScreenPos({one_row ? p.x + wordmark_w + gap : p.x, p.y + row2});
+  int t = tab_;
+  if (SegmentedTabs("tabs", tabs, &t, h)) {
+    go_to_tab(t);
+  }
+
+  ImGui::SetCursorScreenPos({p.x, p.y + row2 + h + 12 * sc});
+  float ly = ImGui::GetCursorScreenPos().y;
+  ImVec2 wp = ImGui::GetWindowPos();
+  dl->AddLine({wp.x, ly}, {wp.x + ImGui::GetWindowWidth(), ly}, col::Line);
+  VSpace(narrow_ ? 12 : 18);
+}
+
+void App::draw_demo_banner() {
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  float w = col_w_;
+  ImGui::SetCursorScreenPos({col_x_, ImGui::GetCursorScreenPos().y});
+  ImGui::PushStyleColor(ImGuiCol_ChildBg, accent_alpha(16));
+  ImGui::PushStyleColor(ImGuiCol_Border, accent_alpha(55));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {16 * sc, 8 * sc});
+  ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12 * sc);
+  ImGui::BeginChild("##demo", {w, 0},
+                    ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+  ImGui::AlignTextToFramePadding();
+  ImGui::PushStyleColor(ImGuiCol_Text, col::Accent);
+  ImGui::PushFont(fonts().bold, 0);
+  ImGui::TextUnformatted("Demo mode");
+  ImGui::PopFont();
+  ImGui::PopStyleColor();
+  const char* msg = narrow_ ? "Simulated camera and card." : "Simulated camera and SD card. Nothing real is touched.";
+  if (!compact_) {
+    Flow(ImGui::CalcTextSize(msg).x);
+    ImGui::AlignTextToFramePadding();
+    TextDim("%s", msg);
+  }
+  float bw = ButtonWidth("Leave demo mode");
+  float right_edge = RightEdge();
+  if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + bw <= right_edge) {
+    ImGui::SameLine();
+    RightAlign(bw);
+  }
+  if (SecondaryButton("Leave demo mode")) {
+    set_demo_mode(false);
+  }
+  ImGui::EndChild();
+  ImGui::PopStyleVar(2);
+  ImGui::PopStyleColor(2);
+  VSpace(10);
+}
+
+void App::draw_footer() {
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  auto* dl = ImGui::GetWindowDrawList();
+  ImVec2 wp = ImGui::GetWindowPos();
+  float y = ImGui::GetCursorScreenPos().y;
+  dl->AddLine({wp.x, y}, {wp.x + ImGui::GetWindowWidth(), y}, col::Line);
+  VSpace(12);
+
+  auto v = jobs_.view();
+  auto oc = jobs_.last_outcome();
+  if (oc && oc->seq != outcome_seen_seq_) { outcome_seen_seq_ = oc->seq; outcome_seen_ = Clock::now(); }
+
+  // Right side first (measured), so the status text on the left can be clipped to what's left.
+  const char* lbl = show_activity_ ? (compact_ ? "Hide log" : "Hide activity") : (compact_ ? "Log" : "Activity");
+  float act_w = ButtonWidth(lbl);
+  std::string quick;
+  if (tab_ == TabPatches && !busy() && !top_action_visible_) {  // only once the big button scrolled away
+    if (patch_target_ == 0 && cam_connected_ && cam_.pre.ok) {
+      size_t n = pending_changes().size();
+      if (n) quick = compact_ ? "Apply " + std::to_string(n) : "Apply " + std::to_string(n) + (n == 1 ? " change" : " changes");
+    } else if (patch_target_ == 1 && selected_card()) {
+      quick = compact_ ? "Save" : "Save to SD card";
+    }
+  }
+  float quick_w = quick.empty() ? 0 : ButtonWidth(quick.c_str()) + 12 * sc;
+  float row_x = ImGui::GetCursorPosX();
+  float row_sx = ImGui::GetCursorScreenPos().x;
+  float avail = ImGui::GetContentRegionAvail().x;
+  float left_max = avail - act_w - quick_w - 16 * sc;  // room for the status area
+  float row_y = ImGui::GetCursorScreenPos().y;
+  float fh = ImGui::GetFrameHeight();
+  ImGui::PushClipRect({row_sx, row_y}, {row_sx + std::max(0.f, left_max), row_y + fh}, true);
+
+  auto clipped_text = [&](const std::string& t, ImU32 color) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushStyleColor(ImGuiCol_Text, color);
+    ImGui::TextUnformatted(t.c_str());
+    ImGui::PopStyleColor();
+  };
+
+  if (v.busy && !v.quiet) {
+    Spinner(7);
+    ImGui::SameLine(0, 10 * sc);
+    std::string t = v.title + (v.stage.empty() || compact_ ? "" : "  -  " + v.stage);
+    if (v.fraction >= 0) t += "  " + std::to_string(int(v.fraction * 100)) + "%";
+    clipped_text(t, col::Text);
+    if (v.fraction >= 0 && !narrow_) {
+      float bar = 160 * sc;
+      if (ImGui::GetItemRectMax().x + 16 * sc + bar < row_sx + left_max - (v.cancellable ? ButtonWidth("Cancel") + 16 * sc : 0)) {
+        ImGui::SameLine(0, 16 * sc);
+        float cy = ImGui::GetCursorPosY();
+        ImGui::SetCursorPosY(cy + fh * 0.5f - 3 * sc);
+        Progress(v.fraction, {bar, 6 * sc});
+        ImGui::SetCursorPosY(cy);
+      }
+    }
+    if (v.cancellable) {
+      ImGui::SameLine(0, 16 * sc);
+      if (SecondaryButton("Cancel")) jobs_.cancel();
+    }
+  } else if (oc && oc->seq != dismissed_outcome_ && (!oc->ok || Clock::now() - outcome_seen_ < 8s)) {
+    Dot(oc->ok ? col::Ok : col::Bad, 5);
+    ImGui::SameLine(0, 10 * sc);
+    std::string first = oc->message.substr(0, oc->message.find('\n'));
+    std::string t = oc->ok ? oc->title + " - done" : oc->title + " failed: " + first;
+    clipped_text(t, oc->ok ? col::Text : col::Bad);
+    if (ImGui::IsItemHovered() && !oc->message.empty()) Tooltip("%s\n\n(click to dismiss)", oc->message.c_str());
+    if (ImGui::IsItemClicked()) dismissed_outcome_ = oc->seq;
+    float dw = ImGui::CalcTextSize("Dismiss").x;
+    if (ImGui::GetItemRectMax().x + 14 * sc + dw <= row_sx + left_max) {
+      ImGui::SameLine(0, 14 * sc);
+      ImGui::AlignTextToFramePadding();
+      if (LinkButton("Dismiss")) dismissed_outcome_ = oc->seq;
+    }
+  } else {
+    Dot(col::TextFaint, 4);
+    ImGui::SameLine(0, 10 * sc);
+    clipped_text("Ready", col::TextDim);
+  }
+  ImGui::PopClipRect();
+
+  ImGui::SameLine();
+  ImGui::SetCursorPosX(row_x + avail - act_w - quick_w);
+  if (!quick.empty()) {
+    if (PrimaryButton(quick.c_str())) {
+      if (patch_target_ == 0) apply_patches(false);
+      else save_patches_to_sd();
+    }
+    ImGui::SameLine(0, 12 * sc);
+  }
+  if (SecondaryButton(lbl)) show_activity_ = !show_activity_;
+
+  if (show_activity_) draw_activity();
+}
+
+void App::draw_activity() {
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  VSpace(4);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14 * sc, 10 * sc});
+  ImGui::BeginChild("##activity", {0, 0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+  ImGui::PushFont(fonts().mono, size::Small);
+  uint64_t ver = ActivityLog::get().version();
+  bool log_changed = ver != activity_ver_;
+  if (log_changed) {
+    activity_ = ActivityLog::get().snapshot();
+    activity_times_.clear();
+    for (auto& e : activity_) activity_times_.push_back(format_time(e.when));
+    activity_ver_ = ver;
+  }
+  for (size_t i = 0; i < activity_.size(); ++i) {
+    auto& e = activity_[i];
+    ImU32 c = e.level == Level::Error ? col::Bad : e.level == Level::Warn ? col::Warn : e.level == Level::Ok ? col::Ok : col::TextDim;
+    ImGui::PushStyleColor(ImGuiCol_Text, col::TextFaint);
+    ImGui::TextUnformatted(activity_times_[i].c_str());
+    ImGui::PopStyleColor();
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Text, c);
+    ImGui::TextWrapped("%s", e.text.c_str());
+    ImGui::PopStyleColor();
+  }
+  if (log_changed) ImGui::SetScrollHereY(1.0f);
+  ImGui::PopFont();
+  ImGui::EndChild();
+  ImGui::PopStyleVar();
+}
+
+void App::draw_settings() {
+  if (show_settings_ && !confirm_ && !ImGui::IsPopupOpen("Settings")) ImGui::OpenPopup("Settings");
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  ImVec2 vps = ImGui::GetMainViewport()->WorkSize;
+  float mw = std::min(600 * sc, vps.x - 24 * sc);
+  ImGui::SetNextWindowSize({mw, 0});
+  ImGui::SetNextWindowSizeConstraints({mw, 0}, {mw, vps.y - 24 * sc});
+  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetWorkCenter(), ImGuiCond_Always, {0.5f, 0.5f});
+  bool tight = mw < 480 * sc;
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, tight ? ImVec2{16 * sc, 16 * sc} : ImVec2{28 * sc, 24 * sc});
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 18 * sc);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.f);
+  if (ImGui::BeginPopupModal("Settings", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollbar)) {
+    Title("Settings");
+    VSpace(8);
+    // Form scrolls inside a child so Close/Save stay pinned on short windows.
+    const ImGuiStyle& st = ImGui::GetStyle();
+    float footer_h = ImGui::GetFrameHeight() + (tight ? 10 : 18) * sc + st.ItemSpacing.y;
+    float max_form = vps.y - 24 * sc - st.WindowPadding.y * 2 - ImGui::GetCursorPosY() - footer_h;
+    float form_h = settings_form_h_ > 0 ? std::min(settings_form_h_, std::max(120 * sc, max_form)) : std::max(120 * sc, max_form);
+    ImGui::BeginChild("##settings_form", {0, form_h}, ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+
+    SectionLabel("CAMERA AND BUILD");
+    bool demo = settings_.demo_mode;
+    if (ImGui::Checkbox("Demo mode", &demo)) set_demo_mode(demo);
+    TextSmallWrappedDim("Simulates the camera and an SD card so you can try everything safely.");
+    VSpace(8);
+#ifndef __ANDROID__
+    ImGui::TextUnformatted("Lightbulb folder");
+    TextSmallWrappedDim("Your checkout containing s5ii_os/. Optional: needed to build BULB.TXT and to use your own rig.py.");
+    float bw = 110 * sc;
+    bool stack = ImGui::GetContentRegionAvail().x < 380 * sc;
+    ImGui::SetNextItemWidth(stack ? -1 : -bw - ImGui::GetStyle().ItemSpacing.x);
+    ImGui::InputTextWithHint("##repo", "/home/you/lightbulb", repo_buf_, sizeof repo_buf_);
+    if (ImGui::IsItemDeactivatedAfterEdit()) commit_settings_fields();
+    if (!stack) ImGui::SameLine();
+    if (SecondaryButton("Browse", {bw, 0})) {
+      folder_picked([](App& a, std::string picked) {
+        copy_to(a.repo_buf_, sizeof a.repo_buf_, picked);
+        a.commit_settings_fields();
+      });
+    }
+    if (repo_buf_[0]) {
+      // Looks at the disk, so only when the text changes or every 2 s.
+      std::string key = std::string(repo_buf_) + '\n' + python_buf_;
+      if (key != live_check_key_ || Clock::now() - live_check_at_ > 2s) {
+        auto s = check_live_config(LiveConfig{repo_buf_, helper_script(), python_buf_});
+        live_check_error_ = s ? "" : s.error();
+        live_check_key_ = key;
+        live_check_at_ = Clock::now();
+      }
+      if (live_check_error_.empty()) TextColored(col::Ok, "Found s5ii_os/tools");
+      else TextColored(col::Warn, "%s", live_check_error_.c_str());
+    }
+    VSpace(10);
+#endif
+
+    SectionLabel("APPEARANCE");
+    char kb[48];
+    std::snprintf(kb, sizeof kb, "Accent color   %.0f K", settings_.accent_kelvin);
+    ImGui::TextUnformatted(kb);
+    if (std::fabs(settings_.accent_kelvin - kKelvinDefault) > 1.f) {
+      ImGui::SameLine();
+      RightAlign(ImGui::CalcTextSize("Reset").x);
+      if (LinkButton("Reset")) {
+        settings_.accent_kelvin = kKelvinDefault;
+        set_accent_kelvin(kKelvinDefault);
+        save_settings();
+      }
+    }
+    if (KelvinSlider("##kelvin", &settings_.accent_kelvin)) set_accent_kelvin(settings_.accent_kelvin);
+    if (ImGui::IsItemDeactivatedAfterEdit()) save_settings();
+    TextSmallDim("Warm");
+    ImGui::SameLine();
+    ImGui::PushFont(fonts().body, size::Small);
+    RightAlign(ImGui::CalcTextSize("Cool").x);
+    ImGui::PopFont();
+    TextSmallDim("Cool");
+    VSpace(4);
+    ImGui::TextUnformatted("Interface size");
+    char cur[32];
+    if (settings_.ui_scale <= 0) std::snprintf(cur, sizeof cur, "Follow display");
+    else std::snprintf(cur, sizeof cur, "%.0f%%", settings_.ui_scale * 100);
+    ImGui::SetNextItemWidth(-1);
+    bool combo_open = ImGui::BeginCombo("##scale", cur);
+    bool combo_was_open = std::exchange(settings_combo_open_, combo_open);  // Esc closes only the list
+    if (combo_open) {
+      #ifdef __ANDROID__
+      for (float v : {0.f, 0.8f, 0.9f, 1.1f, 1.25f}) {  // more does not fit a phone
+#else
+      for (float v : {0.f, 0.75f, 0.9f, 1.f, 1.1f, 1.25f, 1.5f, 1.75f, 2.f, 2.5f}) {
+#endif
+        char l[32];
+        if (v <= 0) std::snprintf(l, sizeof l, "Follow display");
+        else std::snprintf(l, sizeof l, "%.0f%%", v * 100);
+        if (ImGui::Selectable(l, std::fabs(settings_.ui_scale - v) < 0.01f)) {
+          settings_.ui_scale = v;
+          request_scale(v);
+          save_settings();
+        }
+      }
+      ImGui::EndCombo();
+    }
+    VSpace(10);
+
+    if (ImGui::CollapsingHeader("Developer")) {
+      VSpace(4);
+      ImGui::TextUnformatted("BULB.TXT override");
+      TextSmallWrappedDim("Leave empty to use s5ii_os/build/BULB.TXT.");
+      ImGui::SetNextItemWidth(-1);
+      ImGui::InputTextWithHint("##bulb", "path/to/BULB.TXT", bulb_buf_, sizeof bulb_buf_);
+      if (ImGui::IsItemDeactivatedAfterEdit()) commit_settings_fields();
+#ifndef __ANDROID__
+      VSpace(6);
+      ImGui::TextUnformatted("Python");
+      if (platform::native_usb_available())
+        TextSmallWrappedDim("USB is built in. With an Lightbulb folder set, Python runs its rig.py for starting and the ISP audit; without one, the built-in versions are used.");
+      else
+        TextSmallWrappedDim("This build has no native USB, so Python runs the USB helper (needs pyusb) and rig.py.");
+      ImGui::SetNextItemWidth(-1);
+      ImGui::InputText("##py", python_buf_, sizeof python_buf_);
+      if (ImGui::IsItemDeactivatedAfterEdit()) commit_settings_fields();
+      if (platform::native_usb_available()) {
+        VSpace(4);
+        bool py = settings_.python_usb;
+        if (ImGui::Checkbox("Use the Python USB helper instead", &py)) {
+          settings_.python_usb = py;
+          save_settings();
+          reset_camera();
+        }
+      }
+#endif
+    }
+    float form_now = ImGui::GetCursorPosY() - st.ItemSpacing.y;
+    if (std::fabs(form_now - settings_form_h_) > 0.5f) relayout_ = true;
+    settings_form_h_ = form_now;
+    ImGui::EndChild();
+
+    VSpace(tight ? 10 : 18);
+    float w = std::min(130 * sc, (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
+    TextSmallDim("Changes apply right away.");
+    ImGui::SameLine();
+    RightAlign(w);
+    bool esc = ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemActive() && !combo_was_open &&
+               ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows | ImGuiFocusedFlags_NoPopupHierarchy);
+    if (PrimaryButton("Done", {w, 0}) || esc || (back_pressed_ && !combo_open)) {
+      commit_settings_fields();
+      show_settings_ = false;
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+  }
+  ImGui::PopStyleVar(3);
+}
+
+void App::open_settings() {
+  copy_to(repo_buf_, sizeof repo_buf_, settings_.repo_root);
+  copy_to(bulb_buf_, sizeof bulb_buf_, settings_.bulb_override);
+  copy_to(python_buf_, sizeof python_buf_, settings_.python);
+  show_settings_ = true;
+}
+
+void App::set_demo_mode(bool on) {
+  settings_.demo_mode = on;
+  if (on) prepare_demo_assets();
+  sel_card_.clear();
+  save_settings();
+  reset_camera();
+  scan_cards(true);
+}
+
+void App::commit_settings_fields() {
+  bool link_changed = settings_.repo_root != repo_buf_ || settings_.python != python_buf_;
+  bool bulb_changed = settings_.bulb_override != bulb_buf_;
+  if (!link_changed && !bulb_changed) return;
+  settings_.repo_root = repo_buf_;
+  settings_.bulb_override = bulb_buf_;
+  settings_.python = python_buf_;
+  save_settings();
+  if (link_changed) reset_camera();
+  scan_cards(true);
+}
+
+void App::go_to_tab(int t) {
+  tab_ = t;
+  if (t != TabSd) last_poll_ = {};  // refresh right away
+  else last_scan_ = {};
+}
+
+void App::draw_confirm() {
+  if (!confirm_) return;
+  if (!ImGui::IsPopupOpen("##confirm")) ImGui::OpenPopup("##confirm");
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  float mw = std::min(440 * sc, ImGui::GetMainViewport()->WorkSize.x - 24 * sc);
+  ImGui::SetNextWindowSize({mw, 0});
+  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetWorkCenter(), ImGuiCond_Always, {0.5f, 0.5f});
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {24 * sc, 20 * sc});
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 18 * sc);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.f);
+  if (ImGui::BeginPopupModal("##confirm", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize)) {
+    Title(confirm_->title.c_str());
+    TextWrappedDim("%s", confirm_->text.c_str());
+    VSpace(6);
+    float gap = ImGui::GetStyle().ItemSpacing.x;
+    float yes = ButtonWidth(confirm_->button.c_str(), 110 * sc), no = 110 * sc;
+    RightAlign(yes + gap + no);
+    if (SecondaryButton("Cancel", {no, 0}) || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || back_pressed_) {
+      if (confirm_->cancel) confirm_->cancel();
+      confirm_.reset();
+      ImGui::CloseCurrentPopup();
+    } else {
+      ImGui::SameLine();
+      if (DangerButton(confirm_->button.c_str(), {yes, 0})) {
+        auto fn = confirm_->action;
+        confirm_.reset();
+        ImGui::CloseCurrentPopup();
+        fn();
+      }
+    }
+    ImGui::EndPopup();
+  }
+  ImGui::PopStyleVar(3);
+}
+
+// Result of the last command, shown on the tab it was started from.
+void App::draw_tool_out() {
+  if (!tool_out_ || tool_out_->tab != tab_) return;
+  VSpace(8);
+  BeginCard("##toolout");
+  Dot(tool_out_->ok ? col::Ok : col::Bad, 5, false);
+  ImGui::SameLine();
+  ImGui::PushFont(fonts().bold, 0);
+  ImGui::TextUnformatted(tool_out_->title.c_str());
+  ImGui::PopFont();
+  ImGui::SameLine();
+  RightAlign(ImGui::CalcTextSize("Clear").x);
+  bool clear = LinkButton("Clear");
+  if (!tool_out_->text.empty()) {
+    ImGui::PushFont(fonts().mono, size::Small);
+    ImGui::PushStyleColor(ImGuiCol_Text, col::TextDim);
+    ImGui::TextWrapped("%s", tool_out_->text.c_str());
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+  }
+  EndCard();
+  if (clear) tool_out_.reset();
+}
+
+// ============================================================== actions
+
+namespace {
+
+struct CameraEnv {
+  Settings settings;
+  fs::path helper;
+};
+
+// Runs on the worker thread only.
+Status ensure_camera(std::unique_ptr<Camera>& cam, const CameraEnv& env) {
+  if (cam) return {};
+  std::unique_ptr<Link> link;
+  if (env.settings.demo_mode) {
+    link = std::make_unique<MockLink>();
+  } else {
+    LiveConfig cfg{env.settings.repo_root, env.helper, env.settings.python};
+    if (platform::native_usb_available() && !env.settings.python_usb) {
+      auto r = NativeUsbLink::open(cfg, [] { return platform::open_s5_usb(); });
+      if (!r) return err(r.error());
+      link = std::move(r.value());
+    } else {
+      auto r = HelperLink::open(cfg);
+      if (!r) return err(r.error());
+      link = std::move(r.value());
+    }
+    log_info("Connected: " + link->describe());
+    // One-time import of the old app's stock-value backup.
+    fs::path backup = platform::data_dir() / "live_usb_patch_backup.json";
+    fs::path legacy = fs::path(env.settings.repo_root) / "lightbulb_studio" / ".live_usb_patch_backup.json";
+    std::error_code ec;
+    if (!fs::exists(backup, ec) && fs::exists(legacy, ec)) {
+      fs::create_directories(backup.parent_path(), ec);
+      fs::copy_file(legacy, backup, ec);
+      if (!ec) log_info("Imported the stock-value backup from the previous Lightbulb Studio");
+    }
+  }
+  cam = std::make_unique<Camera>(std::move(link), platform::data_dir() / "live_usb_patch_backup.json");
+  return {};
+}
+
+std::string tail(const std::string& s, size_t n) { return s.size() > n ? "..." + s.substr(s.size() - n) : s; }
+
+}  // namespace
+
+#define CAM_ENV CameraEnv{settings_, helper_script()}
+
+void App::scan_cards(bool quiet) {
+  scanning_ = true;
+  last_scan_ = Clock::now();
+  std::vector<fs::path> manual;
+  std::string demo_root = (platform::data_dir() / "demo").string();
+  for (auto& m : settings_.manual_sd_paths) {
+    bool is_demo = m.rfind(demo_root, 0) == 0;
+    if (is_demo != settings_.demo_mode && is_demo) continue;  // the demo card only shows in demo mode
+    manual.push_back(m);
+  }
+  fs::path bulb = bulb_path();
+  bool demo = settings_.demo_mode;
+  jobs_.submit(
+      "Looking for SD cards",
+      [this, manual, bulb, demo, quiet](JobContext& ctx) -> Status {
+        // The Rescan button (not quiet) always reads the files again.
+        auto cards = ::lb::scan_cards(manual, quiet);
+        if (demo) {
+          // In demo mode only the simulated card is offered, so real cards are never touched.
+          std::erase_if(cards, [](const SdCard& c) { return !c.manual; });
+        }
+        auto build = inspect_local_build(bulb, quiet);
+        std::map<std::string, BulbConfig> cfgs;
+        for (auto& c : cards)
+          if (auto r = read_bulbcfg(c.vol.mount)) cfgs[c.vol.mount.string()] = *r;
+        ctx.post([this, cards, build, cfgs] {
+          cards_ = cards;
+          build_ = build;
+          card_cfg_ = cfgs;
+          cards_scanned_ = true;
+          scanning_ = false;
+          if (!selected_card()) {
+            sel_card_.clear();
+            for (auto& c : cards_)
+              if (c.vol.mount.string() == settings_.last_sd) sel_card_ = settings_.last_sd;
+            if (sel_card_.empty() && !cards_.empty() && cards_[0].looks_like_camera_card)
+              sel_card_ = cards_[0].vol.mount.string();
+          }
+        });
+        return {};
+      },
+      quiet);
+}
+
+void App::deploy() {
+  const SdCard* c = selected_card();
+  if (!c) return;
+  fs::path src = build_.path, dst = c->vol.mount;
+  std::string label = c->vol.label;
+  ejected_label_.clear();
+  last_deploy_.reset();
+  settings_.last_sd = dst.string();
+  save_settings();
+  jobs_.submit(
+      "Installing Lightbulb on " + label,
+      [this, src, dst](JobContext& ctx) -> Status {
+        log_info("Copying " + src.string() + " to " + dst.string());
+        auto r = deploy_bulb(src, dst, [&](const std::string& stage, float f) { return ctx.progress(stage, f); });
+        forget_hashes();
+        if (!r) return err(r.error());
+        log_ok("BULB.TXT written and verified (sha256 " + r->sha256.substr(0, 12) + "...)");
+        ctx.post([this, rep = *r] {
+          last_deploy_ = rep;
+          scan_cards(true);
+        });
+        return {};
+      },
+      false, true);
+}
+
+void App::eject() {
+  const SdCard* c = selected_card();
+  if (!c) return;
+  auto vol = c->vol;
+  bool demo = settings_.demo_mode;
+  jobs_.submit("Ejecting " + vol.label, [this, vol, demo](JobContext& ctx) -> Status {
+    if (!demo) LB_TRY(platform::eject_volume(vol));
+    forget_hashes();
+    ctx.post([this, label = vol.label] {
+      ejected_label_ = label;
+      last_deploy_.reset();
+      scan_cards(true);
+    });
+    return {};
+  });
+}
+
+void App::rebuild() {
+  fs::path lantern = settings_.lantern_dir();
+  jobs_.submit("Building BULB.TXT", [this, lantern](JobContext& ctx) -> Status {
+    ctx.progress("make all", -1);
+    auto r = platform::run_process({"make", "-C", lantern.string(), "all"}, {}, 180s);
+    if (!r) return err(r.error());
+    forget_hashes();
+    bool ok = !r->timed_out && r->exit_code == 0;
+    std::string text = tail(r->out, 6000) + (r->err.empty() ? "" : "\n" + tail(r->err, 3000));
+    ctx.post([this, ok, text] {
+      tool_out_ = ToolView{ok ? "Build finished" : "Build failed", text, ok, TabSd};
+      scan_cards(true);
+    });
+    if (r->timed_out) return err("make timed out after 180 s");
+    if (!ok) return err("make exited with code " + std::to_string(r->exit_code));
+    return {};
+  });
+}
+
+void App::poll_camera() {
+  polling_ = true;
+  last_poll_ = Clock::now();
+  auto w = worker_;
+  jobs_.submit(
+      "Checking camera",
+      [this, w, env = CAM_ENV](JobContext& ctx) -> Status {
+        Status s = ensure_camera(w->cam, env);
+        if (s) {
+          auto st = w->cam->status();
+          if (st) {
+            ctx.post([this, st = *st] {
+              bool was = cam_connected_;
+              cam_ = st;
+              cam_connected_ = true;
+              cam_checked_ = true;
+              cam_error_.clear();
+              polling_ = false;
+              if (!was) log_ok("Connected: " + st.link_name);
+            });
+            return {};
+          }
+          s = err(st.error());
+          w->cam.reset();  // drop a broken link; the next poll reconnects
+        }
+        ctx.post([this, e = s.error()] {
+          if (cam_connected_) log_warn("Camera disconnected: " + e);
+          cam_connected_ = false;
+          cam_checked_ = true;
+          cam_error_ = e;
+          polling_ = false;
+        });
+        return {};  // not being connected is a state, not a job failure
+      },
+      true);
+}
+
+void App::reset_camera() {
+#ifdef __ANDROID__
+  platform::android_usb_ask_again();
+#endif
+  auto w = worker_;
+  jobs_.submit("Reconnecting", [this, w](JobContext& ctx) -> Status {
+    w->cam.reset();
+    ctx.post([this] {
+      cam_checked_ = cam_connected_ = false;
+      cam_error_.clear();
+      ram_log_loaded_ = ram_log_tried_ = false;
+      last_poll_ = {};
+    });
+    return {};
+  }, true);
+  poll_camera();
+}
+
+void App::boot(bool dry) {
+  auto w = worker_;
+  bool warm = settings_.warm_boot;
+  jobs_.submit(dry ? "Checking boot" : "Starting Lightbulb", [this, w, dry, warm, env = CAM_ENV](JobContext& ctx) -> Status {
+    LB_TRY(ensure_camera(w->cam, env));
+    auto pre = w->cam->check_preconditions();
+    if (!pre) return err(pre.error());
+    if (!pre->ok) return err(pre->explain());
+    ctx.progress(dry ? "dry run" : "booting BULB.TXT", -1);
+    auto r = w->cam->link().boot(dry, warm);
+    if (!r) { w->cam.reset(); return err(r.error()); }
+    std::string text = tail(r->out, 6000) + (r->err.empty() ? "" : "\n" + tail(r->err, 3000));
+    ctx.post([this, ok = r->ok, text, dry] {
+      tool_out_ = ToolView{dry ? "Boot check" : (ok ? "Lightbulb started" : "Start failed"), text, ok};
+      last_poll_ = {};
+    });
+    if (!r->ok) return err(r->err.empty() || r->exit_code > 1 ? "Start failed with code " + std::to_string(r->exit_code) : r->err.substr(0, r->err.find('\n')));
+    return {};
+  });
+}
+
+void App::unload_rec() {
+  auto w = worker_;
+  jobs_.submit("Returning to REC", [this, w, env = CAM_ENV](JobContext& ctx) -> Status {
+    LB_TRY(ensure_camera(w->cam, env));
+    auto r = w->cam->unload_to_rec();
+    if (!r) return err(r.error());
+    ctx.post([this, seq = *r] {
+      tool_out_ = ToolView{"Back to REC", "Patches kept. AF-ON + DISP reboots Lightbulb from the SD card. (seq " +
+                                              std::to_string(seq) + ")", true};
+      last_poll_ = {};
+    });
+    return {};
+  });
+}
+
+void App::rig(RigAction a) {
+  auto w = worker_;
+  std::string title = std::string("RIG! ") + rig_action_name(a);
+  jobs_.submit(title, [this, w, a, title, env = CAM_ENV](JobContext& ctx) -> Status {
+    LB_TRY(ensure_camera(w->cam, env));
+    auto r = w->cam->rig(a);
+    if (!r) { w->cam.reset(); return err(r.error()); }
+    std::string text = tail(r->out, 4000) + (r->err.empty() ? "" : "\n" + tail(r->err, 2000));
+    ctx.post([this, ok = r->ok, text, title, tab = a == RigAction::Audit ? TabDiag : TabStart] { tool_out_ = ToolView{title, text, ok, tab}; last_poll_ = {}; });
+    if (!r->ok) return err(r->err.empty() ? "command failed" : r->err.substr(0, r->err.find('\n')));
+    return {};
+  });
+}
+
+Selections App::pending_changes() const {
+  Selections out;
+  bool live = cam_connected_ && cam_.pre.ok;
+  for (auto& p : builtin_catalog().patches) {
+    int want = sel_.count(p.id) ? sel_.at(p.id) : 0;
+    if (live) {
+      auto it = cam_.patch_states.find(p.id);
+      if (it != cam_.patch_states.end() && it->second == want) continue;
+    }
+    out.push_back({p.id, want});
+  }
+  return out;
+}
+
+void App::apply_patches(bool dry) {
+  auto changes = pending_changes();
+  if (changes.empty()) return;
+  auto w = worker_;
+  save_settings();
+  jobs_.submit(dry ? "Previewing patches" : "Applying patches", [this, w, changes, dry, env = CAM_ENV](JobContext& ctx) -> Status {
+    LB_TRY(ensure_camera(w->cam, env));
+    ctx.progress(std::to_string(changes.size()) + " patches", -1);
+    auto r = w->cam->apply(changes, dry);
+    if (!r) return err(r.error());
+    ctx.post([this, rep = *r, dry] {
+      if (dry) {
+        preview_ = rep;
+        open_preview_ = true;
+      } else {
+        std::string t = std::to_string(rep.ops.size()) + " writes, all verified.";
+        if (!rep.skipped.empty()) t += "\n" + std::to_string(rep.skipped.size()) + " skipped (see Preview for details).";
+        if (rep.has_code_writes)
+          t += "\nCode patches take effect once Lightbulb OS flushes the CPU caches (or a mode change). "
+               "For those, saving to the SD card is the most reliable.";
+        tool_out_ = ToolView{"Patches applied", t, rep.verify_failed.empty(), TabPatches};
+      }
+      last_poll_ = {};
+    });
+    if (!dry && !r->verify_failed.empty())
+      return err(std::to_string(r->verify_failed.size()) + " writes did not read back correctly: " + r->verify_failed[0]);
+    return {};
+  });
+}
+
+void App::restore_stock() {
+  auto w = worker_;
+  jobs_.submit("Restoring stock values", [this, w, env = CAM_ENV](JobContext& ctx) -> Status {
+    LB_TRY(ensure_camera(w->cam, env));
+    auto r = w->cam->restore_all(false);
+    if (!r) return err(r.error());
+    ctx.post([this, n = *r] {
+      tool_out_ = ToolView{"Camera back to stock", std::to_string(n) + " memory cells restored.", true, TabPatches};
+      for (auto& [k, v] : sel_) v = 0;
+      save_settings();
+      last_poll_ = {};
+    });
+    return {};
+  });
+}
+
+void App::save_patches_to_sd() {
+  const SdCard* c = selected_card();
+  if (!c) return;
+  std::map<std::string, long long> vals;
+  for (auto& [k, v] : sel_) vals["patch." + k] = v;
+  fs::path root = c->vol.mount;
+  std::string label = c->vol.label;
+  save_settings();
+  jobs_.submit("Saving patches to " + label, [this, root, vals](JobContext& ctx) -> Status {
+    LB_TRY(write_bulbcfg(root, vals));
+    ctx.post([this] {
+      tool_out_ = ToolView{"Saved to SD card", "BULBCFG.TXT updated and verified. Lightbulb applies it on the next boot.", true, TabPatches};
+      scan_cards(true);
+    });
+    return {};
+  });
+}
+
+void App::load_patches_from_sd() {
+  auto it = card_cfg_.find(sel_card_);
+  if (it == card_cfg_.end()) return;
+  int n = 0;
+  for (auto& [k, v] : it->second.values) {
+    if (k.rfind("patch.", 0) != 0) continue;
+    std::string id = k.substr(6);
+    if (auto* p = builtin_catalog().find(id); p && v >= 0 && v < (long long)p->choices.size()) {
+      sel_[id] = int(v);
+      ++n;
+    }
+  }
+  log_info("Loaded " + std::to_string(n) + " patch choices from the SD card");
+}
+
+void App::read_ram_log() {
+  ram_log_tried_ = true;
+  auto w = worker_;
+  jobs_.submit("Reading camera log", [this, w, env = CAM_ENV](JobContext& ctx) -> Status {
+    LB_TRY(ensure_camera(w->cam, env));
+    auto r = w->cam->read_logs();
+    if (!r) return err(r.error());
+    ctx.post([this, rep = *r] { ram_log_ = rep.ram_log; ram_diag_ = rep; ram_log_loaded_ = true; });
+    return {};
+  });
+}
+
+void App::load_sd_logs() {
+  const SdCard* c = selected_card();
+  if (!c) return;
+  fs::path root = c->vol.mount;
+  sd_logs_card_ = root.string();
+  jobs_.submit("Listing card logs", [this, root](JobContext& ctx) -> Status {
+    auto files = list_sd_logs(root);
+    ctx.post([this, files] { sd_logs_ = files; });
+    return {};
+  }, true);
+}
+
+void App::open_sd_log(const LogFile& f) {
+  jobs_.submit("Opening " + f.name, [this, f](JobContext& ctx) -> Status {
+    auto t = read_text_file(f.path, 256 * 1024);
+    if (!t) return err(t.error());
+    ctx.post([this, name = f.name, text = *t] { sd_log_name_ = name; sd_log_text_ = text; });
+    return {};
+  }, true);
+}
+
+void App::isp_audit() {
+  auto w = worker_;
+  jobs_.submit("ISP audit", [this, w, env = CAM_ENV](JobContext& ctx) -> Status {
+    LB_TRY(ensure_camera(w->cam, env));
+    std::string raw;
+    auto r = w->cam->link().isp_audit(raw);
+    if (!r) { w->cam.reset(); return err(r.error()); }
+    ctx.post([this, raw] { isp_raw_ = raw.empty() ? "{}" : raw; });
+    if (!r->ok) return err(r->err.empty() ? "audit failed" : tail(r->err, 300));
+    return {};
+  });
+}
+
+void App::export_bundle() {
+  auto w = worker_;
+  std::optional<fs::path> sd;
+  if (auto* c = selected_card()) sd = c->vol.mount;
+  jobs_.submit("Exporting support bundle", [this, w, sd, env = CAM_ENV](JobContext& ctx) -> Status {
+    (void)ensure_camera(w->cam, env);  // a bundle without the camera is still useful
+    auto r = export_support_bundle(w->cam.get(), env.settings, sd, platform::data_dir() / "exports");
+    if (!r) return err(r.error());
+    log_ok("Support bundle: " + r->string());
+    ctx.post([this, p = *r] { last_bundle_ = p; });
+    return {};
+  });
+}
+
+void App::save_bundle_copy() {
+  struct Ud { std::shared_ptr<DialogLink> link; fs::path src; };
+  std::string name = last_bundle_->filename().string();
+  SDL_ShowSaveFileDialog(
+      [](void* p, const char* const* list, int) {
+        std::unique_ptr<Ud> ud(static_cast<Ud*>(p));
+        if (!list || !list[0]) return;
+        std::lock_guard lk(ud->link->mu);
+        if (App* app = ud->link->app)
+          app->jobs_.submit("Saving support bundle", [src = ud->src, to = std::string(list[0])](JobContext&) -> Status {
+            auto t = read_text_file(src, 64u * 1024 * 1024);
+            if (!t) return err(t.error());
+            return SDL_SaveFile(to.c_str(), t->data(), t->size()) ? Status{} : Status(err(std::string("Could not save: ") + SDL_GetError()));
+          });
+      },
+      new Ud{dialog_link_, *last_bundle_}, window_, nullptr, 0, name.c_str());
+}
+
+void App::add_folder_dialog() {
+  folder_picked([](App& a, std::string picked) {
+    auto& m = a.settings_.manual_sd_paths;
+    if (std::find(m.begin(), m.end(), picked) == m.end()) m.push_back(picked);
+    a.sel_card_ = picked;
+    a.save_settings();
+    a.scan_cards(true);
+  });
+}
+
+}  // namespace lb::ui

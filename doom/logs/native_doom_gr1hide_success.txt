@@ -1,0 +1,13 @@
+Native-control DOOM.TXT GR1-hide build (361,312 B, SHA aaf38715...859f)
+param0=0x0025012C (BG, -warp 1 1, 300 s, OSAL GR1 hide)
+
+RESULT: PASS — T1 COMPLETE.
+- Center AF-focus box is GONE during play.
+- Gameplay works with native camera controls.
+- DISP+Q exits cleanly and RESTORES the stock OSD (GR1 back to 0x17).
+- The GR1 hide/restore runs only in OSAL contexts (s5ii_main / TSK4302 hook),
+  zero raw DISP MMIO or OSAL calls from the raw "DOOM" task.
+
+STATE: native Doom is full-screen with camera UI suppressed, native controls,
+clean exit, and stock OSD restoration. Remaining: audio playback (T13),
+joystick/dials mapping (T2), REC verification, autoload documentation.

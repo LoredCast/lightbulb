@@ -1,0 +1,50 @@
+{
+  "0x01ae": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x016e": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x00b1": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x016f": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x00b3": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x0012": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x0014": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x00b4": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  }
+}

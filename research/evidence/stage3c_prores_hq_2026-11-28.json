@@ -1,0 +1,33 @@
+{
+  "ok": true,
+  "stage": "restored",
+  "before": {
+    "model": "0x0157",
+    "sys_freq": 0,
+    "active_fmt": 6,
+    "proxy": 0,
+    "handler": "0xaa0003e4",
+    "site_a": "0x97fffcac",
+    "site_b": "0x97f09ebc",
+    "format": "09000400000000000000000000000000",
+    "p001_pair10": "67016781",
+    "format_pre_sentinel": "0xffff",
+    "format_post_sentinel": "0xffff",
+    "prores_tpl_0167": "0x0167"
+  },
+  "after": {
+    "model": "0x0157",
+    "sys_freq": 0,
+    "active_fmt": 6,
+    "proxy": 0,
+    "handler": "0xaa0003e4",
+    "site_a": "0x97fffcac",
+    "site_b": "0x97f09ebc",
+    "format": "0b000400000000000000000000000000",
+    "p001_pair10": "38003880",
+    "format_pre_sentinel": "0xffff",
+    "format_post_sentinel": "0xffff",
+    "prores_tpl_0167": "0x0167"
+  },
+  "utc": "2026-11-28T14:40:52.446970+00:00"
+}

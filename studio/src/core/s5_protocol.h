@@ -1,0 +1,109 @@
+// Lumix S5 II service-mode USB protocol (04DA:2370, interface class ff/a0/b0).
+//
+// A straight port of s5ii_usb_check.py (S5IIReadOnly.xfer / build_frame),
+// s5ii_poke76.py (write16 / index_from_va) and the read_bytes75 / read32 /
+// write_block helpers of s5ii_m5_fbscan.py, including their retry behaviour.
+//
+// One transfer:
+//   ctrl(0x40,0,0,0) -> BULK-OUT frame -> ctrl(0x40,0,0,1) -> 1-byte reply class
+//   -> ctrl(0x40,0,0,1) -> reply frame (length given by the class)
+//
+// Frame: [cls, 0x00, 0xFF, op, operands..., csum, 0x00], csum = sum(f[1:L-2]) & 0xFF.
+//
+//   op 0x75  read 16 bits at index  (index = (va - 0x1_0000_0000) / 2)   reply op 0x36
+//   op 0x48  read 32 bits at a VA   (operands 00 03 <u64 va>)            reply op 0x49
+//   op 0x76  write 16 bits at index (operands <u32 index><u16 value>)    reply op 0x01
+//
+// The byte pipe (UsbPipe) is separate so the protocol is testable without hardware
+// and so Android can hand in a file descriptor from UsbManager.
+#pragma once
+
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <vector>
+
+#include "core/result.h"
+
+namespace lb {
+
+class UsbPipe {
+ public:
+  virtual ~UsbPipe() = default;
+  // Vendor control request: bmRequestType 0x40, bRequest 0, wValue 0, wIndex = windex, no data.
+  virtual Status control(uint16_t windex, int timeout_ms) = 0;
+  virtual Status bulk_out(const std::vector<uint8_t>& data, int timeout_ms) = 0;
+  // Reads up to max_len bytes. A timeout is an error whose text starts with "timeout".
+  // `no_device` is set when the camera went away (errno 19): never retried.
+  virtual Result<std::vector<uint8_t>> bulk_in(size_t max_len, int timeout_ms) = 0;
+  virtual size_t max_packet() const = 0;
+  virtual bool gone() const { return false; }
+  virtual std::string describe() const = 0;
+};
+
+namespace s5 {
+
+constexpr uint16_t VID = 0x04DA;
+constexpr uint16_t PID = 0x2370;
+constexpr uint64_t CACHE_BASE = 0x1'0000'0000ull;
+constexpr uint64_t UNCACHED_BASE = 0x4'0000'0000ull;
+constexpr uint64_t UNCACHED_DELTA = UNCACHED_BASE - CACHE_BASE;
+
+constexpr uint8_t OP_READ16 = 0x75, OP_READ16_REPLY = 0x36;
+constexpr uint8_t OP_READ32 = 0x48, OP_READ32_REPLY = 0x49;
+constexpr uint8_t OP_WRITE16 = 0x76, OP_WRITE16_REPLY = 0x01;
+
+// Frame length for a class byte (CLASS_LEN in s5ii_usb_check.py); unknown classes read 16.
+size_t class_len(uint8_t cls);
+std::vector<uint8_t> build_frame(uint8_t cls, uint8_t op, const std::vector<uint8_t>& operands = {});
+bool checksum_ok(const std::vector<uint8_t>& frame);
+
+// index_from_va() from s5ii_poke76.py. Accepts the 0x1_ cached alias (and, like
+// read_bytes75, the 0x4_ uncached alias, which maps to the same index).
+Result<uint32_t> index_from_va(uint64_t va);
+
+}  // namespace s5
+
+class S5Protocol {
+ public:
+  struct Options {
+    int timeout_ms = 8000;  // rig.py opens S5IIReadOnly(timeout=8000)
+    std::function<void(std::chrono::milliseconds)> sleep;  // injectable for tests
+  };
+  explicit S5Protocol(std::unique_ptr<UsbPipe> pipe);
+  S5Protocol(std::unique_ptr<UsbPipe> pipe, Options o);
+
+  struct Reply {
+    uint8_t cls = 0;
+    std::vector<uint8_t> frame;
+    bool csum_ok = false;
+  };
+  // One request/response, no retry (S5IIReadOnly.xfer).
+  Result<Reply> xfer(uint8_t cls, uint8_t op, const std::vector<uint8_t>& operands);
+
+  // With fbscan's retry policy (drain a stale packet, back off, give up on no-device).
+  Result<uint16_t> read16_index(uint32_t index);
+  Result<uint32_t> read32_48(uint64_t va);  // op 0x48 mode 3; refuses VAs with bit 31 set
+  Status write16_index(uint32_t index, uint16_t value);
+  Result<std::vector<uint8_t>> read_bytes75(uint64_t va, size_t len);
+  Status write_block(uint64_t va, const std::vector<uint8_t>& data);
+
+  // op 0x66 (fbscan.trigger): one try, its own reply timeout.
+  Status trigger66(int timeout_ms);
+  void pause(std::chrono::milliseconds d) { opt_.sleep(d); }
+
+  UsbPipe& pipe() { return *pipe_; }
+  uint64_t transfers() const { return transfers_; }
+  uint64_t retries() const { return retries_; }
+
+ private:
+  Result<std::vector<uint8_t>> read_bulk_exact(size_t expected);
+  void drain_and_wait(int attempt, int base_ms);
+
+  std::unique_ptr<UsbPipe> pipe_;
+  Options opt_;
+  uint64_t transfers_ = 0, retries_ = 0;
+};
+
+}  // namespace lb

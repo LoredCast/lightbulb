@@ -1,0 +1,23 @@
+{
+  "read_only": true,
+  "device_pid": "04DA:2370",
+  "status": "first read succeeded; later reads timed out; no write opcode",
+  "anchors": {
+    "model": {"va": "0x10f93601c", "hex": "57010000"},
+    "fw": {"va": "0x10f936008", "hex": "74031002"},
+    "sysfreq": {"va": "0x116d2dbb4", "hex": "00000000"},
+    "active_fmt": {"va": "0x116091ada", "hex": "0b000000"},
+    "proxy": {"va": "0x1160926b2", "hex": "00030500"},
+    "handler": {"va": "0x11fcf02d0", "hex": "e40300aa"},
+    "master": {"va": "0x10fa52138", "hex": "58010000090000000a0000000000000001000000a708000001000000020000000300000002000000"},
+    "descriptor": {"va": "0x11e6ca8d8", "hex": "b10300000a00000000000000100000000400000004000000c03706840200000016000000010000000000000001300000013000005244470042000000"},
+    "gate": {"va": "0x11d063fcc", "hex": "614880d2"},
+    "p001": {"va": "0x11e757108", "hex": "38003880"},
+    "p001_sentinel": {"va": "0x11e75722c", "hex": "ffff0000"},
+    "p002_first": {"va": "0x11e757230", "hex": "f901f981"},
+    "ui": {"va": "0x10fa016d8", "hex": "ef810101"},
+    "fmtbuf": {"va": "0x10f9fef48", "hex": "0b000400"},
+    "eep_fmt": {"va": "0x10f81f0c6", "hex": "0b02"},
+    "eep_qual": {"va": "0x10f81fb80", "hex": "6701"}
+  }
+}

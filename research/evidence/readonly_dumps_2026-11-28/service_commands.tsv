@@ -1,0 +1,171 @@
+idx	name	handler_va	help
+0	dumpreg_isp	0x11fc22020	dumpreg_isp [macro_name] [block_id] [unit]
+1	version	0x11fc21620	print detail version information
+2	write_ow	0x11fc22a50	"write eeprom overwrite  | format:  | 	write_ow address value"
+3	read_ow	0x11fc229d0	"read eeprom overwrite  | format:  | 	read_ow address"
+4	write_fix	0x11fc22930	"write eeprom fix  | format:  | 	write_fix address value"
+5	read_fix	0x11fc228b0	"read eeprom fix  | format:  | 	read_fix address"
+6	write_adj	0x11fc22810	"write eeprom adj  | format:  | 	write_adj address value"
+7	read_adj	0x11fc22790	"read eeprom adj  | format:  | 	read_adj address"
+8	write_exp	0x11fc226f0	"write eeprom exp  | format:  | 	write_exp address value"
+9	read_exp	0x11fc22670	"read eeprom exp  | format:  | 	read_exp address"
+10	write_temp	0x11fc225d0	"write eeprom temporary   | format:  | 	write_ow address value"
+11	read_temp	0x11fc22550	"read eeprom temporary   | format:  | 	read_ow address"
+12	write_rom	0x11fc22000	write eeprom ow & fix
+13	eb	0x11fc23cf0	write 1byte
+14	ew	0x11fc23c10	write 2byte
+15	ed	0x11fc23b30	write 4byte
+16	eq	0x11fc239f0	write 8byte
+17	db	0x11fc23790	"read 1byte  | format:  | 	db addrees(hex) [endAddress(hex)]"
+18	dw	0x11fc23580	"read 2byte  | format:  | 	dw addrees(hex) [endAddress(hex)]"
+19	dd	0x11fc233c0	"read 4byte  | format:  | 	dd addrees(hex) [endAddress(hex)]"
+20	dq	0x11fc231f0	"read 8byte  | format:  | 	dq addrees(hex) [endAddress(hex)]"
+21	eg	0x11fc224a0	"change gpio  | usage:  | 	eg gpio_no 0(or1)  | "
+22	dg	0x11fc22440	"read gpio  | usage:  | 	dg gpio_no  | "
+23	extio_read	0x11fc215f0	read exteral PIO
+24	extio_write	0x11fc23dd0	write external PIO
+25	sethosttrue	0x11fc21fe0	
+26	sethostfalse	0x11fc21fc0	
+27	keypad	0x11fc21ac0	control dsc key
+28	sfwinfo	0x11fc21c50	view sfw infomation
+29	sfwmode	0x11fc23090	control sfw mode
+30	ycpermit	0x11fc215c0	brake adjust
+31	wr	0x11fc21ba0	write file from memory
+32	rd	0x11fc21af0	read file to memory
+33	smu	0x11cf2f440	control smu
+34	smu64	0x11cf2f780	control smu64
+35	smumemlog	0x11cf2f6c0	smu memlog
+36	rec_reg	0x11cf2fb00	dump CKG, PP1, SSG, QMVK, YCP register  | 
+37	rec_vfr	0x11cf302e0	rec_vfr  | 
+38	rec_sh_burst	0x11cf30460	rec_sh_burst  | 
+39	rec_test	0x11d276090	rec_test  | 
+40	rec_mode_ctrl	0x11cf30830	rec_mode_ctrl [mode] [arg1] [arg2]  | 
+41	sync_cam_test	0x11cf30680	sync_cam_test  | 
+42	sync_cam_lens_test	0x11cf306a0	sync_cam_lens_test  | 
+43	mov_test	0x11d204210	mov_test  | 
+44	mbm	0x11d2f4040	control mbm
+45	trafficlog_start	0x11d1e2100	lgn trafficlog start  | 
+46	trafficlog_end	0x11d1e2110	lgn trafficlog end  | 
+47	trafficlog_disp	0x11d1e2120	lgn trafficlog disp  | 
+48	trafficlog_disp_csv	0x11d1e2130	lgn trafficlog disp csv  | 
+49	trafficlog_set	0x11d1e2140	lgn trafficlog setting  | 
+50	lcdevf	0x11cfe5110	switch LCD/EVF like maintenance apl
+51	voul	0x11ce371e0	dump VOUL register
+52	voue	0x11ce37510	dump VOUE register
+53	vout	0x11ce37840	dump VOUT register
+54	vouw	0x11ce37c50	dump MONW register
+55	avio_print	0x11ce37080	enable/disable avio dbg print
+56	avio_vfmt_print	0x11ce3e3e0	print current avio vfmt
+57	evf_rate_change	0x11ce3e460	evf lcdrate change
+58	avio_vfmt_vfr	0x11ce3e4e0	vfr change
+59	hdmi_raw	0x11ce3e570	hdmi raw change
+60	avio_monw_rate	0x11ce3e6f0	AVIO_SetRemoteLiveViewRate()
+61	mtx_colbar	0x11ce37e50	toggle MTX colbar
+62	planel	0x11ce2f880	dump avio_plane LCD bits
+63	planee	0x11ce2f960	dump avio_plane EVF bits
+64	planet	0x11ce2fa40	dump avio_plane TV bits
+65	planew	0x11ce2fb20	dump avio_plane MONW bits
+66	planesw	0x11ce2fbd0	force off some plane(PIC,OSD)
+67	avio_dump_mem_log	0x11ce371b0	dump mem log
+68	avio_lut_read_test	0x11ce2e6c0	LUT Read Test
+69	avio_g711	0x11ce03640	G711 performance test
+70	audio_src_test	0x11ce03bc0	SRC test
+71	avio_wfm	0x11ce36b90	AVIO_SetWfm()
+72	avio_wfm_mute	0x11ce36cf0	AVIO_WfmForceMute()
+73	avio_hilight	0x11ce31e20	Highlight threshold Test
+74	avio_zebra	0x11ce31eb0	ZebraPattern Test
+75	avio_ovexp	0x11ce32010	OverExposure Test
+76	lns	0x11fc21400	lens debug command
+77	vouhlg	0x11ce2e8f0	dump HLG register
+78	voulut	0x11ce2e6f0	dump VOU LUT register
+79	dump_lut_eeprom	0x11ce2e8e0	dump LUT EEPROM register
+80	codecic	0x11ce13910	dump codec_ic send_command
+81	codecic_write	0x11ce13920	write codec_ic register
+82	audio_api	0x11fc22d20	call avio audio api
+83	audio_print	0x11ce02080	print audio setting
+84	audio_get_adu_reg	0x11ce0b880	get adu register
+85	audio_get_aad_reg	0x11ce0c340	get aad register
+86	audio_dreh_reg	0x11cebf3f0	read/write DREH reg
+87	audio_dump_dreh_reg	0x11cebf4c0	print DREH reg info
+88	audio_dump_bisnr_reg	0x11cec0830	print BISNR reg info
+89	audio_check_setting_dreh	0x11cec2100	DREH reg check
+90	audio_check_setting_bisnr	0x11cec2ef0	BISNR reg check
+91	src	0x11ce03ee0	AVIO_SRC_DataCnv()
+92	crus_read	0x11ce11a90	get crus register
+93	crus_write	0x11ce11b80	set crus register
+94	crus_read_reg	0x11ce11cb0	get crus register
+95	audio_gpio_read	0x11ce138a0	get gpio value
+96	audio_check_setting	0x11ce0cf70	avio_audio_setting test
+97	audio_dsp_check_setting	0x11ce13f40	avio_audio_dsp_setting test
+98	AVIO_Test_AUDIO_MixChannelBuff	0x11cdfde70	mix test
+99	AVIO_Test_AUDIO_UnmixChannelBuff	0x11cdfe8d0	unmix test
+100	AUDIO_PrintBaseSignalMinData	0x11ce02850	print BaseSignalMinData
+101	audio_monitor	0x11fc22ca0	audio monitor mode start/stop(toggle)
+102	audio_test_play	0x11fc22bb0	audio test play start/stop(toggle)  | input firsr variables is empty(normal) or number expect 0(Rch changes phase to inverse)
+103	audio_test_play_hz	0x11ce1d010	audio test play hz
+104	audio_test_sound_play	0x11ce1b3a0	audio test sound play
+105	audio_test_sounddata_load	0x11ce1b860	audio test sounddata load
+106	audio_aad_dump	0x11ce1d400	dump Venus AAD register
+107	audio_setting_dump	0x11ce24ce0	dump avio audio setting
+108	audio_znc_dump	0x11ce1dd40	dump audio znc set param
+109	audio_bis_test	0x11ce04eb0	BIS Audio Noise test
+110	audio_dump	0x11fc21410	dump audio dynamic paramters
+111	audio_fact_test	0x11ce0f0e0	audio factory test
+112	audio_fact_zom_test	0x11ce0f150	audio factory zom test
+113	lcd_driver	0x11ce2ad70	dump lcd serial commands
+114	lcd_driver_write	0x11ce2b080	write lcd serial commands
+115	lcd_backlight_print	0x11ce27200	print lcd backlight value
+116	lcd_backlight_set	0x11ce27260	set lcd backlight
+117	avio_npal_test	0x11ce3e760	Test for AVIO_Set_MOVR_NPal()
+118	avio_ncinema_test	0x11ce3e7e0	Test for AVIO_Set_MOVR_NPal()
+119	avio_od	0x11ce388a0	print avio exsem status
+120	avio_pek	0x11ce328e0	AVIO_PLANE_SetPeaking()
+121	avio_night	0x11ce27960	AVIO_NightMode()
+122	avio_osd_ygain	0x11ce30e90	AVIO_SetOsdGfxYGain()
+123	avio_gfx_const	0x11ce30f70	AVIO_PLANE_SetOsdGfxConstruction()
+124	avio_input_yc	0x11ce2bdc0	AVIO_LCDTV_SetYCType()
+125	avio_level	0x11ce342a0	AVIO_LCDTV_LevelChange()
+126	avio_level_hdmi	0x11ce34330	AVIO_SetTVLevel()
+127	avio_back	0x11ce2c530	AVIO_PLANE_SetBackColor()
+128	avio_trans	0x11ce2c620	AVIO_PLANE_SetTransparency_Individual()
+129	avio_mono	0x11ce2c710	AVIO_PLANE_SetMonochrome()
+130	avio_rev	0x11ce2b420	AVIO_LCD_SetRev()
+131	avio_rev_print	0x11ce2b500	AVIO_LCD_SetRev()
+132	avio_pic_corr	0x11ce331b0	AVIO_PLANE_PicCorrectionEnable()
+133	avio_pic_print	0x11ce332a0	AVIO_PLANE_GetLastPicDisplaySource()
+134	avio_va	0x11ce2ea10	AVIO_ViewAssistSet()
+135	evm_test	0x11fc21960	evm_test cmd [arg1 [arg2]]   |  cmd=1���������������   | 
+136	key_input	0x11cfd39a0	key_input VirtualKeyID VirtualKeyParam [WaitTime(msec)]  | 
+137	set_capture_param	0x11cf82a70	set_capture_param DirectoryName FileNamePrefix  | 
+138	hdmi	0x11d10c5d0	hdmi debug  | 
+139	hdmi_edid	0x11d10eec0	edid ability print  | 
+140	xlr_key	0x11d3b7af0	XLR KeyCheck  | 
+141	gmw	0x11ee5e6f0	OpenVG GMW Debug  | 
+142	netapl_test	0x11fc36cf0	netapl_test  | 
+143	wlv	0x11fc9f160	wlv  | 
+144	ldb	0x11f89dc00	CNM database engine command  | 
+145	qr_test	0x11fce0b70	qr_test  | 
+146	dfs	0x11cf3ae60	dfs  | 
+147	ast	0x11fc21590	display assert information  | 
+148	mnt_lens_ctrl	0x11fc21720	mnt lens ctrl command  | 
+149	bis_info	0x11fc22b50	output bis infomation  | 
+150	pers_info	0x11fc22af0	output eis pers infomation  | 
+151	lan	0x11cb407e0	lan  | 
+152	audio_ic_read	0x11d16b3b0	read AUDIO IC register
+153	audio_ic_write	0x11d16b3c0	write AUDIO IC register
+154	dsp_dump	0x11ce13bf0	dump AUDIO IC register
+155	dvfs_dump	0x11fc21570	dvfs_dump  | 
+156	change_avs	0x11fc214c0	change_avs  | 
+157	change_avsh	0x11fc21430	change_avsh  | 
+158	pmu_on	0x11d1e1ec0	enable pmu_event_data
+159	pmu_off	0x11d1e1ee0	disable pmu_event_data
+160	pmu_dump	0x11d1e1f40	pmu_event_data dump
+161	pmu_dump_with_timer	0x11d1e1f80	pmu_event_data dump with timer
+162	pmu_dump_with_update	0x11d1e1ff0	pmu_event_data dump with update
+163	sdramc_qos_dump	0x10f93c440	dump sdramc qos register  | 
+164	sdramc_table_dump	0x10f93c450	dump sdramc qos table  | 
+165	noc_qos_dump	0x10f93c460	dump noc qos register  | 
+166	noc_table_dump	0x10f93c570	dump noc qos table  | 
+167	tg_drv_info	0x11d39f090	tg debug : print drive information  | 
+168	tg_lrd_test	0x11d39f0a0	tg debug : generate LRD test pattern  | 
+169	extstb_rdata_dump	0x11d3470a0	dump EXT STB recv data  | 

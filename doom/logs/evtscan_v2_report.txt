@@ -1,0 +1,80 @@
+EVTSCAN v2 report — S5 II TSK1019 full-struct scan (90 s)
+Telemetry at copy time: magic 0xE7000001 stage 6, in=8019 out=24
+Final summary in log: in=8132 k19=24 out=3 logged=46 unique=20; hooks restored cleanly
+
+CRITICAL POINTER FINDING:
+  TSK1019 evt 0x0011f001 param p = 0x13A2CFA8 = base 0x13A2CF50 + 0x58.
+  EVTSCAN v2 snapshotted 256 B FROM p, so the base banks +0x00..+0x57
+  (Neon Bank0/Bank1) were NOT sampled. All +NN offsets below are p+NN.
+
+K19 press/release events observed (p offsets):
+  22246ms K19 evt=0x11f001 p=0x13a2cfa8 +10=0 +14=0 +20=4 +24=4 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  22441ms K19 evt=0x11f001 p=0x13a2cfa8 +10=0 +14=0 +20=0 +24=0 +2c=4 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  42398ms K19 evt=0x11f001 p=0x13a2cfa8 +00=10 +04=10 +10=0 +14=0 +2c=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  42561ms K19 evt=0x11f001 p=0x13a2cfa8 +00=0 +04=0 +0c=10 +10=0 +14=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  50736ms K19 evt=0x11f001 p=0x13a2cfa8 +00=4 +04=4 +0c=0 +10=0 +14=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  50851ms K19 evt=0x11f001 p=0x13a2cfa8 +00=0 +04=0 +0c=4 +10=0 +14=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  54576ms K19 evt=0x11f001 p=0x13a2cfa8 +00=8 +04=8 +0c=0 +10=0 +14=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  54709ms K19 evt=0x11f001 p=0x13a2cfa8 +00=0 +04=0 +0c=8 +10=0 +14=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  57643ms K19 evt=0x11f001 p=0x13a2cfa8 +00=1 +04=1 +0c=0 +10=0 +14=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  57761ms K19 evt=0x11f001 p=0x13a2cfa8 +00=0 +04=0 +0c=1 +10=0 +14=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  60801ms K19 evt=0x11f001 p=0x13a2cfa8 +00=2 +04=2 +0c=0 +10=0 +14=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  60941ms K19 evt=0x11f001 p=0x13a2cfa8 +00=0 +04=0 +0c=2 +10=0 +14=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  68425ms K19 evt=0x11f001 p=0x13a2cfa8 +0c=0 +10=0 +14=0 +20=10 +24=10 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  68542ms K19 evt=0x11f001 p=0x13a2cfa8 +10=0 +14=0 +20=0 +24=0 +2c=10 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  72932ms K19 evt=0x11f001 p=0x13a2cfa8 +10=0 +14=0 +20=400000 +24=400000 +2c=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  73385ms K19 evt=0x11f001 p=0x13a2cfa8 +10=0 +14=0 +20=0 +24=0 +2c=400000 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  76580ms K19 evt=0x11f001 p=0x13a2cfa8 +00=2000 +04=2000 +10=0 +14=0 +2c=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  76906ms K19 evt=0x11f001 p=0x13a2cfa8 +00=0 +04=0 +0c=2000 +10=0 +14=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  80052ms K19 evt=0x11f001 p=0x13a2cfa8 +00=40 +04=40 +0c=0 +10=0 +14=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  80284ms K19 evt=0x11f001 p=0x13a2cfa8 +00=0 +04=0 +0c=40 +10=0 +14=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  84790ms K19 evt=0x11f001 p=0x13a2cfa8 +00=20 +04=20 +0c=0 +10=0 +14=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  85030ms K19 evt=0x11f001 p=0x13a2cfa8 +00=0 +04=0 +0c=20 +10=0 +14=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  88639ms K19 evt=0x11f001 p=0x13a2cfa8 +00=800 +04=800 +0c=0 +10=0 +14=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+  88853ms K19 evt=0x11f001 p=0x13a2cfa8 +00=0 +04=0 +0c=800 +10=0 +14=0 +30=12008127 +38=200b +40=0 +58=ffffffff +5c=ffffffff +60=ffffffff +64=ffffffff +68=ffffffff +6c=ffffffff +70=ffffffff +74=ffffffff +78=ffffffff +7c=ffffffff +80=ffffffff +84=ffffffff +88=ffffffff +8c=ffffffff +90=ffffffff +94=ffffffff +98=ffffffff +9c=ffffffff +a0=ffffffff +a4=ffffffff +a8=ffffffff +ac=ffffffff
+
+Base 0x13A2CF50 baseline (t=0, v2 header):
+  EVTSCAN v2: bg=1 dur=90s base(0x13a2cf50..+ff) non-zero: +10=a +14=a +30=12008023 +34=2 +3c=b000000 +40=1010000 +58=13a2cf50 +5c=1 +88=12008127 +8c=2 +90=200b +94=b000000 +b0=ffffffff +b4=ffffffff +b8=ffffffff +bc=ffffffff +c0=ffffffff +c4=ffffffff +c8=ffffffff +cc=ffffffff +d0=ffffffff +d4=ffffffff +d8=ffffffff +dc=ffffffff +e0=ffffffff +e4=ffffffff +e8=ffffffff +ec=ffffffff +f0=ffffffff +f4=ffffffff +f8=ffffffff +fc=ffffffff
+
+Outbound UI events (out=3) at ~86.3 s:
+  86314ms OUT ui=0x0f020001 a1=0x160a7b30 a2=0x0
+  86366ms OUT ui=0x0f020010 a1=0x160a9df8 a2=0x0
+  88671ms OUT ui=0x0f020002 a1=0x160a8dc8 a2=0x0
+  OUT a=0xf020001 b=0x00000000 cnt=1 last_p=0x160a7b30
+  OUT a=0xf020010 b=0x00000000 cnt=1 last_p=0x160a9df8
+  OUT a=0xf020002 b=0x00000000 cnt=1 last_p=0x160a8dc8
+
+Silenced in v2 but likely joystick/D-pad analog:
+  TSK2265 / TSK4283 evt 0x000EE000 payloads 0x0000103e / 0x00001001
+  (v1 captured these next to every real press; v2 filters them as heartbeats.)
+
+User press order (24 steps, corrected):
+EVTSCAN v2 press order (user-reported, corrected)
+1.  Joystick Up
+2.  Joystick Down
+3.  Joystick Left
+4.  Joystick Right
+5.  MENU
+6.  D-pad Up
+7.  D-pad Down
+8.  D-pad Left
+9.  D-pad Right
+10. Joystick Press
+11. AF-ON
+12. Q
+13. DISP
+14. PLAY
+15. REC (red) — started recording
+16. Shutter half
+17. Shutter full
+18. Front dial CW
+19. Front dial CCW
+20. Rear dial CW
+21. Rear dial CCW
+22. Control wheel CW
+23. Control wheel CCW
+24. REC stop (at the end)
+
+Note: user requests a visual "scan active / timer running" indicator
+(e.g. green top bar) so they know the window is open.
+

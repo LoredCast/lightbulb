@@ -1,0 +1,64 @@
+{
+  "schema": "s5ii-b18-tdnr-parsed-v1",
+  "mock": false,
+  "label": "service-mode-after-reset",
+  "setting": {
+    "name": "baseline",
+    "value": "0"
+  },
+  "pipe": 0,
+  "mmio_decoded": {
+    "tdnrfrm_reg_hex": "0x00000022",
+    "tdnrfrm_en_bit8": false,
+    "input_if_hex": "0x00001111",
+    "mvdet_hex": "0x00000000",
+    "bld_thr_regs_hex": [
+      "0x00000000",
+      "0x00000000",
+      "0x000000ff"
+    ],
+    "bld_alphaval_5x12b": [
+      0,
+      0,
+      0,
+      1360,
+      0
+    ],
+    "alpha_780_hex": "0x00000000",
+    "alpha_784_hex": "0x00000000",
+    "cnr_ofl_y_en": false,
+    "cnr_otf_y_en": false
+  },
+  "pq_3dnr_live_ctx_decoded": {
+    "hdr_byte_0x36": 0,
+    "bld_thr_0x3e_0x41": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "bld_y_0x4f_0x51": [
+      0,
+      0,
+      0
+    ],
+    "live_bld_alphaval_0x44_0x4d": [
+      0,
+      0,
+      0,
+      1360,
+      0
+    ],
+    "predicted_bld_alphaval_0_2": [
+      0,
+      0,
+      0
+    ],
+    "formula_matches_live_0_2": true
+  },
+  "shared_isp_record_decoded": {
+    "tdnr_alpha_flag_0x2d": 0,
+    "tdnr_frame_enable_mask_0x128_hex": "0x00004001"
+  }
+}
+

@@ -1,0 +1,833 @@
+{
+  "image_sha256": "b38ad07a5566b1ac523efb3ba98084da14d4e12da4cabe015d27d03acf1e44d2",
+  "policy": "host-side read-only static characterization; no camera/USB/writes",
+  "gate0_audit": {
+    "ptpip_verdict": "DISQUALIFIED_AS_REMOTE_VECTOR [PROVEN]: thread 0x405be8 reads internal AF_UNIX socketpair ([x20+0x4c]), not remote PTP/IP client packets; PAs are Core-2 RTOS DMA buffer addresses.",
+    "picm_usbd_verdict": "INTERNAL_DMA_ONLY [PROVEN]: pvc_mmap maps Core-2-supplied DMA/transfer PAs only.",
+    "nwa_execute_shell_verdict": "FIXED_TEARDOWN_ONLY [PROVEN]: 0x401b08 runs fixed sprintf->popen->strtol->kill(SIGTERM) loop, not arbitrary shell.",
+    "linux_rtos_pa_contract": {
+      "formula": "Linux_PA = (RTOS_VA & 0xFFFF_FFFF) | 0x4_0000_0000",
+      "evidence": [
+        "iefwcpuicsmdrv.ko (.text+0x0..0x144): constructs 0x4_0010_2008 & 0x4_0004_0000 (movk lsl #32) passed directly to ioremap_cache/__ioremap",
+        "iefwcpuiccdrv.ko (.text+0x19c..0x3e0): constructs 0x4_0010_0018 (movk lsl #32)",
+        "libpvc.so: pvc_convaddr_be2nw / pvc_convaddr_nw2be are no-ops; /dev/exmem mmap uses PA directly"
+      ],
+      "status": "proven"
+    }
+  },
+  "isp_mmio_map": {
+    "PRO_SEN_P2M": {
+      "base_hex": "0x16006800",
+      "stride_hex": "0x100",
+      "channels": 8,
+      "sdk_fn_va_hex": "0x11daab930",
+      "transport": "op 0x48",
+      "status": "proven"
+    },
+    "PRO_SEN_PWCH": {
+      "base_hex": "0x16007000",
+      "stride_hex": "0x100",
+      "channels": 8,
+      "sdk_fn_va_hex": "0x11daabba0",
+      "transport": "op 0x48",
+      "status": "proven"
+    },
+    "PRO_B2B_ELF": {
+      "base_hex": "0x16200800",
+      "stride_hex": "0x8000",
+      "units": 3,
+      "sdk_fn_va_hex": "0x11da9766c",
+      "pq_module": "pq_pro_b2b.c (0x11d2296c8+)",
+      "transport": "op 0x48",
+      "status": "proven"
+    },
+    "B2R": {
+      "base_hex": "0x16220000",
+      "sdk_fn_va_hex": "0x11da642c0",
+      "pq_module": "pq_b2r.c (0x11d21d268)",
+      "transport": "op 0x48",
+      "status": "proven"
+    },
+    "LTM": {
+      "base_hex": "0x16240000",
+      "key_offsets": {
+        "hf_strength_0xa3c": "IM_LTM_LTM_Set_High_Frequency_Strength (0x11da90720)",
+        "blend_ctl_0xa90_and_0xb3c_0xb50": "IM_LTM_LTM_Ctrl_Blend (0x11da90ba0)"
+      },
+      "pq_module": "pq_ltm.c",
+      "transport": "op 0x48",
+      "status": "proven"
+    },
+    "TDNR_3DNR": {
+      "base_hex": "0x162c0000",
+      "pipe_stride_hex": "0x1000",
+      "pipes": "TDNR0=0x162c0000, TDNR1=0x162c1000",
+      "key_offsets": {
+        "0x040_tdnrfrm": "IM_3DNR_Set_Tdnrfrm (0x11da5f3c0) \u2014 bits[1:0], bits[5:4], bit 8 (frame-enable from [record+0x128]&0xf0!=0x10)",
+        "0x044_input_if": "IM_3DNR_Set_Tdnrctl_Input_IF (0x11da5f598) \u2014 bit 0, bit 4, bit 16",
+        "0x400_ctrl": "0x11da60380 via pq_3dnr [ctx+0x0e]",
+        "0x468_mvdet": "IM_3DNR_Set_Mvdet (0x11da60850) via pq_3dnr [ctx+0x38] (64-bit)",
+        "0x470_0x478_bld_thr": "IM_3DNR_Set_Bld (0x11da60940) via pq_3dnr [ctx+0x3e..0x42]",
+        "0x480_0x488_bld_alphaval": "IM_3DNR_Set_Bld (0x11da60940) via pq_3dnr [ctx+0x44..0x4d] (5x 12-bit temporal blend alphas)",
+        "0x6bc_0x73c_spnr": "IM_3DNR_Set_Spnr (0x11da61420) \u2014 spatial NR inside 3DNR",
+        "0x780_0x784_alpha": "IM_3DNR_Set_Alpha (0x11da61530) via ce_imgpipe_tdnr 0x11d4dd160 \u2014 alpha select & 3 bytes",
+        "0x7c4_0x7d0_0x7dc": "0x11da61620 via pq_3dnr [ctx+0x108]"
+      },
+      "dram_structures": {
+        "pq_drv_ctx_base_hex": "0x110c83000",
+        "pq_drv_slot_stride_hex": "0x9a00",
+        "pq_3dnr_slot0_va_hex": "0x110c89638",
+        "pq_3dnr_entry_va_hex": "0x11d21a890",
+        "pq_drv_caller_va_hex": "0x11d223994",
+        "ce_imgpipe_tdnr_record_arr_hex": "0x11786fb38",
+        "tuning_segment_base_hex": "0x10f870000",
+        "tuning_segment_dump_window": "0x10f870000..0x10f885000 (84 KiB, readable live via op 0x75)",
+        "style_pointer_arrays_count": 22
+      },
+      "transport": "op 0x48 (MMIO 0x162c0000) + op 0x75 (DRAM 0x110c89638 / 0x10f870000..0x10f885000)",
+      "status": "proven"
+    },
+    "R2Y": {
+      "base_hex": "0x16300000",
+      "pipe_stride_hex": "0x80000",
+      "key_offsets": {
+        "0x2f88_0x2fe4": "IM_R2Y_Ctrl_Edge_NoiseReduction (0x11dabf0d0, B15/B16)"
+      },
+      "pq_module": "pq_r2y.c (0x11d23c398+)",
+      "transport": "op 0x48 (MMIO) + op 0x75 (heap 0x117d1a518 & 0x11786fb38)",
+      "status": "proven"
+    },
+    "CNR": {
+      "base_hex": "0x16400000",
+      "key_offsets": {
+        "OFL_Y_0x2d00_0x2d28": "IM_CNR_OFL_Ctrl_Y (0x11da69fe0) \u2014 +0x2d00 bit 0 enable",
+        "OTF_Y_0x5d00_0x5d28": "IM_CNR_OTF_Ctrl_Y (0x11da6a100) \u2014 base+0x4000+0x1d00 bit 0 enable"
+      },
+      "pq_module": "pq_cnr.c (0x11d2214c0)",
+      "transport": "op 0x48",
+      "status": "proven"
+    }
+  },
+  "tdnr_style_pointer_arrays": [
+    {
+      "pool_va_hex": "0x11d21c8a8",
+      "array_va_hex": "0x11e8a3888",
+      "array_off_hex": "0xe4d4d78",
+      "iso_curve_ptrs_hex": [
+        "0x10f88001c",
+        "0x10f880036",
+        "0x10f88004e",
+        "0x10f880068",
+        "0x10f880080",
+        "0x10f88009a",
+        "0x10f8800b2"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c8b8",
+      "array_va_hex": "0x11e8a2fc8",
+      "array_off_hex": "0xe4d44b8",
+      "iso_curve_ptrs_hex": [
+        "0x10f880fdc",
+        "0x10f880ff6",
+        "0x10f88100e",
+        "0x10f881028",
+        "0x10f881040",
+        "0x10f88105a",
+        "0x10f881072"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c8c0",
+      "array_va_hex": "0x11e8a3428",
+      "array_off_hex": "0xe4d4918",
+      "iso_curve_ptrs_hex": [
+        "0x10f87ee6c",
+        "0x10f87ee8e",
+        "0x10f87eea6",
+        "0x10f87eec8",
+        "0x10f87eee0",
+        "0x10f87ef02",
+        "0x10f87ef1a"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c8c8",
+      "array_va_hex": "0x11e8a38f8",
+      "array_off_hex": "0xe4d4de8",
+      "iso_curve_ptrs_hex": [
+        "0x10f88017a",
+        "0x10f880194",
+        "0x10f8801ac",
+        "0x10f8801c6",
+        "0x10f8801de",
+        "0x10f8801f8",
+        "0x10f880210"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c8d0",
+      "array_va_hex": "0x11e8a3038",
+      "array_off_hex": "0xe4d4528",
+      "iso_curve_ptrs_hex": [
+        "0x10f88113a",
+        "0x10f881154",
+        "0x10f88116c",
+        "0x10f881186",
+        "0x10f88119e",
+        "0x10f8811b8",
+        "0x10f8811d0"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c8d8",
+      "array_va_hex": "0x11e8a3498",
+      "array_off_hex": "0xe4d4988",
+      "iso_curve_ptrs_hex": [
+        "0x10f87f002",
+        "0x10f87f024",
+        "0x10f87f03c",
+        "0x10f87f05e",
+        "0x10f87f076",
+        "0x10f87f098",
+        "0x10f87f0b0"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c8e0",
+      "array_va_hex": "0x11e8a3968",
+      "array_off_hex": "0xe4d4e58",
+      "iso_curve_ptrs_hex": [
+        "0x10f8802d8",
+        "0x10f8802f2",
+        "0x10f88030a",
+        "0x10f880324",
+        "0x10f88033c",
+        "0x10f880356",
+        "0x10f88036e"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c8e8",
+      "array_va_hex": "0x11e8a30a8",
+      "array_off_hex": "0xe4d4598",
+      "iso_curve_ptrs_hex": [
+        "0x10f881298",
+        "0x10f8812b2",
+        "0x10f8812ca",
+        "0x10f8812e4",
+        "0x10f8812fc",
+        "0x10f881316",
+        "0x10f88132e"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c8f0",
+      "array_va_hex": "0x11e8a3508",
+      "array_off_hex": "0xe4d49f8",
+      "iso_curve_ptrs_hex": [
+        "0x10f87f198",
+        "0x10f87f1ba",
+        "0x10f87f1d2",
+        "0x10f87f1f4",
+        "0x10f87f20c",
+        "0x10f87f22e",
+        "0x10f87f246"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c8f8",
+      "array_va_hex": "0x11e8a39d8",
+      "array_off_hex": "0xe4d4ec8",
+      "iso_curve_ptrs_hex": [
+        "0x10f880436",
+        "0x10f880450",
+        "0x10f880468",
+        "0x10f880482",
+        "0x10f88049a",
+        "0x10f8804b4",
+        "0x10f8804cc"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c900",
+      "array_va_hex": "0x11e8a3118",
+      "array_off_hex": "0xe4d4608",
+      "iso_curve_ptrs_hex": [
+        "0x10f8813f6",
+        "0x10f881410",
+        "0x10f881428",
+        "0x10f881442",
+        "0x10f88145a",
+        "0x10f881474",
+        "0x10f88148c"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c908",
+      "array_va_hex": "0x11e8a3578",
+      "array_off_hex": "0xe4d4a68",
+      "iso_curve_ptrs_hex": [
+        "0x10f87f32e",
+        "0x10f87f350",
+        "0x10f87f368",
+        "0x10f87f38a",
+        "0x10f87f3a2",
+        "0x10f87f3c4",
+        "0x10f87f3dc"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c910",
+      "array_va_hex": "0x11e8a3a48",
+      "array_off_hex": "0xe4d4f38",
+      "iso_curve_ptrs_hex": [
+        "0x10f880594",
+        "0x10f8805ae",
+        "0x10f8805c6",
+        "0x10f8805e0",
+        "0x10f8805f8",
+        "0x10f880612",
+        "0x10f88062a"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c918",
+      "array_va_hex": "0x11e8a3188",
+      "array_off_hex": "0xe4d4678",
+      "iso_curve_ptrs_hex": [
+        "0x10f881554",
+        "0x10f88156e",
+        "0x10f881586",
+        "0x10f8815a0",
+        "0x10f8815b8",
+        "0x10f8815d2",
+        "0x10f8815ea"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c920",
+      "array_va_hex": "0x11e8a35e8",
+      "array_off_hex": "0xe4d4ad8",
+      "iso_curve_ptrs_hex": [
+        "0x10f87f4c4",
+        "0x10f87f4e6",
+        "0x10f87f4fe",
+        "0x10f87f520",
+        "0x10f87f538",
+        "0x10f87f55a",
+        "0x10f87f572"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c928",
+      "array_va_hex": "0x11e8a3ab8",
+      "array_off_hex": "0xe4d4fa8",
+      "iso_curve_ptrs_hex": [
+        "0x10f8806f2",
+        "0x10f88070c",
+        "0x10f880724",
+        "0x10f88073e",
+        "0x10f880756",
+        "0x10f880770",
+        "0x10f880788"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c930",
+      "array_va_hex": "0x11e8a31f8",
+      "array_off_hex": "0xe4d46e8",
+      "iso_curve_ptrs_hex": [
+        "0x10f8816b2",
+        "0x10f8816cc",
+        "0x10f8816e4",
+        "0x10f8816fe",
+        "0x10f881716",
+        "0x10f881730",
+        "0x10f881748"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c938",
+      "array_va_hex": "0x11e8a3658",
+      "array_off_hex": "0xe4d4b48",
+      "iso_curve_ptrs_hex": [
+        "0x10f87f65a",
+        "0x10f87f67c",
+        "0x10f87f694",
+        "0x10f87f6b6",
+        "0x10f87f6ce",
+        "0x10f87f6f0",
+        "0x10f87f708"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c940",
+      "array_va_hex": "0x11e8a3b28",
+      "array_off_hex": "0xe4d5018",
+      "iso_curve_ptrs_hex": [
+        "0x10f880850",
+        "0x10f88086a",
+        "0x10f880882",
+        "0x10f88089c",
+        "0x10f8808b4",
+        "0x10f8808ce",
+        "0x10f8808e6"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c948",
+      "array_va_hex": "0x11e8a3268",
+      "array_off_hex": "0xe4d4758",
+      "iso_curve_ptrs_hex": [
+        "0x10f881810",
+        "0x10f88182a",
+        "0x10f881842",
+        "0x10f88185c",
+        "0x10f881874",
+        "0x10f88188e",
+        "0x10f8818a6"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c950",
+      "array_va_hex": "0x11e8a36c8",
+      "array_off_hex": "0xe4d4bb8",
+      "iso_curve_ptrs_hex": [
+        "0x10f87f7f0",
+        "0x10f87f812",
+        "0x10f87f82a",
+        "0x10f87f84c",
+        "0x10f87f864",
+        "0x10f87f886",
+        "0x10f87f89e"
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d21c958",
+      "array_va_hex": "0x11e8a37a8",
+      "array_off_hex": "0xe4d4c98",
+      "iso_curve_ptrs_hex": [
+        "0x10f87fd60",
+        "0x10f87fd7a",
+        "0x10f87fd92",
+        "0x10f87fdac",
+        "0x10f87fdc4",
+        "0x10f87fdde",
+        "0x10f87fdf6"
+      ]
+    }
+  ],
+  "imx410_sensor_pipeline": {
+    "sensor_ic": "Sony IMX410 (proven by ae_iso_gain_imx410_v11.c @ 0x11df0a2a0 & 6064x4040 active readout)",
+    "interface": "8-lane SLVS-EC / ComboPHY (lane order 0..7 in 0x10fa67900+)",
+    "mode_table_va_hex": "0x11ead94b0",
+    "mode_table_off_hex": "0xe70a9a0",
+    "mode_stride_bytes": 192,
+    "mode_count": 24,
+    "dispatch_table_va_hex": "0x11eada6b0",
+    "lookup_fn_va_hex": "0x11d3a9f10",
+    "track_b_key_findings": {
+      "native_3k_full_field_2x2_modes": [
+        {
+          "mode_index": 12,
+          "dispatch_ids": "7",
+          "mode_va_hex": "0x11ead9db0",
+          "mode_off_hex": "0xe70b2a0",
+          "active_w": 3032,
+          "active_h": 2012,
+          "total_w": 3052,
+          "total_h": 2034,
+          "bit_depth": 12,
+          "bin_h": 2,
+          "bin_v": 2,
+          "sub_h": 2,
+          "sub_v": 2,
+          "f42_h_unit": 1542,
+          "f50_line_time": 519,
+          "f5c_timing": 519,
+          "f82_v_total": 2068,
+          "reg_desc_va_hex": "0x11eadaa20",
+          "slvs_cfg_va_hex": "0x10fa6b740",
+          "slvs_cfg_off_hex": "0x145740",
+          "cb_fn_va_hex": "0x11d3a94b0",
+          "classification": "FF_3K_2x2_CFA_FullField_12bit_std"
+        },
+        {
+          "mode_index": 17,
+          "dispatch_ids": "8",
+          "mode_va_hex": "0x11eada170",
+          "mode_off_hex": "0xe70b660",
+          "active_w": 3032,
+          "active_h": 2012,
+          "total_w": 3052,
+          "total_h": 2034,
+          "bit_depth": 12,
+          "bin_h": 2,
+          "bin_v": 2,
+          "sub_h": 2,
+          "sub_v": 2,
+          "f42_h_unit": 1542,
+          "f50_line_time": 350,
+          "f5c_timing": 350,
+          "f82_v_total": 2068,
+          "reg_desc_va_hex": "0x11eadaae8",
+          "slvs_cfg_va_hex": "0x10fa6d130",
+          "slvs_cfg_off_hex": "0x147130",
+          "cb_fn_va_hex": "0x11d3a94b0",
+          "classification": "FF_3K_2x2_CFA_FullField_12bit_highspeed"
+        }
+      ],
+      "native_3k_xpan_band_2x2_hs_modes": [
+        {
+          "mode_index": 14,
+          "dispatch_ids": "20",
+          "mode_va_hex": "0x11ead9f30",
+          "mode_off_hex": "0xe70b420",
+          "active_w": 3032,
+          "active_h": 1152,
+          "total_w": 3052,
+          "total_h": 1174,
+          "bit_depth": 12,
+          "bin_h": 2,
+          "bin_v": 2,
+          "sub_h": 2,
+          "sub_v": 2,
+          "f42_h_unit": 1542,
+          "f50_line_time": 350,
+          "f5c_timing": 350,
+          "f82_v_total": 1194,
+          "reg_desc_va_hex": "0x11eadaa70",
+          "slvs_cfg_va_hex": "0x10fa6c1a0",
+          "slvs_cfg_off_hex": "0x1461a0",
+          "cb_fn_va_hex": "0x11d3a94b0",
+          "classification": "FF_3K_2x2_CFA_XPan_band_1152_12bit_hs"
+        },
+        {
+          "mode_index": 15,
+          "dispatch_ids": "21",
+          "mode_va_hex": "0x11ead9ff0",
+          "mode_off_hex": "0xe70b4e0",
+          "active_w": 3032,
+          "active_h": 1112,
+          "total_w": 3052,
+          "total_h": 1134,
+          "bit_depth": 12,
+          "bin_h": 2,
+          "bin_v": 2,
+          "sub_h": 2,
+          "sub_v": 2,
+          "f42_h_unit": 1542,
+          "f50_line_time": 350,
+          "f5c_timing": 350,
+          "f82_v_total": 1154,
+          "reg_desc_va_hex": "0x11eadaa98",
+          "slvs_cfg_va_hex": "0x10fa6c6d0",
+          "slvs_cfg_off_hex": "0x1466d0",
+          "cb_fn_va_hex": "0x11d3a94b0",
+          "classification": "FF_3K_2x2_CFA_XPan_band_1112_12bit_hs"
+        },
+        {
+          "mode_index": 16,
+          "dispatch_ids": "22",
+          "mode_va_hex": "0x11eada0b0",
+          "mode_off_hex": "0xe70b5a0",
+          "active_w": 3032,
+          "active_h": 1176,
+          "total_w": 3052,
+          "total_h": 1198,
+          "bit_depth": 12,
+          "bin_h": 2,
+          "bin_v": 2,
+          "sub_h": 2,
+          "sub_v": 2,
+          "f42_h_unit": 1542,
+          "f50_line_time": 350,
+          "f5c_timing": 350,
+          "f82_v_total": 1218,
+          "reg_desc_va_hex": "0x11eadaac0",
+          "slvs_cfg_va_hex": "0x10fa6cc00",
+          "slvs_cfg_off_hex": "0x146c00",
+          "cb_fn_va_hex": "0x11d3a94b0",
+          "classification": "FF_3K_2x2_CFA_XPan_band_1176_12bit_hs"
+        }
+      ],
+      "native_6k_open_gate_modes": [
+        {
+          "mode_index": 0,
+          "dispatch_ids": "0",
+          "mode_va_hex": "0x11ead94b0",
+          "mode_off_hex": "0xe70a9a0",
+          "active_w": 6064,
+          "active_h": 4040,
+          "total_w": 6104,
+          "total_h": 4082,
+          "bit_depth": 14,
+          "bin_h": 1,
+          "bin_v": 1,
+          "sub_h": 1,
+          "sub_v": 1,
+          "f42_h_unit": 3078,
+          "f50_line_time": 739,
+          "f5c_timing": 556,
+          "f82_v_total": 4116,
+          "reg_desc_va_hex": "0x11eada840",
+          "slvs_cfg_va_hex": "0x10fa67900",
+          "slvs_cfg_off_hex": "0x141900",
+          "cb_fn_va_hex": "0x11d3a9490",
+          "classification": "FF_6K_14bit_stills"
+        },
+        {
+          "mode_index": 1,
+          "dispatch_ids": "1",
+          "mode_va_hex": "0x11ead9570",
+          "mode_off_hex": "0xe70aa60",
+          "active_w": 6064,
+          "active_h": 4040,
+          "total_w": 6104,
+          "total_h": 4082,
+          "bit_depth": 12,
+          "bin_h": 1,
+          "bin_v": 1,
+          "sub_h": 1,
+          "sub_v": 1,
+          "f42_h_unit": 3078,
+          "f50_line_time": 519,
+          "f5c_timing": 556,
+          "f82_v_total": 4116,
+          "reg_desc_va_hex": "0x11eada868",
+          "slvs_cfg_va_hex": "0x10fa67e30",
+          "slvs_cfg_off_hex": "0x141e30",
+          "cb_fn_va_hex": "0x11d3a9490",
+          "classification": "FF_6K_OpenGate_12bit_std"
+        },
+        {
+          "mode_index": 19,
+          "dispatch_ids": "10",
+          "mode_va_hex": "0x11eada2f0",
+          "mode_off_hex": "0xe70b7e0",
+          "active_w": 6064,
+          "active_h": 4040,
+          "total_w": 6104,
+          "total_h": 4082,
+          "bit_depth": 12,
+          "bin_h": 1,
+          "bin_v": 1,
+          "sub_h": 1,
+          "sub_v": 1,
+          "f42_h_unit": 3078,
+          "f50_line_time": 350,
+          "f5c_timing": 350,
+          "f82_v_total": 4116,
+          "reg_desc_va_hex": "0x11eadab38",
+          "slvs_cfg_va_hex": "0x10fa6db90",
+          "slvs_cfg_off_hex": "0x147b90",
+          "cb_fn_va_hex": "0x11d3a9490",
+          "classification": "FF_6K_OpenGate_12bit_highspeed"
+        }
+      ],
+      "native_apsc_c4k_modes": [
+        {
+          "mode_index": 2,
+          "dispatch_ids": "2",
+          "mode_va_hex": "0x11ead9630",
+          "mode_off_hex": "0xe70ab20",
+          "active_w": 4160,
+          "active_h": 2160,
+          "total_w": 4184,
+          "total_h": 2202,
+          "bit_depth": 12,
+          "bin_h": 1,
+          "bin_v": 1,
+          "sub_h": 1,
+          "sub_v": 1,
+          "f42_h_unit": 2118,
+          "f50_line_time": 519,
+          "f5c_timing": 519,
+          "f82_v_total": 2236,
+          "reg_desc_va_hex": "0x11eada890",
+          "slvs_cfg_va_hex": "0x10fa68360",
+          "slvs_cfg_off_hex": "0x142360",
+          "cb_fn_va_hex": "0x11d3a94a0",
+          "classification": "APSC_C4K_4K_12bit_std"
+        },
+        {
+          "mode_index": 3,
+          "dispatch_ids": "3",
+          "mode_va_hex": "0x11ead96f0",
+          "mode_off_hex": "0xe70abe0",
+          "active_w": 4160,
+          "active_h": 2160,
+          "total_w": 4184,
+          "total_h": 2202,
+          "bit_depth": 12,
+          "bin_h": 1,
+          "bin_v": 1,
+          "sub_h": 1,
+          "sub_v": 1,
+          "f42_h_unit": 2118,
+          "f50_line_time": 350,
+          "f5c_timing": 350,
+          "f82_v_total": 2236,
+          "reg_desc_va_hex": "0x11eada8b8",
+          "slvs_cfg_va_hex": "0x10fa68890",
+          "slvs_cfg_off_hex": "0x142890",
+          "cb_fn_va_hex": "0x11d3a94a0",
+          "classification": "APSC_C4K_4K_12bit_highspeed_48_50_60p"
+        }
+      ]
+    },
+    "dispatch_table": [
+      {
+        "dispatch_id": 0,
+        "entry_va_hex": "0x11eada6b0",
+        "mode_va_hex": "0x11ead94b0",
+        "mode_index": 0
+      },
+      {
+        "dispatch_id": 1,
+        "entry_va_hex": "0x11eada6c0",
+        "mode_va_hex": "0x11ead9570",
+        "mode_index": 1
+      },
+      {
+        "dispatch_id": 2,
+        "entry_va_hex": "0x11eada6d0",
+        "mode_va_hex": "0x11ead9630",
+        "mode_index": 2
+      },
+      {
+        "dispatch_id": 3,
+        "entry_va_hex": "0x11eada6e0",
+        "mode_va_hex": "0x11ead96f0",
+        "mode_index": 3
+      },
+      {
+        "dispatch_id": 4,
+        "entry_va_hex": "0x11eada6f0",
+        "mode_va_hex": "0x11ead9870",
+        "mode_index": 5
+      },
+      {
+        "dispatch_id": 5,
+        "entry_va_hex": "0x11eada700",
+        "mode_va_hex": "0x11ead9b70",
+        "mode_index": 9
+      },
+      {
+        "dispatch_id": 6,
+        "entry_va_hex": "0x11eada710",
+        "mode_va_hex": "0x11ead9c30",
+        "mode_index": 10
+      },
+      {
+        "dispatch_id": 7,
+        "entry_va_hex": "0x11eada720",
+        "mode_va_hex": "0x11ead9db0",
+        "mode_index": 12
+      },
+      {
+        "dispatch_id": 8,
+        "entry_va_hex": "0x11eada730",
+        "mode_va_hex": "0x11eada170",
+        "mode_index": 17
+      },
+      {
+        "dispatch_id": 9,
+        "entry_va_hex": "0x11eada740",
+        "mode_va_hex": "0x11eada230",
+        "mode_index": 18
+      },
+      {
+        "dispatch_id": 10,
+        "entry_va_hex": "0x11eada750",
+        "mode_va_hex": "0x11eada2f0",
+        "mode_index": 19
+      },
+      {
+        "dispatch_id": 11,
+        "entry_va_hex": "0x11eada760",
+        "mode_va_hex": "0x11eada3b0",
+        "mode_index": 20
+      },
+      {
+        "dispatch_id": 12,
+        "entry_va_hex": "0x11eada770",
+        "mode_va_hex": "0x11eada470",
+        "mode_index": 21
+      },
+      {
+        "dispatch_id": 13,
+        "entry_va_hex": "0x11eada780",
+        "mode_va_hex": "0x11eada530",
+        "mode_index": 22
+      },
+      {
+        "dispatch_id": 14,
+        "entry_va_hex": "0x11eada790",
+        "mode_va_hex": "0x11eada5f0",
+        "mode_index": 23
+      },
+      {
+        "dispatch_id": 15,
+        "entry_va_hex": "0x11eada7a0",
+        "mode_va_hex": "0x11ead9930",
+        "mode_index": 6
+      },
+      {
+        "dispatch_id": 16,
+        "entry_va_hex": "0x11eada7b0",
+        "mode_va_hex": "0x11ead99f0",
+        "mode_index": 7
+      },
+      {
+        "dispatch_id": 17,
+        "entry_va_hex": "0x11eada7c0",
+        "mode_va_hex": "0x11ead9ab0",
+        "mode_index": 8
+      },
+      {
+        "dispatch_id": 18,
+        "entry_va_hex": "0x11eada7d0",
+        "mode_va_hex": "0x11ead9cf0",
+        "mode_index": 11
+      },
+      {
+        "dispatch_id": 19,
+        "entry_va_hex": "0x11eada7e0",
+        "mode_va_hex": "0x11ead9e70",
+        "mode_index": 13
+      },
+      {
+        "dispatch_id": 20,
+        "entry_va_hex": "0x11eada7f0",
+        "mode_va_hex": "0x11ead9f30",
+        "mode_index": 14
+      },
+      {
+        "dispatch_id": 21,
+        "entry_va_hex": "0x11eada800",
+        "mode_va_hex": "0x11ead9ff0",
+        "mode_index": 15
+      },
+      {
+        "dispatch_id": 22,
+        "entry_va_hex": "0x11eada810",
+        "mode_va_hex": "0x11eada0b0",
+        "mode_index": 16
+      },
+      {
+        "dispatch_id": 23,
+        "entry_va_hex": "0x11eada820",
+        "mode_va_hex": "0x11ead97b0",
+        "mode_index": 4
+      },
+      {
+        "dispatch_id": 24,
+        "entry_va_hex": "0x11eada830",
+        "mode_va_hex": "0x11ead9870",
+        "mode_index": 5
+      }
+    ]
+  }
+}

@@ -1,0 +1,265 @@
+{
+  "image": "dumps/full_ram_dump_261MB_2026-11-28/rtdump.bin",
+  "bytes": 261100784,
+  "summary": {
+    "master_records": 459,
+    "iix_modes_total": 86,
+    "iix_modes_mapped": 86,
+    "iix_modes_whitelisted": 1,
+    "iix_modes_in_ui_templates": 42
+  },
+  "tables": {
+    "master_movie_quality_table": {
+      "va_hex": "0x10fa4ece0",
+      "file_off_hex": "0x128ce0",
+      "range": "program",
+      "role": "459x40B master RTOS movie-quality table, sentinel 0x81FA at 0x10FA53498",
+      "evidence": "evm_recmovr.c lookup 0x11D061880 (88 BL callers)",
+      "status": "proven"
+    },
+    "whitelist_P000_cinema24": {
+      "va_hex": "0x11e757060",
+      "file_off_hex": "0xe388550",
+      "range": "app",
+      "role": "CINEMA 24.00 Hz whitelist (31 pairs, 0xFFFF sentinel)",
+      "evidence": "Selected by 0x11D001820 when sys_freq==2",
+      "status": "proven"
+    },
+    "whitelist_P001_ntsc": {
+      "va_hex": "0x11e7570e0",
+      "file_off_hex": "0xe3885d0",
+      "range": "app",
+      "role": "NTSC 59.94 Hz whitelist (83 pairs / 82 unique, 0xFFFF sentinel)",
+      "evidence": "Selected by 0x11D001820 when sys_freq==0 && hdmi_raw!=1",
+      "status": "proven"
+    },
+    "whitelist_P002_pal": {
+      "va_hex": "0x11e757230",
+      "file_off_hex": "0xe388720",
+      "range": "app",
+      "role": "PAL 50.00 Hz whitelist (53 pairs / 52 unique, 0xFFFF sentinel)",
+      "evidence": "Selected by 0x11D001820 when sys_freq==1 && hdmi_raw!=1",
+      "status": "proven"
+    },
+    "whitelist_P003_ntsc_hdmi_raw": {
+      "va_hex": "0x11e757310",
+      "file_off_hex": "0xe388800",
+      "range": "app",
+      "role": "NTSC HDMI RAW whitelist (7 pairs, 0xFFFF sentinel)",
+      "evidence": "Selected by 0x11D001820 when sys_freq==0 && hdmi_raw==1",
+      "status": "proven"
+    },
+    "whitelist_P004_pal_hdmi_raw": {
+      "va_hex": "0x11e757330",
+      "file_off_hex": "0xe388820",
+      "range": "app",
+      "role": "PAL HDMI RAW whitelist (5 pairs, 0xFFFF sentinel)",
+      "evidence": "Selected by 0x11D001820 when sys_freq==1 && hdmi_raw==1",
+      "status": "proven"
+    },
+    "live_ui_menu_buffer": {
+      "va_hex": "0x10f9ff098",
+      "file_off_hex": "0xd9098",
+      "range": "program",
+      "role": "Live mutable 16B-stride UI menu buffer (76 entries captured: 30 vis=4, 8 vis=2, 38 vis=1)",
+      "evidence": "Target of 0x11CCD07C0 copy & 0x11CCD0540 visibility stamp",
+      "status": "proven"
+    },
+    "ui_tpl_mov_ntsc": {
+      "va_hex": "0x10fa00338",
+      "file_off_hex": "0xda338",
+      "range": "program",
+      "role": "MOV NTSC source UI template (76 entries, max 200M, 0 All-I >=400M)",
+      "evidence": "Loaded into x27 by MenuDispSet.c 0x11CB4A120",
+      "status": "proven"
+    },
+    "ui_tpl_mov_pal": {
+      "va_hex": "0x10fa00808",
+      "file_off_hex": "0xda808",
+      "range": "program",
+      "role": "MOV PAL source UI template (42 entries, max 200M, 0 All-I >=400M)",
+      "evidence": "Loaded into x27 by MenuDispSet.c 0x11CB4A120",
+      "status": "proven"
+    },
+    "ui_tpl_mov_cinema24": {
+      "va_hex": "0x10fa000c8",
+      "file_off_hex": "0xda0c8",
+      "range": "program",
+      "role": "MOV CINEMA 24Hz source UI template (38 entries, max 200M)",
+      "evidence": "Loaded into x27 by MenuDispSet.c 0x11CB4A120",
+      "status": "proven"
+    },
+    "ui_tpl_prores_cinema24": {
+      "va_hex": "0x10fa013f8",
+      "file_off_hex": "0xdb3f8",
+      "range": "program",
+      "role": "ProRes CINEMA 24Hz source UI template (14 entries, f1=9)",
+      "evidence": "Loaded into x20 by MenuDispSet.c 0x11CB4A120",
+      "status": "proven"
+    },
+    "ui_tpl_prores_ntsc": {
+      "va_hex": "0x10fa014e8",
+      "file_off_hex": "0xdb4e8",
+      "range": "program",
+      "role": "ProRes NTSC source UI template (36 entries, f1=9)",
+      "evidence": "Loaded into x20 by MenuDispSet.c 0x11CB4A120",
+      "status": "proven"
+    },
+    "ui_tpl_prores_pal": {
+      "va_hex": "0x10fa01738",
+      "file_off_hex": "0xdb738",
+      "range": "program",
+      "role": "ProRes PAL source UI template (26 entries, f1=9)",
+      "evidence": "Loaded into x20 by MenuDispSet.c 0x11CB4A120",
+      "status": "proven"
+    },
+    "avs_bitrate_table_650": {
+      "va_hex": "0x11e6c47fc",
+      "file_off_hex": "0xe2f5cec",
+      "range": "app",
+      "role": "650x60B encoder bitrate descriptor table (avs_mov_util.c, 0x28A bound at 0x11CE58D68)",
+      "evidence": "Contains 29x400M/11x600M/13x800M w5=5 All-I, 95 w5=9 ProRes 422/HQ, 52 w5=10 ProRes RAW",
+      "status": "proven"
+    },
+    "rcp_mode_strings": {
+      "va_hex": "0x11dc0e378",
+      "file_off_hex": "0xd83f868",
+      "range": "app",
+      "role": "1,358 RCP_MODE_* encoder profile strings (76 Intra, 148 PRORES)",
+      "evidence": "Referenced via pointer table at 0x11CB84F20",
+      "status": "proven"
+    }
+  },
+  "functions": {
+    "master_table_lookup": {
+      "va_hex": "0x11d061880",
+      "file_off_hex": "0xcc92d70",
+      "range": "app",
+      "role": "Lookup internal ID (id & 0x7FFF) in 0x10FA4ECE0 (40B stride, 0x81FA sentinel)",
+      "evidence": "88 BL callers in app; asserts on miss via 0x11D3B3A40",
+      "status": "proven"
+    },
+    "whitelist_validator": {
+      "va_hex": "0x11d001820",
+      "file_off_hex": "0xcc32d10",
+      "range": "app",
+      "role": "Checks pre-filters + selects P000..P004 by sys_freq & hdmi_raw + scans u16 up to 0xFFFF or +0x1FE",
+      "evidence": "3 BL callers; literal pool 0x11D001AF0..0x11D001B18",
+      "status": "proven"
+    },
+    "container_whitelist_validator": {
+      "va_hex": "0x11d001b20",
+      "file_off_hex": "0xcc33010",
+      "range": "app",
+      "role": "Checks record f1 against active container 0x11D030020(0) (incl. 0x9 ProRes & 0xB MP4 Lite), tail-calls 0x11D001820",
+      "evidence": "21 BL callers in app",
+      "status": "proven"
+    },
+    "first_valid_fallback_selector": {
+      "va_hex": "0x11d001c40",
+      "file_off_hex": "0xcc33130",
+      "range": "app",
+      "role": "Scans P000/P001/P002, applies 0x8000 bit if *(u8*)(0x11608CBE0+0x58FA)&0xFD, returns first ID passing 0x11D001B20",
+      "evidence": "9 BL callers; literal pool 0x11D001D40..0x11D001D58",
+      "status": "proven"
+    },
+    "ui_menu_builder": {
+      "va_hex": "0x11cb4a120",
+      "file_off_hex": "0xc77b610",
+      "range": "app",
+      "role": "MenuDispSet.c: selects 16B template per (sys_freq, hdmi_raw, fmt), copies to 0x10F9FF098, stamps vis=4/2 via 0x11CCD0540",
+      "evidence": "Literal pool 0x11CB4A9E8..0x11CB4AA98",
+      "status": "proven"
+    },
+    "ui_template_copy": {
+      "va_hex": "0x11ccd07c0",
+      "file_off_hex": "0xc901cb0",
+      "range": "app",
+      "role": "Copies 16B menu entries from source template to live buffer 0x10F9FF098 until 0xFFFF",
+      "evidence": "Called by 0x11CB4A120 at 0x11CB4A224",
+      "status": "proven"
+    },
+    "ui_visibility_setter": {
+      "va_hex": "0x11ccd0540",
+      "file_off_hex": "0xc901a30",
+      "range": "app",
+      "role": "Finds mode ID in 16B UI buffer and writes vis byte (4=visible, 2=hidden) to +0x02 if non-zero",
+      "evidence": "Called by 0x11CB4A120 at 0x11CB4A298/0x11CB4A304",
+      "status": "proven"
+    },
+    "ui_visibility_fill": {
+      "va_hex": "0x11ccd05d0",
+      "file_off_hex": "0xc901ac0",
+      "range": "app",
+      "role": "Sets vis byte to arg0 across all non-zero entries of 16B UI buffer until 0xFFFF",
+      "evidence": "Called by 0x11CB4A120 at 0x11CB4A144/0x11CB4A230",
+      "status": "proven"
+    },
+    "prores_raw_id_filter": {
+      "va_hex": "0x11d063fb0",
+      "file_off_hex": "0xcc954a0",
+      "range": "app",
+      "role": "Rejects internal IDs {0x0157, 0x0158, 0x015D, 0x0160} (12-bit ProRes RAW HQ) via bitmask 0x243",
+      "evidence": "Called by 0x11D001820 at 0x11D0019AC",
+      "status": "proven"
+    },
+    "vcl_prores_boot_activate": {
+      "va_hex": "0x11f593a60",
+      "file_off_hex": "0xf1c4f50",
+      "range": "app",
+      "role": "VclProResBootManager::doBootActivate() \u2014 enables clock/reset via 0x11CE24150(0) (MMIO 0x0D154248) & calls 0x11F521970",
+      "evidence": "Live C++ code in app; VclProResBootManager.c at 0x11F9BDE70",
+      "status": "proven"
+    },
+    "vcl_prores_encode_cb": {
+      "va_hex": "0x11f523f70",
+      "file_off_hex": "0xf155460",
+      "range": "app",
+      "role": "ProRes encode callback/error handler logging Y/C/Cr/Y2/C2/Cr2 AXI DMA addresses",
+      "evidence": "Live code in app referencing 'ProRes Encode Error(0x%x)' at 0x11F9B68D8",
+      "status": "proven"
+    },
+    "avs_bitrate_lookup": {
+      "va_hex": "0x11ce58d20",
+      "file_off_hex": "0xca8a210",
+      "range": "app",
+      "role": "avs_mov_util.c tag lookup scanning 650 (0x28A) 60-byte rows from 0x11E6C4804",
+      "evidence": "Literal pool 0x11CE58DF0..0x11CE58E00",
+      "status": "proven"
+    }
+  },
+  "state_globals": {
+    "sys_freq": {
+      "va_hex": "0x116d2dbb4",
+      "file_off_hex": "0x7407bb4",
+      "range": "bss",
+      "role": "u32 system frequency: 0=NTSC 59.94Hz, 1=PAL 50Hz, 2=CINEMA 24Hz",
+      "evidence": "Read by 0x11D1ECCB0",
+      "status": "proven"
+    },
+    "active_container": {
+      "va_hex": "0x116091ada",
+      "file_off_hex": "0x676bada",
+      "range": "bss",
+      "role": "u8 current recording container at 0x11608CBE0+0x4EFA (5,6,7,8,9=ProRes,0xB=MP4Lite)",
+      "evidence": "Read by 0x11D030020",
+      "status": "proven"
+    },
+    "bit15_partner_flag": {
+      "va_hex": "0x1160924da",
+      "file_off_hex": "0x676c4da",
+      "range": "bss",
+      "role": "u8 flag at 0x11608CBE0+0x58FA toggling 0x8000 partner bit",
+      "evidence": "Read by 0x11CB4A120 and 0x11D001C40",
+      "status": "inferred"
+    },
+    "hdmi_raw_flag": {
+      "va_hex": "0x1160929ec",
+      "file_off_hex": "0x676c9ec",
+      "range": "bss",
+      "role": "u8 HDMI RAW output active flag at 0x11608CBE0+0x5E0C (==1 selects P003/P004)",
+      "evidence": "Read by 0x11D001820 and 0x11CB4A120",
+      "status": "proven"
+    }
+  }
+}

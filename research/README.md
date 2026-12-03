@@ -1,0 +1,27 @@
+# Research
+
+Everything learned about the S5 II (firmware 3.7) so far.
+
+1. [RESEARCH_LOG.md](RESEARCH_LOG.md): what was tried in stages B1 to B15
+2. [RESEARCH_LOG_B16_B22.md](RESEARCH_LOG_B16_B22.md): the latest stages
+
+| Folder | What's inside |
+|---|---|
+| [`../docs/`](../docs/) | Main studies: memory map, key addresses, boot, timing, camera control |
+| [`../s5ii_os/docs/`](../s5ii_os/docs/README.md) | Reports by topic: RAW, codecs, boot, live recording tests |
+| `notes/` | Early analysis: display, files, tasks, plans |
+| `camera/` | RAW and image-processing experiments, stages A to B16, with scripts |
+| `evidence/` | Measurements taken from the camera |
+| `tables/` | Decoded lists of video modes and addresses |
+| `payloads/` | Source of small test programs run on the camera |
+| `audio/` | How sound output works |
+| `usb_host/` | Recording to a USB drive |
+| `raw_encoder/` | RAW encoder prototype, tested on a PC only |
+| `recorder_design/` | Design for a RAW recorder |
+
+**How sure is it?** `[PROVEN]` measured · `[INFERRED]` follows from evidence · `[UNKNOWN]` open.
+
+**Names:** *Lantern* is Lightbulb's old name. *Astra* and *Neon* are reviewers named in older notes.
+
+**Missing files:** notes may name firmware extracts, `rtdump.bin`, clips or handoff packages. These are [not published](../README.md#whats-deliberately-not-here).
+Paths and statuses in old notes can be out of date. Some scripts in `camera/` and `raw_encoder/` expect their original folder layout.

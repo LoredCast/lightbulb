@@ -1,0 +1,182 @@
+{
+  "0x02e6": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x019c": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x00ed": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x02e7": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x00f0": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x02ea": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x01e6": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x0192": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x01e9": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x0194": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x017d": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x01ea": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x00de": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x01eb": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x01f0": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x0196": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x01f3": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x0198": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x00e4": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x01f4": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x00e6": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x01f5": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x00f6": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x01ff": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x0201": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x01a4": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x00f8": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x0202": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x00fa": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  },
+  "0x0203": {
+    "accepted": true,
+    "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+    "mode_tag": "stock",
+    "write_class": 1
+  }
+}

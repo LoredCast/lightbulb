@@ -1,0 +1,29 @@
+{
+  "ok": true,
+  "stage": "restored",
+  "before": {
+    "model": "0x0157",
+    "sys_freq": 0,
+    "active_fmt": 6,
+    "handler": "0xaa0003e4",
+    "site_a": "0x97fffcac",
+    "site_b": "0x97f09ebc",
+    "p001": "a200a280",
+    "template": "a2000101000000000000000000000000",
+    "live": "a2000401000000000000000000000000",
+    "p001_sentinel": "0xffff"
+  },
+  "after": {
+    "model": "0x0157",
+    "sys_freq": 0,
+    "active_fmt": 6,
+    "handler": "0xaa0003e4",
+    "site_a": "0x97fffcac",
+    "site_b": "0x97f09ebc",
+    "p001": "f801f881",
+    "template": "38810101000000000000000000000000",
+    "live": "38810101000000000000000000000000",
+    "p001_sentinel": "0xffff"
+  },
+  "utc": "2026-11-28T13:30:51.629533+00:00"
+}

@@ -1,0 +1,302 @@
+{
+  "image": "dumps/full_ram_dump_261MB_2026-11-28/rtdump.bin",
+  "bytes": 261100784,
+  "core0_icc_chain": {
+    "icc_callback_entry": {
+      "va_hex": "0x11d127c10",
+      "file_off_hex": "0xcd59100",
+      "range": "app",
+      "role": "Core 0 ICC callback trampoline loading [0x116CBD728+0x18] -> 0x11D3B2010",
+      "evidence": "Branches via br x3 to 0x11D3B2010",
+      "status": "proven"
+    },
+    "icc_context_struct": {
+      "va_hex": "0x116cbd728",
+      "file_off_hex": "0x7397728",
+      "range": "bss",
+      "role": "ICC runtime context (+0x00=0x10FA539A0, +0x10=0x1172D2558, +0x18=0x11D3B2010)",
+      "evidence": "Referenced by 0x11D127C14",
+      "status": "proven"
+    },
+    "icc_handler": {
+      "va_hex": "0x11d3b2010",
+      "file_off_hex": "0xcfe3500",
+      "range": "app",
+      "role": "Core 0 ICC message handler (checks w1==0x78, dispatches message types 0/1/2)",
+      "evidence": "Target of 0x11D127C24",
+      "status": "proven"
+    },
+    "tsk4302_revm_call": {
+      "va_hex": "0x11d0ab238",
+      "file_off_hex": "0xccdc728",
+      "range": "app",
+      "role": "TSK4302/EVM event loop call to revm_api.c dispatcher 0x11D27CE10",
+      "evidence": "Direct BL to 0x11D27CE10",
+      "status": "proven"
+    },
+    "revm_api_dispatch": {
+      "va_hex": "0x11d27ce10",
+      "file_off_hex": "0xceae300",
+      "range": "app",
+      "role": "revm_api.c top-level remote-command dispatcher",
+      "evidence": "Calls 0x11D27BD60 (set) at 0x11D27CF7C; sends reply event 0x0011F442 via 0x11D27C110",
+      "status": "proven"
+    },
+    "revm_reply_sender": {
+      "va_hex": "0x11d27c110",
+      "file_off_hex": "0xcead600",
+      "range": "app",
+      "role": "revm_api.c reply sender (event 0x0011F442, task/mbx IDs 266/269 at 0x11E7D1578/0x11E7D1AEC)",
+      "evidence": "Calls 0x11CB65510",
+      "status": "proven"
+    },
+    "revm_group_set_router": {
+      "va_hex": "0x11d27bd60",
+      "file_off_hex": "0xcead250",
+      "range": "app",
+      "role": "revm_api.c property-group setter router (group 0x8 -> 0x11D299F90 at 0x11D27C014)",
+      "evidence": "Dispatches [x19+0x00]==0x8 with prop_id [x19+0x04]",
+      "status": "proven"
+    },
+    "revm_group_table": {
+      "va_hex": "0x11eabb6f0",
+      "file_off_hex": "0xe6ecbe0",
+      "range": "app",
+      "role": "revm_api.c property group descriptor map (group 0x8 -> 0x10FA603D0)",
+      "evidence": "Loaded from [0x11D27CC48]",
+      "status": "proven"
+    },
+    "revm_group8_table": {
+      "va_hex": "0x10fa603d0",
+      "file_off_hex": "0x13a3d0",
+      "range": "program",
+      "role": "Group 8 property descriptor table (prop_id 2 -> 0x10FA60170/0x116E6B940 0x320B; prop_id 13 -> 0x10FA5F288/0x116E6A420 0x18B)",
+      "evidence": "Used by 0x11D27CB60/0x11D299C40",
+      "status": "proven"
+    }
+  },
+  "movie_quality_setter_and_desc": {
+    "revm_prop_setter_entry": {
+      "va_hex": "0x11d299f90",
+      "file_off_hex": "0xcecb480",
+      "range": "app",
+      "role": "revm_command_exe.c Group 8 setter: calls 0x11D282C20, validates via 0x11D298600, commits via jump table 0x11EABC5E8",
+      "evidence": "Returns 2 (InvalidParameter) on validator failure without storing",
+      "status": "proven"
+    },
+    "revm_prop_validator_entry": {
+      "va_hex": "0x11d298600",
+      "file_off_hex": "0xcec9af0",
+      "range": "app",
+      "role": "revm_command_exe.c Group 8 validator (prop_id 1..0x3A via jump table 0x11EABC574)",
+      "evidence": "Called by 0x11D299F90 (set) and 0x11D299C40 (GetDevicePropDesc)",
+      "status": "proven"
+    },
+    "validator_jump_table": {
+      "va_hex": "0x11eabc574",
+      "file_off_hex": "0xe6eda64",
+      "range": "app",
+      "role": "Signed 16-bit relative jump table for 0x11D298600 (base 0x11D29863C)",
+      "evidence": "prop_id 1/2 -> 0x11D299428; prop_id 13 -> 0x11D298ED4",
+      "status": "proven"
+    },
+    "setter_jump_table": {
+      "va_hex": "0x11eabc5e8",
+      "file_off_hex": "0xe6edad8",
+      "range": "app",
+      "role": "Signed 16-bit relative jump table for 0x11D299F90 (base 0x11D29A020)",
+      "evidence": "prop_id 1/2 -> 0x11D29A68C; prop_id 13 -> 0x11D29A528",
+      "status": "proven"
+    },
+    "quality_validator_case": {
+      "va_hex": "0x11d299428",
+      "file_off_hex": "0xceca918",
+      "range": "app",
+      "role": "Movie Rec Quality validator (prop_id 1/2): Gate1 0x11D062F90 -> Gate2 0x11D001B20 -> Gate3 0x11CCD0040(0x10F9FF098, id)",
+      "evidence": "Rejects (ret 2 at 0x11D298718) if ANY of the 3 gates returns 0",
+      "status": "proven"
+    },
+    "gate1_master_exists": {
+      "va_hex": "0x11d062f90",
+      "file_off_hex": "0xcc94480",
+      "range": "app",
+      "role": "Gate 1: scans 0x10FA4ECE0 (40B stride, 0x81FA sentinel) for (id & 0x7FFF)",
+      "evidence": "Called at 0x11D299480",
+      "status": "proven"
+    },
+    "gate2_container_whitelist": {
+      "va_hex": "0x11d001b20",
+      "file_off_hex": "0xcc33010",
+      "range": "app",
+      "role": "Gate 2: checks record f1 against active container 0x11D030020(0), tail-calls whitelist 0x11D001820 (P000..P004)",
+      "evidence": "Called at 0x11D299490",
+      "status": "proven"
+    },
+    "gate3_live_ui_visible": {
+      "va_hex": "0x11ccd0040",
+      "file_off_hex": "0xc901530",
+      "range": "app",
+      "role": "Gate 3: scans 16B live UI buffer 0x10F9FF098 until 0xFFFF; returns 1 iff entry->id==id && entry->vis==4 (VISIBLE)",
+      "evidence": "Called at 0x11D2994A8 with [0x11D299AB8]=0x10F9FF098",
+      "status": "proven"
+    },
+    "quality_store_case": {
+      "va_hex": "0x11d29a68c",
+      "file_off_hex": "0xcecbb7c",
+      "range": "app",
+      "role": "Movie Rec Quality commit case (prop_id 1/2): calls 0x11CF78D60(id) after validator returns 0",
+      "evidence": "Updates RTOS state via 0x11CF78D60, 0x11CB8F6D0, 0x11D035200",
+      "status": "proven"
+    },
+    "quality_state_store": {
+      "va_hex": "0x11cf78d60",
+      "file_off_hex": "0xcbaa250",
+      "range": "app",
+      "role": "Stores committed internal quality ID into RTOS state globals",
+      "evidence": "Called at 0x11D29A6B4",
+      "status": "proven"
+    },
+    "revm_desc_builder": {
+      "va_hex": "0x11d299c40",
+      "file_off_hex": "0xcecb130",
+      "range": "app",
+      "role": "Supported-value descriptor builder: fetches candidate list via 0x11D2A5640, runs 0x11D298600 on every entry",
+      "evidence": "Populates 0x116E6B940 with (internal_id, allowed)",
+      "status": "proven"
+    },
+    "desc_list_selector": {
+      "va_hex": "0x11d2a5640",
+      "file_off_hex": "0xced6b30",
+      "range": "app",
+      "role": "Candidate-list selector (prop_id 1/2 -> 0x11D2A56A0 returning 0x10F9FF098; prop_id 13 -> 0x11D2A5940)",
+      "evidence": "Uses jump table 0x11EABDA84",
+      "status": "proven"
+    }
+  },
+  "external_qid_translation": {
+    "rtos_contains_external_qid_table": false,
+    "rtos_contains_0x06000013_handler": false,
+    "rtos_contains_0x9409_handler": false,
+    "revm_id_space": "internal_rtos_id (0x0000..0x01FA)",
+    "translation_location": "Core 0 Linux layer (psm / nwa / ptpd) outside the 4 dumped RTOS spans",
+    "status": "proven_absent_in_rtos_dump / inferred_core0_linux",
+    "evidence": "Full-image scan of all 261,100,784 B (program/bss/heap/app) + ptp_core0_dump_2026-11-28/*.bin found 0 aligned 0x06000013 literals, 0 movz #0x9409, and 0 (ext_qid, internal_id) tables (0 pairs for 0x0296/0x0116 or 0x02DE/0x0138); revm_command_exe.c 0x11D299428 passes u16 directly to 0x11D062F90 and 0x11D001B20 (internal IDs)."
+  },
+  "prores_fmt9_container_gate": {
+    "rec_format_live_ui_buffer": {
+      "va_hex": "0x10f9fef48",
+      "file_off_hex": "0xd8f48",
+      "range": "program",
+      "role": "Live Recording File Format UI menu buffer (16B stride)",
+      "evidence": "Contains only {0x0B MP4 Lite, 0x05 MP4, 0x06 MOV, 0xFFFF}; 0x09 ProRes statically absent",
+      "status": "proven",
+      "entries": [
+        {
+          "index": 0,
+          "id_hex": "0x000b",
+          "vis": 4,
+          "pad": 0
+        },
+        {
+          "index": 1,
+          "id_hex": "0x0005",
+          "vis": 4,
+          "pad": 0
+        },
+        {
+          "index": 2,
+          "id_hex": "0x0006",
+          "vis": 4,
+          "pad": 0
+        },
+        {
+          "index": 3,
+          "id_hex": "0xffff",
+          "vis": 0,
+          "pad": 0
+        }
+      ]
+    },
+    "rec_format_ui_builder": {
+      "va_hex": "0x11cb49fe0",
+      "file_off_hex": "0xc77b4d0",
+      "range": "app",
+      "role": "MenuDispSet.c Recording File Format UI builder: calls 0x11D0016F0(9) at 0x11CB4A050; sets vis=2 if 0",
+      "evidence": "Even if 0x11D0016F0(9)==1, 0x09 is absent from 0x10F9FEF48",
+      "status": "proven"
+    },
+    "prores_container_check": {
+      "va_hex": "0x11d0016f0",
+      "file_off_hex": "0xcc32be0",
+      "range": "app",
+      "role": "Container eligibility helper: fmt==9 returns (*(u8*)(0x11608CBE0+0x5AD2) == 0)",
+      "evidence": "Live value at 0x1160926B2 in rtdump.bin is 0 (flag clear)",
+      "status": "proven"
+    },
+    "rec_format_revm_validator": {
+      "va_hex": "0x11d298ed4",
+      "file_off_hex": "0xceca3c4",
+      "range": "app",
+      "role": "revm_command_exe.c Recording File Format validator (prop_id 0x0D/13): calls 0x11D031910(0) and 0x11CCD0040(0x10F9FEF48, fmt)",
+      "evidence": "Rejects fmt==9 (ret 2) because 0x09 is absent from 0x10F9FEF48",
+      "status": "proven"
+    },
+    "rec_format_revm_setter": {
+      "va_hex": "0x11d29a528",
+      "file_off_hex": "0xcecba18",
+      "range": "app",
+      "role": "revm_command_exe.c Recording File Format store case (prop_id 0x0D/13): calls 0x11CF78A80(fmt)",
+      "evidence": "Commits fmt to 0x116091ADA and re-snaps quality via 0x11D030080",
+      "status": "proven"
+    },
+    "rec_format_state_store": {
+      "va_hex": "0x11cf78a80",
+      "file_off_hex": "0xcba9f70",
+      "range": "app",
+      "role": "Writes fmt byte to 0x11608CBE0+0x4EFA (0x116091ADA), then calls 0x11D030080 -> 0x11D001B20 / 0x11D001C40",
+      "evidence": "Snaps quality to first whitelisted ID matching new fmt",
+      "status": "proven"
+    },
+    "live_state_snapshot": {
+      "active_fmt_0x116091ada": 6,
+      "bit15_flag_0x1160924da": 0,
+      "prores_block_flag_0x1160926b2": 0,
+      "hdmi_raw_flag_0x1160929ec": 0
+    }
+  },
+  "setter_predictions": {
+    "0x0296_internal_0x0116": {
+      "external_qid": "0x0296",
+      "internal_id": "0x0116",
+      "mode_name": "mov_25p_200mbps_10bit (FHD 25p 200M All-I)",
+      "test_context": "PAL 50Hz (sys_freq=1), MOV (fmt=6)",
+      "gate1_0x11d062f90_master": "PASS (exists at 0x10FA51F08)",
+      "gate2_0x11d001b20_whitelist": "PASS (0x0116 in P002=True)",
+      "gate3_0x11ccd0040_live_ui": "FAIL (0x0116 in PAL MOV template 0x10FA00808=False)",
+      "predicted_rtos_revm_outcome": "REJECT (ret=2 -> PTP 0x201D InvalidParameter)",
+      "status": "proven"
+    },
+    "0x017a_internal_0x00a2": {
+      "external_qid": "0x017a",
+      "internal_id": "0x00a2",
+      "mode_name": "mov_30p_400mbps_c4k_10bit (C4K 29.97p 400M All-I)",
+      "test_context": "NTSC 59.94Hz (sys_freq=0), MOV (fmt=6)",
+      "gate1_0x11d062f90_master": "PASS (exists at 0x10FA4FDC0)",
+      "gate2_0x11d001b20_whitelist": "FAIL (0x00A2 in P001=False)",
+      "gate3_0x11ccd0040_live_ui": "FAIL (0x00A2 in NTSC MOV template 0x10FA00338=False)",
+      "predicted_rtos_revm_outcome": "REJECT (ret=2 -> PTP 0x201D InvalidParameter)",
+      "status": "proven"
+    },
+    "0x01e6_internal_0x01e6": {
+      "external_qid": "0x01e6",
+      "internal_id": "0x01e6",
+      "mode_name": "prores_30p_648mbps_c4k_422_10bit (C4K 29.97p 648M ProRes 422)",
+      "test_context": "NTSC 59.94Hz (sys_freq=0), stock MOV (fmt=6) or hypothetical ProRes (fmt=9)",
+      "gate1_0x11d062f90_master": "PASS (exists at 0x10FA52700)",
+      "gate2_0x11d001b20_whitelist": "FAIL (f1=9 != 6 under MOV; 0x01E6 in P001=False even under fmt=9)",
+      "gate3_0x11ccd0040_live_ui": "FAIL (absent under MOV; present in ProRes template 0x10FA014E8=True but stamped vis=2 HIDDEN because Gate 2 fails)",
+      "predicted_rtos_revm_outcome": "REJECT (ret=2 -> PTP 0x201D InvalidParameter)",
+      "status": "proven"
+    }
+  }
+}
