@@ -1,0 +1,41 @@
+T13 audio — DMA/mixer path PROVEN; output stage still silent (2026-11-27)
+
+Build: DOOM.TXT 364,912 B, SHA-256 b8fa3ed8467f156ad6bef0490cd21190b0ddbed64f6ac1e681368759e061214b
+g_audio_ring = 0x1_C4459C00 (128-byte aligned)
+ring_dma     = 0x4_C4459C00 (physical alias)
+g_audio_diag = 0x1_C4459B68 (48 B)
+
+Why it works now:
+- HDMAC translator 0x1_0F93_F110 accepts only 0x4_0000_0000..0x7_FFFF_FFFF
+  (physical DRAM). Cached 0x1_ is rejected (underflow).
+- Start gate 0x1_1D5D_9094 requires 128-byte alignment (tst x0, #0x7f).
+- The fix aligns g_audio_ring to 128 B, passes ring_dma = cached + 0x3_0000_0000
+  to AVIO_AUDIO_Play_Start, and flushes the cached 0x1_ alias.
+
+Live proof (30 s sync tone, param0=0x00E1001E):
+  cb_entered = 1647
+  cb_hits    = 1647
+  cb_bad     = 0
+  route_rc   = 0
+  play_rc    = 0
+  last_buf   = 0x1_C4461C00
+  last_bytes = 0x4000
+  last_idx   = 2
+=> HDMAC drains, manager callback fires, mixer/ring are live.
+
+Remaining blocker: the external codec/DAC/amp output stage.
+- Speaker: quiet.
+- Headphones: silent (only camera mic passthrough).
+- Background mode: Doom runs 30 s, still silent on speaker and headphones,
+  so it is not sync-mode codec starvation.
+- Volume was temporarily raised 0 -> 10 via 0x1CE18930(10); still silent.
+
+Next (Neon, Class R): decode 0x1CE18D70 (start message) + 0x1CE0F4B0
+(hp/spk enable), 0x1CE0F700 (rate/bits), 0x1CE0F7C0 (gain) and determine the
+correct amp enable/volume/route call, or the codec task state that prevents
+the DAC/amp from unmuting. No live audio runs until then.
+
+UPDATE (vol=6 max-gain test): still no audio on the speaker. The gain table is
+correct (6 -> 0x0273 max, 10 -> 0x0200 mute), and BG mode is also silent, so the
+remaining blocker is the codec/DAC/amp enable or route (0x1CE18D70 / F4B0 /
+F700 / F7C0), not volume or scheduling. Audio parked.

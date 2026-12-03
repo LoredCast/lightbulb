@@ -1,0 +1,500 @@
+{
+  "checks": [
+    {
+      "name": "desc_98_records",
+      "ok": true,
+      "detail": "records=98"
+    },
+    {
+      "name": "desc_ids_sequential",
+      "ok": true,
+      "detail": "0x3B1..0x412 contiguous"
+    },
+    {
+      "name": "desc_all_tags_R",
+      "ok": true,
+      "detail": "every record has an R* tag"
+    },
+    {
+      "name": "desc_profiles_known",
+      "ok": true,
+      "detail": "profiles limited to 0x42/0x43/0x44/0x4C/0x4D"
+    },
+    {
+      "name": "desc_profile_counts",
+      "ok": true,
+      "detail": "{'0x42': 34, '0x43': 20, '0x44': 20, '0x4c': 12, '0x4d': 12}"
+    },
+    {
+      "name": "desc_last_0412",
+      "ok": true,
+      "detail": "0x0412 RIL p=0x4d 121000000"
+    },
+    {
+      "name": "desc_next_is_not_R",
+      "ok": true,
+      "detail": "next=0x11e6cbfd0 id=0x413 tag='PIG' profile=0x48"
+    },
+    {
+      "name": "desc_4c4d_12_pairs",
+      "ok": true,
+      "detail": "0x3d7/0x3dd=ok, 0x3d8/0x3de=ok, 0x3d9/0x3df=ok, 0x3da/0x3e0=ok, 0x3db/0x3e1=ok, 0x3dc/0x3e2=ok, 0x407/0x40d=ok, 0x408/0x40e=ok, 0x409/0x40f=ok, 0x40a/0x410=ok, 0x40b/0x411=ok, 0x40c/0x412=ok"
+    },
+    {
+      "name": "desc_1000m_16",
+      "ok": true,
+      "detail": "count=16 ids=['0x3bb', '0x3bc', '0x3bd']..."
+    },
+    {
+      "name": "fhd_tier_03fe",
+      "ok": true,
+      "detail": "0x03fe=RHD 236000000"
+    },
+    {
+      "name": "fhd_tier_03ff",
+      "ok": true,
+      "detail": "0x03ff=RHE 226000000"
+    },
+    {
+      "name": "fhd_tier_0405",
+      "ok": true,
+      "detail": "0x0405=RHK 151000000"
+    },
+    {
+      "name": "fhd_tier_0406",
+      "ok": true,
+      "detail": "0x0406=RHL 151000000"
+    },
+    {
+      "name": "fhd_tier_0409",
+      "ok": true,
+      "detail": "0x0409=RIC 227000000"
+    },
+    {
+      "name": "fhd_tier_040f",
+      "ok": true,
+      "detail": "0x040f=RII 151000000"
+    },
+    {
+      "name": "mode_3_8k_four_variants",
+      "ok": true,
+      "detail": "count=4"
+    },
+    {
+      "name": "mode_3_8k_codec_fields",
+      "ok": true,
+      "detail": "f3c=4, f40=0x3C, f44=4, 48 Mbps"
+    },
+    {
+      "name": "mode_3_8k_fps_codes",
+      "ok": true,
+      "detail": "f34=['0x16', '0x15', '0x14', '0x13']"
+    },
+    {
+      "name": "rcp_3_8k_24p",
+      "ok": true,
+      "detail": "RCP_MODE_3840x2560_HEVC_420_IBBP_50M_24p"
+    },
+    {
+      "name": "rcp_3_8k_variants",
+      "ok": true,
+      "detail": "{'3_8k_24p': 'RCP_MODE_3840x2560_HEVC_420_IBBP_50M_24p', '3_8k_25p': 'RCP_MODE_3840x2560_HEVC_420_IBBP_50M_25p', '3_8k_23p': 'RCP_MODE_3840x2560_HEVC_420_IBBP_50M_23p', '3_8k_29p': 'RCP_MODE_3840x2560_HEVC_420_IBBP_50M_29p', '4k_rawhq_24p': 'RCP_MODE_3840x2160_PRORES_RAW_HQ_24p', '5_7k_raw_24p': 'RCP_MODE_5728x3024_PRORES_RAW_24p'}"
+    },
+    {
+      "name": "rcp_no_3_8k_raw",
+      "ok": true,
+      "detail": "RCP_MODE_3840x2560_HEVC_420_IBBP_50M_24p"
+    },
+    {
+      "name": "rcp_4k_rawhq_24p",
+      "ok": true,
+      "detail": "RCP_MODE_3840x2160_PRORES_RAW_HQ_24p"
+    },
+    {
+      "name": "live_fw_37",
+      "ok": true,
+      "detail": "ddP0Panasonic3.7"
+    },
+    {
+      "name": "live_quality_0347",
+      "ok": true,
+      "detail": "0x0347 mp4lite_30p_50mbps_3_8k_10bit"
+    },
+    {
+      "name": "live_read_only_flag",
+      "ok": true,
+      "detail": "True"
+    },
+    {
+      "name": "sm_model_0157",
+      "ok": true,
+      "detail": "57010000"
+    },
+    {
+      "name": "sm_fw_0374",
+      "ok": true,
+      "detail": "74031002"
+    },
+    {
+      "name": "sm_active_fmt_0b",
+      "ok": true,
+      "detail": "0b000000"
+    },
+    {
+      "name": "sm_handler_stock",
+      "ok": true,
+      "detail": "e40300aa"
+    },
+    {
+      "name": "sm_master_0158_stock",
+      "ok": true,
+      "detail": "58010000090000000a0000000000000001000000a708000001000000020000000300000002000000"
+    },
+    {
+      "name": "sm_descriptor_3b1_stock",
+      "ok": true,
+      "detail": "b10300000a00000000000000100000000400000004000000c03706840200000016000000010000000000000001300000013000005244470042000000"
+    },
+    {
+      "name": "sm_gate_stock",
+      "ok": true,
+      "detail": "614880d2"
+    },
+    {
+      "name": "sm_p001_stock",
+      "ok": true,
+      "detail": "38003880"
+    },
+    {
+      "name": "sm_ui_stock",
+      "ok": true,
+      "detail": "ef810101"
+    },
+    {
+      "name": "sm_fmtbuf_stock",
+      "ok": true,
+      "detail": "0b000400"
+    },
+    {
+      "name": "prores_format_cmp8",
+      "ok": true,
+      "detail": "0x71000c3f"
+    },
+    {
+      "name": "prores_format_cmp9",
+      "ok": true,
+      "detail": "0x7100247f"
+    },
+    {
+      "name": "prores_format_cmp10",
+      "ok": true,
+      "detail": "0x7100287f"
+    },
+    {
+      "name": "prores_format_cmp11",
+      "ok": true,
+      "detail": "0x71002c7f"
+    },
+    {
+      "name": "prores_format_8_rawhq",
+      "ok": true,
+      "detail": "RAWHQ"
+    },
+    {
+      "name": "prores_format_9_raw",
+      "ok": true,
+      "detail": "RAW"
+    },
+    {
+      "name": "prores_format_10_rawhq1pass",
+      "ok": true,
+      "detail": "RAWHQ1pass"
+    },
+    {
+      "name": "prores_format_11_raw1pass",
+      "ok": true,
+      "detail": "RAW1pass"
+    },
+    {
+      "name": "mov_apcn",
+      "ok": true,
+      "detail": "apcn"
+    },
+    {
+      "name": "mov_apch",
+      "ok": true,
+      "detail": "apch"
+    },
+    {
+      "name": "mov_aprn",
+      "ok": true,
+      "detail": "aprn"
+    },
+    {
+      "name": "mov_aprh",
+      "ok": true,
+      "detail": "aprh"
+    },
+    {
+      "name": "mov_add_aprh",
+      "ok": true,
+      "detail": "0x91376021"
+    },
+    {
+      "name": "mov_add_aprn",
+      "ok": true,
+      "detail": "0x91374021"
+    },
+    {
+      "name": "no_2976x1984",
+      "ok": true,
+      "detail": "hits=0"
+    }
+  ],
+  "ok": true,
+  "descriptor_count": 98,
+  "descriptor_ids": [
+    "0x03b1",
+    "0x03b2",
+    "0x03b3",
+    "0x03b4",
+    "0x03b5",
+    "0x03b6",
+    "0x03b7",
+    "0x03b8",
+    "0x03b9",
+    "0x03ba",
+    "0x03bb",
+    "0x03bc",
+    "0x03bd",
+    "0x03be",
+    "0x03bf",
+    "0x03c0",
+    "0x03c1",
+    "0x03c2",
+    "0x03c3",
+    "0x03c4",
+    "0x03c5",
+    "0x03c6",
+    "0x03c7",
+    "0x03c8",
+    "0x03c9",
+    "0x03ca",
+    "0x03cb",
+    "0x03cc",
+    "0x03cd",
+    "0x03ce",
+    "0x03cf",
+    "0x03d0",
+    "0x03d1",
+    "0x03d2",
+    "0x03d3",
+    "0x03d4",
+    "0x03d5",
+    "0x03d6",
+    "0x03d7",
+    "0x03d8",
+    "0x03d9",
+    "0x03da",
+    "0x03db",
+    "0x03dc",
+    "0x03dd",
+    "0x03de",
+    "0x03df",
+    "0x03e0",
+    "0x03e1",
+    "0x03e2",
+    "0x03e3",
+    "0x03e4",
+    "0x03e5",
+    "0x03e6",
+    "0x03e7",
+    "0x03e8",
+    "0x03e9",
+    "0x03ea",
+    "0x03eb",
+    "0x03ec",
+    "0x03ed",
+    "0x03ee",
+    "0x03ef",
+    "0x03f0",
+    "0x03f1",
+    "0x03f2",
+    "0x03f3",
+    "0x03f4",
+    "0x03f5",
+    "0x03f6",
+    "0x03f7",
+    "0x03f8",
+    "0x03f9",
+    "0x03fa",
+    "0x03fb",
+    "0x03fc",
+    "0x03fd",
+    "0x03fe",
+    "0x03ff",
+    "0x0400",
+    "0x0401",
+    "0x0402",
+    "0x0403",
+    "0x0404",
+    "0x0405",
+    "0x0406",
+    "0x0407",
+    "0x0408",
+    "0x0409",
+    "0x040a",
+    "0x040b",
+    "0x040c",
+    "0x040d",
+    "0x040e",
+    "0x040f",
+    "0x0410",
+    "0x0411",
+    "0x0412"
+  ],
+  "descriptor_profiles": {
+    "0x42": 34,
+    "0x43": 20,
+    "0x44": 20,
+    "0x4c": 12,
+    "0x4d": 12
+  },
+  "mode_records_3840x2560": [
+    {
+      "va": 4794316608,
+      "w": [
+        1000,
+        3,
+        45,
+        0,
+        45,
+        10800,
+        45,
+        21600,
+        0,
+        0,
+        400,
+        3840,
+        2560,
+        22,
+        2,
+        4,
+        60,
+        4,
+        12,
+        0,
+        1,
+        48000000,
+        50000,
+        0
+      ]
+    },
+    {
+      "va": 4794316704,
+      "w": [
+        1001,
+        1,
+        160,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        400,
+        3840,
+        2560,
+        21,
+        2,
+        4,
+        60,
+        4,
+        12,
+        0,
+        1,
+        48000000,
+        50000,
+        0
+      ]
+    },
+    {
+      "va": 4794316800,
+      "w": [
+        1000,
+        1,
+        160,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        400,
+        3840,
+        2560,
+        20,
+        2,
+        4,
+        60,
+        4,
+        12,
+        0,
+        1,
+        48000000,
+        50000,
+        0
+      ]
+    },
+    {
+      "va": 4794316896,
+      "w": [
+        1000,
+        1,
+        160,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        400,
+        3840,
+        2560,
+        19,
+        2,
+        4,
+        60,
+        4,
+        15,
+        0,
+        1,
+        48000000,
+        50000,
+        0
+      ]
+    }
+  ],
+  "rcp_names": {
+    "3_8k_24p": "RCP_MODE_3840x2560_HEVC_420_IBBP_50M_24p",
+    "3_8k_25p": "RCP_MODE_3840x2560_HEVC_420_IBBP_50M_25p",
+    "3_8k_23p": "RCP_MODE_3840x2560_HEVC_420_IBBP_50M_23p",
+    "3_8k_29p": "RCP_MODE_3840x2560_HEVC_420_IBBP_50M_29p",
+    "4k_rawhq_24p": "RCP_MODE_3840x2160_PRORES_RAW_HQ_24p",
+    "5_7k_raw_24p": "RCP_MODE_5728x3024_PRORES_RAW_24p"
+  },
+  "live_snapshot_quality": "0x0347",
+  "live_snapshot_quality_name": "mp4lite_30p_50mbps_3_8k_10bit",
+  "pair_2976x1984_hits": [],
+  "summary": {
+    "descriptor": "one contiguous 98-record table 0x3B1..0x412; no second aligned table",
+    "4c4d": "12 pairs in two clusters, all ~2/3; w5 3->2",
+    "1000m": "16 records 0x3BB..0x3CA, all 1000 Mbps; transport vs encoder unresolved",
+    "3_8k": "stock 3840x2560 HEVC 420 48M, officially MP4 Lite 3.8K 10-bit 50M",
+    "live": "04DA:2382, FW 3.7, current quality 0x0347 mp4lite_30p_50mbps_3_8k_10bit",
+    "prores_raw": "format 8/9/10/11 and aprn/aprh mux proven; internal Bayer producer unproven"
+  }
+}

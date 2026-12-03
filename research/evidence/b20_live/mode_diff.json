@@ -1,0 +1,700 @@
+{
+  "schema": "s5ii-b20-imx410-mode-diff-v1",
+  "base_label": "stock_6k30",
+  "modes": [
+    {
+      "label": "stock_6k30",
+      "mode_ptrs_hex": {
+        "bss_172b1220": "0x11ead9570",
+        "bss_172b1498": "0x11ead9570",
+        "bss_172b14a0": "0x11ead9b70",
+        "bss_172c1fd8": "0x11ead9570"
+      },
+      "all_mode_ptrs_agree": false,
+      "active_imx410_mode": {
+        "ptr_hex": "0x11ead9570",
+        "valid_imx410_mode": true,
+        "mode_index": 1,
+        "descriptor": {
+          "mode_index": 1,
+          "mode_va_hex": "0x11ead9570",
+          "active_w": 6064,
+          "active_h": 4040,
+          "bits": 12,
+          "bin": [
+            1,
+            1
+          ],
+          "f50_line_ticks": 519,
+          "f82_vtotal": 4116,
+          "dispatch_ids": [
+            1
+          ],
+          "drv_modes": [
+            {
+              "drv_mode": 3,
+              "fps_x100": 2997
+            },
+            {
+              "drv_mode": 10,
+              "fps_x100": 2997
+            },
+            {
+              "drv_mode": 11,
+              "fps_x100": 2500
+            },
+            {
+              "drv_mode": 12,
+              "fps_x100": 2398
+            },
+            {
+              "drv_mode": 13,
+              "fps_x100": 2400
+            },
+            {
+              "drv_mode": 34,
+              "fps_x100": 2997
+            },
+            {
+              "drv_mode": 35,
+              "fps_x100": 2500
+            },
+            {
+              "drv_mode": 36,
+              "fps_x100": 2398
+            },
+            {
+              "drv_mode": 37,
+              "fps_x100": 2400
+            }
+          ],
+          "stock_wired": true
+        }
+      },
+      "timing": {
+        "inck_khz": 96000,
+        "timing_34": 34650,
+        "timing_38": 210600,
+        "hmax_4c": 5200
+      },
+      "crop_geometry": {
+        "out_w": 5952,
+        "out_h": 3968
+      },
+      "active_fmt_hex": "06000000030a13010001010100000000",
+      "eep_qual_hex": "58010100033000000000020202020202",
+      "pq": {
+        "r2y_flag": 1,
+        "r2y_tick_hex": "0x3a3",
+        "a74_bucket": 16,
+        "b2b_elf_en_34_hex": "0x00000003",
+        "b2b_elf_scaled_9e_nonzero": 15
+      }
+    },
+    {
+      "label": "stock_4k60_apsc",
+      "mode_ptrs_hex": {
+        "bss_172b1220": "0x11eada530",
+        "bss_172b1498": "0x11eada530",
+        "bss_172b14a0": "0x11ead9b70",
+        "bss_172c1fd8": "0x11eada530"
+      },
+      "all_mode_ptrs_agree": false,
+      "active_imx410_mode": {
+        "ptr_hex": "0x11eada530",
+        "valid_imx410_mode": true,
+        "mode_index": 22,
+        "descriptor": {
+          "mode_index": 22,
+          "mode_va_hex": "0x11eada530",
+          "active_w": 4160,
+          "active_h": 2320,
+          "bits": 12,
+          "bin": [
+            1,
+            1
+          ],
+          "f50_line_ticks": 519,
+          "f82_vtotal": 2382,
+          "dispatch_ids": [
+            13
+          ],
+          "drv_modes": [
+            {
+              "drv_mode": 30,
+              "fps_x100": 5994
+            },
+            {
+              "drv_mode": 31,
+              "fps_x100": 5000
+            },
+            {
+              "drv_mode": 32,
+              "fps_x100": 4795
+            },
+            {
+              "drv_mode": 33,
+              "fps_x100": 4800
+            },
+            {
+              "drv_mode": 66,
+              "fps_x100": 5994
+            },
+            {
+              "drv_mode": 67,
+              "fps_x100": 5000
+            },
+            {
+              "drv_mode": 68,
+              "fps_x100": 4795
+            },
+            {
+              "drv_mode": 69,
+              "fps_x100": 4800
+            }
+          ],
+          "stock_wired": true
+        }
+      },
+      "timing": {
+        "inck_khz": 96000,
+        "timing_34": 32917,
+        "timing_38": 210600,
+        "hmax_4c": 2600
+      },
+      "crop_geometry": {
+        "out_w": 3984,
+        "out_h": 2240
+      },
+      "active_fmt_hex": "06000000030a13010001010100000000",
+      "eep_qual_hex": "58010100033000000000020202020202",
+      "pq": {
+        "r2y_flag": 1,
+        "r2y_tick_hex": "0xa6b",
+        "a74_bucket": 10,
+        "b2b_elf_en_34_hex": "0x00000003",
+        "b2b_elf_scaled_9e_nonzero": 15
+      }
+    },
+    {
+      "label": "stock_fhd60_ff",
+      "mode_ptrs_hex": {
+        "bss_172b1220": "0x11ead9cf0",
+        "bss_172b1498": "0x11ead9cf0",
+        "bss_172b14a0": "0x11ead9b70",
+        "bss_172c1fd8": "0x11ead9cf0"
+      },
+      "all_mode_ptrs_agree": false,
+      "active_imx410_mode": {
+        "ptr_hex": "0x11ead9cf0",
+        "valid_imx410_mode": true,
+        "mode_index": 11,
+        "descriptor": {
+          "mode_index": 11,
+          "mode_va_hex": "0x11ead9cf0",
+          "active_w": 3032,
+          "active_h": 1708,
+          "bits": 12,
+          "bin": [
+            2,
+            2
+          ],
+          "f50_line_ticks": 519,
+          "f82_vtotal": 1750,
+          "dispatch_ids": [
+            18
+          ],
+          "drv_modes": [
+            {
+              "drv_mode": 42,
+              "fps_x100": 5994
+            },
+            {
+              "drv_mode": 43,
+              "fps_x100": 5000
+            },
+            {
+              "drv_mode": 44,
+              "fps_x100": 4795
+            },
+            {
+              "drv_mode": 45,
+              "fps_x100": 4800
+            }
+          ],
+          "stock_wired": true
+        }
+      },
+      "timing": {
+        "inck_khz": 96000,
+        "timing_34": 34650,
+        "timing_38": 210600,
+        "hmax_4c": 2600
+      },
+      "crop_geometry": {
+        "out_w": 3000,
+        "out_h": 1684
+      },
+      "active_fmt_hex": "06000000030a13010001010100000000",
+      "eep_qual_hex": "58010100033000000000020202020202",
+      "pq": {
+        "r2y_flag": 1,
+        "r2y_tick_hex": "0x15fb",
+        "a74_bucket": 12,
+        "b2b_elf_en_34_hex": "0x00000003",
+        "b2b_elf_scaled_9e_nonzero": 12
+      }
+    }
+  ],
+  "region_diffs_vs_base": {
+    "stock_4k60_apsc": [
+      {
+        "region": "imx410_timing_bss",
+        "changed_words_count": 10,
+        "first_word_diffs": [
+          {
+            "off_hex": "0x034",
+            "base_hex": "0x0000875a",
+            "curr_hex": "0x00008095"
+          },
+          {
+            "off_hex": "0x04c",
+            "base_hex": "0x00001450",
+            "curr_hex": "0x00000a28"
+          },
+          {
+            "off_hex": "0x090",
+            "base_hex": "0x14502818",
+            "curr_hex": "0x0a282818"
+          },
+          {
+            "off_hex": "0x09c",
+            "base_hex": "0x0000144e",
+            "curr_hex": "0x00000a26"
+          },
+          {
+            "off_hex": "0x0b0",
+            "base_hex": "0x14502818",
+            "curr_hex": "0x0a282818"
+          },
+          {
+            "off_hex": "0x0bc",
+            "base_hex": "0x0025144e",
+            "curr_hex": "0x00150a26"
+          },
+          {
+            "off_hex": "0x0d0",
+            "base_hex": "0x00001450",
+            "curr_hex": "0x00000a28"
+          },
+          {
+            "off_hex": "0x0d4",
+            "base_hex": "0x000000c8",
+            "curr_hex": "0x000000be"
+          },
+          {
+            "off_hex": "0x0dc",
+            "base_hex": "0x0025f940",
+            "curr_hex": "0x0015ce80"
+          },
+          {
+            "off_hex": "0x0e0",
+            "base_hex": "0x1ead9570",
+            "curr_hex": "0x1eada530"
+          }
+        ]
+      },
+      {
+        "region": "imx410_commit_ptrs",
+        "changed_words_count": 1,
+        "first_word_diffs": [
+          {
+            "off_hex": "0x000",
+            "base_hex": "0x1ead9570",
+            "curr_hex": "0x1eada530"
+          }
+        ]
+      },
+      {
+        "region": "imx410_crop_bss",
+        "changed_words_count": 11,
+        "first_word_diffs": [
+          {
+            "off_hex": "0x004",
+            "base_hex": "0x000a03da",
+            "curr_hex": "0x004803c8"
+          },
+          {
+            "off_hex": "0x018",
+            "base_hex": "0x1ead9570",
+            "curr_hex": "0x1eada530"
+          },
+          {
+            "off_hex": "0x020",
+            "base_hex": "0x11f592c0",
+            "curr_hex": "0x11f578e0"
+          },
+          {
+            "off_hex": "0x028",
+            "base_hex": "0x000005e8",
+            "curr_hex": "0x000002d8"
+          },
+          {
+            "off_hex": "0x02c",
+            "base_hex": "0x00000005",
+            "curr_hex": "0x00000004"
+          },
+          {
+            "off_hex": "0x030",
+            "base_hex": "0x00000040",
+            "curr_hex": "0x00000058"
+          },
+          {
+            "off_hex": "0x034",
+            "base_hex": "0x00000060",
+            "curr_hex": "0x00000064"
+          },
+          {
+            "off_hex": "0x038",
+            "base_hex": "0x00001740",
+            "curr_hex": "0x00000f90"
+          },
+          {
+            "off_hex": "0x03c",
+            "base_hex": "0x00000f80",
+            "curr_hex": "0x000008c0"
+          },
+          {
+            "off_hex": "0x048",
+            "base_hex": "0x00000009",
+            "curr_hex": "0x00000007"
+          },
+          {
+            "off_hex": "0x04c",
+            "base_hex": "0x00000015",
+            "curr_hex": "0x0000000d"
+          }
+        ]
+      },
+      {
+        "region": "pq_r2y_main_ctx",
+        "changed_words_count": 4,
+        "first_word_diffs": [
+          {
+            "off_hex": "0x004",
+            "base_hex": "0x000003a3",
+            "curr_hex": "0x00000a6b"
+          },
+          {
+            "off_hex": "0x00c",
+            "base_hex": "0x00000000",
+            "curr_hex": "0x00000100"
+          },
+          {
+            "off_hex": "0x048",
+            "base_hex": "0x00000000",
+            "curr_hex": "0x00010001"
+          },
+          {
+            "off_hex": "0x0d8",
+            "base_hex": "0x00000010",
+            "curr_hex": "0x0000000a"
+          }
+        ]
+      },
+      {
+        "region": "pq_pro_b2b_elf_ctx",
+        "changed_words_count": 2,
+        "first_word_diffs": [
+          {
+            "off_hex": "0x028",
+            "base_hex": "0x92d68ca2",
+            "curr_hex": "0x89e79e89"
+          },
+          {
+            "off_hex": "0x02c",
+            "base_hex": "0x8ca292d6",
+            "curr_hex": "0xb5a52c5a"
+          }
+        ]
+      }
+    ],
+    "stock_fhd60_ff": [
+      {
+        "region": "imx410_timing_bss",
+        "changed_words_count": 8,
+        "first_word_diffs": [
+          {
+            "off_hex": "0x04c",
+            "base_hex": "0x00001450",
+            "curr_hex": "0x00000a28"
+          },
+          {
+            "off_hex": "0x090",
+            "base_hex": "0x14502818",
+            "curr_hex": "0x0a282818"
+          },
+          {
+            "off_hex": "0x09c",
+            "base_hex": "0x0000144e",
+            "curr_hex": "0x00000a26"
+          },
+          {
+            "off_hex": "0x0b0",
+            "base_hex": "0x14502818",
+            "curr_hex": "0x0a282818"
+          },
+          {
+            "off_hex": "0x0bc",
+            "base_hex": "0x0025144e",
+            "curr_hex": "0x00100a26"
+          },
+          {
+            "off_hex": "0x0d0",
+            "base_hex": "0x00001450",
+            "curr_hex": "0x00000a28"
+          },
+          {
+            "off_hex": "0x0dc",
+            "base_hex": "0x0025f940",
+            "curr_hex": "0x00100de0"
+          },
+          {
+            "off_hex": "0x0e0",
+            "base_hex": "0x1ead9570",
+            "curr_hex": "0x1ead9cf0"
+          }
+        ]
+      },
+      {
+        "region": "imx410_commit_ptrs",
+        "changed_words_count": 1,
+        "first_word_diffs": [
+          {
+            "off_hex": "0x000",
+            "base_hex": "0x1ead9570",
+            "curr_hex": "0x1ead9cf0"
+          }
+        ]
+      },
+      {
+        "region": "imx410_crop_bss",
+        "changed_words_count": 12,
+        "first_word_diffs": [
+          {
+            "off_hex": "0x000",
+            "base_hex": "0x00c803e8",
+            "curr_hex": "0x006403e8"
+          },
+          {
+            "off_hex": "0x004",
+            "base_hex": "0x000a03da",
+            "curr_hex": "0x003801e2"
+          },
+          {
+            "off_hex": "0x018",
+            "base_hex": "0x1ead9570",
+            "curr_hex": "0x1ead9cf0"
+          },
+          {
+            "off_hex": "0x020",
+            "base_hex": "0x11f592c0",
+            "curr_hex": "0x11f58180"
+          },
+          {
+            "off_hex": "0x028",
+            "base_hex": "0x000005e8",
+            "curr_hex": "0x00000390"
+          },
+          {
+            "off_hex": "0x02c",
+            "base_hex": "0x00000005",
+            "curr_hex": "0x00000003"
+          },
+          {
+            "off_hex": "0x030",
+            "base_hex": "0x00000040",
+            "curr_hex": "0x00000014"
+          },
+          {
+            "off_hex": "0x034",
+            "base_hex": "0x00000060",
+            "curr_hex": "0x00000034"
+          },
+          {
+            "off_hex": "0x038",
+            "base_hex": "0x00001740",
+            "curr_hex": "0x00000bb8"
+          },
+          {
+            "off_hex": "0x03c",
+            "base_hex": "0x00000f80",
+            "curr_hex": "0x00000694"
+          },
+          {
+            "off_hex": "0x048",
+            "base_hex": "0x00000009",
+            "curr_hex": "0x00000006"
+          },
+          {
+            "off_hex": "0x04c",
+            "base_hex": "0x00000015",
+            "curr_hex": "0x00000013"
+          }
+        ]
+      },
+      {
+        "region": "pq_r2y_main_ctx",
+        "changed_words_count": 12,
+        "first_word_diffs": [
+          {
+            "off_hex": "0x004",
+            "base_hex": "0x000003a3",
+            "curr_hex": "0x000015fb"
+          },
+          {
+            "off_hex": "0x05c",
+            "base_hex": "0x00010001",
+            "curr_hex": "0x01010101"
+          },
+          {
+            "off_hex": "0x060",
+            "base_hex": "0x00010001",
+            "curr_hex": "0x01010101"
+          },
+          {
+            "off_hex": "0x068",
+            "base_hex": "0x00000100",
+            "curr_hex": "0x00000000"
+          },
+          {
+            "off_hex": "0x080",
+            "base_hex": "0x1e9502c8",
+            "curr_hex": "0x000002c8"
+          },
+          {
+            "off_hex": "0x0c0",
+            "base_hex": "0x0fa5aa90",
+            "curr_hex": "0x00000000"
+          },
+          {
+            "off_hex": "0x0c4",
+            "base_hex": "0x00000001",
+            "curr_hex": "0x00000000"
+          },
+          {
+            "off_hex": "0x0c8",
+            "base_hex": "0x0fa5aa90",
+            "curr_hex": "0x00000000"
+          },
+          {
+            "off_hex": "0x0cc",
+            "base_hex": "0x00000001",
+            "curr_hex": "0x00000000"
+          },
+          {
+            "off_hex": "0x0d0",
+            "base_hex": "0x0fa5aa90",
+            "curr_hex": "0x00000000"
+          },
+          {
+            "off_hex": "0x0d4",
+            "base_hex": "0x00000001",
+            "curr_hex": "0x00000000"
+          },
+          {
+            "off_hex": "0x0d8",
+            "base_hex": "0x00000010",
+            "curr_hex": "0x0000000c"
+          }
+        ]
+      },
+      {
+        "region": "pq_pro_b2b_elf_ctx",
+        "changed_words_count": 16,
+        "first_word_diffs": [
+          {
+            "off_hex": "0x01c",
+            "base_hex": "0x00000003",
+            "curr_hex": "0x00000000"
+          },
+          {
+            "off_hex": "0x028",
+            "base_hex": "0x92d68ca2",
+            "curr_hex": "0xc37d77db"
+          },
+          {
+            "off_hex": "0x02c",
+            "base_hex": "0x8ca292d6",
+            "curr_hex": "0x2d61f064"
+          },
+          {
+            "off_hex": "0x09c",
+            "base_hex": "0x00050004",
+            "curr_hex": "0x00040004"
+          },
+          {
+            "off_hex": "0x0a0",
+            "base_hex": "0x00010003",
+            "curr_hex": "0x00010002"
+          },
+          {
+            "off_hex": "0x0a4",
+            "base_hex": "0x00010001",
+            "curr_hex": "0x00000001"
+          },
+          {
+            "off_hex": "0x0a8",
+            "base_hex": "0x00050000",
+            "curr_hex": "0x00040000"
+          },
+          {
+            "off_hex": "0x0ac",
+            "base_hex": "0x00010003",
+            "curr_hex": "0x00010002"
+          },
+          {
+            "off_hex": "0x0b0",
+            "base_hex": "0x00010001",
+            "curr_hex": "0x00000001"
+          },
+          {
+            "off_hex": "0x0b4",
+            "base_hex": "0x00060000",
+            "curr_hex": "0x00050000"
+          },
+          {
+            "off_hex": "0x0b8",
+            "base_hex": "0x00010004",
+            "curr_hex": "0x00010003"
+          },
+          {
+            "off_hex": "0x0bc",
+            "base_hex": "0x00010001",
+            "curr_hex": "0x00000001"
+          },
+          {
+            "off_hex": "0x0f0",
+            "base_hex": "0x00000002",
+            "curr_hex": "0x00000001"
+          },
+          {
+            "off_hex": "0x100",
+            "base_hex": "0x00020003",
+            "curr_hex": "0x00010003"
+          },
+          {
+            "off_hex": "0x110",
+            "base_hex": "0x00030004",
+            "curr_hex": "0x00010004"
+          },
+          {
+            "off_hex": "0x118",
+            "base_hex": "0x00000001",
+            "curr_hex": "0x00000000"
+          }
+        ]
+      }
+    ]
+  }
+}

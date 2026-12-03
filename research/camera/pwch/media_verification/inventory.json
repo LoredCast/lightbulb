@@ -1,0 +1,83 @@
+{
+  "date": "2026-11-29",
+  "card": {
+    "device": "/dev/sda1",
+    "label": "LUMIX",
+    "fs": "exfat",
+    "mount": "/media/card/LUMIX",
+    "mounted_read_only": true
+  },
+  "files": {
+    "PS528814.MOV": {
+      "duration_s": 9.5095,
+      "size_bytes": 178067040,
+      "format": "mov,mp4,m4a,3gp,3g2,mj2",
+      "creation_time_utc": "2026-11-29T12:13:12.000000Z",
+      "video_codec": "hevc",
+      "width": 3840,
+      "height": 2160,
+      "frame_rate": "30000/1001",
+      "nb_frames": "285",
+      "role": "B3b recording",
+      "sha256": "51835a20be123921695e09ea219e66dc405775962db10e88947fb4aaac4e00c8"
+    },
+    "PS528815.RW2": {
+      "role": "B3b still RAW",
+      "size_bytes": 28976640,
+      "sha256": "042db67bed16e7324e90bfd01f4e9bdf81d3566e41882f9e4ec00ac19e8a19e7",
+      "exif": {
+        "Exif.PanasonicRaw.ImageWidth": "6004",
+        "Exif.Photo.ExposureTime": "1/50 s",
+        "Exif.Photo.FNumber": "F2.8",
+        "Exif.Photo.ISOSpeedRatings": "6400",
+        "Exif.Photo.DateTimeOriginal": "2026:11:29 14:15:37",
+        "Exif.Panasonic.Quality": "Raw",
+        "Exif.Panasonic.FocusMode": "Auto, continuous",
+        "Exif.Panasonic.ImageWidth": "6000",
+        "Exif.Photo.WhiteBalance": "Auto"
+      }
+    },
+    "PS528815.JPG": {
+      "role": "B3b still JPEG companion",
+      "size_bytes": 7219200,
+      "sha256": "b6bcad3d9a6d7b92f0cc0ecbd719927bb7bc9a3a95d3368b5f77de4c2a52838a",
+      "exif": {
+        "Exif.Photo.ExposureTime": "1/50 s",
+        "Exif.Photo.FNumber": "F2.8",
+        "Exif.Photo.ISOSpeedRatings": "6400",
+        "Exif.Photo.DateTimeOriginal": "2026:11:29 14:15:37",
+        "Exif.Panasonic.Quality": "Raw",
+        "Exif.Panasonic.FocusMode": "Auto, continuous",
+        "Exif.Panasonic.ImageWidth": "6000",
+        "Exif.Photo.WhiteBalance": "Auto"
+      }
+    },
+    "PS528816.MOV": {
+      "duration_s": 8.5085,
+      "size_bytes": 162312016,
+      "format": "mov,mp4,m4a,3gp,3g2,mj2",
+      "creation_time_utc": "2026-11-29T12:19:29.000000Z",
+      "video_codec": "hevc",
+      "width": 3840,
+      "height": 2160,
+      "frame_rate": "30000/1001",
+      "nb_frames": "255",
+      "role": "B3c recording",
+      "sha256": "064219c86ce17366af71b2ec66ead39586a21bc64187ac7075493d46557cca12"
+    },
+    "PS528813.MOV": {
+      "duration_s": 5.005,
+      "size_bytes": 95060587,
+      "format": "mov,mp4,m4a,3gp,3g2,mj2",
+      "creation_time_utc": "2026-11-29T11:59:28.000000Z",
+      "video_codec": "hevc",
+      "width": 3840,
+      "height": 2160,
+      "frame_rate": "30000/1001",
+      "nb_frames": "150",
+      "role": "earlier clip, before B3b install; context only",
+      "sha256": "b01b7ec2165c9177f027a32b87b2e3eb0f53cf4a6b789512f4a71c2c7b249993"
+    }
+  },
+  "mapping_note": "Assigned by sequence and time: PS528813 precedes B3b install; PS528814 is the only clip between B3b install and B3b still; PS528815 is the still between B3b and B3c; PS528816 is the only clip after B3c install. Camera-local EXIF is about 1 h ahead of host CET; MOV creation_time is UTC."
+}

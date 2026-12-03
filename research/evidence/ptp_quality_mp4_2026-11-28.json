@@ -1,0 +1,83 @@
+{
+  "instrument": "ptp-quality-probe",
+  "read_only": true,
+  "transport": "usb-ptp-ro",
+  "body": "DC-S5M2 (MC8223)",
+  "fw_id": "MC8223-FW3.7",
+  "videoformat": "MP4 (inferred from all supported mode names)",
+  "property": "0x06000013",
+  "opcode": "0x9108 GetDevicePropDesc",
+  "current_mode_id": "0x016f",
+  "current_mode_name": "mp4_24p_72mbps_4k_10bit",
+  "supported_count": 8,
+  "supported_modes": [
+    {
+      "mode_id": "0x01ae",
+      "name": "mp4_60p_100mbps_4k_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x016e",
+      "name": "mp4_30p_72mbps_4k_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x00b1",
+      "name": "mp4_30p_100mbps_4k",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x016f",
+      "name": "mp4_24p_72mbps_4k_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x00b3",
+      "name": "mp4_24p_100mbps_4k",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x0012",
+      "name": "mp4_60p_28mbps",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x0014",
+      "name": "mp4_30p_20mbps",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x00b4",
+      "name": "mp4_24p_24mbps",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    }
+  ],
+  "descriptor_bytes": 110,
+  "descriptor_sha256": "8f2c72f125d3874e19ed3bce68d303d0bf8fb238163836bcadb551ac5b2ab746",
+  "descriptor_hex": "1300000614000000140000000100010000000000010000005200000013000006140000001400000001000100000000000100000036000000010000002e0000000000000001000100000000000100000004000000020000006f0108000000ae016e01b1006f01b30012001400b400",
+  "captured_utc": "2026-11-27T23:13:25+00:00"
+}

@@ -1,0 +1,83 @@
+T13 audio — silent-run root cause and fix (2026-11-27)
+
+BUILD TESTED (silent): 362,928 B, SHA 6c7021bb...f0f2, param0=0x0065012C
+RESULT: no sound on speaker or 3.5 mm headphones, game ran 106 s and exited
+cleanly on DISP+Q.
+
+TELEMETRY READ AFTER EXIT (read-only, op 0x75):
+  g_audio_started=0  g_audio_running=0  g_audio_stopped=1  g_audio_cb_hits=0
+  g_telem magic=0xD0000002 stage=7 frames=7485 tics=7443 elapsed=106506 ms
+  => 0x1_1DA5_5CF0 returned 0 (start succeeded; stop later saw started=1),
+     but the block callback never mixed a single block.
+
+ROOT CAUSE (proven by disassembly):
+  The block-done worker 0x1_1D3D_B130 builds a 24-byte info struct at sp+0x48
+  and calls the registered callback as cb(&info), NOT cb(pcm_ptr):
+
+      1d3db2f8  ldr  x0, [state]          ; block state
+      1d3db320  ldr  x1, [x0, #0x10]      ; registered callback
+      1d3db328  add  x0, sp, #0x48        ; x0 = &info
+      1d3db32c  blr  x1
+
+  info layout: +0x00 unit, +0x04 pad, +0x08 buf, +0x10 bytes, +0x14 block_idx
+  (matches the earlier ce_aud_cb_info_t decode).
+
+  The old s5ii_doom_audio_cb() treated x0 as the PCM buffer, range-checked it
+  against g_audio_ring, failed on the stack pointer, and returned before
+  incrementing cb_hits. Hence silence + cb_hits=0 despite a successful start.
+
+FIX (build 363,024 B, SHA 57fa8510...20a7):
+  - s5ii_aud_cb_info_t added to s5ii_runtime.h.
+  - s5ii_doom_audio_cb() now reads info->buf / info->bytes / info->block_idx,
+    validates 4..4096 bytes and 4-byte alignment, mixes bytes/4 frames into
+    info->buf, then dc cvac. Malformed info increments g_audio_cb_bad and
+    returns without touching the stack.
+  - New read-only counters: cb_entered, cb_hits, cb_bad, last_buf, last_bytes,
+    last_idx, audio_rc.
+
+AUDITS: 0 undefined, 0 FP/NEON, 0 LSE; host_test PASS
+(starts=52 active=6 mixed_frames=493920 peak_abs=25590).
+
+NEXT: Class V run with param0=0x0065012C. After ~30 s read (op 0x75):
+  g_audio_cb_entered should climb ~47/s, g_audio_cb_bad=0, g_audio_rc=0.
+  Then listen for SFX on speaker (or 3.5 mm headphones).
+
+LIVE RUN OF THE FIX (2026-11-27, Class V):
+  DOOM.TXT 363,024 B, SHA 57fa8510...20a7, param0=0x0065012C
+  Game launched (tskid 0x10001FD, bytes 0x58A10) and ran.
+  RESULT: still silent on the built-in speaker.
+  The USB debug link drops while the audio DMA is active, so the new
+  cb_entered/cb_hits/cb_bad/audio_rc counters could NOT be read during the
+  run. They are in .bss and survive until the next launch, so read them after
+  DISP+Q / timer exit with:
+      python3 s5ii_usb_check.py --peek75 0x1C4459428 48
+  (op 0x48 fails on 0x1C44... because bit 31 is sign-extended; use 0x75.)
+
+NEXT (in order):
+  1. Read the counters after exit:
+     - entered>0, hits>0, bad=0 -> callback is mixing; silence is AUIF/DMA
+       format, out route, or mute/volume.
+     - entered=0 -> DMA never started (0x1_1DA5_5CF0 returned 0 but the
+       0x1D3CD180 start path did not run / no blocks completed).
+     - entered>0, hits=0, bad>0 -> info validation still wrong.
+  2. If mixing: add a param0 bit for a full-scale square-wave test tone
+     (bypass the Doom mixer) to separate "Doom sound state" from "audio path".
+  3. Try Panasonic's live layout: mode 0x10 (ch_count=4, dual AUIF units 0+1),
+     16-bit stereo duplicated across 4 channels; live speaker playback used
+     mode 0x10 / 24-bit / stereo (0x1_0FA6_F808 record).
+  4. Dump 0x1_1DA55000..0x1_1DA553FF (Class R) to decode 0x1DA551A0 (volume)
+     and 0x1DA552A0 (mute). Known: aud_mgr_set_out_vol(0x1DA54860) stores
+     enable at 0x1_17D0_2E18[out_id] and vol at 0x1_0FAB_CFC8[out_id];
+     out0 posts 0x1DA556E0, which programs units 0..2 via 0x1DA554D0.
+     The wrapper passes vol=0x00 for unmute and 0xFF for mute.
+
+STATE: no persistent writes; game audio is opt-in (param0 bit 22). The silent
+fallback remains param0=0x0025012C (HUD-free, no audio).
+
+CORRECTION — Batch 8 manager decode (2026-11-27):
+The worker 0x1_1D3D_B130 does not call our callback directly. It calls the
+manager wrapper 0x1_1DA5_4420(&info), which extracts info->buf and calls our
+callback with x0 = pcm_buf (0x1_1DA5_4540: ldr x0,[x0]; blr x1). Build 57fa8510
+accepted &info and therefore rejected the real PCM pointer (cb_bad++). The
+current build 363,152 B (SHA e5a4c870...cc06) accepts direct pcm_buf (0x1_/0x4_
+ring aliases) and falls back to &info. Read counters at 0x1_C445_94A8 (44 B).

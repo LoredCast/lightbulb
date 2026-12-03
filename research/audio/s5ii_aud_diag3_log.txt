@@ -1,0 +1,10 @@
+S5II DOOM: main loaded=366592 param0=0xe10003
+S5II DOOM: IWAD ok size=28795076 lumps=3163
+S5II DOOM: DISP hide GR1 req=0x17 eff=0x15 -> 0x7 rc=0
+S5II DOOM: AVIO_AUDIO_Play start 48k/24b/4ch tone=1 vol=6(was 0) ch0=2 rc=0x0
+S5II DOOM: LIVE CRUS 0400=0000 0409=0022 0411=0180 0415=0180 0429=0073 1700=0001
+S5II DOOM: LIVE CFG hdmi=0 hp=0 sp=1 gain=0x0273 cur_sp=0 cur_hp=0 ctx_g=0273 m=0/0/0
+S5II DOOM: engine start bg=0 loaded=366592 param0=0xe10003 dur=3s wad=28795076
+S5II DOOM: DISP blend=0x2310 gr0=0x23b9e000 gr1=0x2587e100 req=0x7 eff=0x15
+S5II DOOM: native keys hooked (suppress=1, DISP+Q=exit)
+     

@@ -1,0 +1,120 @@
+{
+  "ok": true,
+  "checks": [
+    {
+      "name": "raw2yc_present",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "raw_make_yc_present",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "no_video_avs_make_yc",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "makeyc_builder_prologue",
+      "ok": true,
+      "detail": "0xa9b653f3"
+    },
+    {
+      "name": "makeyc_raw_caller",
+      "ok": true,
+      "detail": "bl 0x1EE8A350"
+    },
+    {
+      "name": "r2y_edge_control_prologue",
+      "ok": true,
+      "detail": "0xa9b653f3"
+    },
+    {
+      "name": "r2y_edge_param_offsets",
+      "ok": true,
+      "detail": "21 of 26 offsets present"
+    },
+    {
+      "name": "r2y_caller_calls_control",
+      "ok": true,
+      "detail": "bl 0x1DABF0D0"
+    },
+    {
+      "name": "r2y_caller_param_b8",
+      "ok": true,
+      "detail": "ldrb [x26,#0xb8]"
+    },
+    {
+      "name": "r2y_caller_param_b9",
+      "ok": true,
+      "detail": "ldrb [x26,#0xb9]"
+    },
+    {
+      "name": "r2y_caller_param_ba",
+      "ok": true,
+      "detail": "ldrb [x26,#0xba]"
+    },
+    {
+      "name": "r2y_caller_param_bb",
+      "ok": true,
+      "detail": "ldrb [x26,#0xbb]"
+    },
+    {
+      "name": "r2y_string_table",
+      "ok": true,
+      "detail": "0x1ec75530/0x1ec75578"
+    },
+    {
+      "name": "r2y_edge_cmn_string",
+      "ok": true,
+      "detail": "sdk:IM_R2Y_Ctrl_Edge_NoiseReduction error. r2y_ctrl_edge_cmn = NULL\n"
+    },
+    {
+      "name": "ipu_edge_gain_string",
+      "ok": true,
+      "detail": "  ipu_in->unEdgeNormalizedGain:\t\t\t\t%d\n"
+    },
+    {
+      "name": "evidence_raw2yc_strings.txt",
+      "ok": true,
+      "detail": "raw2yc_strings.txt"
+    },
+    {
+      "name": "evidence_makeyc_raw_caller.dis",
+      "ok": true,
+      "detail": "makeyc_raw_caller.dis"
+    },
+    {
+      "name": "evidence_makeyc_builder.dis",
+      "ok": true,
+      "detail": "makeyc_builder.dis"
+    },
+    {
+      "name": "evidence_r2y_edge_control.dis",
+      "ok": true,
+      "detail": "r2y_edge_control.dis"
+    },
+    {
+      "name": "evidence_r2y_edge_caller.dis",
+      "ok": true,
+      "detail": "r2y_edge_caller.dis"
+    },
+    {
+      "name": "evidence_r2y_edge_params.txt",
+      "ok": true,
+      "detail": "r2y_edge_params.txt"
+    },
+    {
+      "name": "evidence_ipu_edge_strings.txt",
+      "ok": true,
+      "detail": "ipu_edge_strings.txt"
+    },
+    {
+      "name": "readme_correction",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

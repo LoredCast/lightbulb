@@ -1,0 +1,168 @@
+{
+  "checks": [
+    {
+      "name": "table_pointer",
+      "ok": true,
+      "detail": "0x11e7480ec"
+    },
+    {
+      "name": "raw_family_exact",
+      "ok": true,
+      "detail": "['0x3b1', '0x3b3', '0x3b5', '0x3b7', '0x3b9', '0x3b4', '0x3b8', '0x3b2', '0x3b6', '0x3ba']"
+    },
+    {
+      "name": "qid_0158_3b1",
+      "ok": true,
+      "detail": "0x3b1"
+    },
+    {
+      "name": "qid_0160_3b2",
+      "ok": true,
+      "detail": "0x3b2"
+    },
+    {
+      "name": "qid_0159_3b3",
+      "ok": true,
+      "detail": "0x3b3"
+    },
+    {
+      "name": "qid_0162_3ba",
+      "ok": true,
+      "detail": "0x3ba"
+    },
+    {
+      "name": "qid_0167_409",
+      "ok": true,
+      "detail": "0x409"
+    },
+    {
+      "name": "qid_01ef_40f",
+      "ok": true,
+      "detail": "0x40f"
+    },
+    {
+      "name": "qid_01e4_3dd",
+      "ok": true,
+      "detail": "0x3dd"
+    },
+    {
+      "name": "qid_01ea_408",
+      "ok": true,
+      "detail": "0x408"
+    },
+    {
+      "name": "prores_family_only_4c4d",
+      "ok": true,
+      "detail": "['0x3d7', '0x3d8', '0x3d9', '0x3da', '0x3db', '0x3dc', '0x3dd', '0x3de', '0x3df', '0x3e0', '0x3e1', '0x3e2', '0x407', '0x408', '0x409', '0x40a', '0x40b', '0x40c', '0x40d', '0x40e', '0x40f', '0x410', '0x411', '0x412']"
+    },
+    {
+      "name": "raw_family_profiles_42_43_44",
+      "ok": true,
+      "detail": "['0x42', '0x43', '0x44']"
+    },
+    {
+      "name": "raw_3b1_profile_42",
+      "ok": true,
+      "detail": "0x42"
+    },
+    {
+      "name": "prores_409_profile_4c",
+      "ok": true,
+      "detail": "0x4c"
+    },
+    {
+      "name": "prores_40f_profile_4d",
+      "ok": true,
+      "detail": "0x4d"
+    },
+    {
+      "name": "raw_master_f2_0xa",
+      "ok": true,
+      "detail": "{'0x158': '0xa', '0x159': '0xa', '0x15a': '0xa', '0x15b': '0xa', '0x15c': '0xa', '0x15e': '0xa', '0x15f': '0xa', '0x160': '0xa', '0x161': '0xa', '0x162': '0xa'}"
+    },
+    {
+      "name": "prores_high_f2_6",
+      "ok": true,
+      "detail": "{'0x1de': '0x6', '0x1df': '0x6', '0x1e0': '0x6', '0x1e1': '0x6', '0x1e2': '0x6', '0x1e3': '0x6', '0x1e4': '0x6', '0x1e5': '0x6', '0x1e6': '0x6', '0x1e7': '0x6', '0x1e8': '0x6', '0x1e9': '0x6'}"
+    },
+    {
+      "name": "prores_low_f2_4",
+      "ok": true,
+      "detail": "{'0x165': '0x4', '0x167': '0x4', '0x16a': '0x4', '0x1ea': '0x4', '0x1eb': '0x4', '0x1ec': '0x4', '0x1ed': '0x4', '0x1ee': '0x4', '0x1ef': '0x4', '0x1f0': '0x4', '0x1f1': '0x4', '0x1f2': '0x4'}"
+    },
+    {
+      "name": "raw_min_1015m",
+      "ok": true,
+      "detail": "1015 Mbps"
+    },
+    {
+      "name": "no_stock_raw_600m",
+      "ok": true,
+      "detail": "all stock RAW descriptors > 600 Mbps"
+    },
+    {
+      "name": "high_low_4c_ratio_4_29",
+      "ok": true,
+      "detail": "[4.2819, 4.291, 4.2819, 4.291, 4.2983, 4.2802]"
+    }
+  ],
+  "ok": true,
+  "raw_quality_ids": [
+    "0x0158",
+    "0x0159",
+    "0x015a",
+    "0x015b",
+    "0x015c",
+    "0x015e",
+    "0x015f",
+    "0x0160",
+    "0x0161",
+    "0x0162"
+  ],
+  "raw_descriptor_ids": [
+    "0x03b1",
+    "0x03b3",
+    "0x03b5",
+    "0x03b7",
+    "0x03b9",
+    "0x03b4",
+    "0x03b8",
+    "0x03b2",
+    "0x03b6",
+    "0x03ba"
+  ],
+  "prores_quality_ids": [
+    "0x0163",
+    "0x0165",
+    "0x0167",
+    "0x016a",
+    "0x01de",
+    "0x01df",
+    "0x01e0",
+    "0x01e1",
+    "0x01e2",
+    "0x01e3",
+    "0x01e4",
+    "0x01e5",
+    "0x01e6",
+    "0x01e7",
+    "0x01e8",
+    "0x01e9",
+    "0x01ea",
+    "0x01eb",
+    "0x01ec",
+    "0x01ed",
+    "0x01ee",
+    "0x01ef",
+    "0x01f0",
+    "0x01f1",
+    "0x01f2"
+  ],
+  "summary": {
+    "selection": "0x1CF7DD90 uses table 0x1E7480EC to map quality IDs to descriptor IDs",
+    "raw": "0x0158-0x0162 -> 0x3B1-0x3BA, profile 0x42/0x43/0x44, 1015-2217 Mbps",
+    "prores": "0x0163-0x016A and 0x01DE-0x01F2 -> 0x4C/0x4D, FHD/4K ProRes 422",
+    "fhd_prores": "0x01EF -> 0x40F (RII, 0x4D, 151M); 0x0167 -> 0x409 (RIC, 0x4C, 227M)",
+    "raw_patch": "0x0158 -> 0x3B1 (RDG, 0x42, 2215M); no stock 600M RAW tier"
+  }
+}

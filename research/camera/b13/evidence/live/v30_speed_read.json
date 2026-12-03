@@ -1,0 +1,10 @@
+{
+  "vspeed_raw": "1e000000",
+  "vspeed_u8": 30,
+  "vspeed_u16": 30,
+  "vspeed_u32": 30,
+  "master_f5": 600,
+  "mode_bps": "0x23c34600",
+  "active_fmt": 9,
+  "eep_qual": 344
+}

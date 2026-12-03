@@ -1,0 +1,5 @@
+=== Lightbulb OS v0.4 boot #1 param0=0x640000 ===
+RECIPE[0]: snap/diff/frame/status/export OK
+KERN: clean shutdown complete
+=== Lightbulb OS v0.4 boot #2 param0=0x640000 ===
+RECIPE[1]: snap/diff/frame/status/export OK

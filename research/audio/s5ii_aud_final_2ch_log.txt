@@ -1,0 +1,53 @@
+S5II DOOM: main loaded=367088 param0=0x61003c
+S5II DOOM: IWAD ok size=28795076 lumps=3163
+S5II DOOM: DISP hide GR1 req=0x17 eff=0x15 -> 0x7 rc=0
+S5II DOOM: AVIO_AUDIO_Play start 48k/24b/2ch tone=0 vol=6(was 0) ch0=2 rc=0x0
+S5II DOOM: LIVE(START) CRUS 0400=0080 0409=0022 0411=0100 0415=0100 0429=0073 1700=0001
+S5II DOOM: LIVE(START) CFG fsm=2 hdmi=0 hp=0 sp=1 gain=0x0273 cur=1/0 act=1/0 ctx_g=0273 m=0/0/0
+S5II DOOM: LIVE(START) F4B0_MBOX hp=0 sp=1 pend=0 fs_pend=0
+S5II DOOM: engine start bg=0 loaded=367088 param0=0x61003c dur=60s wad=28795076
+S5II DOOM: DISP blend=0x2310 gr0=0x23cce000 gr1=0x2587e100 req=0x7 eff=0x5
+S5II DOOM: native keys hooked (suppress=1, DISP+Q=exit)
+                           Doom Generic 0.1
+Z_Init: Init zone memory allocation daemon. 
+zone memory: 0x1c4c3e880, 1000000 allocated for zone
+Using . for configuration and saves
+V_Init: allocate screens.
+M_LoadDefaults: Load system defaults.
+saving config in .default.cfg
+W_Init: Init WADfiles.
+ adding freedoom1.wad
+Using ./.savegame/ for savegames
+===========================================================================
+                           Freedoom: Phase 1
+===========================================================================
+ Doom Generic is free software, covered by the GNU General Public
+ License.  There is NO warranty; not even for MERCHANTABILITY or FITNESS
+ FOR A PARTICULAR PURPOSE. You are welcome to change and distribute
+ copies under certain conditions. See the source for more information.
+===========================================================================
+ WARNING: You are playing using one of the Freedoom IWAD
+ files, which might not work in this port. See this page
+ for more information on how to play using Freedoom:
+   http://www.chocolate-doom.org/wiki/index.php/Freedoom
+===========================================================================
+I_Init: Setting up machine state.
+M_Init: Init miscellaneous info.
+R_Init: Init DOOM refresh daemon - .......................................
+P_Init: Init Playloop state.
+S_Init: Setting up sound.
+D_CheckNetGame: Checking network game status.
+startskill 2  deathmatch: 0  startmap: 1  startepisode: 1
+player 1 of 1 (1 nodes)
+Emulating the behavior of the 'Ultimate Doom' executable.
+HU_Init: Setting up heads up display.
+ST_Init: Init status bar.
+I_InitGraphics: framebuffer: x_res: 320, y_res: 200, x_virtual: 320, y_virtual: 200, bpp: 8
+I_InitGraphics: framebuffer: RGBA: 0000, red_off: 0, green_off: 0, blue_off: 0, transp_off: 0
+I_InitGraphics: DOOM screen size: w x h: 320 x 200
+I_InitGraphics: Auto-scaling factor: 1
+S5II DOOM: loop entered
+S5II DOOM: native keys unhooked (k19=87 suppressed=87)
+S5II DOOM: DISP GR1 restore ok (saved=0x17)
+S5II DOOM: audio exit stop=1 cb=1341 entered=1341 bad=0 route_rc=0 play_rc=0 last=0xc445a480/8192 idx=0
+S5II DOOM: exit frames=1639 tics=1597 ms=24293 code=0

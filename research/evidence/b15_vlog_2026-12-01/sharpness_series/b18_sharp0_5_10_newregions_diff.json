@@ -1,0 +1,362 @@
+{
+  "schema": "s5ii-b18-tdnr-diff-v1",
+  "mock": false,
+  "labels": [
+    "vlog-nr0-sharp0-sweep-rep1",
+    "vlog-nr0-sharp5-sweep-rep1",
+    "vlog-nr0-sharp10-sweep-rep1"
+  ],
+  "settings": [
+    {
+      "name": "profile",
+      "value": "vlog-nr0-sharp0-sweep"
+    },
+    {
+      "name": "profile",
+      "value": "vlog-nr0-sharp5-sweep"
+    },
+    {
+      "name": "profile",
+      "value": "vlog-nr0-sharp10-sweep"
+    }
+  ],
+  "regions": {
+    "b2b_elf": {
+      "va_hex": "0x16200800",
+      "length": 64,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "cnr_ofl_ctrl": {
+      "va_hex": "0x16402d00",
+      "length": 8,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "cnr_otf_ctrl": {
+      "va_hex": "0x16405d00",
+      "length": 8,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "ltm_blend_ctrl": {
+      "va_hex": "0x16240a90",
+      "length": 4,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "ltm_blend_lut": {
+      "va_hex": "0x16240b3c",
+      "length": 24,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "ltm_hf_strength": {
+      "va_hex": "0x16240a3c",
+      "length": 4,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "pq_3dnr_live_ctx": {
+      "va_hex": "0x110c89638",
+      "length": 176,
+      "changed": true,
+      "changed_byte_count": 4,
+      "changed_u32le_count": 2,
+      "changed_u32le": [
+        {
+          "offset": 4,
+          "offset_hex": "0x4",
+          "values": [
+            35613,
+            36381,
+            37261
+          ],
+          "values_hex": [
+            "0x00008b1d",
+            "0x00008e1d",
+            "0x0000918d"
+          ],
+          "monotonic": true
+        },
+        {
+          "offset": 24,
+          "offset_hex": "0x18",
+          "values": [
+            2135457704,
+            2135425024,
+            2135457704
+          ],
+          "values_hex": [
+            "0x7f487fa8",
+            "0x7f480000",
+            "0x7f487fa8"
+          ],
+          "monotonic": false
+        }
+      ],
+      "changed_bytes_sample": [
+        {
+          "offset": 4,
+          "offset_hex": "0x4",
+          "values": [
+            29,
+            29,
+            141
+          ]
+        },
+        {
+          "offset": 5,
+          "offset_hex": "0x5",
+          "values": [
+            139,
+            142,
+            145
+          ]
+        },
+        {
+          "offset": 24,
+          "offset_hex": "0x18",
+          "values": [
+            168,
+            0,
+            168
+          ]
+        },
+        {
+          "offset": 25,
+          "offset_hex": "0x19",
+          "values": [
+            127,
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    "pq_pro_b2b_live_ctx": {
+      "va_hex": "0x110c85400",
+      "length": 192,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "pq_r2y_live_ctx": {
+      "va_hex": "0x110c89100",
+      "length": 256,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "r2y_edge_blend": {
+      "va_hex": "0x16303200",
+      "length": 16,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "r2y_low_edge": {
+      "va_hex": "0x16303080",
+      "length": 96,
+      "changed": true,
+      "changed_byte_count": 1,
+      "changed_u32le_count": 1,
+      "changed_u32le": [
+        {
+          "offset": 0,
+          "offset_hex": "0x0",
+          "values": [
+            5570565,
+            1114117,
+            5570565
+          ],
+          "values_hex": [
+            "0x00550005",
+            "0x00110005",
+            "0x00550005"
+          ],
+          "monotonic": false
+        }
+      ],
+      "changed_bytes_sample": [
+        {
+          "offset": 2,
+          "offset_hex": "0x2",
+          "values": [
+            85,
+            17,
+            85
+          ]
+        }
+      ]
+    },
+    "r2y_med_edge": {
+      "va_hex": "0x16303000",
+      "length": 96,
+      "changed": true,
+      "changed_byte_count": 2,
+      "changed_u32le_count": 1,
+      "changed_u32le": [
+        {
+          "offset": 0,
+          "offset_hex": "0x0",
+          "values": [
+            135332613,
+            139788293,
+            135331845
+          ],
+          "values_hex": [
+            "0x08110305",
+            "0x08550005",
+            "0x08110005"
+          ],
+          "monotonic": false
+        }
+      ],
+      "changed_bytes_sample": [
+        {
+          "offset": 1,
+          "offset_hex": "0x1",
+          "values": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "offset": 2,
+          "offset_hex": "0x2",
+          "values": [
+            17,
+            85,
+            17
+          ]
+        }
+      ]
+    },
+    "r2y_params": {
+      "va_hex": "0x16302f88",
+      "length": 96,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "r2y_ynr": {
+      "va_hex": "0x16302f00",
+      "length": 32,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "shared_isp_record": {
+      "va_hex": "0x11786fb38",
+      "length": 320,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "tdnr_alpha": {
+      "va_hex": "0x162c0780",
+      "length": 8,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "tdnr_core_ctrl": {
+      "va_hex": "0x162c0400",
+      "length": 8,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "tdnr_ctrl_if": {
+      "va_hex": "0x162c0040",
+      "length": 8,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "tdnr_mvdet_bld": {
+      "va_hex": "0x162c0468",
+      "length": 36,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "tdnr_pmsk": {
+      "va_hex": "0x162c0640",
+      "length": 40,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "tdnr_spnr": {
+      "va_hex": "0x162c06bc",
+      "length": 132,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "tdnr_tail": {
+      "va_hex": "0x162c07c4",
+      "length": 28,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    },
+    "tdnr_wght": {
+      "va_hex": "0x162c0490",
+      "length": 140,
+      "changed": false,
+      "changed_byte_count": 0,
+      "changed_u32le_count": 0,
+      "changed_u32le": [],
+      "changed_bytes_sample": []
+    }
+  }
+}
+

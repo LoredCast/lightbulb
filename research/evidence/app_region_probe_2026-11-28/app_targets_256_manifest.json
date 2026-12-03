@@ -1,0 +1,362 @@
+{
+  "targets": [
+    4792929168,
+    4786643728,
+    4786631120,
+    4786643200,
+    4793118288,
+    4786631472,
+    4793118416,
+    4792929712,
+    4786644112,
+    4792927936,
+    4775449000,
+    4792931328,
+    4786642880,
+    4786629952,
+    4786627664,
+    4786643424,
+    4776413512,
+    4787640416,
+    4783479040,
+    4776414160,
+    4792930176,
+    4786632560,
+    4785388080,
+    4786624784,
+    4786633232,
+    4786634112,
+    4782674896,
+    4776410440,
+    4785388096,
+    4792931744,
+    4792931536,
+    4785388064,
+    4786632320,
+    4786637664,
+    4793142608,
+    4776408096,
+    4792930640,
+    4786629024,
+    4786635968,
+    4786629744,
+    4786645408,
+    4786638640,
+    4793118192,
+    4786641248,
+    4786628352,
+    4792932096,
+    4786623808,
+    4776413888,
+    4793142144,
+    4776407496,
+    4776407768,
+    4786642288,
+    4786634896,
+    4786638400,
+    4786639456,
+    4786640496,
+    4787663712,
+    4786820432,
+    4787640704,
+    4786629312,
+    4786623472,
+    4786631712,
+    4792107568,
+    4786627008,
+    4776408424,
+    4786820528,
+    4792928688,
+    4786853664,
+    4786636976,
+    4776413760,
+    4787640736,
+    4776407496,
+    4793141680,
+    4775449056,
+    4786623104,
+    4792607888
+  ],
+  "manifest": [
+    {
+      "index": 0,
+      "target": "0x11dae4b90",
+      "offset": 0,
+      "length": 256,
+      "sha256": "c1ef2ca23b677c85371c2fc0fa4a393622e01d46bda50b76f68f018ceea410db"
+    },
+    {
+      "index": 1,
+      "target": "0x11d4e6310",
+      "offset": 256,
+      "length": 256,
+      "sha256": "c1df14f0524917530526b9aecceb170fdf64112cc56f97720f02a345de2f29c9"
+    },
+    {
+      "index": 2,
+      "target": "0x11d4e31d0",
+      "offset": 512,
+      "length": 256,
+      "sha256": "af85be1613770ecf49e3b06554ae9af5f26e5bb2bef59ce9aa2320c5309b1be0"
+    },
+    {
+      "index": 3,
+      "target": "0x11d4e6100",
+      "offset": 768,
+      "length": 256,
+      "sha256": "a920cbf51ac4a2a61de70fef110df5ed09c8ecc903190264cdb0e13d715aa722"
+    },
+    {
+      "index": 4,
+      "target": "0x11db12e50",
+      "offset": 1024,
+      "length": 256,
+      "sha256": "fcc0a8afb4a09920331f37fb43b4a1b8c80217eca51770afaf1f4b995f2af073"
+    },
+    {
+      "index": 5,
+      "target": "0x11d4e3330",
+      "offset": 1280,
+      "length": 256,
+      "sha256": "20eb7d76ecbf302f360d8d916c32bea771665eccc2b1bcf3253f36f391cb309f"
+    },
+    {
+      "index": 6,
+      "target": "0x11db12ed0",
+      "offset": 1536,
+      "length": 256,
+      "sha256": "2897fb9a3c6cde868660c185a328eebadce3391e15ada11a0e7206c6926c6101"
+    },
+    {
+      "index": 7,
+      "target": "0x11dae4db0",
+      "offset": 1792,
+      "length": 256,
+      "sha256": "bcf2a076e2c43ef7025c0fc78c8b42ebc56a1e543f594d8b0e2790e19b81d6e1"
+    },
+    {
+      "index": 8,
+      "target": "0x11d4e6490",
+      "offset": 2048,
+      "length": 256,
+      "sha256": "e7f24c74763011f1304963ef1bae3d9e1ba3ae917fbc5c0934b0f876921d4a49"
+    },
+    {
+      "index": 9,
+      "target": "0x11dae46c0",
+      "offset": 2304,
+      "length": 256,
+      "sha256": "c1fb398c2eb3d8adbc0b0d182a5bf1f6a56166444e1dddb7dcd01d6a4249945e"
+    },
+    {
+      "index": 10,
+      "target": "0x11ca391a8",
+      "offset": 2560,
+      "length": 256,
+      "sha256": "054c44128925569f2e4e34e698912f68e76a205a1871582fd4ba27b20aea5bc5"
+    },
+    {
+      "index": 11,
+      "target": "0x11dae5400",
+      "offset": 2816,
+      "length": 256,
+      "sha256": "a9a6792ad6a0742663f90733b22419fca750b59e8973b4b7296960faf9d1e40a"
+    },
+    {
+      "index": 12,
+      "target": "0x11d4e5fc0",
+      "offset": 3072,
+      "length": 256,
+      "sha256": "3665c432b6fc379c4a53d56572632910d92a3b0992ca40b4cdcfda73aa3c6f67"
+    },
+    {
+      "index": 13,
+      "target": "0x11d4e2d40",
+      "offset": 3328,
+      "length": 256,
+      "sha256": "50bc07b330b802a0c241a1e7b4fb1751fdb3270e67e82f76d6751e48da5859e1"
+    },
+    {
+      "index": 14,
+      "target": "0x11d4e2450",
+      "offset": 3584,
+      "length": 256,
+      "sha256": "3e938ff40d5b02ca538728e4cef55ffc2e6999f96a1911340432873cf1b9103f"
+    },
+    {
+      "index": 15,
+      "target": "0x11d4e61e0",
+      "offset": 3840,
+      "length": 256,
+      "sha256": "1cae42d193c8c1a69cda74aa06beb4f3362d23c270c85c34d5020f8bcf6ef889"
+    },
+    {
+      "index": 16,
+      "target": "0x11cb24948",
+      "offset": 4096,
+      "length": 256,
+      "sha256": "1b5b8280a0d40ba2467bc06b2995a9d4d2ea6549870fda42bf00bc2d2e8a3e46"
+    },
+    {
+      "index": 17,
+      "target": "0x11d5d9860",
+      "offset": 4352,
+      "length": 256,
+      "sha256": "afc29c9c3cd000a943c7358e5b1c2b97d9296e8b7e332a0c7e6a1a230729431a"
+    },
+    {
+      "index": 18,
+      "target": "0x11d1e1900",
+      "offset": 4608,
+      "length": 256,
+      "sha256": "8a936e8201591a6da16f76ef77917e0d802a04da97028a73c5b6034ea49e905f"
+    },
+    {
+      "index": 19,
+      "target": "0x11cb24bd0",
+      "offset": 4864,
+      "length": 256,
+      "sha256": "0b105cd8dbf29f7fac66e82349004788103bd6c48c24d9b0df9eff8e9758e919"
+    },
+    {
+      "index": 20,
+      "target": "0x11dae4f80",
+      "offset": 5120,
+      "length": 256,
+      "sha256": "86eb80c183096d380f6539cd9e3829639d2979a68ac1c1ffea5b198ce27eeef2"
+    },
+    {
+      "index": 21,
+      "target": "0x11d4e3770",
+      "offset": 5376,
+      "length": 256,
+      "sha256": "d94ffb4575841b75f58e589f8c32a3dfcd8df93abce9a3d30360105c8050e569"
+    },
+    {
+      "index": 22,
+      "target": "0x11d3b3a30",
+      "offset": 5632,
+      "length": 256,
+      "sha256": "6084d5adcede1a0a20b38e66f1a99bd23b8a2cb3e46d2a65bb4e43f66f1d5086"
+    },
+    {
+      "index": 23,
+      "target": "0x11d4e1910",
+      "offset": 5888,
+      "length": 256,
+      "sha256": "ac56da5c81c6cf9140f75a9a92431cc723da111f7fe1dd02f166948b00b5c2ac"
+    },
+    {
+      "index": 24,
+      "target": "0x11d4e3a10",
+      "offset": 6144,
+      "length": 256,
+      "sha256": "f9126aa9cc4316513f70eee803469ebad66dc895668dff9631db145f2f8a9aaa"
+    },
+    {
+      "index": 25,
+      "target": "0x11d4e3d80",
+      "offset": 6400,
+      "length": 256,
+      "sha256": "b5a0bbab7ea29d374f3657295433b5afc9a2ee258b40fbc7e32b267e64a803b5"
+    },
+    {
+      "index": 26,
+      "target": "0x11d11d3d0",
+      "offset": 6656,
+      "length": 256,
+      "sha256": "20a19c69821a869fca2b188c5480971ac06ee618babe680a6162d34f995b64b6"
+    },
+    {
+      "index": 27,
+      "target": "0x11cb23d48",
+      "offset": 6912,
+      "length": 256,
+      "sha256": "4d68b232bbebb2e93014171de0be2f70fe141b73be8c1d46a404f18c82a2e7bf"
+    },
+    {
+      "index": 28,
+      "target": "0x11d3b3a40",
+      "offset": 7168,
+      "length": 256,
+      "sha256": "f42dd9475d85b288408b7d48cb1c942db69fbeec5cbb9b364d9365229768716d"
+    },
+    {
+      "index": 29,
+      "target": "0x11dae55a0",
+      "offset": 7424,
+      "length": 256,
+      "sha256": "00e66b4b6ee0afa108e93a3b74f533ee23e9b772003064174e53622a9a7ede87"
+    },
+    {
+      "index": 30,
+      "target": "0x11dae54d0",
+      "offset": 7680,
+      "length": 256,
+      "sha256": "3dd703f24184af843281a35ce9dc705273b7c767f9a5f9522e7cb83bc791cc0d"
+    },
+    {
+      "index": 31,
+      "target": "0x11d3b3a20",
+      "offset": 7936,
+      "length": 256,
+      "sha256": "d547ad6c72937c859ebf707be714560a88cd613c01077874eea6ccc64771a01e"
+    },
+    {
+      "index": 32,
+      "target": "0x11d4e3680",
+      "offset": 8192,
+      "length": 256,
+      "sha256": "cbb2e542916f2045c7420d4bd1979534ca47f883f3b980b43805574d69117699"
+    },
+    {
+      "index": 33,
+      "target": "0x11d4e4b60",
+      "offset": 8448,
+      "length": 256,
+      "sha256": "1faffdff36ea2b59dc6a2cd5a07549e3379d17cfcf658c9a36813918ec0445aa"
+    },
+    {
+      "index": 34,
+      "target": "0x11db18d50",
+      "offset": 8704,
+      "length": 256,
+      "sha256": "6d77df14a342e9c449092e2804320fc14db6a936c6b0739923a5694f84e4d233"
+    },
+    {
+      "index": 35,
+      "target": "0x11cb23420",
+      "offset": 8960,
+      "length": 256,
+      "sha256": "efb97809074855a796f58782508bc106b9f28f29b1f0bd7c7a0f5682fcffe0a8"
+    },
+    {
+      "index": 36,
+      "target": "0x11dae5150",
+      "offset": 9216,
+      "length": 256,
+      "sha256": "86a263782312b731e2bd65b2f98d826a8df9cf357b66f4c9b21eead1e6b25b4f"
+    },
+    {
+      "index": 37,
+      "target": "0x11d4e29a0",
+      "offset": 9472,
+      "length": 256,
+      "sha256": "c757315cfa0e993245eb04e3d3d4aa8e5a9eca27b701096579d7c55eb8612f44"
+    },
+    {
+      "index": 38,
+      "target": "0x11d4e44c0",
+      "offset": 9728,
+      "length": 256,
+      "sha256": "3f5cc1e671d2488341d226dccb8bdae01454fd649c589b4df6766a69a88cdf0c"
+    }
+  ],
+  "fails": [
+    {
+      "index": 39,
+      "target": "0x11d4e2c70",
+      "error": "USBError(19, 'No such device (it may have been disconnected)')"
+    }
+  ]
+}

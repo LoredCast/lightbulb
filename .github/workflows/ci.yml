@@ -1,0 +1,115 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release: { type: boolean, default: false }
+permissions: { contents: read }
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  public-check:
+    name: Nothing private or copyrighted
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/check_public.sh
+
+  os:
+    name: Lightbulb OS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld llvm make python3 python3-usb unzip
+      - run: scripts/get_freedoom.sh
+      - name: Build, safety audit and tests
+        run: make -C s5ii_os -j"$(nproc)" all scan-test s5raw-test prores-patch
+      - name: Tool tests
+        run: for t in s5ii_os/tools/test_*.py; do echo "== $t"; python3 "$t" || exit 1; done
+      - name: Studio ships the same loader
+        run: cmp s5ii_os/build/lantern_loader_payload.bin studio/assets/loader/lantern_loader_payload.bin
+      - uses: actions/upload-artifact@v7
+        with: { name: lightbulb-os, path: s5ii_os/build/BULB.TXT, if-no-files-found: error }
+
+  studio-linux:
+    name: Studio (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ git pkg-config libusb-1.0-0-dev libgl-dev libegl-dev \
+            libwayland-dev libxkbcommon-dev wayland-protocols libdecor-0-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxfixes-dev libxss-dev libxtst-dev
+      - run: cmake --preset release && cmake --build --preset release
+        working-directory: studio
+      - run: ./build/release/lb_core_tests
+        working-directory: studio
+      - name: Package
+        run: |
+          d=lightbulb-studio-linux-x86_64; mkdir $d
+          strip -o $d/lightbulb-studio studio/build/release/lightbulb-studio
+          cp studio/helper/lb_usb_helper.py studio/packaging/linux/70-lumix-s5ii.rules studio/packaging/linux/*.desktop LICENSE THIRD_PARTY.md $d/
+          tar czf $d.tar.gz $d
+      - uses: actions/upload-artifact@v7
+        with: { name: studio-linux, path: lightbulb-studio-linux-x86_64.tar.gz, if-no-files-found: error }
+
+  studio-windows:
+    name: Studio (Windows)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: { MINGW: llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64 }
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build git xz-utils wine wine64
+      - name: Get the Windows compiler
+        run: |
+          curl -fsSL --retry 3 -o mingw.tar.xz "https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/$MINGW.tar.xz"
+          echo "e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701  mingw.tar.xz" | sha256sum -c
+          tar xf mingw.tar.xz -C "$RUNNER_TEMP"
+      - run: |
+          cmake -S studio -B studio/build/win -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/studio/cmake/mingw.cmake" -DLB_MINGW="$RUNNER_TEMP/$MINGW"
+          cmake --build studio/build/win
+      - name: Tests (Wine)
+        run: WINEDEBUG=-all wine studio/build/win/lb_core_tests.exe
+      - run: '"$RUNNER_TEMP/$MINGW/bin/llvm-strip" studio/build/win/lightbulb-studio.exe'
+      - uses: actions/upload-artifact@v7
+        with: { name: studio-windows, path: studio/build/win/lightbulb-studio.exe, if-no-files-found: error }
+
+  studio-android:
+    name: Studio (Android)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: '21' }
+      - run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build zip git
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;29.0.14206865" >/dev/null
+      - name: Signing key
+        if: inputs.release
+        env:
+          KEY: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEY" ]; then echo "::error::Add the ANDROID_KEYSTORE_B64 secret first (see CONTRIBUTING.md)"; exit 1; fi
+          echo "$KEY" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "LB_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+      - name: Build   # without the key (normal CI) a throwaway one is made
+        env:
+          LB_KEYSTORE_PASS: ${{ inputs.release && secrets.ANDROID_KEYSTORE_PASS || 'lightbulb' }}
+        run: |
+          export LB_KEYSTORE="${LB_KEYSTORE:-$RUNNER_TEMP/test.keystore}"
+          export ANDROID_SDK="$ANDROID_HOME" ANDROID_NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          studio/packaging/android/build.sh
+      - name: Size limit
+        run: test "$(stat -c %s studio/dist/lightbulb-studio.apk)" -lt 5000000
+      - uses: actions/upload-artifact@v7
+        with: { name: studio-android, path: studio/dist/lightbulb-studio.apk, if-no-files-found: error }

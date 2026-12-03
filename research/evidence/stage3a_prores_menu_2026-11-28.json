@@ -1,0 +1,46 @@
+{
+  "ok": true,
+  "stage": "applied-no-recording",
+  "before": {
+    "model": "0x0157",
+    "sys_freq": 0,
+    "active_fmt": 6,
+    "proxy": 0,
+    "handler": "0xaa0003e4",
+    "site_a": "0x97fffcac",
+    "site_b": "0x97f09ebc",
+    "format": "0b000400000000000000000000000000",
+    "p001_pair10": "38003880",
+    "format_pre_sentinel": "0xffff",
+    "format_post_sentinel": "0xffff",
+    "prores_tpl_01ef": "0x01ef"
+  },
+  "after": {
+    "model": "0x0157",
+    "sys_freq": 0,
+    "active_fmt": 6,
+    "proxy": 0,
+    "handler": "0xaa0003e4",
+    "site_a": "0x97fffcac",
+    "site_b": "0x97f09ebc",
+    "format": "09000400000000000000000000000000",
+    "p001_pair10": "ef01ef81",
+    "format_pre_sentinel": "0xffff",
+    "format_post_sentinel": "0xffff",
+    "prores_tpl_01ef": "0x01ef"
+  },
+  "writes": [
+    {
+      "va": "0x10f9fef48",
+      "stock": "0b000400000000000000000000000000",
+      "patch": "09000400000000000000000000000000"
+    },
+    {
+      "va": "0x11e757108",
+      "stock": "38003880",
+      "patch": "ef01ef81"
+    }
+  ],
+  "warning": "DO NOT RECORD. This is the format/quality menu test only.",
+  "utc": "2026-11-29T16:47:03.446746+00:00"
+}

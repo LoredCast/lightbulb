@@ -1,0 +1,61 @@
+EVTSCAN v3.1 — joystick-only pass (2026-11-27, Class V)
+
+Scan: param0=0x00040014, 20 s, BG; user moved only the joystick.
+Telemetry: magic=0xE7000002 stage=7 in=1898 out=28 logged=29 log_len=1443
+Log: evtscan_v3_joystick_log.txt (SHA below)
+
+Key events (K19 struct p=0x13A2CF50):
+
+  1669ms +20=1 +24=1 +30=12000127 +34=2 +38=200b +3c=b000000
+  1700ms IN src=0x011b evt=0x000ee000 t=1 p=0x212d9f30
+         [00000000 00020000 0000103e 00000000 1b0b07ea 0026140f 07ea0000 00000000]
+  1769ms +2c=1
+  2273ms +20=2 +24=2
+  2416ms +2c=2
+  2860ms +20=4 +24=4
+  2985ms +2c=4
+  3491ms +20=8 +24=8
+  3536ms +2c=8
+  5669ms +20=1 +24=1   (repeat)
+  6434ms +20=2 +24=2
+  8516ms +20=10 +24=10
+ 10941ms +20=10 +24=10
+ 15314ms +20=1 +24=1
+ 16727ms +20=2 +24=2
+ 17948ms +20=1 +24=1
+ 19572ms +10=8 +14=8 +40=1000000
+ 19581ms +1c=8 +40=0
+
+Interpretation:
+- Bank2 `p+0x20` = held, `p+0x24` = pressed, `p+0x2C` = released.
+- Values 1/2/4/8 are the four joystick directions; 0x10 is joystick press
+  (the existing Doom code already maps b2 0x10 -> ENTER).
+- The 0xEE000 stream appears only once (metadata/notification); it is not the
+  continuous joystick direction stream. The K19 Bank2 bits are the usable path.
+- Direction labels are not yet proven from this uncontrolled pass. A second
+  20 s scan with Up, pause, Down, pause, Left, pause, Right, pause, Press will
+  label 1/2/4/8 exactly.
+
+SHA-256 (log): da5ad1c5856fad9582775b9eea5a95b452f5c29fac6cbd1e1b0fc6c8f22dc6ee
+
+FINAL CONTROLLED MAPPING (40 s D/L/R pass + Up-only pass):
+  Up    = 0x04  (Up-only log: +20=4 at 1459ms)
+  Down  = 0x08  (3101ms in 40 s log)
+  Left  = 0x01  (5937ms)
+  Right = 0x02  (8800ms)
+  Press = 0x10  (15031ms)
+This is the same bit order as the stock D-pad in b0 (0x01 L, 0x02 R, 0x04 U,
+0x08 D). The joystick directions are now wired into s5ii_poll_native_keys().
+
+Artifacts:
+  evtscan_v3_joystick_log.txt  (first 20 s joystick-only)
+  evtscan_v3_controlled2_log.txt (30 s Up/Down/Left attempt)
+  evtscan_v3_up_log.txt (10 s Up-only)
+  evtscan_v3_dlr_log.txt (40 s Down/Left/Right + Press)
+
+LIVE RESULT (2026-11-27): joystick mapping wired into the TSK4302 hook and
+verified in E1M1 on build 364,368 B (SHA e8bcd58b…147c). User: "works fine".
+Report: native_doom_joystick_success.txt.
+
+AF note: GR1 HUD hidden in the live test; underlying AF movement not visually
+observable. No visible camera UI interference.

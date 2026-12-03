@@ -1,0 +1,150 @@
+{
+  "ok": true,
+  "checks": [
+    {
+      "name": "selector_table_pointer",
+      "ok": true,
+      "detail": "0x11e7480ec"
+    },
+    {
+      "name": "qid_0x0158_to_0x3b1",
+      "ok": true,
+      "detail": "got 0x3b1"
+    },
+    {
+      "name": "qid_0x0159_to_0x3b3",
+      "ok": true,
+      "detail": "got 0x3b3"
+    },
+    {
+      "name": "qid_0x015b_to_0x3b7",
+      "ok": true,
+      "detail": "got 0x3b7"
+    },
+    {
+      "name": "qid_0x01ef_to_0x40f",
+      "ok": true,
+      "detail": "got 0x40f"
+    },
+    {
+      "name": "qid_0x0167_to_0x409",
+      "ok": true,
+      "detail": "got 0x409"
+    },
+    {
+      "name": "master_0158_f2",
+      "ok": true,
+      "detail": "0xa"
+    },
+    {
+      "name": "master_0158_f5",
+      "ok": true,
+      "detail": "2215"
+    },
+    {
+      "name": "master_0158_f8_f9",
+      "ok": true,
+      "detail": "3,2"
+    },
+    {
+      "name": "desc_3b1_bps",
+      "ok": true,
+      "detail": "0x840637c0"
+    },
+    {
+      "name": "desc_3b1_profile",
+      "ok": true,
+      "detail": "0x42"
+    },
+    {
+      "name": "mode_0158_geometry",
+      "ok": true,
+      "detail": "5728x3024"
+    },
+    {
+      "name": "mode_0158_f3c",
+      "ok": true,
+      "detail": "0x9"
+    },
+    {
+      "name": "mode_0158_bps",
+      "ok": true,
+      "detail": "0x840533eb"
+    },
+    {
+      "name": "mode_0159_f3c",
+      "ok": true,
+      "detail": "0x8"
+    },
+    {
+      "name": "mode_015b_f3c",
+      "ok": true,
+      "detail": "0x7"
+    },
+    {
+      "name": "fhd_01ef_geometry",
+      "ok": true,
+      "detail": "1920x1080"
+    },
+    {
+      "name": "fhd_01ef_f3c",
+      "ok": true,
+      "detail": "0x7"
+    },
+    {
+      "name": "fhd_01ef_bps",
+      "ok": true,
+      "detail": "151.2M"
+    },
+    {
+      "name": "fhd_0167_geometry",
+      "ok": true,
+      "detail": "1920x1080"
+    },
+    {
+      "name": "fhd_0167_f3c",
+      "ok": true,
+      "detail": "0x8"
+    },
+    {
+      "name": "fhd_0167_bps",
+      "ok": true,
+      "detail": "226.9M"
+    },
+    {
+      "name": "no_s5m2_prores_master_above_3000M",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "gate_stock",
+      "ok": true,
+      "detail": "0xd2804861"
+    },
+    {
+      "name": "p001_stock",
+      "ok": true,
+      "detail": "0x0000ffff"
+    },
+    {
+      "name": "ui_stock",
+      "ok": true,
+      "detail": "0x010181ef"
+    },
+    {
+      "name": "fmtbuf_stock",
+      "ok": true,
+      "detail": "0x0004000b"
+    },
+    {
+      "name": "payload_size",
+      "ok": true,
+      "detail": "296"
+    },
+    {
+      "name": "payload_sha256",
+      "ok": true,
+      "detail": "0eadb294328bdbecd4aa1ae1354d15573fa2ccb654aa3ec6b98443a0d206f0d6"
+    }
+  ]
+}

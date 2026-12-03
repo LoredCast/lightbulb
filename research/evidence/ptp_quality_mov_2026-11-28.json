@@ -1,0 +1,259 @@
+{
+  "instrument": "ptp-quality-probe",
+  "read_only": true,
+  "transport": "usb-ptp-ro",
+  "body": "DC-S5M2 (MC8223)",
+  "fw_id": "MC8223-FW3.7",
+  "videoformat": "MOV (inferred from all supported mode names)",
+  "property": "0x06000013",
+  "opcode": "0x9108 GetDevicePropDesc",
+  "current_mode_id": "0x01f4",
+  "current_mode_name": "mov_30p_150mbps_4k_420_10bit",
+  "supported_count": 30,
+  "supported_modes": [
+    {
+      "mode_id": "0x02e6",
+      "name": "mov_48p_200mbps_a4k_422_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x019c",
+      "name": "mov_48p_200mbps_a4k_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x00ed",
+      "name": "mov_30p_150mbps_a4k_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x02e7",
+      "name": "mov_30p_150mbps_a4k_420_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x00f0",
+      "name": "mov_24p_150mbps_a4k_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x02ea",
+      "name": "mov_24p_150mbps_a4k_420_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x01e6",
+      "name": "mov_60p_200mbps_c4k_422_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x0192",
+      "name": "mov_60p_200mbps_c4k_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x01e9",
+      "name": "mov_48p_200mbps_c4k_422_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x0194",
+      "name": "mov_48p_200mbps_c4k_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x017d",
+      "name": "mov_30p_150mbps_c4k_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x01ea",
+      "name": "mov_30p_150mbps_c4k_420_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x00de",
+      "name": "mov_24p_150mbps_c4k_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x01eb",
+      "name": "mov_24p_150mbps_c4k_420_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x01f0",
+      "name": "mov_60p_200mbps_4k_422_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x0196",
+      "name": "mov_60p_200mbps_4k_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x01f3",
+      "name": "mov_48p_200mbps_4k_422_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x0198",
+      "name": "mov_48p_200mbps_4k_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x00e4",
+      "name": "mov_30p_150mbps_4k_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x01f4",
+      "name": "mov_30p_150mbps_4k_420_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x00e6",
+      "name": "mov_24p_150mbps_4k_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x01f5",
+      "name": "mov_24p_150mbps_4k_420_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x00f6",
+      "name": "mov_60p_100mbps_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x01ff",
+      "name": "mov_60p_100mbps_420_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x0201",
+      "name": "mov_48p_100mbps_422_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x01a4",
+      "name": "mov_48p_100mbps_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x00f8",
+      "name": "mov_30p_100mbps_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x0202",
+      "name": "mov_30p_100mbps_420_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x00fa",
+      "name": "mov_24p_100mbps_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    },
+    {
+      "mode_id": "0x0203",
+      "name": "mov_24p_100mbps_420_10bit",
+      "accepted": true,
+      "accepted_source": "PTP 0x9108 GetDevicePropDesc 0x06000013 supported-value list (2026-11-28)",
+      "mode_tag": "stock",
+      "write_class": 1
+    }
+  ],
+  "descriptor_bytes": 154,
+  "descriptor_sha256": "ad66957da9e12424e60194bd7e478b0b6dc04d55c55c8cce583142fe48fc8b8e",
+  "descriptor_hex": "1300000614000000140000000100010000000000010000007e00000013000006140000001400000001000100000000000100000062000000010000005a000000000000000100010000000000010000000400000002000000f4011e000000e6029c01ed00e702f000ea02e6019201e90194017d01ea01de00eb01f0019601f3019801e400f401e600f501f600ff010102a401f8000202fa000302",
+  "captured_utc": "2026-11-27T23:11:35+00:00"
+}

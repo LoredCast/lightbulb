@@ -1,0 +1,36 @@
+Lumix Lightbulb OS v0.2 — LIVE ACCEPTANCE PASS (2026-11-27)
+
+Build: BULB.TXT 398,592 B
+SHA-256: c9bd6aca85be43be1efbc50a7ed2cea13a8f1d7d4f69c635952ba8f5cb140e46
+Loader: 496 B, SHA-256 ce622522630a93bfd9fd9d781b4d5e0c26fd911baa66138f1f6d6d8874e4c33e
+SD: \BULB.TXT, \GAMES\FREEDOOM.WAD (root \FREEDOOM.WAD retained as fallback)
+
+LIVE ACCEPTANCE (user: "nice didnt crash, all pass"):
+- Home stable (50 Hz back-buffer commit masks the stock ~2 Hz Port-2 clear).
+- Doom WAD loaded from \GAMES\FREEDOOM.WAD; E1M1 display + SFX audible.
+- Workbench PWCH baseline/follow-up/diff/export completed.
+- Inspector timing/captures tabs ran.
+- Settings theme/font/volume/GR1 toggles ran.
+- SHUTDOWN returned the stock camera OSD.
+
+KEY LIVE FIX:
+- Audio callback ABI: the AVIO manager wrapper 0x1_1DA5_4420 passes the
+  direct PCM block pointer, NOT &info. Lantern's v0.2 callback accepted only
+  the info struct, so every block was rejected (silent Doom). The callback now
+  accepts the direct 0x1_/0x4_ ring pointer and falls back to the info form.
+
+HOST TOOLING NOTES:
+- Preflight uses three proven 4-byte op-0x48 anchor reads; high-ring data uses
+  op 0x75. The op-0x75-only preflight needed twice the transfers and wedged.
+- Cave upload uses paced write_block() and an 8 s USB timeout. The zero-delay
+  upload + 1.5 s-everything timeout failed before arming; 1.5 s now applies
+  only to the op-0x66 trigger reply.
+- --warm checks the \BUL path at cave+0x210 so it cannot reuse the v0.1 loader.
+
+OFFLINE:
+- make -C s5ii_os all: ALL GATES PASSED (failures=0).
+- verify_layout.py: PASS (0 undefs, 0 FP/NEON, 0 LSE, disjoint regions).
+- Standalone s5ii_doom/build/DOOM.TXT unchanged: 367,072 B
+  SHA-256 fdbea99df64e5808770f684092b83435f2f5b6d7cf2d50637b5720dd99765d04.
+
+No camera flash/EEPROM/calibration writes. A battery pull restores stock.

@@ -1,0 +1,163 @@
+{
+  "schema": "s5ii-b15-video-nr-diff-v1",
+  "mock": false,
+  "series": [
+    {
+      "label": "vlog-nr0-sharp0-rep1",
+      "setting": {
+        "name": "sharpness",
+        "value": 0
+      },
+      "mock": false,
+      "errors": []
+    },
+    {
+      "label": "vlog-nr0-sharp5-rep1",
+      "setting": {
+        "name": "sharpness",
+        "value": 5
+      },
+      "mock": false,
+      "errors": []
+    },
+    {
+      "label": "vlog-nr0-sharp5-rep2",
+      "setting": {
+        "name": "sharpness",
+        "value": 5
+      },
+      "mock": false,
+      "errors": []
+    },
+    {
+      "label": "vlog-nr0-sharp5-rep3",
+      "setting": {
+        "name": "sharpness",
+        "value": 5
+      },
+      "mock": false,
+      "errors": []
+    },
+    {
+      "label": "vlog-nr0-sharp5-rep4",
+      "setting": {
+        "name": "sharpness",
+        "value": 5
+      },
+      "mock": false,
+      "errors": []
+    },
+    {
+      "label": "vlog-nr0-sharp5-rep5",
+      "setting": {
+        "name": "sharpness",
+        "value": 5
+      },
+      "mock": false,
+      "errors": []
+    },
+    {
+      "label": "vlog-nr0-sharp5-rep6",
+      "setting": {
+        "name": "sharpness",
+        "value": 5
+      },
+      "mock": false,
+      "errors": []
+    }
+  ],
+  "numeric_setting_order": true,
+  "regions": {
+    "caller_bytes": {
+      "va": 4689637216,
+      "va_hex": "0x117862f60",
+      "sha256": [
+        "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+        "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+        "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+        "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+        "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+        "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+        "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119"
+      ],
+      "changed_bytes": [],
+      "changed_u32le": [],
+      "candidate": false,
+      "interpretation": "Responsive field only; not proof of NR/sharpness control or bypass."
+    },
+    "r2y_control_table": {
+      "va": 4694582552,
+      "va_hex": "0x117d1a518",
+      "sha256": [
+        "45c538a197ca168f406d0bc275a0763271b7b95b3cb9dabf796064dfc4dcb24b",
+        "45c538a197ca168f406d0bc275a0763271b7b95b3cb9dabf796064dfc4dcb24b",
+        "0a83745459d3ef865b6380312eaa305dba6bf6cbb405877305bb8b8bb159259a",
+        "0a83745459d3ef865b6380312eaa305dba6bf6cbb405877305bb8b8bb159259a",
+        "0a83745459d3ef865b6380312eaa305dba6bf6cbb405877305bb8b8bb159259a",
+        "45c538a197ca168f406d0bc275a0763271b7b95b3cb9dabf796064dfc4dcb24b",
+        "45c538a197ca168f406d0bc275a0763271b7b95b3cb9dabf796064dfc4dcb24b"
+      ],
+      "changed_bytes": [
+        {
+          "offset": 2,
+          "offset_hex": "0x2",
+          "values": [
+            17,
+            17,
+            85,
+            85,
+            85,
+            17,
+            17
+          ],
+          "monotonic": false
+        }
+      ],
+      "changed_u32le": [
+        {
+          "offset": 0,
+          "offset_hex": "0x0",
+          "values": [
+            85000197,
+            85000197,
+            89456645,
+            89456645,
+            89456645,
+            85000197,
+            85000197
+          ],
+          "values_hex": [
+            "0x5110005",
+            "0x5110005",
+            "0x5550005",
+            "0x5550005",
+            "0x5550005",
+            "0x5110005",
+            "0x5110005"
+          ],
+          "monotonic": false
+        }
+      ],
+      "candidate": true,
+      "interpretation": "Responsive field only; not proof of NR/sharpness control or bypass."
+    },
+    "r2y_params": {
+      "va": 372256648,
+      "va_hex": "0x16302f88",
+      "sha256": [
+        "030241749e3d1ad73a22a8526f3908323861bab03587c6359905f9fa30debfbf",
+        "030241749e3d1ad73a22a8526f3908323861bab03587c6359905f9fa30debfbf",
+        "030241749e3d1ad73a22a8526f3908323861bab03587c6359905f9fa30debfbf",
+        "030241749e3d1ad73a22a8526f3908323861bab03587c6359905f9fa30debfbf",
+        "030241749e3d1ad73a22a8526f3908323861bab03587c6359905f9fa30debfbf",
+        "030241749e3d1ad73a22a8526f3908323861bab03587c6359905f9fa30debfbf",
+        "030241749e3d1ad73a22a8526f3908323861bab03587c6359905f9fa30debfbf"
+      ],
+      "changed_bytes": [],
+      "changed_u32le": [],
+      "candidate": false,
+      "interpretation": "Responsive field only; not proof of NR/sharpness control or bypass."
+    }
+  },
+  "note": "Only consistently responsive fields are patch candidates. Zero is not proof of bypass."
+}

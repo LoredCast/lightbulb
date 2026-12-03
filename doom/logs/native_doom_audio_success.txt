@@ -1,0 +1,56 @@
+T13 Doom audio — FINAL LIVE SUCCESS (2026-11-27)
+
+Build: DOOM.TXT 367,088 B
+SHA-256: 661d8cd6e599c5f992f24ed1b51b46559655085b412dda2dfa81d51c5d11b46c
+Audio path: 48 kHz, 24-bit in 32-bit slots, 2ch stereo (mode=0, AUIF unit 0)
+Ring: 4 x 1024-frame blocks (8,192 B/block, 32 KiB total), physical 0x4_ alias
+Result: CLEAN Doom SFX from the camera speaker; DISP+Q exits cleanly.
+
+Final live run (param0=0x0061003C, 60 s sync, audio, no tone):
+  S5II DOOM: AVIO_AUDIO_Play start 48k/24b/2ch tone=0 vol=6(was 0) ch0=2 rc=0x0
+  LIVE(START) CRUS 0400=0080 0409=0022 0411=0100 0415=0100 0429=0073 1700=0001
+  LIVE(START) CFG fsm=2 hdmi=0 hp=0 sp=1 gain=0x0273 cur=1/0 act=1/0 ctx_g=0273
+  LIVE(START) F4B0_MBOX hp=0 sp=1 pend=0 fs_pend=0
+  audio exit stop=1 cb=1341 entered=1341 bad=0 route_rc=0 play_rc=0 last=0xc445a480/8192 idx=0
+  exit frames=1639 tics=1597 ms=24293 code=0
+Log: s5ii_aud_final_2ch_log.txt (2,884 B, SHA b7d5d4a2...0792).
+
+Root causes fixed (in order):
+1. HDMAC needs the physical 0x4_ DRAM alias and 128-byte alignment
+   (translator 0x1_0F93_F110 + start gate 0x1_1D5D_9094). The cached 0x1_
+   alias and 64-byte alignment are rejected; callbacks were 0 before this.
+2. vol=6 is max DAC gain (0x0273). vol=10 maps to 0x0200 (mute).
+3. 0x1_1CA3_781C is NOT a yielding millisecond sleep. The real yielding
+   osal_dly_tsk is 0x1_1CA3_7064; 100 ms after AVIO_AUDIO_Play_Start lets
+   codec task TSK 0x98 dequeue F4B0 (sp=1, pend=0). Previously the high-
+   priority op 0x66 starved it and the output stayed off.
+4. 24-bit PCM must be left-justified in the 32-bit AUIF slot ([31:8]).
+   The old SFX shift <<8 put samples in [23:0] (~48 dB down, inaudible).
+   Correct SFX packing is int16 << 16. The audible lane test half was 667 Hz
+   (0x40000000), confirming [31:8].
+5. The 4ch dual-unit path (mode=0x10, 16,384 B blocks) produced a clean PCM
+   ring but audible ticks/grain (also on a 667 Hz sine). Switching to plain
+   2ch stereo on unit 0 (mode=0, 8,192 B blocks) is smooth and clean.
+   The codec speaker mixers use AIF1RX1/2, so 4ch is unnecessary.
+
+Notes:
+- 0x1700 reads 0x0001 (bit 15 low) even while audio is clean; GPIO 0x5000 /
+  0x1700 is not required for this audible speaker path.
+- The camera menu volume did not change the codec gain in Service Mode
+  (log still vol=6, was=0); the driver raises 0 to 6 temporarily.
+- No flash/EEPROM/calibration/persistent writes. Audio is opt-in (param0
+  bit 22); the no-audio fallback still works.
+
+Next: dials (T2), REC weapon-cycle (T3), and optional 24 MHz CNTVCT timing
+confirmation (T8). T13 is closed.
+
+T8 follow-up (2026-11-27): the final combined build is 367,072 B,
+SHA-256 fdbea99d…5d04, with the same 2ch audio code and CNTVCT_EL0 corrected
+to 24 MHz. Audio was live-verified clean on the preceding 661d8cd6 build;
+the T8 change only affects the CNTVCT timer constants (audio DMA/codec clock
+is independent). Timing evidence: s5ii_t8_timing_live.txt.
+
+Final combined build re-check (2026-11-27): 367,072 B, SHA fdbea99d…5d04
+(T8 24 MHz + same 2ch audio code) produced a smooth 10 s 667 Hz sine.
+SFX were live-verified clean on the preceding 661d8cd6 build; the audio
+code is unchanged.

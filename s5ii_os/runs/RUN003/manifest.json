@@ -1,0 +1,97 @@
+{
+  "anchors": {
+    "op66_handler": "0xaa0003e4",
+    "stock_match": true,
+    "trampoline_word": "0x00000000",
+    "tsk4302_site_a": "0x97fffcac",
+    "tsk4302_site_b": "0x97f09ebc"
+  },
+  "body": "DC-S5M2 (MC8223)",
+  "build_sha256": "be8ab76ab15ccbcc7ecc636e91cfb31d9b8adb2e2ff778cbaf44468e25ed2cf6",
+  "camera_state": {
+    "active_jobs": 0,
+    "active_mod_id": 4294967295,
+    "active_mod_state": 0,
+    "anchor_audit_ok": 1,
+    "audio_active": 0,
+    "audio_cb_hits": 40,
+    "dataset_count": 4,
+    "doom_arena_peak": 16777216,
+    "doom_launches": 0,
+    "err_count": 0,
+    "exit_code": 0,
+    "gr1_hidden": 0,
+    "heartbeat": 207,
+    "home_active_ms": 240,
+    "home_idle_ms": 3200,
+    "kheap_used": 128000,
+    "last_cmd_rc": 0,
+    "last_cmd_seq": 0,
+    "last_frame_status": 1,
+    "loaded_size": 407520,
+    "log_len": 248,
+    "magic": 1279414018,
+    "param0": 6553600,
+    "recipe_runs": 2,
+    "runtime_degraded": 0,
+    "shell_tskid": 16777725,
+    "state": "CLEAN_EXIT",
+    "total_jobs": 6,
+    "tsk4302_hooked": 0,
+    "uptime_ms": 1250,
+    "wb_exports": 0
+  },
+  "canonical_schema": "lightbulb-manifest-v0.4",
+  "control_run_id": "none",
+  "finished_utc": "2026-11-28T00:26:39Z",
+  "fw_id": "MC8223-FW3.7",
+  "link_recovery": {
+    "recovered": false,
+    "resets": 0,
+    "transport_timeouts": 0
+  },
+  "loader_sha256": "ce622522630a93bfd9fd9d781b4d5e0c26fd911baa66138f1f6d6d8874e4c33e",
+  "mode_tag": "service",
+  "param0": "0x00640000",
+  "recipe": "app-scan",
+  "recipe_body": "# Lightbulb read-only app-region scan (1 MiB safety window)\nmark app_scan_start\nscan\nstatus\n",
+  "result": {
+    "artifacts": [
+      "\\DATA\\APPSCAN.TXT"
+    ],
+    "audio_active_on_boot": true,
+    "audio_cb_hits": 40,
+    "ok": true,
+    "recipe_summary": {
+      "audio_cb_hits": 40,
+      "audio_enabled": true,
+      "frame_status": 1,
+      "manifest": "\\DATA\\RUN01\\manifest.json",
+      "run_id": 1,
+      "snaps": 2,
+      "steps_err": 0,
+      "steps_ok": 7
+    },
+    "sd_artifact": "\\DATA\\APPSCAN.TXT",
+    "warm_boot": true
+  },
+  "run_id": "RUN003",
+  "run_outcome": {
+    "duplicate_suppressed": false,
+    "export_state": "exported",
+    "ok": true,
+    "result_vocab": "OK"
+  },
+  "schema": "lightbulb-run-v0.4",
+  "started_utc": "2026-11-28T00:26:39Z",
+  "verified_restoration": {
+    "audio_stopped": true,
+    "gr1_restored": true,
+    "sd_artifacts_persistent": true,
+    "stock_anchors": true,
+    "trampoline_cleared": true,
+    "tsk4302_unhooked": true,
+    "verified": true
+  },
+  "write_class": 2
+}

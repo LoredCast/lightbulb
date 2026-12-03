@@ -1,0 +1,150 @@
+{
+  "ok": true,
+  "checks": [
+    {
+      "name": "crash_clip_exists",
+      "ok": true,
+      "detail": "camera_b13_raw_fallback_2026-11-29/evidence/clips/PS528845.MOV"
+    },
+    {
+      "name": "crash_clip_size",
+      "ok": true,
+      "detail": "21954888"
+    },
+    {
+      "name": "crash_clip_sha256",
+      "ok": true,
+      "detail": "d5deba8651986b8e496d89567c9c901609c9844862d458201ec224aef845870c"
+    },
+    {
+      "name": "stsd_present",
+      "ok": true,
+      "detail": "0x1de"
+    },
+    {
+      "name": "sample_entry_apcn",
+      "ok": true,
+      "detail": "apcn"
+    },
+    {
+      "name": "raster_1920x1080",
+      "ok": true,
+      "detail": "1920x1080"
+    },
+    {
+      "name": "sample_count_30",
+      "ok": true,
+      "detail": "30"
+    },
+    {
+      "name": "mdat_unfinalized",
+      "ok": true,
+      "detail": "1"
+    },
+    {
+      "name": "no_aprn_entry",
+      "ok": true,
+      "detail": "absent"
+    },
+    {
+      "name": "no_aprh_entry",
+      "ok": true,
+      "detail": "absent"
+    },
+    {
+      "name": "ref_528843_hash",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "ref_528844_hash",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "payload_prores_raw_expose.bin",
+      "ok": true,
+      "detail": "0eadb294328bdbecd4aa1ae1354d15573fa2ccb654aa3ec6b98443a0d206f0d6"
+    },
+    {
+      "name": "payload_prores_raw_600.bin",
+      "ok": true,
+      "detail": "6e858756a396fe95866f89e0b07425acca92b892971704aedd072ba64c2f96e2"
+    },
+    {
+      "name": "payload_prores_raw_600_v30.bin",
+      "ok": true,
+      "detail": "fbb240fb1eaaa2c9b5c3730b735f46fad4c7151acf2316e4ad7f2923cd837e06"
+    },
+    {
+      "name": "payload_prores_raw_fhd.bin",
+      "ok": true,
+      "detail": "6be58273626feff829482f59676d24ff3fc89d1122bdbb65e5799fe74f302e98"
+    },
+    {
+      "name": "payload_prores_raw_fhd2.bin",
+      "ok": true,
+      "detail": "59b79cd50f70c0274c4637e684f97addb8db0c44c14a06cbeea9ca208857442b"
+    },
+    {
+      "name": "preflight_ok",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "preflight_stock_words",
+      "ok": true,
+      "detail": "{\"model\": \"0x157\", \"fw_low16\": \"0x374\", \"sys_freq\": \"0x0\", \"active_fmt\": \"0x6\", \"handler\": \"0xaa0003e4\", \"cave_first4\": \"0x0\", \"gate\": \"0xd2804861\", \"p001\": \"0xffff\", \"ui\": \"0x10181ef\", \"fmtbuf\": \"0x4000b\", \"master_f2\": \"0xa\", \"master_f5\": \"0x8a7\", \"desc_bps\": \"0x840637c0\", \"desc_profile\": \"0x42\", \"mode_w\": \"0x1660\", \"mode_h\": \"0xbd0\", \"mode_f3c\": \"0x9\", \"mode_bps\": \"0x840533eb\", \"eep_fmt\": \"0x206\", \"eep_qual\": \"0x1ef\"}"
+    },
+    {
+      "name": "preflight_mode_row",
+      "ok": true,
+      "detail": "{\"model\": \"0x157\", \"fw_low16\": \"0x374\", \"sys_freq\": \"0x0\", \"active_fmt\": \"0x6\", \"handler\": \"0xaa0003e4\", \"cave_first4\": \"0x0\", \"gate\": \"0xd2804861\", \"p001\": \"0xffff\", \"ui\": \"0x10181ef\", \"fmtbuf\": \"0x4000b\", \"master_f2\": \"0xa\", \"master_f5\": \"0x8a7\", \"desc_bps\": \"0x840637c0\", \"desc_profile\": \"0x42\", \"mode_w\": \"0x1660\", \"mode_h\": \"0xbd0\", \"mode_f3c\": \"0x9\", \"mode_bps\": \"0x840533eb\", \"eep_fmt\": \"0x206\", \"eep_qual\": \"0x1ef\"}"
+    },
+    {
+      "name": "apply_t1a.json_applied",
+      "ok": true,
+      "detail": "applied"
+    },
+    {
+      "name": "apply_t1b.json_applied",
+      "ok": true,
+      "detail": "applied"
+    },
+    {
+      "name": "apply_t1b_v30.json_applied",
+      "ok": true,
+      "detail": "applied"
+    },
+    {
+      "name": "apply_t1d_fhd.json_applied",
+      "ok": true,
+      "detail": "applied"
+    },
+    {
+      "name": "apply_t1e_fhd2.json_applied",
+      "ok": true,
+      "detail": "applied"
+    },
+    {
+      "name": "t1e_master_f2_4",
+      "ok": true,
+      "detail": "{'want': '0x00000004', 'got': '0x00000004', 'ok': True}"
+    },
+    {
+      "name": "selection_active_fmt_9",
+      "ok": true,
+      "detail": "0x9"
+    },
+    {
+      "name": "selection_eep_qual_158",
+      "ok": true,
+      "detail": "0x158"
+    },
+    {
+      "name": "card_is_v30",
+      "ok": true,
+      "detail": "30"
+    }
+  ]
+}

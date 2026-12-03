@@ -1,0 +1,2 @@
+=== Lightbulb OS v0.4 boot #1 param0=0x640000 ===
+RECIPE[0]: snap/diff/frame/status/export OK

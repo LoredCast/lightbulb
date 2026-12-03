@@ -1,0 +1,355 @@
+{
+  "schema": "s5ii-b20-tdnr-floor-probe-v1",
+  "action": "apply",
+  "dry_run": false,
+  "executed_write": true,
+  "plan": {
+    "target_va_hex": "0x10f883e7e",
+    "target_pa_hex": "0x40f883e7e",
+    "op76_index_hex": "0x07c41f3f",
+    "target_preset": "max",
+    "target_word": {
+      "raw_u16": 65296,
+      "raw_hex": "0xff10",
+      "denom_lo": 16,
+      "numer_hi": 255,
+      "ratio": 15.9375,
+      "fast_path_lo80": false,
+      "preset": "max"
+    },
+    "predicted_vlog_iso640_wght": [
+      2047,
+      2047,
+      2047,
+      2047,
+      2047
+    ],
+    "volatile_ram_only": true,
+    "reverts_on_battery_pull": true
+  },
+  "write_verified_in_dram": true,
+  "before": {
+    "identity_and_table": {
+      "model_u16": 343,
+      "model_hex": "0x0157",
+      "fw_low16": 884,
+      "fw_low16_hex": "0x0374",
+      "table_va_hex": "0x10f883e7e",
+      "nr0": {
+        "raw_u16": 32896,
+        "raw_hex": "0x8080",
+        "denom_lo": 128,
+        "numer_hi": 128,
+        "ratio": 1.0,
+        "fast_path_lo80": true,
+        "preset": "stock"
+      },
+      "nr05": {
+        "raw_u16": 32896,
+        "raw_hex": "0x8080",
+        "denom_lo": 128,
+        "numer_hi": 128,
+        "ratio": 1.0,
+        "fast_path_lo80": true,
+        "preset": "stock"
+      },
+      "nr10": {
+        "raw_u16": 42624,
+        "raw_hex": "0xa680",
+        "denom_lo": 128,
+        "numer_hi": 166,
+        "ratio": 1.296875,
+        "fast_path_lo80": true,
+        "preset": null
+      },
+      "all_words_hex": [
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8680",
+        "0x8c80",
+        "0x9380",
+        "0x9980",
+        "0xa080",
+        "0xa680"
+      ]
+    },
+    "telemetry": {
+      "pq_3dnr_live_ctx": {
+        "va_hex": "0x110c89638",
+        "flag": 1,
+        "tick": 771,
+        "tick_hex": "0x303",
+        "wght_ch0": [
+          1024,
+          320,
+          256,
+          1280,
+          1280
+        ],
+        "wght_ch1": [
+          1024,
+          320,
+          256,
+          1280,
+          1280
+        ],
+        "wght_ch2": [
+          1024,
+          320,
+          256,
+          1280,
+          1280
+        ]
+      },
+      "tdnr0_mmio": {
+        "tdnrfrm_hex": "0x00000022",
+        "wght_ch0": [
+          1024,
+          320,
+          256,
+          1280,
+          1280
+        ],
+        "wght_ch1": [
+          1024,
+          320,
+          256,
+          1280,
+          1280
+        ],
+        "wght_ch2": [
+          1024,
+          320,
+          256,
+          1280,
+          1280
+        ],
+        "slopes_ch0_hex": [
+          "0x1fb11155",
+          "0x00000800"
+        ],
+        "ctx_matches_mmio": true
+      },
+      "pq_pro_b2b_elf_5c68": {
+        "va_hex": "0x110c85c68",
+        "elf_enable_34_hex": "0x00000000",
+        "thresh_7c_9c": [
+          0,
+          47,
+          38,
+          22,
+          16,
+          13,
+          11,
+          9,
+          8,
+          7,
+          7,
+          6,
+          6,
+          5,
+          5,
+          5,
+          4
+        ],
+        "scaled_9e_c0": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "scaled_ec_12e_nonzero": 9
+      }
+    }
+  },
+  "after": {
+    "identity_and_table": {
+      "model_u16": 343,
+      "model_hex": "0x0157",
+      "fw_low16": 884,
+      "fw_low16_hex": "0x0374",
+      "table_va_hex": "0x10f883e7e",
+      "nr0": {
+        "raw_u16": 65296,
+        "raw_hex": "0xff10",
+        "denom_lo": 16,
+        "numer_hi": 255,
+        "ratio": 15.9375,
+        "fast_path_lo80": false,
+        "preset": "max"
+      },
+      "nr05": {
+        "raw_u16": 32896,
+        "raw_hex": "0x8080",
+        "denom_lo": 128,
+        "numer_hi": 128,
+        "ratio": 1.0,
+        "fast_path_lo80": true,
+        "preset": "stock"
+      },
+      "nr10": {
+        "raw_u16": 42624,
+        "raw_hex": "0xa680",
+        "denom_lo": 128,
+        "numer_hi": 166,
+        "ratio": 1.296875,
+        "fast_path_lo80": true,
+        "preset": null
+      },
+      "all_words_hex": [
+        "0xff10",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8080",
+        "0x8680",
+        "0x8c80",
+        "0x9380",
+        "0x9980",
+        "0xa080",
+        "0xa680"
+      ]
+    },
+    "telemetry": {
+      "pq_3dnr_live_ctx": {
+        "va_hex": "0x110c89638",
+        "flag": 1,
+        "tick": 803,
+        "tick_hex": "0x323",
+        "wght_ch0": [
+          2047,
+          2047,
+          2047,
+          2047,
+          2047
+        ],
+        "wght_ch1": [
+          2047,
+          2047,
+          2047,
+          2047,
+          2047
+        ],
+        "wght_ch2": [
+          2047,
+          2047,
+          2047,
+          2047,
+          2047
+        ]
+      },
+      "tdnr0_mmio": {
+        "tdnrfrm_hex": "0x00000022",
+        "wght_ch0": [
+          2047,
+          2047,
+          2047,
+          2047,
+          2047
+        ],
+        "wght_ch1": [
+          2047,
+          2047,
+          2047,
+          2047,
+          2047
+        ],
+        "wght_ch2": [
+          2047,
+          2047,
+          2047,
+          2047,
+          2047
+        ],
+        "slopes_ch0_hex": [
+          "0x00000000",
+          "0x00000000"
+        ],
+        "ctx_matches_mmio": true
+      },
+      "pq_pro_b2b_elf_5c68": {
+        "va_hex": "0x110c85c68",
+        "elf_enable_34_hex": "0x00000000",
+        "thresh_7c_9c": [
+          47,
+          47,
+          38,
+          22,
+          16,
+          13,
+          11,
+          9,
+          8,
+          7,
+          7,
+          6,
+          6,
+          5,
+          5,
+          5,
+          4
+        ],
+        "scaled_9e_c0": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "scaled_ec_12e_nonzero": 9
+      }
+    }
+  },
+  "tdnr0_wght_changed": true,
+  "hint": "If write_verified_in_dram is True but tdnr0_wght_changed is False, nudge NR (e.g. -5 -> -4 -> -5) or ISO on-camera and re-run `status` to verify pq_3dnr re-evaluation."
+}

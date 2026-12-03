@@ -1,0 +1,115 @@
+{
+  "ok": true,
+  "checks": [
+    {
+      "name": "color_noise_string",
+      "ok": true,
+      "detail": "M_FILMMODE_ADJ_COLOR_NOISE] =  %d \n "
+    },
+    {
+      "name": "grain_string",
+      "ok": true,
+      "detail": "M_FILMMODE_ADJ_GRAIN_EFFECT] =  %d \n "
+    },
+    {
+      "name": "raw_sharp_string",
+      "ok": true,
+      "detail": "M_RAW_DEVELOPMENT_EFFECT_SHARP  = %d \n "
+    },
+    {
+      "name": "raw_nr_string",
+      "ok": true,
+      "detail": "M_RAW_DEVELOPMENT_EFFECT_NR  = %d \n "
+    },
+    {
+      "name": "no_video_adj_sharp",
+      "ok": true,
+      "detail": "absent"
+    },
+    {
+      "name": "builder_prologue",
+      "ok": true,
+      "detail": "0xa9b653f3"
+    },
+    {
+      "name": "builder_sends_packet",
+      "ok": true,
+      "detail": "bl 0x1CE525D0"
+    },
+    {
+      "name": "debug_reads_color_noise",
+      "ok": true,
+      "detail": "ldrb w1,[x20,#0x1a]"
+    },
+    {
+      "name": "debug_reads_grain",
+      "ok": true,
+      "detail": "ldrb w1,[x20,#0x48]"
+    },
+    {
+      "name": "makeyc_table_color_noise",
+      "ok": true,
+      "detail": "ptr=0x1f0e4010 pad=1"
+    },
+    {
+      "name": "ipu_edge_gain_string",
+      "ok": true,
+      "detail": "  ipu_in->unEdgeNormalizedGain:\t\t\t\t%d\n"
+    },
+    {
+      "name": "ipu_table_edge_gain",
+      "ok": true,
+      "detail": "ptr=0x1eac38c0 pad=1"
+    },
+    {
+      "name": "sdk_cnr_skip_string",
+      "ok": true,
+      "detail": "sdk:%s(%i): %s D_CE_IMGPIPE_SKIPC_CNR_OFL_CTRL is not skipped. ( CID=%d )\n"
+    },
+    {
+      "name": "sdk_r2y_edge_nr_string",
+      "ok": true,
+      "detail": "sdk:IM_R2Y_Ctrl_Edge_NoiseReduction error. r2y_ctrl_edge_cmn = NULL\n"
+    },
+    {
+      "name": "evidence_makeyc_enum_names.txt",
+      "ok": true,
+      "detail": "makeyc_enum_names.txt"
+    },
+    {
+      "name": "evidence_makeyc_table.txt",
+      "ok": true,
+      "detail": "makeyc_table.txt"
+    },
+    {
+      "name": "evidence_makeyc_strings.txt",
+      "ok": true,
+      "detail": "makeyc_strings.txt"
+    },
+    {
+      "name": "evidence_makeyc_debug_apply.dis",
+      "ok": true,
+      "detail": "makeyc_debug_apply.dis"
+    },
+    {
+      "name": "evidence_makeyc_builder.dis",
+      "ok": true,
+      "detail": "makeyc_builder.dis"
+    },
+    {
+      "name": "evidence_ipu_strings.txt",
+      "ok": true,
+      "detail": "ipu_strings.txt"
+    },
+    {
+      "name": "evidence_ipu_table.txt",
+      "ok": true,
+      "detail": "ipu_table.txt"
+    },
+    {
+      "name": "evidence_sdk_cnr_dge_strings.txt",
+      "ok": true,
+      "detail": "sdk_cnr_dge_strings.txt"
+    }
+  ]
+}

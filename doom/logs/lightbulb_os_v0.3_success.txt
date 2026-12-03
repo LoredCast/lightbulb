@@ -1,0 +1,29 @@
+Lumix Lightbulb OS v0.3 — HIL + live smoke pass (2026-11-27)
+
+Build: BULB.TXT 405,728 B
+SHA-256: 3bf84da93f6cdd88b4e2b859dcaf36f2de0b0ca327c471ac848149f6cb1bba1d
+Loader: 496 B, SHA-256 ce622522630a93bfd9fd9d781b4d5e0c26fd911baa66138f1f6d6d8874e4c33e
+
+VERIFIED:
+- make -C s5ii_os audit test hil: ALL GATES PASSED (failures=0).
+- Layout audit: 14 disjoint regions, 0 undefs, 0 FP/NEON, 0 LSE.
+- Standalone DOOM.TXT unchanged: 367,072 B SHA fdbea99d…5d04.
+- v0.2 live module acceptance retained (Workbench, Inspector, Settings, Doom, SHUTDOWN).
+
+V0.3 LIVE FIXES:
+1. Audio: rigctl research boots now include PARAM_AUDIO_ENABLE. The kernel
+   callback already accepts the manager's direct PCM pointer.
+2. Doom tearing: module/game display owners force a full 720x480 commit.
+   Dirty-row skipping remains UI-only; anti-clear is skipped during games.
+3. Boot: the RIG! CMD page sequence is reset on every boot. A stale
+   unacknowledged QUIT from a timed-out host session was shutting the kernel
+   down 166 ms after boot.
+4. rigctl global flags now work before or after the subcommand
+   (`rigctl up --execute --json`).
+
+HOST TOOLING:
+- Conservative paced op 0x76 upload, 8 s transfer timeout, three op 0x48
+  anchor reads, op 0x75 high-ring reads, and 1.5 s trigger-only timeout.
+- --warm checks first4 + the \BUL cave-path marker.
+
+No camera flash/EEPROM/calibration writes. Battery pull restores stock.

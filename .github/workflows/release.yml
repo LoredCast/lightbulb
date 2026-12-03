@@ -1,0 +1,34 @@
+# Push a tag like v2.1.1 to build everything and make a draft release.
+name: Release
+on:
+  push: { tags: ['v*'] }
+permissions: { contents: read }
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag must match the version in the code
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          grep -q "VERSION $v " studio/CMakeLists.txt
+          grep -q "versionName=\"$v\"" studio/packaging/android/AndroidManifest.xml
+          grep -q "\"FileVersion\", \"$v\"" studio/packaging/windows/lightbulb.rc
+  build:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+    with: { release: true }
+    secrets: inherit
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { path: files, merge-multiple: true }
+      - run: cd files && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Draft release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes --title "Lightbulb $GITHUB_REF_NAME"

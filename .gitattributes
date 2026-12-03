@@ -1,0 +1,12 @@
+* text=auto eol=lf
+*.bin binary
+*.png binary
+*.ico binary
+*.otf binary
+*.ttf binary
+doom/s5ii_doom/build/DOOM.TXT binary
+studio/third_party/** linguist-vendored
+doom/generic/** linguist-vendored
+research/** linguist-documentation
+research/evidence/** -text
+research/tables/** -text

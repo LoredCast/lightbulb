@@ -1,0 +1,195 @@
+// The whole UI. Owns the job runner; all slow work happens in jobs and comes back
+// through JobContext::post(), so everything in this class is touched only on the
+// UI thread, except `Worker`, which is touched only on the job thread.
+#pragma once
+
+#include <chrono>
+#include <map>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "core/bulbcfg.h"
+#include "core/camera.h"
+#include "core/jobs.h"
+#include "core/log.h"
+#include "core/sd_card.h"
+#include "core/settings.h"
+#include "nlohmann/json.hpp"
+
+struct SDL_Window;
+
+namespace lb::ui {
+
+enum Tab { TabSd = 0, TabStart = 1, TabPatches = 2, TabDiag = 3 };
+
+struct AppOptions {
+  bool force_demo = false;   // --demo: demo mode, settings are not saved
+  int initial_tab = TabSd;
+  bool demo_boot = false;    // --demo-boot: boot the demo camera at start (screenshots)
+  bool demo_patches = false; // --demo-patches: preselect a few patches (screenshots)
+  bool open_settings = false; // --settings: open the settings dialog (screenshots)
+  bool demo_deploy = false;  // --demo-deploy: run the SD install once the card is found (screenshots)
+};
+
+class App {
+ public:
+  App(SDL_Window* window, AppOptions opt);
+  ~App();
+  void frame();
+  bool idle() const;       // no job running or waiting
+  bool take_relayout() { bool r = relayout_; relayout_ = false; return r; }  // a dialog changed height
+  bool animating() const;  // a spinner or progress bar is on screen
+  bool request_quit();     // true: close now; false: the app asks the user first
+  bool wants_quit() { return quit_now_ || (std::exchange(close_clicked_, false) && request_quit()); }
+  bool go_back();          // phone back key; false: nothing to go back to
+
+ private:
+  using Clock = std::chrono::steady_clock;
+
+  // ---- worker-only state
+  struct Worker {
+    std::unique_ptr<Camera> cam;
+  };
+  std::shared_ptr<Worker> worker_ = std::make_shared<Worker>();
+
+  // File dialogs answer on another thread, maybe after the app is gone.
+  struct DialogLink { std::mutex mu; App* app; };
+  std::shared_ptr<DialogLink> dialog_link_ = std::make_shared<DialogLink>();
+
+  // ---- UI state
+  SDL_Window* window_;
+  AppOptions opt_;
+  Settings settings_;
+  SettingsWriter settings_writer_;
+  int tab_ = TabSd;
+
+  // SD
+  std::vector<SdCard> cards_;
+  std::map<std::string, BulbConfig> card_cfg_;
+  LocalBuild build_;
+  std::string sel_card_;  // mount path
+  bool cards_scanned_ = false;
+  bool scanning_ = false;
+  Clock::time_point last_scan_{};
+  std::optional<DeployReport> last_deploy_;
+  std::string ejected_label_;
+
+  // Camera
+  bool cam_checked_ = false, cam_connected_ = false, polling_ = false;
+  std::string cam_error_;
+  CameraStatus cam_{};
+  Clock::time_point last_poll_{};
+
+  struct ToolView { std::string title; std::string text; bool ok = true; int tab = TabStart; };  // tab: where the result shows
+  std::optional<ToolView> tool_out_;
+
+  // Patches
+  std::map<std::string, int> sel_;
+  int patch_target_ = 0;  // 0 camera, 1 SD card
+  char patch_filter_[64] = {};
+  bool changed_only_ = false;
+  bool top_action_visible_ = true;  // the big Apply/Save button is on screen
+  std::optional<ApplyReport> preview_;
+  bool open_preview_ = false;
+
+  // Diagnostics
+  int diag_tab_ = 0;
+  std::vector<LogEntry> activity_;  // copy of the activity log, refreshed when it changes
+  std::vector<std::string> activity_times_;
+  uint64_t activity_ver_ = 0;
+  std::string ram_log_;
+  LogsReport ram_diag_{};
+  bool ram_log_loaded_ = false, ram_log_tried_ = false;
+  std::vector<LogFile> sd_logs_;
+  std::string sd_logs_card_;  // card the list is for
+  std::string sd_log_name_, sd_log_text_;
+  std::string isp_raw_;
+  std::string isp_parsed_from_;  // isp_json_ was parsed from this text
+  nlohmann::json isp_json_;
+  std::optional<std::filesystem::path> last_bundle_;
+
+  // Asks before something that is hard to take back
+  struct Confirm { std::string title, text, button; std::function<void()> action, cancel = {}; };
+  std::optional<Confirm> confirm_;
+
+  // Chrome
+  bool quit_asked_ = false, quit_now_ = false, close_clicked_ = false, back_pressed_ = false;
+  bool relayout_ = false, settings_combo_open_ = false;
+  bool show_settings_ = false, show_activity_ = false;
+  float col_x_ = 0, col_w_ = 0;  // the centered content column, screen space
+  float settings_form_h_ = 0;
+  bool narrow_ = false;          // column < 640 px: stack side-by-side layouts
+  bool compact_ = false;         // column < 470 px: phone-sized, single column everything
+  uint64_t dismissed_outcome_ = 0;
+  Clock::time_point outcome_seen_{};
+  uint64_t outcome_seen_seq_ = 0;
+  std::string live_check_key_;   // folder + python the check below is for
+  std::string live_check_error_;
+  Clock::time_point live_check_at_{};
+  char repo_buf_[1024] = {}, bulb_buf_[1024] = {}, python_buf_[256] = {};
+
+  // ---- frame parts
+  void draw_header();
+  void draw_demo_banner();
+  void draw_footer();
+  void draw_settings();
+  void draw_activity();
+  void tab_sd();
+  void tab_start();
+  void tab_patches();
+  void tab_diagnostics();
+  void draw_tool_out();
+  void draw_confirm();
+  void open_settings();
+  void set_demo_mode(bool on);
+  void commit_settings_fields();
+  void go_to_tab(int t);
+  void draw_preview_popup();
+  void eject_button(float w);
+  void draw_card_row(const SdCard& c);
+
+  // ---- actions (each submits a job)
+  void scan_cards(bool quiet);
+  void deploy();
+  void eject();
+  void rebuild();
+  void poll_camera();
+  void reset_camera();
+  void boot(bool dry);
+  void unload_rec();
+  void rig(RigAction a);
+  void apply_patches(bool dry);
+  void restore_stock();
+  void save_patches_to_sd();
+  void load_patches_from_sd();
+  void read_ram_log();
+  void load_sd_logs();
+  void open_sd_log(const LogFile& f);
+  void isp_audit();
+  void export_bundle();
+  void add_folder_dialog();
+  void show_dialog(bool folder, std::function<void(App&, std::string)> fn);
+  void pick_build();
+  void save_bundle_copy();
+  void folder_picked(std::function<void(App&, std::string)> fn);  // asks for a folder
+
+  // ---- helpers
+  void save_settings();
+  void prepare_demo_assets();
+  std::filesystem::path bulb_path() const;
+  const SdCard* selected_card() const;
+  Selections pending_changes() const;
+  bool busy() const { return jobs_.view().user_work; }
+  std::filesystem::path helper_script() const;
+
+  // Declared last so it is destroyed first: the worker thread is joined before
+  // any other member goes away.
+  JobRunner jobs_;
+};
+
+}  // namespace lb::ui

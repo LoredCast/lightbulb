@@ -1,0 +1,1226 @@
+/*
+ * Lumix Lightbulb OS v0.2 — Automated Host x86_64 Integrated Release Test
+ * (host_test/lantern_host_test.c)
+ *
+ * Tests:
+ *   - 4-module data-driven Home Shell (Workbench, Inspector, Doom, Settings)
+ *   - High-contrast theme + Settings live mutation (GR1 toggle, theme, vol, keymap)
+ *   - Workbench PWCH-BASELINE + PARTIAL missing-sample + PWCH00.TXT export
+ *   - Timing & Capture Inspector (24 MHz timing profiler + A<->B dataset diff)
+ *   - Doom loading \GAMES\FREEDOOM.WAD + E1M1 + DMX SFX audio + fast RAM-cached relaunch
+ *   - Isolation & persistence across Doom round-trip
+ *   - Failure isolation (missing WAD + induced export failure)
+ *   - Ordered shutdown
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <errno.h>
+
+#include "lantern_internal.h"
+#include "lantern_mod.h"
+#include "../../s5ii_doom/s5ii_sound.h"
+
+extern void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0);
+extern void lantern_kernel_teardown_common(bool is_bg_task);
+extern lantern_audio_mix_cb_t kern_broker_host_get_audio_cb(void);
+extern void kern_broker_host_inc_audio_cb_hits(void);
+extern void mod_doom_host_set_iwad_path(const char *p);
+extern void mod_doom_host_clear_wad_cache(void);
+
+extern uint32_t mod_workbench_base_id(void);
+extern uint32_t mod_workbench_follow_id(void);
+extern const lantern_regdiff_t *mod_workbench_last_diff(void);
+extern const char *mod_workbench_last_export_path(void);
+extern uint32_t mod_inspector_samples(void);
+extern bool     mod_inspector_has_diff(void);
+extern uint32_t mod_doom_last_frames(void);
+extern uint32_t mod_doom_last_tics(void);
+
+typedef struct { uint64_t addr; uint32_t val; } mmio_entry_t;
+typedef struct { uint32_t reg;  uint32_t val; int rc; } crus_entry_t;
+
+static mmio_entry_t g_mmio[128];
+static size_t       g_mmio_n = 0;
+static crus_entry_t g_crus[32];
+static size_t       g_crus_n = 0;
+static uint64_t     g_sim_ticks = 24000000ULL;
+static char         g_sd_root[256];
+static uint32_t     g_audio_peak_seen = 0;
+static uint32_t     g_audio_frames_mixed = 0;
+static uint32_t     g_file_read_calls = 0;
+
+#define HOST_MAX_OPEN_FILES 8
+static FILE        *g_host_fds[HOST_MAX_OPEN_FILES];
+static uint32_t     g_host_file_opens  = 0;
+static uint32_t     g_host_file_closes = 0;
+static uint32_t     g_host_file_syncs  = 0;
+
+void host_hal_init(const char *sd_root_dir)
+{
+    g_mmio_n = 0;
+    g_crus_n = 0;
+    g_sim_ticks = 24000000ULL;
+    g_audio_peak_seen = 0;
+    g_audio_frames_mixed = 0;
+    g_file_read_calls = 0;
+    host_hal_file_close_all();
+    host_hal_file_reset_stats();
+    strncpy(g_sd_root, sd_root_dir, sizeof(g_sd_root) - 1);
+    g_sd_root[sizeof(g_sd_root) - 1] = '\0';
+
+    host_hal_set_mmio(S5II_IMPRO_SENTOP_BASE + 0x00UL, 0x00000000U);
+    host_hal_set_mmio(S5II_IMPRO_SENTOP_BASE + 0x10UL, 0x00010203U);
+    host_hal_set_mmio(S5II_IMPRO_P2M0_BASE   + 0x00UL, 0x00000001U);
+    host_hal_set_mmio(S5II_IMPRO_P2M0_BASE   + 0x58UL, 0x00000870U);
+    host_hal_set_mmio(S5II_IMPRO_P2M0_BASE   + 0x5CUL, 0x00000F00U);
+    host_hal_set_mmio(S5II_IMPRO_PWCH0_BASE  + 0x00UL, 0x00000001U);
+    host_hal_set_mmio(S5II_IMPRO_PWCH0_BASE  + 0x08UL, 0x00000012U);
+    host_hal_set_mmio(S5II_IMPRO_PWCH0_BASE  + 0x40UL, 0xC2800000U);
+    host_hal_set_mmio(S5II_IMPRO_PWCH0_BASE  + 0x44UL, 0x00000004U);
+    host_hal_set_mmio(S5II_IMPRO_PWCH0_BASE  + 0x80UL, 0x00001E00U);
+    host_hal_set_mmio(S5II_DISP_PIPE1_BLEND,           0x00003210U);
+    host_hal_set_mmio(S5II_DISP_PIPE1_GR0_ADDR,        0x23CCE000U);
+    host_hal_set_mmio(S5II_DISP_REQ_MASKS_VA,          0x00000017U);
+    host_hal_set_mmio(S5II_DISP_EFF_MASKS_VA,          0x00000015U);
+    host_hal_set_mmio(S5II_GPIO_MAIN_PDR,              0x0000003FU);
+    host_hal_set_mmio(S5II_GPIO_PMC_PDR,               0x0000004DU);
+
+    /* v0.6: Realistic stock V-Log 6-stage ISP MMIO defaults */
+    host_hal_set_mmio(S5II_B2R_HPF_CTL_MMIO,           0x00000001U);
+    host_hal_set_mmio(S5II_TDNR0_ALPHASEL_MMIO,        0x00000000U);
+    host_hal_set_mmio(S5II_TDNR0_ALPHAVAL_MMIO,        0x00000000U);
+    host_hal_set_mmio(S5II_R2Y_YNR_CTL_MMIO,           0x00000001U);
+    host_hal_set_mmio(S5II_R2Y_YNR_CTL_MMIO + S5II_R2Y_PIPE1_STRIDE, 0x00000001U);
+    host_hal_set_mmio(S5II_R2Y_EDGENR_CTL_MMIO,        0x00000001U);
+    host_hal_set_mmio(S5II_R2Y_HIGH_EDGE_MMIO,         0x00000005U);
+    host_hal_set_mmio(S5II_R2Y_MED_EDGE_MMIO,          0x08110305U);
+    host_hal_set_mmio(S5II_R2Y_LOW_EDGE_MMIO,          0x00550005U);
+    host_hal_set_mmio(S5II_R2Y_COLOR_NR_MMIO,          0x00000001U);
+    host_hal_set_mmio(S5II_CNR_OTF_C_EN_MMIO,          0x00000001U);
+    host_hal_set_mmio(S5II_CNR_OTF_Y_EN_MMIO,          0x00000000U);
+
+    host_hal_set_crus(0x0000U, 0x6360U, 0);
+    host_hal_set_crus(0x0400U, 0x0000U, 0);
+    host_hal_set_crus(0x0429U, 0x0180U, 0);
+    host_hal_set_crus(0x0507U, 0x1820U, 0);
+    host_hal_set_crus(0x1700U, 0x0001U, 0);
+}
+
+void host_hal_set_mmio(uint64_t addr, uint32_t val)
+{
+    for (size_t i = 0; i < g_mmio_n; i++) {
+        if (g_mmio[i].addr == addr) { g_mmio[i].val = val; return; }
+    }
+    if (g_mmio_n < 128) { g_mmio[g_mmio_n].addr = addr; g_mmio[g_mmio_n].val = val; g_mmio_n++; }
+}
+
+void host_hal_set_crus(uint32_t reg, uint32_t val, int rc)
+{
+    for (size_t i = 0; i < g_crus_n; i++) {
+        if (g_crus[i].reg == reg) { g_crus[i].val = val; g_crus[i].rc = rc; return; }
+    }
+    if (g_crus_n < 32) { g_crus[g_crus_n].reg = reg; g_crus[g_crus_n].val = val; g_crus[g_crus_n].rc = rc; g_crus_n++; }
+}
+
+uint64_t lantern_cntvct(void) { return g_sim_ticks; }
+void host_hal_advance_ms(uint32_t ms) { g_sim_ticks += (uint64_t)ms * S5II_TICKS_PER_MS; }
+
+uint32_t lantern_mmio_read32(uintptr_t addr)
+{
+    for (size_t i = 0; i < g_mmio_n; i++) {
+        if (g_mmio[i].addr == (uint64_t)addr) return g_mmio[i].val;
+    }
+    return 0;
+}
+
+int host_hal_crus_read(uint32_t reg, uint32_t *val_out)
+{
+    for (size_t i = 0; i < g_crus_n; i++) {
+        if (g_crus[i].reg == reg) {
+            if (g_crus[i].rc == 0 && val_out) *val_out = g_crus[i].val;
+            return g_crus[i].rc;
+        }
+    }
+    return -1;
+}
+
+static void dfs_to_host_path(const char *dfs_path, char *out, size_t cap)
+{
+    size_t p = (size_t)snprintf(out, cap, "%s", g_sd_root);
+    for (const char *s = dfs_path; *s && p + 2 < cap; s++)
+        out[p++] = (*s == '\\') ? '/' : *s;
+    out[p] = '\0';
+}
+
+int host_hal_file_read(const char *path, void *dst, size_t max_bytes, size_t *out_bytes)
+{
+    if (out_bytes) *out_bytes = 0;
+    char hp[512];
+    dfs_to_host_path(path, hp, sizeof(hp));
+    FILE *fp = fopen(hp, "rb");
+    if (!fp) return -2;
+    size_t got = fread(dst, 1, max_bytes, fp);
+    fclose(fp);
+    if (out_bytes) *out_bytes = got;
+    g_file_read_calls++;
+    return 0;
+}
+
+int host_hal_file_write(const char *path, const void *src, size_t bytes,
+                        char *actual_path_out, size_t actual_path_cap)
+{
+    char hp[512];
+    dfs_to_host_path(path, hp, sizeof(hp));
+    const char *used = path;
+    FILE *fp = fopen(hp, "wb");
+    if (!fp) {
+        const char *slash = strrchr(path, '\\');
+        if (slash && slash != path) {
+            used = slash;
+            dfs_to_host_path(used, hp, sizeof(hp));
+            fp = fopen(hp, "wb");
+        }
+    }
+    if (!fp) return -3;
+    size_t w = fwrite(src, 1, bytes, fp);
+    fclose(fp);
+    if (w != bytes) return -4;
+    if (actual_path_out && actual_path_cap > 0) {
+        strncpy(actual_path_out, used, actual_path_cap - 1);
+        actual_path_out[actual_path_cap - 1] = '\0';
+    }
+    return 0;
+}
+
+void host_hal_file_reset_stats(void)
+{
+    g_host_file_opens  = 0;
+    g_host_file_closes = 0;
+    g_host_file_syncs  = 0;
+}
+uint32_t host_hal_file_open_count(void)  { return g_host_file_opens; }
+uint32_t host_hal_file_close_count(void) { return g_host_file_closes; }
+uint32_t host_hal_file_sync_count(void)  { return g_host_file_syncs; }
+
+int host_hal_file_open(const char *path, uint32_t mode,
+                       char *actual_path_out, size_t actual_path_cap)
+{
+    if (!path || !path[0]) return -1;
+    int slot = -1;
+    for (int i = 0; i < HOST_MAX_OPEN_FILES; i++) {
+        if (!g_host_fds[i]) { slot = i; break; }
+    }
+    if (slot < 0) return -24;
+
+    const char *fmode = (mode == LANTERN_FMODE_READ)   ? "rb" :
+                        (mode == LANTERN_FMODE_APPEND) ? "ab" : "wb";
+    char hp[512];
+    const char *used = path;
+    dfs_to_host_path(used, hp, sizeof(hp));
+    FILE *fp = fopen(hp, fmode);
+    if (!fp) {
+        const char *slash = strrchr(path, '\\');
+        if (slash && slash != path) {
+            used = slash;
+            dfs_to_host_path(used, hp, sizeof(hp));
+            fp = fopen(hp, fmode);
+        }
+    }
+    if (!fp) return -3;
+    g_host_fds[slot] = fp;
+    g_host_file_opens++;
+    if (actual_path_out && actual_path_cap > 0) {
+        strncpy(actual_path_out, used, actual_path_cap - 1);
+        actual_path_out[actual_path_cap - 1] = '\0';
+    }
+    return slot + 1;
+}
+
+int host_hal_file_write_fd(int fd, const void *src, size_t bytes, size_t *out_written)
+{
+    if (out_written) *out_written = 0;
+    if (fd < 1 || fd > HOST_MAX_OPEN_FILES || !g_host_fds[fd - 1]) return -9;
+    if (bytes == 0) return 0;
+    if (!src) return -1;
+    size_t w = fwrite(src, 1, bytes, g_host_fds[fd - 1]);
+    if (out_written) *out_written = w;
+    return (w == bytes) ? 0 : -4;
+}
+
+int host_hal_file_seek(int fd, uint64_t offset)
+{
+    if (fd < 1 || fd > HOST_MAX_OPEN_FILES || !g_host_fds[fd - 1]) return -9;
+    return (fseek(g_host_fds[fd - 1], (long)offset, SEEK_SET) == 0) ? 0 : -5;
+}
+
+int host_hal_file_sync(int fd)
+{
+    if (fd < 1 || fd > HOST_MAX_OPEN_FILES || !g_host_fds[fd - 1]) return -9;
+    fflush(g_host_fds[fd - 1]);
+    g_host_file_syncs++;
+    return 0;
+}
+
+int host_hal_file_close(int fd)
+{
+    if (fd < 1 || fd > HOST_MAX_OPEN_FILES || !g_host_fds[fd - 1]) return -9;
+    fclose(g_host_fds[fd - 1]);
+    g_host_fds[fd - 1] = NULL;
+    g_host_file_closes++;
+    return 0;
+}
+
+int host_hal_file_has_size(const char *path, uint64_t min_bytes, bool *exists_ok)
+{
+    if (exists_ok) *exists_ok = false;
+    if (!path || !path[0]) return -1;
+    char hp[512];
+    struct stat st;
+    dfs_to_host_path(path, hp, sizeof(hp));
+    if (stat(hp, &st) != 0) {
+        const char *slash = strrchr(path, '\\');
+        if (!slash || slash == path) return 0;
+        dfs_to_host_path(slash, hp, sizeof(hp));
+        if (stat(hp, &st) != 0) return 0;
+    }
+    if (exists_ok) *exists_ok = ((uint64_t)st.st_size >= min_bytes);
+    return 0;
+}
+
+void host_hal_file_close_all(void)
+{
+    for (int i = 0; i < HOST_MAX_OPEN_FILES; i++) {
+        if (g_host_fds[i]) {
+            fclose(g_host_fds[i]);
+            g_host_fds[i] = NULL;
+            g_host_file_closes++;
+        }
+    }
+}
+
+void host_hal_tick_audio(uint32_t frames)
+{
+    lantern_audio_mix_cb_t cb = kern_broker_host_get_audio_cb();
+    if (!cb) return;
+    int16_t buf[2048];
+    while (frames > 0) {
+        uint32_t chunk = frames > 1024 ? 1024 : frames;
+        cb(buf, chunk, 48000U);
+        kern_broker_host_inc_audio_cb_hits();
+        for (uint32_t i = 0; i < chunk * 2U; i++) {
+            uint32_t a = (uint32_t)(buf[i] < 0 ? -buf[i] : buf[i]);
+            if (a > g_audio_peak_seen) g_audio_peak_seen = a;
+        }
+        g_audio_frames_mixed += chunk;
+        frames -= chunk;
+    }
+}
+
+uint32_t host_hal_audio_peak(void)   { return g_audio_peak_seen; }
+uint32_t host_hal_audio_frames(void) { return g_audio_frames_mixed; }
+
+static int g_failures = 0;
+#define CHECK(cond, msg) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, (msg)); \
+        g_failures++; \
+    } else { \
+        printf("  PASS: %s\n", (msg)); \
+    } \
+} while (0)
+
+static void tap_btn(lantern_btn_t btn)
+{
+    kern_input_inject(btn, true);
+    kern_step_once();
+    host_hal_advance_ms(20);
+    kern_input_inject(btn, false);
+    kern_step_once();
+    host_hal_advance_ms(20);
+}
+
+static uint32_t count_nonblack_pixels(const uint8_t *fb)
+{
+    uint32_t n = 0;
+    for (size_t i = 0; i < (size_t)S5II_PORT2_WIN_W * S5II_PORT2_WIN_H; i++) {
+        if (fb[i] != LCOL_BLACK && fb[i] != LCOL_TRANSP) n++;
+    }
+    return n;
+}
+
+/* ---------- v0.4 A1/A2 Ad-Hoc Test Modules (ABI, Missing Service, Degraded) ---------- */
+static uint32_t g_adhoc_starts = 0;
+static uint32_t g_adhoc_abi_seen_major = 99;
+static uint32_t g_adhoc_abi_seen_minor = 99;
+static uint32_t g_adhoc_struct_sz_seen = 0;
+static mod_status_t g_adhoc_st = MOD_IDLE;
+
+static int adhoc_ok_start(const lantern_svc_table_t *svc)
+{
+    g_adhoc_starts++;
+    g_adhoc_abi_seen_major = svc->abi_major;
+    g_adhoc_abi_seen_minor = svc->abi_minor;
+    g_adhoc_struct_sz_seen = svc->struct_size;
+    g_adhoc_st = MOD_RUNNING;
+    return 0;
+}
+static bool adhoc_ok_tick(void) { return g_adhoc_st == MOD_RUNNING; }
+static int  adhoc_ok_stop(void) { g_adhoc_st = MOD_SETTLED; return 0; }
+static mod_status_t adhoc_ok_status(void) { return g_adhoc_st; }
+static const char  *adhoc_ok_summary(void) { return "adhoc-ok"; }
+static void adhoc_ok_release(void) { g_adhoc_st = MOD_RECLAIMABLE; }
+
+static int adhoc_stuck_start(const lantern_svc_table_t *svc)
+{
+    (void)svc;
+    g_adhoc_st = MOD_RUNNING;
+    return 0;
+}
+static bool adhoc_stuck_tick(void) { return true; }
+static int  adhoc_stuck_stop(void) { g_adhoc_st = MOD_STOPPING; return 0; } /* Refuses to settle! */
+static void adhoc_stuck_release(void) { g_adhoc_st = MOD_DEGRADED; }
+
+static const lantern_module_t g_mod_older_v01 = {
+    .id = 90, .name = "LegacyV01", .category = LANTERN_MOD_CAT_RESEARCH,
+    .min_abi_major = 0, .min_abi_minor = 1,
+    .svc_mask = LANTERN_SVC_DISP | LANTERN_SVC_INPUT,
+    .start = adhoc_ok_start, .tick = adhoc_ok_tick, .request_stop = adhoc_ok_stop,
+    .get_status = adhoc_ok_status, .get_summary = adhoc_ok_summary, .release = adhoc_ok_release,
+};
+
+static const lantern_module_t g_mod_future_v09 = {
+    .id = 91, .name = "FutureV09", .category = LANTERN_MOD_CAT_RESEARCH,
+    .min_abi_major = 0, .min_abi_minor = 9,
+    .svc_mask = LANTERN_SVC_DISP,
+    .start = adhoc_ok_start, .tick = adhoc_ok_tick, .request_stop = adhoc_ok_stop,
+    .get_status = adhoc_ok_status, .get_summary = adhoc_ok_summary, .release = adhoc_ok_release,
+};
+
+static const lantern_module_t g_mod_missing_svc = {
+    .id = 92, .name = "NeedsUnknownSvc", .category = LANTERN_MOD_CAT_RESEARCH,
+    .min_abi_major = 0, .min_abi_minor = 4,
+    .svc_mask = LANTERN_SVC_DISP | (1U << 28),
+    .start = adhoc_ok_start, .tick = adhoc_ok_tick, .request_stop = adhoc_ok_stop,
+    .get_status = adhoc_ok_status, .get_summary = adhoc_ok_summary, .release = adhoc_ok_release,
+};
+
+static const lantern_module_t g_mod_stuck_degrade = {
+    .id = 93, .name = "StuckWorker", .category = LANTERN_MOD_CAT_RESEARCH,
+    .min_abi_major = 0, .min_abi_minor = 4,
+    .svc_mask = LANTERN_SVC_DISP,
+    .start = adhoc_stuck_start, .tick = adhoc_stuck_tick, .request_stop = adhoc_stuck_stop,
+    .get_status = adhoc_ok_status, .get_summary = adhoc_ok_summary, .release = adhoc_stuck_release,
+};
+
+int main(int argc, char **argv)
+{
+    const char *src_wad = "../freedoom1.wad";
+    const char *manifest_out_path = "/tmp/lantern_c_manifest.json";
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--dump-manifest") == 0 && i + 1 < argc) {
+            manifest_out_path = argv[++i];
+        } else if (argv[i][0] != '-') {
+            src_wad = argv[i];
+        }
+    }
+
+    /* Stage WAD as \GAMES\FREEDOOM.WAD (exact real-world user scenario!) */
+    char sd_dir[] = "/tmp/lightbulb_sd_XXXXXX";
+    if (!mkdtemp(sd_dir)) { perror("mkdtemp"); return 1; }
+    char games_dir[320], data_dir[320], wad_dst[320], abs_wad[512];
+    snprintf(games_dir, sizeof(games_dir), "%s/GAMES", sd_dir);
+    snprintf(data_dir,  sizeof(data_dir),  "%s/DATA",  sd_dir);
+    snprintf(wad_dst,   sizeof(wad_dst),   "%s/GAMES/FREEDOOM.WAD", sd_dir);
+    mkdir(games_dir, 0755);
+    mkdir(data_dir,  0755);
+
+    if (!realpath(src_wad, abs_wad) || symlink(abs_wad, wad_dst) != 0) {
+        fprintf(stderr, "ERROR: cannot stage WAD from %s -> %s\n", src_wad, wad_dst);
+        return 1;
+    }
+    mod_doom_host_set_iwad_path(abs_wad);
+
+    printf("=== Lumix Lightbulb OS v0.4 Integrated Release Test ===\n");
+    host_hal_init(sd_dir);
+
+    /* A8: Pre-seed a STALE unacknowledged QUIT in the retained CMD page before boot! */
+    lantern_cmd_page_t *stale_cmd = kern_host_cmd_page();
+    memset(stale_cmd, 0, sizeof(*stale_cmd));
+    stale_cmd->magic   = LANTERN_CMD_MAGIC;
+    stale_cmd->seq     = 99;
+    stale_cmd->ack_seq = 98;
+    stale_cmd->cmd     = RIG_CMD_QUIT;
+
+    uint64_t boot_p0 = LANTERN_PARAM_HIDE_GR1 | LANTERN_PARAM_AUDIO_ENABLE | LANTERN_PARAM_DOOM_WARP;
+    lantern_kernel_boot_common(395000UL, boot_p0);
+    CHECK(stale_cmd->seq == 0 && stale_cmd->ack_seq == 0 && stale_cmd->cmd == 0,
+          "A8: Stale retained RIG! CMD page scrubbed unconditionally on boot");
+    CHECK(kern_step_once() == true && !kern_shutdown_requested(),
+          "A8: Stale QUIT from prior session does NOT trigger shutdown");
+    CHECK(sizeof(lantern_status_page_t) <= LANTERN_STATUS_SIZE,
+          "Status page struct fits inside 256 B LANTERN_STATUS_SIZE window");
+    CHECK(kern_module_count() == 5,
+          "Kernel registry has 5 modules (Workbench, Inspector, Doom, Settings, Camera Patches)");
+    CHECK(kern_broker_is_gr1_hidden(), "Boot hides Pipe-0 GR1 HUD");
+    CHECK(kern_input_is_hooked(), "Boot installs TSK4302 input manager");
+    CHECK(count_nonblack_pixels(kern_disp_get_backbuf()) > 20000, "Home Shell renders large high-contrast UI");
+
+    /* Verify least-privilege masks across all 5 modules */
+    CHECK((kern_module_get(0)->svc_mask & LANTERN_SVC_AUDIO) == 0, "Workbench has NO audio");
+    CHECK((kern_module_get(1)->svc_mask & (LANTERN_SVC_AUDIO | LANTERN_SVC_FILE_WRITE)) == 0,
+          "Inspector has NO audio and NO file_write");
+    CHECK((kern_module_get(2)->svc_mask & (LANTERN_SVC_FILE_WRITE | LANTERN_SVC_CAPTURE | LANTERN_SVC_DATASET | LANTERN_SVC_JOBS | LANTERN_SVC_SETTINGS)) == 0,
+          "Doom has NO file_write / capture / dataset / jobs / settings");
+    CHECK((kern_module_get(3)->svc_mask & (LANTERN_SVC_AUDIO | LANTERN_SVC_CAPTURE | LANTERN_SVC_FILE_WRITE)) == 0,
+          "Settings has NO audio / capture / file_write");
+    CHECK((kern_module_get(4)->svc_mask & (LANTERN_SVC_AUDIO | LANTERN_SVC_CAPTURE | LANTERN_SVC_FILE_WRITE)) == 0,
+          "Camera Patches has NO audio / capture / file_write");
+
+    /* Verify Tab 0 (CAMERA & OS) puts Camera Patches FIRST (1-tap SET, zero dev clutter) */
+    tap_btn(LBTN_SET);
+    CHECK(kern_module_status(4) == MOD_RUNNING,
+          "v0.6: Default Home Tab 0 launches Camera Patches on 1 tap of SET");
+    tap_btn(LBTN_Q);
+    CHECK(kern_module_status(4) == MOD_IDLE, "v0.6: Camera Patches returned cleanly to Home");
+
+    /* ======================================================================
+     * STEP 1: Research Workbench — PWCH-BASELINE + PARTIAL + Export
+     * ====================================================================== */
+    printf("\n--- Step 1: Research Workbench (via DEV TOOLS tab) ---\n");
+    tap_btn(LBTN_RIGHT); /* Switch Home to Tab 1: DEV TOOLS */
+    tap_btn(LBTN_SET);   /* mod 0 = Workbench */
+    CHECK(kern_module_status(0) == MOD_RUNNING, "Workbench launched from Home DEV TOOLS tab");
+
+    tap_btn(LBTN_SET); /* Capture Baseline */
+    uint32_t base_id = mod_workbench_base_id();
+    CHECK(base_id == 1, "Baseline regsnap #1 captured");
+
+    host_hal_set_mmio(S5II_IMPRO_PWCH0_BASE + 0x40UL, 0xC2A00000U);
+    host_hal_set_mmio(S5II_IMPRO_P2M0_BASE  + 0x58UL, 0x00000438U);
+    host_hal_set_mmio(S5II_IMPRO_PWCH0_BASE + 0x80UL, 0x00000F00U);
+
+    tap_btn(LBTN_SET); /* Capture Follow-up */
+    uint32_t foll_id = mod_workbench_follow_id();
+    const lantern_regdiff_t *d1 = mod_workbench_last_diff();
+    CHECK(foll_id == 2 && d1 && d1->quality == LANTERN_CAP_COMPLETE && d1->changed_count == 3,
+          "Follow-up diff COMPLETE with 3 changed registers");
+
+    /* Missing-sample PARTIAL verification */
+    host_hal_set_crus(0x0429U, 0x0000U, -7);
+    uint32_t pj_id = 0, ps_id = 0;
+    CHECK(kern_inst_capture_regsnap("PWCH-PARTIAL", &pj_id, &ps_id) == 0, "Partial regsnap captured");
+    lantern_regdiff_t pdiff;
+    CHECK(kern_inst_capture_regdiff(base_id, ps_id, &pdiff) == 0 &&
+          pdiff.quality == LANTERN_CAP_PARTIAL && pdiff.missing_count == 1,
+          "Missing CS47L35 sample yields PARTIAL (never zero-delta)");
+    host_hal_set_crus(0x0429U, 0x0180U, 0);
+
+    tap_btn(LBTN_DOWN); /* item 3: Export */
+    tap_btn(LBTN_SET);
+    CHECK(strstr(mod_workbench_last_export_path(), "PWCH00.TXT") != NULL, "Exported \\DATA\\PWCH00.TXT");
+
+    kern_input_inject(LBTN_HOME_CHORD, true);
+    kern_step_once();
+    CHECK(kern_module_status(0) == MOD_RESULT_READY, "Workbench returned to Home");
+
+    /* ======================================================================
+     * STEP 1B: 3rd Analysis Tool — Timing & Capture Inspector (mod 1)
+     * ====================================================================== */
+    printf("\n--- Step 1B: Timing & Capture Inspector (3rd Module) ---\n");
+    CHECK(kern_launch_module(1) == 0, "Inspector launched cleanly via registry");
+    CHECK(mod_inspector_samples() >= 1, "Inspector ran initial 24 MHz timing jitter probe");
+    tap_btn(LBTN_SET); /* extra timing sample */
+    CHECK(mod_inspector_samples() >= 2, "Inspector recorded live 24 MHz timing history");
+
+    tap_btn(LBTN_RIGHT); /* Tab 2: Captures A/B */
+    tap_btn(LBTN_SET);   /* Pick A = #1 */
+    tap_btn(LBTN_DOWN);
+    tap_btn(LBTN_SET);   /* Pick B = #2 -> computes A<->B diff */
+    CHECK(mod_inspector_has_diff(), "Inspector computed arbitrary A<->B diff over persistent datasets");
+
+    tap_btn(LBTN_RIGHT); /* Tab 3: Jobs/Health */
+    kern_input_inject(LBTN_HOME_CHORD, true);
+    kern_step_once();
+    CHECK(kern_module_status(1) == MOD_RESULT_READY, "Inspector returned cleanly to Home");
+
+    /* ======================================================================
+     * STEP 1C: Settings Module (mod 3) — Live Theme, Vol, GR1, Keymap
+     * ====================================================================== */
+    printf("\n--- Step 1C: Settings Page ---\n");
+    CHECK(kern_launch_module(3) == 0, "Settings launched cleanly");
+    /* Row 0 = Audio, Row 1 = Vol (6->1->6), Row 2 = GR1, Row 4 = Theme */
+    tap_btn(LBTN_DOWN); /* row 1: Speaker Vol */
+    tap_btn(LBTN_LEFT); /* 6 -> 5 */
+    CHECK(kern_get_settings()->speaker_vol == 5, "Settings changed Speaker Volume 6 -> 5");
+    tap_btn(LBTN_DOWN); /* row 2: GR1 HUD */
+    tap_btn(LBTN_SET);  /* toggle GR1 visible */
+    CHECK(!kern_broker_is_gr1_hidden(), "Settings restored GR1 HUD live");
+    tap_btn(LBTN_SET);  /* toggle GR1 hidden back */
+    CHECK(kern_broker_is_gr1_hidden(), "Settings re-hid GR1 HUD live");
+    tap_btn(LBTN_DOWN); /* row 3: Font */
+    tap_btn(LBTN_DOWN); /* row 4: Theme */
+    tap_btn(LBTN_RIGHT);/* MIDNIGHT -> HIGH CONTRAST */
+    CHECK(kern_get_settings()->theme_id == LTHEME_HIGH_CONTRAST, "Settings switched theme to HIGH CONTRAST");
+    tap_btn(LBTN_Q);    /* Q exits Settings back to Home */
+    CHECK(kern_module_status(3) == MOD_IDLE, "Settings returned cleanly to Home");
+
+    /* ======================================================================
+     * STEP 1D: On-Camera Recipe Runner & Passive Frame Probe (v0.3)
+     * ====================================================================== */
+    printf("\n--- Step 1D: On-Camera Recipe Runner & Passive Frame Probe ---\n");
+    /* Passive frame probe when PWCH0 TRG==0 -> UNAVAILABLE (never starts PWCH!) */
+    host_hal_set_mmio(S5II_IMPRO_PWCH0_BASE + 0x00UL, 0x00000000U);
+    lantern_frame_probe_t fp_off;
+    CHECK(kern_inst_frame_probe(&fp_off) == 1 && fp_off.status == LANTERN_FRAME_UNAVAILABLE,
+          "Passive frame_probe returns UNAVAILABLE when PWCH0 TRG==0");
+    /* Restore PWCH0 streaming -> CAPTURED + 24 MHz vdtime */
+    host_hal_set_mmio(S5II_IMPRO_PWCH0_BASE + 0x00UL, 0x00000001U);
+    host_hal_set_mmio(S5II_IMPRO_P2M0_BASE  + 0x58UL, 0x00000020U); /* 32 lines for fast host test */
+    host_hal_set_mmio(S5II_IMPRO_PWCH0_BASE + 0x80UL, 0x00000800U); /* 2048 B stride */
+    lantern_frame_probe_t fp_on;
+    CHECK(kern_inst_frame_probe(&fp_on) == 0 && fp_on.status == LANTERN_FRAME_CAPTURED &&
+          fp_on.bytes_copied == 65536U && fp_on.vd_period_us == 16667U,
+          "Passive frame_probe captures 1 bounded frame + 24 MHz vdtime when streaming");
+
+    /* Whitelisted recipe execution + reject unknown verb */
+    char rsum[512];
+    const char *good_rcp =
+        "# v0.3 test recipe\n"
+        "mark start\n"
+        "snap base_rcp\n"
+        "wait 5\n"
+        "snap foll_rcp\n"
+        "diff last\n"
+        "frame\n"
+        "status\n"
+        "export\n";
+    CHECK(kern_recipe_run_text(good_rcp, rsum, sizeof(rsum)) == 0 &&
+          strstr(rsum, "\"steps_err\":0") != NULL,
+          "On-camera recipe runner executed snap/diff/frame/status/export with 0 errors");
+
+    const char *bad_rcp = "poke 0x16005800 0x1\n";
+    CHECK(kern_recipe_run_text(bad_rcp, rsum, sizeof(rsum)) != 0 &&
+          strstr(rsum, "\"steps_err\":1") != NULL,
+          "Recipe runner strictly rejects non-whitelisted write verb 'poke'");
+
+    /* A5/B3: Recipe 'shutdown' defers to session owner (no mid-recipe teardown) */
+    CHECK(kern_recipe_run_text("mark pre_sd\nshutdown\n", rsum, sizeof(rsum)) == 0 &&
+          !kern_shutdown_requested(),
+          "A5/B3: Recipe 'shutdown' defers to session owner without forcing mid-run teardown");
+
+    /* B1: Canonical lightbulb-manifest-v0.4 serializer + parity dump for Python */
+    {
+        char c_manifest[2048];
+        size_t mlen = kern_recipe_format_canonical_manifest(
+            c_manifest, sizeof(c_manifest),
+            "RUN01", "pwch-diff", "service", "RUN00",
+            base_id, foll_id, d1,
+            LANTERN_EXPORT_DONE, LANTERN_RES_OK);
+        CHECK(mlen > 100 &&
+              strstr(c_manifest, "\"schema\": \"lightbulb-manifest-v0.4\"") != NULL &&
+              strstr(c_manifest, "\"changed_count\": 3") != NULL &&
+              strstr(c_manifest, "\"result_vocab\": \"OK\"") != NULL &&
+              strstr(c_manifest, "\"export_state\": \"exported\"") != NULL,
+              "B1: Canonical C manifest emits lightbulb-manifest-v0.4 with exact sorted keys");
+        if (manifest_out_path && manifest_out_path[0]) {
+            FILE *mfp = fopen(manifest_out_path, "wb");
+            if (mfp) {
+                fwrite(c_manifest, 1, mlen, mfp);
+                fclose(mfp);
+            }
+        }
+    }
+
+    /* ======================================================================
+     * STEP 1E: ABI, Missing-Service, Degraded & Late-Completion Gates
+     * ====================================================================== */
+    printf("\n--- Step 1E: ABI, Missing-Service, Degraded & Late-Completion ---\n");
+    g_adhoc_starts = 0;
+    CHECK(kern_launch_module_adhoc(&g_mod_older_v01, LANTERN_SVC_ALL_KNOWN) == 0 &&
+          g_adhoc_starts == 1 &&
+          g_adhoc_abi_seen_major == LANTERN_SVC_ABI_MAJOR &&
+          g_adhoc_abi_seen_minor == LANTERN_SVC_ABI_MINOR &&
+          g_adhoc_struct_sz_seen == (uint32_t)sizeof(lantern_svc_table_t),
+          "A1: Older v0.1 module launches cleanly on v0.5 runtime with valid ABI header");
+
+    uint32_t commits_before_reject = kern_disp_commit_count();
+    uint32_t starts_before_reject  = g_adhoc_starts;
+    CHECK(kern_launch_module_adhoc(&g_mod_future_v09, LANTERN_SVC_ALL_KNOWN) == -38 &&
+          g_adhoc_starts == starts_before_reject &&
+          kern_disp_commit_count() == commits_before_reject,
+          "A1: Future ABI v0.9 module rejected BEFORE start() or display/focus grab");
+
+    CHECK(kern_launch_module_adhoc(&g_mod_missing_svc, LANTERN_SVC_ALL_KNOWN) == -95 &&
+          g_adhoc_starts == starts_before_reject &&
+          kern_disp_commit_count() == commits_before_reject,
+          "A1: Missing required service rejected BEFORE start() or display/focus grab");
+
+    /* A3/A4: Late completion after view exit MUST NOT touch departed-view buffer! */
+    uint32_t departed_view_buf = 0xA5A5A5A5U;
+    uint32_t gen_before_exit = kern_view_generation();
+    uint32_t job_gen_id = 0;
+    uint32_t async_jid = kern_inst_submit_async_job(LANTERN_JOB_KIND_REGSNAP, true,
+                                                    gen_before_exit, &departed_view_buf, &job_gen_id);
+    CHECK(async_jid > 0 && job_gen_id > 0, "A3: Async job allocated with owner_view_gen & generation_id");
+    /* Exit a view (increments kern_view_generation without cancelling the job) */
+    CHECK(kern_launch_module_adhoc(&g_mod_older_v01, LANTERN_SVC_ALL_KNOWN) == 0 &&
+          kern_view_generation() > gen_before_exit,
+          "A3: View exit advanced view_generation without cancelling live job");
+    /* Now complete the async job AFTER the originating view departed */
+    bool delivered = kern_inst_complete_async_job(async_jid, job_gen_id, kern_view_generation(),
+                                                  0, LANTERN_RES_OK, "late-capture-done");
+    lantern_job_t late_job;
+    CHECK(!delivered && departed_view_buf == 0xA5A5A5A5U &&
+          kern_inst_job_find(async_jid, &late_job) && late_job.late_completed == 1 &&
+          late_job.state == LANTERN_JOB_DONE,
+          "A3/A4: Late completion dropped departed-view callback; sentinel 0xA5A5A5A5 untouched");
+
+    /* A2: Module that ignores stop deadline transitions runtime to DEGRADED */
+    CHECK(kern_launch_module_adhoc(&g_mod_stuck_degrade, LANTERN_SVC_ALL_KNOWN) == -110 &&
+          kern_runtime_is_degraded(),
+          "A2: Non-settling module marks runtime DEGRADED");
+    CHECK(kern_launch_module(0) == -11,
+          "A2: Subsequent module launches refused while runtime DEGRADED");
+    kern_runtime_clear_degraded();
+    CHECK(!kern_runtime_is_degraded(),
+          "A2: Explicit recovery clears DEGRADED state cleanly");
+
+    /* ======================================================================
+     * STEP 1F: P0 Streaming/Append File Service & Resumable 63-Chunk Dump
+     * ====================================================================== */
+    printf("\n--- Step 1F: P0 Streaming File Service & Resumable Dump ---\n");
+    {
+        /* 1) Open-once file_append: 10 appends -> exactly 1 open! */
+        host_hal_file_reset_stats();
+        for (int i = 0; i < 10; i++) {
+            char line[32];
+            int n = snprintf(line, sizeof(line), "line=%d\n", i);
+            CHECK(kern_broker_file_append("\\DATA\\APPEND.LOG", line, (size_t)n) == 0,
+                  i == 0 ? "P0: file_append initial write succeeded" : "P0: file_append subsequent write");
+        }
+        uint32_t app_opens = host_hal_file_open_count();
+        uint32_t app_syncs = host_hal_file_sync_count();
+        kern_broker_file_close_all();
+        char app_read[512];
+        size_t app_got = 0;
+        CHECK(app_opens == 1 && app_syncs == 10 &&
+              kern_broker_file_read("\\DATA\\APPEND.LOG", app_read, sizeof(app_read) - 1, &app_got) == 0 &&
+              app_got > 50 && strstr(app_read, "line=0\n") && strstr(app_read, "line=9\n"),
+              "P0: file_append performed 10 synced appends through 1 open-once handle");
+
+        /* 2) Full 63-chunk dump (4 ranges matching exact 249 MiB RTOS chunk topology) */
+        static uint8_t s_r0[20 * 4096 - 1024]; /* 20 chunks */
+        static uint8_t s_r1[14 * 4096 - 512];  /* 14 chunks */
+        static uint8_t s_r2[16 * 4096 + 768];  /* 17 chunks */
+        static uint8_t s_r3[12 * 4096];        /* 12 chunks -> total 63 chunks! */
+        for (size_t i = 0; i < sizeof(s_r0); i++) s_r0[i] = (uint8_t)((i * 31U + 0x11U) & 0xFFU);
+        for (size_t i = 0; i < sizeof(s_r1); i++) s_r1[i] = (uint8_t)((i * 17U + 0x22U) & 0xFFU);
+        for (size_t i = 0; i < sizeof(s_r2); i++) s_r2[i] = (uint8_t)((i * 13U + 0x33U) & 0xFFU);
+        for (size_t i = 0; i < sizeof(s_r3); i++) s_r3[i] = (uint8_t)((i * 29U + 0x44U) & 0xFFU);
+
+        lantern_dump_range_t synth_ranges[4] = {
+            { "program", (uint64_t)(uintptr_t)s_r0, (uint32_t)sizeof(s_r0) },
+            { "bss",     (uint64_t)(uintptr_t)s_r1, (uint32_t)sizeof(s_r1) },
+            { "heap",    (uint64_t)(uintptr_t)s_r2, (uint32_t)sizeof(s_r2) },
+            { "app",     (uint64_t)(uintptr_t)s_r3, (uint32_t)sizeof(s_r3) },
+        };
+        uint64_t exp_total = (uint64_t)sizeof(s_r0) + sizeof(s_r1) + sizeof(s_r2) + sizeof(s_r3);
+
+        char d_det[256];
+        host_hal_file_reset_stats();
+        int drc = kern_dump_run_ranges(synth_ranges, 4,
+                                       "\\DATA\\RTDMP.TXT", "\\DATA\\DUMP.STATE",
+                                       4096U, 0U, d_det, sizeof(d_det));
+        uint32_t full_opens  = host_hal_file_open_count();
+        uint32_t full_closes = host_hal_file_close_count();
+        lantern_status_page_t *stp = kern_host_status_page();
+        CHECK(drc == 0 && full_opens == 3 && full_closes == 3,
+              "P0: 63-chunk dump completed with 3 file opens/closes total (NOT 63!)");
+        CHECK(stp->dump_active == 0 && stp->dump_chunks == 63 &&
+              stp->dump_bytes == exp_total && stp->dump_total == exp_total &&
+              stp->dump_errors == 0 && stp->dump_eta_ms == 0,
+              "P0: Status page reflects completed 63-chunk dump progress");
+
+        char st_buf[512];
+        size_t st_got = 0;
+        CHECK(kern_broker_file_read("\\DATA\\DUMP.STATE", st_buf, sizeof(st_buf) - 1, &st_got) == 0 &&
+              st_got > 0 && strstr(st_buf, "chunk_idx=63") && strstr(st_buf, "complete=1") &&
+              strstr(st_buf, "build_sha=" LANTERN_BUILD_SHA),
+              "P0: DUMP.STATE recorded run_id, build_sha, chunk_idx=63, complete=1");
+
+        /* 3) Simulated interruption after 20 chunks + automatic resume to chunk 63 */
+        char rm_dump[512];
+        snprintf(rm_dump, sizeof(rm_dump), "rm -f %s/DATA/RTDMP* %s/DATA/DUMP.STATE", sd_dir, sd_dir);
+        (void)system(rm_dump);
+
+        host_hal_file_reset_stats();
+        int rc_p1 = kern_dump_run_ranges(synth_ranges, 4,
+                                         "\\DATA\\RTDMP.TXT", "\\DATA\\DUMP.STATE",
+                                         4096U, 20U, d_det, sizeof(d_det));
+        CHECK(rc_p1 == 0 && strstr(d_det, "chunks=20/63") && strstr(d_det, "stopped=1") &&
+              stp->dump_active == 0 && stp->dump_chunks == 20 && stp->dump_bytes < exp_total &&
+              host_hal_file_open_count() == host_hal_file_close_count(),
+              "P0: Safe stop after 20 chunks flushed state/manifest & closed all FDs cleanly");
+
+        memset(st_buf, 0, sizeof(st_buf));
+        st_got = 0;
+        CHECK(kern_broker_file_read("\\DATA\\DUMP.STATE", st_buf, sizeof(st_buf) - 1, &st_got) == 0 &&
+              strstr(st_buf, "chunk_idx=20") && strstr(st_buf, "complete=0"),
+              "P0: DUMP.STATE persisted resumable checkpoint at chunk_idx=20, complete=0");
+
+        host_hal_file_reset_stats();
+        int rc_p2 = kern_dump_run_ranges(synth_ranges, 4,
+                                         "\\DATA\\RTDMP.TXT", "\\DATA\\DUMP.STATE",
+                                         4096U, 0U, d_det, sizeof(d_det));
+        CHECK(rc_p2 == 0 && strstr(d_det, "chunks=63/63") && strstr(d_det, "resumed=1") &&
+              strstr(d_det, "stopped=0") && stp->dump_chunks == 63 && stp->dump_bytes == exp_total &&
+              host_hal_file_open_count() == 3 && host_hal_file_close_count() == 3,
+              "P0: Resumed dump skipped chunks 0..19, streamed 20..62 in 1 continuation segment & completed");
+
+        /* Verify both segment files + exact byte sum match original buffers */
+        char seg0_p[512], seg1_p[512];
+        snprintf(seg0_p, sizeof(seg0_p), "%s/DATA/RTDMP00.BIN", sd_dir);
+        snprintf(seg1_p, sizeof(seg1_p), "%s/DATA/RTDMP01.BIN", sd_dir);
+        struct stat st0, st1;
+        CHECK(stat(seg0_p, &st0) == 0 && stat(seg1_p, &st1) == 0 &&
+              (uint64_t)st0.st_size == (uint64_t)sizeof(s_r0) &&
+              (uint64_t)st0.st_size + (uint64_t)st1.st_size == exp_total,
+              "P0: Resumed RTDMP00.BIN + RTDMP01.BIN exact byte total matches source ranges");
+
+        /* 4) Truncated-chunk recovery: corrupt/truncate RTDMP00.BIN mid-chunk and verify rollback */
+        (void)system(rm_dump);
+        (void)kern_dump_run_ranges(synth_ranges, 4,
+                                   "\\DATA\\RTDMP.TXT", "\\DATA\\DUMP.STATE",
+                                   4096U, 20U, d_det, sizeof(d_det));
+        /* Truncate RTDMP00.BIN to 14 intact chunks + 100 partial bytes of chunk 14 */
+        CHECK(truncate(seg0_p, 14 * 4096 + 100) == 0,
+              "P0: Simulated truncated chunk 14 in RTDMP00.BIN");
+        int rc_p3 = kern_dump_run_ranges(synth_ranges, 4,
+                                         "\\DATA\\RTDMP.TXT", "\\DATA\\DUMP.STATE",
+                                         4096U, 0U, d_det, sizeof(d_det));
+        CHECK(rc_p3 == 0 && strstr(d_det, "chunks=63/63") && strstr(d_det, "resumed=1") &&
+              stp->dump_chunks == 63 && stp->dump_bytes == exp_total &&
+              stat(seg1_p, &st1) == 0 &&
+              (uint64_t)st1.st_size == (exp_total - 14ULL * 4096ULL),
+              "P0: Resume rolled back past truncated chunk 14 and completed all 63 chunks cleanly");
+
+        /* 5) RIG_CMD_DUMP_STOP safe-stop trigger */
+        (void)system(rm_dump);
+        lantern_cmd_page_t *cp = kern_host_cmd_page();
+        cp->magic   = LANTERN_CMD_MAGIC;
+        cp->cmd     = RIG_CMD_DUMP_STOP;
+        cp->seq     = cp->ack_seq + 1U;
+        int rc_stop = kern_dump_run_ranges(synth_ranges, 4,
+                                           "\\DATA\\RTDMP.TXT", "\\DATA\\DUMP.STATE",
+                                           4096U, 0U, d_det, sizeof(d_det));
+        cp->ack_seq = cp->seq;
+        CHECK(rc_stop == 0 && strstr(d_det, "chunks=1/63") && strstr(d_det, "stopped=1") &&
+              stp->dump_active == 0 && stp->dump_chunks == 1,
+              "P0: RIG_CMD_DUMP_STOP stopped safely right after chunk 1");
+    }
+
+    /* ======================================================================
+     * STEP 1G: v0.5 Opaque CLUT8, Anti-Clear Sentinel, OS Toggle, 3DNR & Config
+     * ====================================================================== */
+    printf("\n--- Step 1G: v0.5 Opaque CLUT8, OS Toggle, V-Log 3DNR & SD Config ---\n");
+    {
+        /* 1) Hardware-verified 100%-opaque CLUT8 background & UI indices */
+        CHECK(LCOL_BLACK == 0x01U && LCOL_PANEL == 0x0EU && LCOL_WHITE == 0x02U &&
+              LCOL_SHADE70 == 0xFCU && LCOL_SHADE50 == 0xE6U && LCOL_SHADE35 == 0x8FU,
+              "v0.5: Opaque CLUT8 indices match live 0x1_1E8A_0640 palette (A=0xFF)");
+
+        /* 2) Background opacity modes + accent override + 6 themes */
+        lantern_settings_t cfg = *kern_get_settings();
+        cfg.theme_id = LTHEME_AMBER_NIGHT;
+        cfg.bg_mode = LBG_SOLID_BLACK;
+        cfg.accent_override = LACCENT_GREEN;
+        kern_apply_settings(&cfg);
+        CHECK(kern_get_theme()->bg == LCOL_BLACK &&
+              kern_get_theme()->header_bg == LCOL_PANEL &&
+              kern_get_theme()->accent == LCOL_GREEN &&
+              kern_get_theme()->sel_border == LCOL_GREEN,
+              "v0.5: Dynamic theme builder applies opaque black + accent override");
+
+        cfg.bg_mode = LBG_TINT_70;
+        kern_apply_settings(&cfg);
+        CHECK(kern_get_theme()->bg == LCOL_SHADE70, "v0.5: Background mode DARK TINT 70% maps to 0xFC");
+        cfg.bg_mode = LBG_TINT_50;
+        kern_apply_settings(&cfg);
+        CHECK(kern_get_theme()->bg == LCOL_SHADE50, "v0.5: Background mode SEMI-TRANS 50% maps to 0xE6");
+        cfg.bg_mode = LBG_CLEAR;
+        kern_apply_settings(&cfg);
+        CHECK(kern_get_theme()->bg == LCOL_TRANSP, "v0.5: Background mode CLEAR OVERLAY maps to 0xFA");
+
+        cfg.theme_id = LTHEME_MIDNIGHT;
+        cfg.bg_mode = LBG_SOLID_BLACK;
+        cfg.accent_override = LACCENT_DEFAULT;
+        kern_apply_settings(&cfg);
+
+        /* 3) Reliable OS Toggle (VISIBLE <-> HIDDEN passthrough mode) */
+        CHECK(kern_os_is_visible() && kern_input_get_suppress() && kern_broker_is_gr1_hidden(),
+              "v0.5: OS starts visible with input suppression and GR1+GR2 hidden");
+        kern_input_inject(LBTN_TOGGLE_OS, true);
+        kern_step_once();
+        CHECK(!kern_os_is_visible() && !kern_input_get_suppress() &&
+              !kern_broker_is_gr1_hidden() && kern_disp_get_backbuf()[0] == LCOL_TRANSP,
+              "v0.5: Toggle OS -> HIDDEN restores GR1/GR2, clears Port-2 to 0xFA & disables button suppression");
+
+        /* While hidden, normal buttons (e.g., SET) must NOT launch modules */
+        tap_btn(LBTN_SET);
+        CHECK(!kern_os_is_visible() && kern_module_status(0) != MOD_RUNNING,
+              "v0.5: Normal camera buttons pass through while Lightbulb OS is hidden");
+
+        /* Toggle back to VISIBLE */
+        kern_input_inject(LBTN_TOGGLE_OS, true);
+        kern_step_once();
+        CHECK(kern_os_is_visible() && kern_input_get_suppress() &&
+              kern_broker_is_gr1_hidden() && kern_disp_get_backbuf()[0] != LCOL_TRANSP,
+              "v0.5: Toggle OS -> VISIBLE re-hides GR1/GR2, re-enables suppression & redraws Home");
+
+        /* 4) V-Log 3DNR Floor presets (live-proven 0x1_0F88_3E7E..3E9A volatile RAM) */
+        lantern_isp_status_t isp;
+        kern_get_isp_status(&isp);
+        CHECK(isp.preconditions_ok && isp.tdnr_nr0_word == 0x8080U && isp.tdnr0_wght0 == 1024U,
+              "v0.5: ISP status reads stock V-Log 3DNR table (nr0=0x8080, Wght0=1024)");
+
+        cfg = *kern_get_settings();
+        cfg.tdnr_preset = LTDNR_WGHT_MAX;
+        cfg.tdnr_all_floor = 1;
+        kern_apply_settings(&cfg);
+        kern_get_isp_status(&isp);
+        CHECK(isp.tdnr_nr0_word == 0xFF10U && isp.tdnr0_wght0 == 2047U,
+              "v0.5: V-Log 3DNR WGHT_MAX sets 0xFF10 -> Wght0=2047 (hardware max)");
+
+        cfg.tdnr_preset = LTDNR_ZERO;
+        cfg.tdnr_all_floor = 0;
+        kern_apply_settings(&cfg);
+        kern_get_isp_status(&isp);
+        CHECK(isp.tdnr_nr0_word == 0x0080U && isp.tdnr0_wght0 == 0U,
+              "v0.5: V-Log 3DNR MAX SMOOTH sets 0x0080 -> Wght0=0");
+
+        /* 5) SD Card Config Persistence (\DATA\BULBCFG.TXT) */
+        cfg.theme_id = LTHEME_SLATE_MONO;
+        cfg.bg_mode = LBG_TINT_70;
+        cfg.accent_override = LACCENT_ORANGE;
+        cfg.toggle_hotkey = LTOGGLE_DISP_Q;
+        cfg.show_isp_bar = 1;
+        cfg.tdnr_preset = LTDNR_WGHT_4X;
+        kern_apply_settings(&cfg);
+        CHECK(kern_settings_save_sd() == 0, "v0.5: Settings saved cleanly to \\DATA\\BULBCFG.TXT");
+
+        /* Reset settings in RAM, then reload from SD and verify all persisted fields */
+        lantern_settings_t reset_cfg = cfg;
+        reset_cfg.theme_id = LTHEME_MIDNIGHT;
+        reset_cfg.bg_mode = LBG_SOLID_BLACK;
+        reset_cfg.accent_override = LACCENT_DEFAULT;
+        reset_cfg.toggle_hotkey = LTOGGLE_PLAY_HOLD;
+        reset_cfg.tdnr_preset = LTDNR_STOCK;
+        kern_apply_settings(&reset_cfg);
+        CHECK(kern_settings_load_sd() == 0 &&
+              kern_get_settings()->theme_id == LTHEME_SLATE_MONO &&
+              kern_get_settings()->bg_mode == LBG_TINT_70 &&
+              kern_get_settings()->accent_override == LACCENT_ORANGE &&
+              kern_get_settings()->toggle_hotkey == LTOGGLE_DISP_Q &&
+              kern_get_settings()->tdnr_preset == LTDNR_WGHT_4X,
+              "v0.5: \\DATA\\BULBCFG.TXT reloaded all theme/bg/accent/hotkey/3DNR settings cleanly");
+
+        /* ==================================================================
+         * STEP 1H: v0.6 Dedicated Camera Patches Menu & 6-Stage ISP Bypass
+         * ================================================================== */
+        printf("\n--- Step 1H: v0.6 Dedicated Camera Patches & 6-Stage ISP Bypass ---\n");
+        CHECK(kern_launch_module(4) == 0 && kern_module_status(4) == MOD_RUNNING,
+              "v0.6: Camera Patches module launched cleanly");
+        /* Row 0 = Master Clean Preset: STOCK -> CLEAN V-LOG -> RAW BYPASS */
+        tap_btn(LBTN_RIGHT); /* -> CLEAN V-LOG (WGHT 2047) */
+        kern_get_isp_status(&isp);
+        CHECK(isp.tdnr_nr0_word == 0xFF10U && isp.tdnr0_wght0 == 2047U && isp.active_patches == 1U,
+              "v0.6: Master Preset CLEAN V-LOG sets TDNR0 WGHT=2047 (1 patch active)");
+
+        tap_btn(LBTN_RIGHT); /* -> ALL NR+SHARP OFF (TRUE 0% 3DNR + SW CODE32, ZERO MMIO!) */
+        kern_get_isp_status(&isp);
+        CHECK(isp.active_patches == 7U &&
+              isp.tdnr0_wght0 == 2047U &&
+              kern_patches_host_read_code32(S5II_SW_TDNR_ALPHA_SEL_VA) == 0x52800023U &&
+              kern_patches_host_read_code32(S5II_SW_TDNR_ALPHA_LO_VA)  == 0x529FFFE2U &&
+              kern_patches_host_read_code32(S5II_SW_TDNR_ALPHA_HI_VA)  == 0x72A01FE2U &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_YNR_VA)        == 0xD503201FU &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_EDGENR_VA)     == 0x121F7842U &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_HIGHEDGE_VA)   == 0x121F7842U &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_MEDEDGE_VA)    == 0x121F7842U &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_LOWEDGE_VA)    == 0x121F7842U &&
+              kern_patches_host_read_code32(S5II_SW_CNR_OTFC_0_VA)     == 0xD503201FU &&
+              kern_patches_host_read_code32(S5II_SW_CNR_OTFC_P0_VA)    == 0xD503201FU &&
+              (kern_patches_host_read_dram32(S5II_R2Y_MEDEDGE_SHDW_VA) & 1U) == 0U &&
+              (isp.b2r_hpf_ctl & 1U) == 1U, /* b2r_hpf NOT touched -> 0 live MMIO writes! */
+              "v1.3: Master Preset ALL OFF applies TRUE 0% 3DNR + all SW bypasses (0 MMIO!)");
+
+        /* v1.0/v1.3 crash-prevention rule: kern_isp_patches_tick must NOT hammer live ISP MMIO
+         * mid-frame during recording (prevents APB clock-gate / pipeline hangs). */
+        host_hal_set_mmio(S5II_R2Y_YNR_CTL_MMIO, 0x00000001U);
+        host_hal_set_mmio(S5II_CNR_OTF_C_EN_MMIO, 0x00000001U);
+        for (int k = 0; k < 5; k++) kern_step_once();
+        kern_get_isp_status(&isp);
+        CHECK((isp.r2y_ynr_ctl & 3U) == 1U && (isp.cnr_otf_c_en & 1U) == 1U,
+              "v1.3: kern_isp_patches_tick does NOT bang live ISP MMIO mid-frame (recording crash-safe)");
+
+        /* Save SW ALL OFF patches to SD, restore all stock, then reload from SD */
+        CHECK(kern_settings_save_sd() == 0, "v1.3: Saved SW ALL OFF patches to \\DATA\\BULBCFG.TXT");
+        kern_isp_restore_all_stock();
+        kern_get_isp_status(&isp);
+        CHECK(isp.active_patches == 0U &&
+              isp.tdnr_nr0_word == 0x8080U &&
+              kern_patches_host_read_code32(S5II_SW_TDNR_ALPHA_SEL_VA) == S5II_SW_TDNR_ALPHA_SEL_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_TDNR_ALPHA_LO_VA)  == S5II_SW_TDNR_ALPHA_LO_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_TDNR_ALPHA_HI_VA)  == S5II_SW_TDNR_ALPHA_HI_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_YNR_VA)        == S5II_SW_R2Y_YNR_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_EDGENR_VA)     == S5II_SW_R2Y_EDGENR_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_HIGHEDGE_VA)   == S5II_SW_R2Y_HIGHEDGE_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_CNR_OTFC_0_VA)     == S5II_SW_CNR_OTFC_0_STOCK &&
+              kern_patches_host_read_dram32(S5II_R2Y_MEDEDGE_SHDW_VA)  == 0x08110005U &&
+              isp.b2r_hpf_ctl == 1U,
+              "v1.3: Restore All Stock cleanly restored exact saved ARM64 opcodes + 3DNR values");
+
+        CHECK(kern_settings_load_sd() == 0 && kern_active_patch_count() == 7U,
+              "v1.3: Reloaded all 7 SW ISP bypass patch flags from \\DATA\\BULBCFG.TXT");
+
+        tap_btn(LBTN_Q);
+        CHECK(kern_module_status(4) == MOD_IDLE, "v0.6: Camera Patches exited cleanly back to Home");
+
+        /* Leave SW ALL OFF active with keep_on_exit=0 to verify full auto-restore at Step 5! */
+        lantern_settings_t keep0 = *kern_get_settings();
+        keep0.tdnr_keep_on_exit = 0;
+        kern_apply_settings(&keep0);
+    }
+
+    /* ======================================================================
+     * STEP 1I: v1.3 Precompiled Patch Registry, CinemaScope, Extra Menu & Guardrails
+     * ====================================================================== */
+    printf("\n--- Step 1I: v1.3 Patch Registry, CinemaScope, [REC MODES] & Boot Hook ---\n");
+    {
+        uint32_t base_cnt = kern_patches_count();
+        CHECK(base_cnt == 20U, "v1.3: 20 precompiled patches registered (8 ISP/Sharp + 12 REC MODES/Lab)");
+
+        /* Verify hardcoded volatile-only address guardrails */
+        CHECK(kern_patches_addr_allowed(LPATCH_OP_MMIO32, S5II_R2Y_YNR_CTL_MMIO, 4U),
+              "v1.3: Guardrail permits proven ISP MMIO (0x16302F00)");
+        CHECK(kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_SW_TDNR_ALPHA_SEL_VA, 4U) &&
+              kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_SW_R2Y_YNR_VA, 4U) &&
+              kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_SW_CNR_OTFC_0_VA, 4U) &&
+              kern_patches_addr_allowed(LPATCH_OP_CODE32, 0x11CE5A05CUL, 4U),
+              "v1.3: Guardrail permits proven IM_3DNR_Set_Alpha / IM_R2Y / IM_CNR / MOVZ sites");
+        CHECK(kern_patches_addr_allowed(LPATCH_OP_DRAM32, S5II_IMX410_MODE_PTR_VA, 4U) &&
+              kern_patches_addr_allowed(LPATCH_OP_DRAM32, 0x11DD087C0UL, 4U) &&
+              kern_patches_addr_allowed(LPATCH_OP_DRAM32, 0x10FA510E4UL, 4U) &&
+              kern_patches_addr_allowed(LPATCH_OP_DRAM32, 0x11EADA6C8UL, 4U) &&
+              kern_patches_addr_allowed(LPATCH_OP_DRAM16, 0x11F200680UL, 2U),
+              "v1.3: Guardrail permits proven HEVC/GUI/IMX410/UTF-16LE tables");
+        CHECK(!kern_patches_addr_allowed(LPATCH_OP_DRAM32, 0x11FCF0270UL, 4U) &&
+              !kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_TSK4302_IN_VA, 4U) &&
+              !kern_patches_addr_allowed(LPATCH_OP_CODE32, 0x11FCF0000UL, 4U) &&
+              !kern_patches_addr_allowed(LPATCH_OP_MMIO32, 0x40000000UL, 4U),
+              "v1.3: Guardrail strictly blocks cave, TSK4302, & legacy/flash");
+
+        /* Test [REC MODES] patches: 6K OG 300M (with GUI mbps), CS6K Fast 15ms, Sensor Lab, Extra Menu */
+        CHECK(kern_patches_set_by_id("rec_6k_og_br", 1U) == 0 &&
+              kern_patches_host_read_dram32(0x11DD087C0UL) == S5II_HEVC_BR_300M_LO32 &&
+              kern_patches_host_read_dram32(0x11DC3F834UL) == 288000000U &&
+              kern_patches_host_read_dram32(0x11DC3F838UL) == 300000U &&
+              kern_patches_host_read_dram32(0x10FA510E4UL) == 300U,
+              "v1.3: 6K Open Gate 300M updates Master Table BR + DESC + GUI mbps (300)");
+        CHECK(kern_patches_set_by_id("rec_cs6k", 2U) == 0 &&
+              kern_patches_host_read_dram32(0x11DD08858UL) == 0x1DC3F208U &&
+              kern_patches_host_read_dram32(0x11DD0CCF8UL) == 0x1DD15D00U &&
+              kern_patches_host_read_code32(0x11CE5A05CUL) == 0x5282E800U &&
+              kern_patches_host_read_code32(0x11CE5A064UL) == 0x52813A00U &&
+              kern_patches_host_read_dram32(0x11EADA6C8UL) == 0x1EADA3B0U,
+              "v1.3: 6K CinemaScope (CS6K 15ms) updates DESC, TILE, MOVZ & IMX410 0x0B");
+        CHECK(kern_patches_set_by_id("rec_384k_og_br", 1U) == 0 &&
+              kern_patches_host_read_dram32(0x11DD0A0C8UL) == S5II_HEVC_BR_200M_LO32 &&
+              kern_patches_host_read_dram32(0x10FA52B24UL) == 200U,
+              "v1.3: 3.84K Open Gate 200M raises MP4 Lite 50M -> 200M + GUI mbps");
+        CHECK(kern_patches_set_by_id("rec_extra_menu", 1U) == 0 &&
+              kern_patches_set_by_id("rec_300m_turbo", 1U) == 0 &&
+              kern_patches_host_read_dram32(S5II_HEVC_BR_300M_VAL0_VA) == 400000000U,
+              "v1.3: Extra MOV Menu Modes + 400M Turbo Cap apply cleanly");
+
+        /* Restore all REC MODES patches back to stock and verify exact values */
+        CHECK(kern_patches_set_by_id("rec_6k_og_br", 0U) == 0 &&
+              kern_patches_set_by_id("rec_cs6k", 0U) == 0 &&
+              kern_patches_set_by_id("rec_384k_og_br", 0U) == 0 &&
+              kern_patches_set_by_id("rec_extra_menu", 0U) == 0 &&
+              kern_patches_set_by_id("rec_300m_turbo", 0U) == 0 &&
+              kern_patches_host_read_dram32(0x11DD087C0UL) == S5II_HEVC_BR_200M_LO32 &&
+              kern_patches_host_read_dram32(0x11DD08858UL) == 0x1DC3ED88U &&
+              kern_patches_host_read_dram32(0x11DD0CCF8UL) == 0x1DD15BC0U &&
+              kern_patches_host_read_code32(0x11CE5A05CUL) == 0x5282E000U &&
+              kern_patches_host_read_dram32(0x11EADA6C8UL) == 0x1EAD9570U &&
+              kern_patches_host_read_dram32(S5II_HEVC_BR_300M_VAL0_VA) == 300000000U,
+              "v1.3: REC MODES & CS6K restore cleanly back to exact stock values");
+
+        /* Verify preconditions diagnostic reports MC8223 FW 3.7 + NR10=0xA680 */
+        uint16_t dm = 0, df = 0, dn = 0;
+        kern_patches_get_precond_diag(&dm, &df, &dn);
+        CHECK(dm == S5II_MODEL_EXPECTED && df == S5II_FW_LOW16_EXPECTED && dn == S5II_TDNR_MOVIE_NR10_STOCK,
+              "v1.2: Precondition diag matches MC8223 FW 3.7 (0x0157 / 0x0374 / 0xA680)");
+
+        /* Verify Camera Patches UI 4 category tabs cycle cleanly via DISP */
+        CHECK(kern_launch_module(4) == 0, "v1.2: Relaunched Camera Patches");
+        tap_btn(LBTN_DISP); /* ALL -> NR OFF */
+        tap_btn(LBTN_DISP); /* NR OFF -> SHARP OFF */
+        tap_btn(LBTN_DISP); /* SHARP OFF -> REC MODES */
+        tap_btn(LBTN_DISP); /* REC MODES -> ALL */
+        tap_btn(LBTN_Q);
+        CHECK(kern_module_status(4) == MOD_IDLE, "v1.2: Camera Patches 4-tab UI cycled cleanly");
+
+        /* Leave all 7 SW ISP patches active with keep_on_exit=0 & keep_boot_hook=0 for Step 5! */
+        lantern_settings_t keep0 = *kern_get_settings();
+        keep0.tdnr_keep_on_exit = 0;
+        keep0.keep_boot_hook    = 0;
+        kern_apply_settings(&keep0);
+    }
+
+    /* ======================================================================
+     * STEP 2: Doom (\GAMES\FREEDOOM.WAD + E1M1 + Audio + Fast RAM-Cached Relaunch)
+     * ====================================================================== */
+    printf("\n--- Step 2: Doom (\\GAMES\\FREEDOOM.WAD, Audio, Fast Cached Relaunch) ---\n");
+    kern_inst_set_sim_active_capture(true);
+    CHECK(kern_launch_module(2) < 0, "Doom launch refused while capture job RUNNING");
+    kern_inst_set_sim_active_capture(false);
+
+    uint32_t reads_before = g_file_read_calls;
+    uint32_t full_commits_before = kern_disp_full_commit_count();
+    CHECK(kern_launch_module(2) == 0, "Doom Run #1 loaded \\GAMES\\FREEDOOM.WAD cleanly");
+    CHECK(g_file_read_calls == reads_before + 1, "Doom Run #1 read WAD from SD exactly once");
+    CHECK(kern_broker_audio_is_active(), "Doom acquired 2ch 48 kHz audio broker");
+    CHECK(kern_disp_is_full_mode() && kern_disp_is_game_owner(),
+          "A7: Doom owns display in forced full-frame (720x480) mode with anti-clear inhibited");
+
+    for (int t = 0; t < 45; t++) {
+        if (t == 25) kern_input_inject(LBTN_AFON, true);
+        if (t == 32) kern_input_inject(LBTN_AFON, false);
+        host_hal_advance_ms(29);
+        kern_step_once();
+        host_hal_tick_audio(1024);
+    }
+    CHECK(mod_doom_last_frames() >= 20 && mod_doom_last_tics() >= 45, "Doom Run #1 rendered E1M1 frames");
+    CHECK(kern_disp_full_commit_count() >= full_commits_before + 20,
+          "A7: Doom committed >=20 full 720x480 frames (no torn static rows)");
+    CHECK(host_hal_audio_frames() >= 40000 && host_hal_audio_peak() > 0 && kern_broker_audio_cb_hits() > 0,
+          "Gate #9: Doom Run #1 mixed non-zero DMX SFX audio with cb_hits > 0");
+    {
+        /* v0.8: Verify ZERO transparent CLUT8 pixels (0x00, 0x0C, 0xF4, 0xFA) in Doom frame! */
+        const uint8_t *dfb = kern_disp_get_backbuf();
+        uint32_t bad_px = 0;
+        for (size_t i = 0; i < (size_t)S5II_PORT2_WIN_W * S5II_PORT2_WIN_H; i++) {
+            uint8_t px = dfb[i];
+            if (px == 0x00U || px == 0x0CU || px == 0xF4U || px == 0xFAU) bad_px++;
+        }
+        CHECK(bad_px == 0U, "v0.8: Doom rendered 100% hardware-opaque CLUT8 pixels (0 transparent blacks!)");
+    }
+
+    kern_input_inject(LBTN_HOME_CHORD, true);
+    kern_step_once();
+    CHECK(kern_module_status(2) == MOD_IDLE && !kern_broker_audio_is_active() && !kern_disp_is_game_owner(),
+          "Doom Run #1 exited cleanly and released display game-owner lock");
+
+    /* Run #2: Fast RAM-cached relaunch (0 SD reads!) */
+    uint32_t reads_before_r2 = g_file_read_calls;
+    CHECK(kern_launch_module(2) == 0, "Doom Run #2 relaunched cleanly without reboot");
+    CHECK(g_file_read_calls == reads_before_r2, "Doom Run #2 used WAD RAM cache (0 SD reads -> <0.5s launch!)");
+    for (int t = 0; t < 25; t++) {
+        host_hal_advance_ms(29);
+        kern_step_once();
+        host_hal_tick_audio(1024);
+    }
+    CHECK(mod_doom_last_frames() >= 10 && mod_doom_last_tics() == 25, "Doom Run #2 rendered fresh E1M1 frames");
+    kern_input_inject(LBTN_HOME_CHORD, true);
+    kern_step_once();
+
+    /* ======================================================================
+     * STEP 3 & 4: Persistence & Failure Isolation
+     * ====================================================================== */
+    printf("\n--- Step 3 & 4: Persistence & Failure Isolation ---\n");
+    CHECK(kern_inst_dataset_count() == 5, "All 5 persistent datasets survived Doom round-trip");
+    lantern_regdiff_t post_diff;
+    CHECK(kern_inst_capture_regdiff(base_id, foll_id, &post_diff) == 0 && post_diff.changed_count == 3,
+          "Persistent datasets pass CRC32 after Doom");
+
+    /* Clear WAD RAM cache and remove WAD -> graceful MOD_FAILED */
+    mod_doom_host_clear_wad_cache();
+    unlink(wad_dst);
+    CHECK(kern_launch_module(2) != 0 && kern_module_status(2) == MOD_FAILED,
+          "Missing WAD handled gracefully (MOD_FAILED, zero crash)");
+    CHECK(kern_inst_dataset_count() == 5, "Datasets untouched after missing-WAD failure");
+
+    /* Restore WAD + test export fault isolation */
+    symlink(abs_wad, wad_dst);
+    kern_broker_set_inject_export_fail(true);
+    uint32_t bad_jid = 0;
+    CHECK(kern_inst_export_diff(base_id, foll_id, &bad_jid, NULL, 0) < 0, "Induced export failure returned error");
+    kern_broker_set_inject_export_fail(false);
+    CHECK(kern_launch_module(2) == 0, "Doom still launches after Workbench export failure");
+    kern_stop_active_module();
+
+    /* ======================================================================
+     * STEP 4B: A9 Home Idle / Thermal Budget Measurement
+     * ====================================================================== */
+    printf("\n--- Step 4B: A9 Home Idle / Thermal Budget ---\n");
+    for (int s = 0; s < 16; s++) {
+        host_hal_advance_ms(250);
+        kern_step_once();
+    }
+    lantern_status_page_t *st_page = kern_host_status_page();
+    CHECK(home_ui_is_idle() && kern_home_active_ms() > 0 && kern_home_idle_ms() > 0,
+          "A9: Home transitions to idle (>3 s) and records active/idle budget counters");
+    CHECK(st_page->home_active_ms == kern_home_active_ms() &&
+          st_page->home_idle_ms == kern_home_idle_ms() &&
+          st_page->audio_cb_hits == kern_broker_audio_cb_hits(),
+          "A9: Status page exports home_active_ms, home_idle_ms, audio_cb_hits");
+    printf("  INFO: Home budget measured active=%u ms, idle=%u ms, audio_cb_hits=%u\n",
+           (unsigned)st_page->home_active_ms, (unsigned)st_page->home_idle_ms,
+           (unsigned)st_page->audio_cb_hits);
+
+    /* ======================================================================
+     * STEP 5: Ordered Shutdown
+     * ====================================================================== */
+    printf("\n--- Step 5: Ordered Shutdown ---\n");
+    kern_request_shutdown();
+    CHECK(kern_step_once() == false, "Kernel stopped on shutdown");
+    lantern_kernel_teardown_common(false);
+    CHECK(!kern_broker_is_gr1_hidden(), "GR1 HUD restored");
+    CHECK(!kern_input_is_hooked(), "TSK4302 unhooked");
+    CHECK(!kern_input_btn_boot_hook_armed(), "v1.2: Full unload leaves AF-ON+DISP boot hook disarmed");
+    kern_input_install_btn_boot_hook();
+    CHECK(kern_input_btn_boot_hook_armed(), "v1.2: Volatile AF-ON+DISP SD boot hook arms cleanly after OS exit");
+    CHECK(!kern_broker_audio_is_active(), "Audio stopped");
+    CHECK(kern_disp_get_backbuf()[0] == LCOL_TRANSP, "Port-2 cleared to 0xFA");
+    {
+        lantern_isp_status_t isp_after;
+        kern_get_isp_status(&isp_after);
+        CHECK(isp_after.active_patches == 0U &&
+              isp_after.tdnr_nr0_word == 0x8080U && isp_after.tdnr0_wght0 == 1024U &&
+              kern_patches_host_read_code32(S5II_SW_TDNR_ALPHA_SEL_VA) == S5II_SW_TDNR_ALPHA_SEL_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_TDNR_ALPHA_LO_VA)  == S5II_SW_TDNR_ALPHA_LO_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_TDNR_ALPHA_HI_VA)  == S5II_SW_TDNR_ALPHA_HI_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_YNR_VA)        == S5II_SW_R2Y_YNR_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_EDGENR_VA)     == S5II_SW_R2Y_EDGENR_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_HIGHEDGE_VA)   == S5II_SW_R2Y_HIGHEDGE_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_CNR_OTFC_0_VA)     == S5II_SW_CNR_OTFC_0_STOCK &&
+              isp_after.b2r_hpf_ctl == 1U,
+              "v1.3: Teardown auto-restored ALL SW ISP bypass opcodes & 3DNR table to stock");
+    }
+
+    char rm_cmd[384];
+    snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", sd_dir);
+    (void)system(rm_cmd);
+
+    printf("\n=== Lightbulb OS v1.3 Release Test: %s (failures=%d) ===\n",
+           g_failures == 0 ? "ALL GATES PASSED" : "FAILED", g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

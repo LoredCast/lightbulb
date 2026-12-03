@@ -1,0 +1,201 @@
+#include "core/s5_protocol.h"
+
+#include <thread>
+#include <utility>
+
+#include "core/log.h"
+#include "core/shutdown.h"
+
+namespace lb {
+
+namespace s5 {
+
+size_t class_len(uint8_t cls) {
+  switch (cls) {
+    case 0x08: return 16;
+    case 0x01: return 1030;
+    case 0x02: return 32774;
+    case 0x03: return 8198;
+    case 0x04: return 4102;
+    case 0x05: return 106;
+    case 0x10: return 262;
+    default: return 16;
+  }
+}
+
+std::vector<uint8_t> build_frame(uint8_t cls, uint8_t op, const std::vector<uint8_t>& operands) {
+  size_t L = class_len(cls);
+  std::vector<uint8_t> f(L, 0);
+  f[0] = cls;
+  f[1] = 0x00;
+  f[2] = 0xFF;
+  f[3] = op;
+  for (size_t i = 0; i < operands.size() && 4 + i < L - 2; ++i) f[4 + i] = operands[i];
+  unsigned sum = 0;
+  for (size_t i = 1; i < L - 2; ++i) sum += f[i];
+  f[L - 2] = uint8_t(sum & 0xFF);
+  f[L - 1] = 0x00;
+  return f;
+}
+
+bool checksum_ok(const std::vector<uint8_t>& r) {
+  if (r.size() < 6 || r.back() != 0) return false;
+  unsigned sum = 0;
+  for (size_t i = 1; i + 2 < r.size(); ++i) sum += r[i];
+  return r[r.size() - 2] == uint8_t(sum & 0xFF);
+}
+
+Result<uint32_t> index_from_va(uint64_t va) {
+  if (va >= UNCACHED_BASE && va < UNCACHED_BASE + CACHE_BASE) va -= UNCACHED_DELTA;
+  if (va < CACHE_BASE || va >= 2 * CACHE_BASE || (va & 1))
+    return err("Address " + hex(va, 9) + " is not an even 0x1_/0x4_ DRAM address");
+  return uint32_t((va - CACHE_BASE) / 2);
+}
+
+}  // namespace s5
+
+namespace {
+void put_u32(std::vector<uint8_t>& v, uint32_t x) {
+  for (int i = 0; i < 4; ++i) v.push_back(uint8_t(x >> (8 * i)));
+}
+}  // namespace
+
+S5Protocol::S5Protocol(std::unique_ptr<UsbPipe> pipe) : S5Protocol(std::move(pipe), Options{}) {}
+
+S5Protocol::S5Protocol(std::unique_ptr<UsbPipe> pipe, Options o) : pipe_(std::move(pipe)), opt_(std::move(o)) {
+  if (!opt_.sleep) opt_.sleep = [](std::chrono::milliseconds d) { std::this_thread::sleep_for(d); };
+}
+
+Result<std::vector<uint8_t>> S5Protocol::read_bulk_exact(size_t expected) {
+  using namespace std::chrono;
+  std::vector<uint8_t> buf;
+  size_t mps = pipe_->max_packet();
+  auto budget = milliseconds(std::max<int64_t>(3000, opt_.timeout_ms + int64_t(expected) / 50));
+  auto deadline = steady_clock::now() + budget;
+  while (buf.size() < expected && steady_clock::now() < deadline) {
+    size_t rem = expected - buf.size();
+    size_t req = ((rem + mps - 1) / mps) * mps;  // multiples of wMaxPacketSize avoid xHCI EOVERFLOW
+    auto chunk = pipe_->bulk_in(req, opt_.timeout_ms);
+    if (!chunk) return err(chunk.error());
+    if (chunk->empty()) break;
+    buf.insert(buf.end(), chunk->begin(), chunk->end());
+    if (chunk->size() < mps) break;
+  }
+  return buf;
+}
+
+Result<S5Protocol::Reply> S5Protocol::xfer(uint8_t cls, uint8_t op, const std::vector<uint8_t>& operands) {
+  if (stopping()) return err("Lightbulb Studio is closing");
+  ++transfers_;
+  auto frame = s5::build_frame(cls, op, operands);
+  const int t = opt_.timeout_ms;
+  LB_TRY(pipe_->control(0, t));
+  LB_TRY(pipe_->bulk_out(frame, t));
+  LB_TRY(pipe_->control(1, t));
+  auto type = pipe_->bulk_in(pipe_->max_packet(), t);
+  if (!type) return err(type.error());
+  if (type->size() != 1) return err("Expected a 1-byte reply header, got " + std::to_string(type->size()) + " bytes");
+  Reply r;
+  r.cls = (*type)[0];
+  LB_TRY(pipe_->control(1, t));
+  auto body = read_bulk_exact(s5::class_len(r.cls));
+  if (!body) return err(body.error());
+  r.frame = std::move(*body);
+  r.csum_ok = s5::checksum_ok(r.frame);
+  return r;
+}
+
+void S5Protocol::drain_and_wait(int attempt, int base_ms) {
+  ++retries_;
+  (void)pipe_->bulk_in(pipe_->max_packet(), 15);  // drop a stale reply packet, if any
+  opt_.sleep(std::chrono::milliseconds(base_ms * (attempt + 1)));
+}
+
+Result<uint16_t> S5Protocol::read16_index(uint32_t index) {
+  std::string last;
+  for (int attempt = 0; attempt < 5; ++attempt) {
+    std::vector<uint8_t> ops;
+    put_u32(ops, index);
+    auto r = xfer(0x08, s5::OP_READ16, ops);
+    if (r && r->csum_ok && r->frame.size() >= 6 && r->frame[3] == s5::OP_READ16_REPLY)
+      return uint16_t(r->frame[4] | r->frame[5] << 8);
+    last = r ? "bad 0x75 reply at index " + hex(index) : r.error();
+    if (pipe_->gone() || stopping()) break;
+    drain_and_wait(attempt, 20);
+  }
+  return err("USB read failed at " + hex(s5::CACHE_BASE + uint64_t(index) * 2, 9) + ": " + last);
+}
+
+Result<uint32_t> S5Protocol::read32_48(uint64_t va) {
+  if (va & 3) return err("op 0x48 needs a 4-byte aligned address");
+  if ((va >> 31) & 1) return err("op 0x48 sign-extends bit 31; refusing " + hex(va, 9));
+  std::vector<uint8_t> ops{0x00, 0x03};  // read, 64-bit VA, 32-bit load
+  for (int i = 0; i < 8; ++i) ops.push_back(uint8_t(va >> (8 * i)));
+  std::string last;
+  for (int attempt = 0; attempt < 5; ++attempt) {
+    auto r = xfer(0x08, s5::OP_READ32, ops);
+    if (r && r->csum_ok && r->frame.size() >= 9 && r->frame[3] == s5::OP_READ32_REPLY && r->frame[4] == 0x03) {
+      auto& f = r->frame;
+      return uint32_t(f[5]) | uint32_t(f[6]) << 8 | uint32_t(f[7]) << 16 | uint32_t(f[8]) << 24;
+    }
+    last = r ? "bad 0x48 reply" : r.error();
+    if (pipe_->gone() || stopping()) break;
+    drain_and_wait(attempt, 20);
+  }
+  return err("USB read failed at " + hex(va, 9) + ": " + last);
+}
+
+Status S5Protocol::write16_index(uint32_t index, uint16_t value) {
+  std::vector<uint8_t> ops;
+  put_u32(ops, index);
+  ops.push_back(uint8_t(value));
+  ops.push_back(uint8_t(value >> 8));
+  std::string last;
+  // Retrying is safe: writing the same halfword twice is idempotent.
+  for (int attempt = 0; attempt < 4; ++attempt) {
+    auto r = xfer(0x08, s5::OP_WRITE16, ops);
+    if (r && r->csum_ok && r->frame.size() >= 6 && r->frame[3] == s5::OP_WRITE16_REPLY) return {};
+    last = r ? "unexpected 0x76 reply" : r.error();
+    if (pipe_->gone() || stopping()) break;
+    drain_and_wait(attempt, 50);
+  }
+  return err("USB write failed at " + hex(s5::CACHE_BASE + uint64_t(index) * 2, 9) + ": " + last);
+}
+
+Result<std::vector<uint8_t>> S5Protocol::read_bytes75(uint64_t va, size_t len) {
+  auto base = s5::index_from_va(va);
+  if (!base) return err(base.error());
+  std::vector<uint8_t> out;
+  out.reserve(len + 1);
+  for (size_t i = 0; i < (len + 1) / 2; ++i) {
+    auto w = read16_index(*base + uint32_t(i));
+    if (!w) return err(w.error());
+    out.push_back(uint8_t(*w));
+    out.push_back(uint8_t(*w >> 8));
+  }
+  out.resize(len);
+  return out;
+}
+
+Status S5Protocol::trigger66(int timeout_ms) {
+  int normal = std::exchange(opt_.timeout_ms, timeout_ms);
+  Status s = [&]() -> Status {
+    auto r = xfer(0x08, 0x66, {0x01});
+    return r ? Status{} : err(r.error());
+  }();
+  opt_.timeout_ms = normal;
+  return s;
+}
+
+Status S5Protocol::write_block(uint64_t va, const std::vector<uint8_t>& data) {
+  if (data.size() & 1) return err("write_block needs an even length");
+  auto base = s5::index_from_va(va);
+  if (!base) return err(base.error());
+  for (size_t off = 0; off < data.size(); off += 2) {
+    LB_TRY(write16_index(*base + uint32_t(off / 2), uint16_t(data[off] | data[off + 1] << 8)));
+    opt_.sleep(std::chrono::milliseconds(2));
+  }
+  return {};
+}
+
+}  // namespace lb

@@ -1,0 +1,477 @@
+{
+  "image": "dumps/full_ram_dump_261MB_2026-11-28/rtdump.bin",
+  "sha256": "b38ad07a5566b1ac523efb3ba98084da14d4e12da4cabe015d27d03acf1e44d2",
+  "policy": "host-side read-only static characterization; planning evidence only, not an install recipe",
+  "baseline": {
+    "firmware": "3.7 (0x0374)",
+    "model_id": "0x0157 (MC8223 / DC-S5M2)",
+    "stage2b_validated_mode": "0x00A2 (0x017A, C4K 29.97p 400 Mbps All-I, PS528801.MOV, 399.88 Mbps, 195/195 I-frames)",
+    "live_state_in_dump": {
+      "active_fmt_4efa": 6,
+      "bit15_flag_58fa": 0,
+      "proxy_rec_5ad2": 0,
+      "hdmi_raw_5e0c": 0,
+      "usb_ssd_6bf5": 0,
+      "card_vspeed_slot1": 30,
+      "card_vspeed_slot2": 0,
+      "proxy_bw_table_u32": [
+        0,
+        20,
+        40
+      ]
+    }
+  },
+  "work_package_a_all_i": {
+    "summary": {
+      "total_iix_all_i_modes": 44,
+      "validated_stage2b": 1,
+      "already_in_P002_ui_only": 1,
+      "remaining_requiring_wl_and_ui": 42,
+      "modes_600m": 11,
+      "modes_800m": 11,
+      "modes_400m": 14,
+      "modes_200m": 8,
+      "safe_slot_mapped_count": 44,
+      "no_safe_slot_count": 0
+    },
+    "sacrificial_slots": {
+      "ntsc": {
+        "whitelist_table": "P001",
+        "pair_index": 10,
+        "va_hex": "0x11e757108",
+        "file_off_hex": "0xe3885f8",
+        "orig_bytes": "38 00 38 80",
+        "sacrificed_id_hex": "0x0038",
+        "reason": "Exact duplicate of P001 pair[1] (0x11e7570e4, 0x0038/0x8038, f1=5 MP4); zero unique stock modes removed",
+        "ui_template_name": "mov_ntsc",
+        "ui_slot_idx": 1,
+        "ui_slot_va_hex": "0x10fa00348",
+        "ui_slot_off_hex": "0xda348",
+        "ui_slot_orig_bytes": "38 81 01 01 00 00 00 00 00 00 00 00 00 00 00 00",
+        "ui_base_preserved_id_hex": "0x0138",
+        "sentinel_wl_va_hex": "0x11e75722c",
+        "sentinel_ui_va_hex": "0x10fa007f8",
+        "status": "proven"
+      },
+      "pal": {
+        "whitelist_table": "P002",
+        "pair_index": 11,
+        "va_hex": "0x11e75725c",
+        "file_off_hex": "0xe38874c",
+        "orig_bytes": "38 00 38 80",
+        "sacrificed_id_hex": "0x0038",
+        "reason": "Exact duplicate of P002 pair[1] (0x11e757234, 0x0038/0x8038, f1=5 MP4); zero unique stock modes removed",
+        "ui_template_name": "mov_pal",
+        "ui_slot_idx": 1,
+        "ui_slot_va_hex": "0x10fa00818",
+        "ui_slot_off_hex": "0xda818",
+        "ui_slot_orig_bytes": "39 81 01 01 00 00 00 00 00 00 00 00 00 00 00 00",
+        "ui_base_preserved_id_hex": "0x0139",
+        "sentinel_wl_va_hex": "0x11e757304",
+        "sentinel_ui_va_hex": "0x10fa00aa8",
+        "status": "proven"
+      },
+      "cinema24": {
+        "whitelist_table": "P000",
+        "pair_index": 0,
+        "va_hex": "0x11e757060",
+        "file_off_hex": "0xe388550",
+        "orig_bytes": "25 00 25 80",
+        "sacrificed_id_hex": "0x0025",
+        "reason": "Non-MOV f1=5 MP4 entry (0x0025/0x8025); container fmt=5 is disabled in Cinema 24Hz by 0x11d0016f0",
+        "ui_template_name": "mov_cinema24",
+        "ui_slot_idx": 1,
+        "ui_slot_va_hex": "0x10fa000d8",
+        "ui_slot_off_hex": "0xda0d8",
+        "ui_slot_orig_bytes": "3b 81 01 01 00 00 00 00 00 00 00 00 00 00 00 00",
+        "ui_base_preserved_id_hex": "0x013b",
+        "sentinel_wl_va_hex": "0x11e7570dc",
+        "sentinel_ui_va_hex": "0x10fa00328",
+        "status": "proven"
+      }
+    },
+    "firmware_checks": {
+      "gt399_config_check": {
+        "va_hex": "0x11d0379c0",
+        "file_off_hex": "0xcc68eb0",
+        "range": "app",
+        "role": "High-bitrate (>399 Mbps) setup & 49-entry (f2, f3, f4) table lookup",
+        "evidence": "cmp w0, #0x18f (399); sets flags +0x14C4=1/+0x14C6=1; searches 49-entry table at 0x11e758488",
+        "status": "proven"
+      },
+      "gt399_table_49": {
+        "va_hex": "0x11e758488",
+        "file_off_hex": "0xe389978",
+        "range": "app",
+        "role": "49-entry 16-byte table of (f2, f3, f4) tuples for >=400 Mbps modes",
+        "evidence": "Contains 100% of all 36 IIX >=400M All-I modes (400/600/800M) and 5.8K ProRes tuples; non-IIX FHD master entry 0x010a (f2=4,f3=9) is absent",
+        "status": "proven"
+      },
+      "sd_vspeed_class_check": {
+        "va_hex": "0x11cf853e0",
+        "file_off_hex": "0xcbb68d0",
+        "range": "app",
+        "role": "SD card Video Speed Class gate for 200/400/600 Mbps MOV",
+        "evidence": "Reads [0x115d71b18] (live dump=30=V30); 200M-> >29 (V30), 400M-> >59 (V60), 600M-> >89 (V90)",
+        "status": "proven"
+      },
+      "mov_gt799_usb_ssd_gate": {
+        "va_hex": "0x11d064ee0",
+        "file_off_hex": "0xcc963d0",
+        "range": "app",
+        "role": "Hard predicate: (fmt==6 && rec->mbps > 799) -> requires USB-SSD (+0x6BF5==1)",
+        "evidence": "Called at 5 sites (0x11cf7f410, 0x11cf80ca4, 0x11cf853d4, 0x11d06592c, 0x11d06e8fc); rejects SD slots when +0x6BF5!=1",
+        "status": "proven"
+      },
+      "hfr_fps_gt8_check": {
+        "va_hex": "0x11d064f30",
+        "file_off_hex": "0xcc96420",
+        "range": "app",
+        "role": "High-frame-rate fps predicate (rec->f3 > 8) called by 0x11d0017e0",
+        "evidence": "Returns 0 for all 48p/50p/60p (f3 in 4..7); returns 1 only for FHD 100p/120p/180p (f3>=9)",
+        "status": "proven"
+      }
+    },
+    "ranked_candidates": {
+      "rank_1_600m": {
+        "internal_id_hex": "0x009e",
+        "psm_qid": "0x01e5",
+        "psm_name": "mov_60p_600mbps_c4k_422_10bit",
+        "spec": "C4K 4096x2160, 59.94p, 600 Mbps, H.264 High 4:2:2 Intra 10-bit (APS-C 1.5x crop)",
+        "master_va_hex": "0x10fa51710",
+        "master_off_hex": "0x12b710",
+        "rcp_mode": "RCP_MODE_4096x2160_FMT70_H264_422_Intra_600M_59p@0x11dc1d3d0",
+        "substitutions": [
+          {
+            "region": "P001 pair[10] (duplicate of pair[1] 0x0038/0x8038, zero unique stock modes lost)",
+            "va_hex": "0x11e757108",
+            "file_off_hex": "0xe3885f8",
+            "orig_bytes": "38 00 38 80",
+            "proposed_bytes": "9e 00 9e 80"
+          },
+          {
+            "region": "NTSC MOV UI template idx=1 (hidden bit-15 alternate 0x8138; base 0x0138 preserved)",
+            "va_hex": "0x10fa00348",
+            "file_off_hex": "0xda348",
+            "orig_bytes": "38 81 01 01 00 00 00 00 00 00 00 00 00 00 00 00",
+            "proposed_bytes": "9e 00 01 01 00 00 00 00 00 00 00 00 00 00 00 00"
+          },
+          {
+            "region": "Live UI menu buffer idx=1 (NTSC MOV active)",
+            "va_hex": "0x10f9ff0a8",
+            "file_off_hex": "0xd90a8",
+            "orig_bytes": "38 81 01 01 00 00 00 00 00 00 00 00 00 00 00 00",
+            "proposed_bytes": "9e 00 04 01 00 00 00 00 00 00 00 00 00 00 00 00"
+          }
+        ],
+        "expected_stock_gate": "0x11d001820(0x009e)=0, 0x11d001b20(0x009e)=0, PTP 0x06000013(0x01e5)=0x201D",
+        "expected_substituted_gate": "0x11d001820=1, 0x11d001b20=1, 0x11d064ee0=0 (no USB-SSD gate), 0x11cf85420 requires V90 SD (vspeed>89); V90 card permits recording start",
+        "risks": [
+          "Sustained 75 MB/s write rate approaches V90 minimum (90 MB/s); V60/V30 cards will be rejected by 0x11cf85420",
+          "Higher thermal dissipation than 30p 400M (double frame rate + 1.5x bitrate); limit test clip to <=10 s with fan Normal/Fast",
+          "APS-C 1.5x sensor crop readout (same readout path as stock C4K 60p LongGOP)"
+        ]
+      },
+      "rank_1_800m": {
+        "internal_id_hex": "0x009a",
+        "psm_qid": "0x01e4",
+        "psm_name": "mov_60p_800mbps_c4k_422_10bit",
+        "spec": "C4K 4096x2160, 59.94p, 800 Mbps, H.264 High 4:2:2 Intra 10-bit (APS-C 1.5x crop)",
+        "master_va_hex": "0x10fa51670",
+        "master_off_hex": "0x12b670",
+        "rcp_mode": "RCP_MODE_4096x2160_FMT70_H264_422_Intra_800M_59p@0x11dc1d408",
+        "substitutions": [
+          {
+            "region": "P001 pair[10] (duplicate of pair[1] 0x0038/0x8038)",
+            "va_hex": "0x11e757108",
+            "file_off_hex": "0xe3885f8",
+            "orig_bytes": "38 00 38 80",
+            "proposed_bytes": "9a 00 9a 80"
+          },
+          {
+            "region": "NTSC MOV UI template idx=1",
+            "va_hex": "0x10fa00348",
+            "file_off_hex": "0xda348",
+            "orig_bytes": "38 81 01 01 00 00 00 00 00 00 00 00 00 00 00 00",
+            "proposed_bytes": "9a 00 01 01 00 00 00 00 00 00 00 00 00 00 00 00"
+          },
+          {
+            "region": "Live UI menu buffer idx=1",
+            "va_hex": "0x10f9ff0a8",
+            "file_off_hex": "0xd90a8",
+            "orig_bytes": "38 81 01 01 00 00 00 00 00 00 00 00 00 00 00 00",
+            "proposed_bytes": "9a 00 04 01 00 00 00 00 00 00 00 00 00 00 00 00"
+          }
+        ],
+        "expected_stock_gate": "0x11d001820(0x009a)=0, 0x11d001b20(0x009a)=0, PTP 0x06000013(0x01e4)=0x201D",
+        "expected_substituted_gate": "Setter/UI accepts 0x009a, BUT 0x11d064ee0(0x009a, 6)==1 (mbps>799) triggers USB-SSD hard gate (+0x6BF5==1) at 5 callers; SD-card recording start is predicted to be BLOCKED until USB-SSD recording is active",
+        "risks": [
+          "HARD FIRMWARE GATE: 0x11d064ee0 (>799 Mbps) clears SD recording slots when [0x11608cbe0+0x6BF5]!=1 (USB-SSD inactive)",
+          "Physical bandwidth: 800 Mbps = 100 MB/s exceeds V90 SD sustained minimum (90 MB/s); sustained SD write would risk buffer overrun even if media gate were absent",
+          "Highest H.264 encoder thermal load; test 600M (0x009e) first before evaluating USB-SSD / 800M"
+        ]
+      }
+    }
+  },
+  "work_package_b_prores": {
+    "format_buffer_0x10f9fef48": {
+      "location": {
+        "va_hex": "0x10f9fef48",
+        "file_off_hex": "0xd8f48",
+        "range": "program",
+        "role": "Recording File Format live UI menu buffer (no ROM copy template; modified in-place)",
+        "evidence": "Bounded by 0xFFFF sentinels at 0x10f9fef38 and 0x10f9fef78; 10 refs read/stamp vis in-place",
+        "status": "proven"
+      },
+      "stock_entries": [
+        {
+          "index": 0,
+          "va_hex": "0x10f9fef48",
+          "file_off_hex": "0xd8f48",
+          "id_hex": "0x000b",
+          "vis": 4,
+          "pad": 0,
+          "raw_16b": "0b 00 04 00 00 00 00 00 00 00 00 00 00 00 00 00"
+        },
+        {
+          "index": 1,
+          "va_hex": "0x10f9fef58",
+          "file_off_hex": "0xd8f58",
+          "id_hex": "0x0005",
+          "vis": 4,
+          "pad": 0,
+          "raw_16b": "05 00 04 00 00 00 00 00 00 00 00 00 00 00 00 00"
+        },
+        {
+          "index": 2,
+          "va_hex": "0x10f9fef68",
+          "file_off_hex": "0xd8f68",
+          "id_hex": "0x0006",
+          "vis": 4,
+          "pad": 0,
+          "raw_16b": "06 00 04 00 00 00 00 00 00 00 00 00 00 00 00 00"
+        },
+        {
+          "index": 3,
+          "va_hex": "0x10f9fef78",
+          "file_off_hex": "0xd8f78",
+          "id_hex": "0xffff",
+          "vis": 0,
+          "pad": 0,
+          "raw_16b": "ff ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
+        }
+      ],
+      "proposed_slot0_substitution": {
+        "va_hex": "0x10f9fef48",
+        "file_off_hex": "0xd8f48",
+        "orig_bytes": "0b 00 04 00 00 00 00 00 00 00 00 00 00 00 00 00",
+        "proposed_bytes": "09 00 04 00 00 00 00 00 00 00 00 00 00 00 00 00",
+        "sacrificed_format": "0x000B (MP4 Lite)",
+        "collision_and_sentinel_safe": true,
+        "status": "proven"
+      }
+    },
+    "runtime_flag_5ad2": {
+      "location": {
+        "va_hex": "0x1160926b2",
+        "file_off_hex": "0x676c6b2",
+        "range": "bss",
+        "role": "Proxy Video Recording mode byte (0=OFF, 1=Low/20Mbps, 2=High/40Mbps; NVRAM mirror +0xFC9E)",
+        "evidence": "Mapped to {0, 20, 40} at 0x11e759090 by 0x11d0630c0; revm prop_id=8; live dump value=0",
+        "status": "proven"
+      },
+      "required_state_for_prores": "0 (Proxy Recording OFF) \u2014 ALREADY 0 in stock live dump; no write needed",
+      "container_gate_behavior": {
+        "va_hex": "0x11d0016f0",
+        "file_off_hex": "0xcc32be0",
+        "range": "app",
+        "role": "Container enablement gate: fmt==9 returns ([0x11608cbe0+0x5AD2] == 0)",
+        "evidence": "0x11d001718..0x11d001734: cmp w0, #0; cset w0, eq -> returns 1 on stock S5 II when Proxy is OFF",
+        "status": "proven"
+      },
+      "writers": [
+        {
+          "va_hex": "0x11d018a94",
+          "file_off_hex": "0xcc49f84",
+          "range": "app",
+          "role": "Primary setter (0x11d018a6c) writing NVRAM+0xFC9E and state+0x5AD2",
+          "evidence": "strb w0, [x1, #0xad2] where x1=0x11608cbe0+0x5000",
+          "status": "proven"
+        },
+        {
+          "va_hex": "0x11d012f40",
+          "file_off_hex": "0xcc44430",
+          "range": "app",
+          "role": "Init/sync writer gated by 0x11cfedb80",
+          "evidence": "Loads NVRAM+0xFC9E, zeroes if 0x11cfedb80()==0, writes state+0x5AD2",
+          "status": "proven"
+        },
+        {
+          "va_hex": "0x11d0138dc",
+          "file_off_hex": "0xcc44dcc",
+          "range": "app",
+          "role": "Secondary init/sync writer gated by 0x11cfedb80",
+          "evidence": "Loads NVRAM+0xFC9E, zeroes if 0x11cfedb80()==0, writes state+0x5AD2",
+          "status": "proven"
+        }
+      ],
+      "readers": [
+        {
+          "va_hex": "0x11d001724",
+          "file_off_hex": "0xcc32c14",
+          "range": "app",
+          "role": "0x11d0016f0 fmt==9 ProRes mutual-exclusion check",
+          "evidence": "ldrb w0, [x0, #0xad2]; returns 1 iff 0",
+          "status": "proven"
+        },
+        {
+          "va_hex": "0x11d001768",
+          "file_off_hex": "0xcc32c58",
+          "range": "app",
+          "role": "0x11d0016f0 fmt==11 MP4 Lite mutual-exclusion check",
+          "evidence": "ldrb w0, [x0, #0xad2]; returns 1 iff 0",
+          "status": "proven"
+        },
+        {
+          "va_hex": "0x11d0630cc",
+          "file_off_hex": "0xcc945bc",
+          "range": "app",
+          "role": "0x11d0630c0 proxy bandwidth table lookup ({0,20,40} at 0x11e759090)",
+          "evidence": "Called by 6 media-budget sites",
+          "status": "proven"
+        },
+        {
+          "va_hex": "0x11cf7f924",
+          "file_off_hex": "0xcbb0e14",
+          "range": "app",
+          "role": "Recording media budget reader",
+          "evidence": "Branches to 0x11d0630c0 when +0x5AD2!=0",
+          "status": "proven"
+        }
+      ]
+    },
+    "container_quality_fallback": {
+      "dispatcher": {
+        "va_hex": "0x11d030080",
+        "file_off_hex": "0xcc61570",
+        "range": "app",
+        "role": "Container switch quality resolver",
+        "evidence": "Checks 0x11d02fb30, then 0x11d001b20(saved_q); if invalid for new fmt, calls 0x11d001c40",
+        "status": "proven"
+      },
+      "selector": {
+        "va_hex": "0x11d001c40",
+        "file_off_hex": "0xcc33130",
+        "range": "app",
+        "role": "First-valid quality fallback walker over active P000/P001/P002",
+        "evidence": "Pool [0x11d001d40..0x11d001d50]={P002,P000,P001}; returns first entry where 0x11d001b20(v)==1",
+        "status": "proven"
+      },
+      "stock_outcome_fmt9": "Walks entire P001 (0 ProRes entries), returns previous MOV quality unchanged (fails validation)",
+      "substituted_outcome_fmt9": "With any ProRes ID (e.g. 0x01e6/0x81e6, 0x01d0/0x81d0, or 0x01ef/0x81ef) substituted in P001 pair[10], 0x11d001c40 settles cleanly onto that ProRes ID on fmt->9 switch"
+    },
+    "media_usb_ssd_gate": {
+      "predicate": {
+        "va_hex": "0x11d064ea0",
+        "file_off_hex": "0xcc96390",
+        "range": "app",
+        "role": "Hard predicate: (fmt==9 && rec->f2 > 4) -> requires USB-SSD (+0x6BF5==1)",
+        "evidence": "Calls 0x11d030b80(fmt==9) then cmp [rec+0x8], #4; cset w0, hi. Blocks C4K (f2=6), 3.3K (f2=8), 5.7K (f2=10), 5.8K (f2=11) on SD; allows FHD (f2=4)",
+        "status": "proven"
+      },
+      "usb_ssd_state_flag": {
+        "va_hex": "0x1160937d5",
+        "file_off_hex": "0x676d7d5",
+        "range": "bss",
+        "role": "USB-SSD recording active flag (live dump=0; gated by 0x11cf82970 -> 0x11cf81d90/0x11ce74770)",
+        "evidence": "Checked against 1 at all 5 callers of 0x11d064ea0/0x11d064ee0; clears SD slots when !=1",
+        "status": "proven"
+      },
+      "callers": [
+        {
+          "va_hex": "0x11cf7f3f0",
+          "file_off_hex": "0xcbb08e0",
+          "range": "app",
+          "role": "Slot availability filter (clears SD slots at 0x11cf7f244..0x11cf7f25c)",
+          "evidence": "BL 0x11d064ea0",
+          "status": "proven"
+        },
+        {
+          "va_hex": "0x11cf80c88",
+          "file_off_hex": "0xcbb2178",
+          "range": "app",
+          "role": "Slot status filter (0x11cf80c30)",
+          "evidence": "BL 0x11d064ea0",
+          "status": "proven"
+        },
+        {
+          "va_hex": "0x11cf853b8",
+          "file_off_hex": "0xcbb68a8",
+          "range": "app",
+          "role": "Pre-record card-speed validator (exits to 0x11cf8528c before V30/V60/V90 check)",
+          "evidence": "BL 0x11d064ea0",
+          "status": "proven"
+        },
+        {
+          "va_hex": "0x11d065910",
+          "file_off_hex": "0xcc96e00",
+          "range": "app",
+          "role": "Slot selection validator (0x11d0658d8)",
+          "evidence": "BL 0x11d064ea0",
+          "status": "proven"
+        },
+        {
+          "va_hex": "0x11d06e8e0",
+          "file_off_hex": "0xcc9fdd0",
+          "range": "app",
+          "role": "Media readiness validator (0x11d06e830)",
+          "evidence": "BL 0x11d064ea0",
+          "status": "proven"
+        }
+      ],
+      "is_hard_gate": true
+    },
+    "silicon_evidence": {
+      "firmware_present_proven": [
+        {
+          "va_hex": "0x11f593a60",
+          "file_off_hex": "0xf1c4f50",
+          "range": "app",
+          "role": "VclProResBootManager::doBootActivate()",
+          "evidence": "Live C++ in app; no model-ID check; calls 0x11ce24150(0) (MMIO 0x0d154248) & 0x11f521970; waits on event flag with TMO=-1 (0x11f593aa4)",
+          "status": "proven"
+        },
+        {
+          "va_hex": "0x11f952610",
+          "file_off_hex": "0xf583b00",
+          "range": "app",
+          "role": "VclPowerManagementUnit::getBufNoProRes(uint8_t*)",
+          "evidence": "PMU buffer/power-domain symbol present alongside Tiga/Griffon",
+          "status": "proven"
+        },
+        {
+          "va_hex": "0x11f9b6c08",
+          "file_off_hex": "0xf5e80f8",
+          "range": "app",
+          "role": "proresIf(tsk) alignment/driver runtime checks",
+          "evidence": "Task error strings for videoY/videoC/videoCr/lineOffset",
+          "status": "proven"
+        },
+        {
+          "va_hex": "0x10fa014e8",
+          "file_off_hex": "0xdb4e8",
+          "range": "program",
+          "role": "prores_ntsc UI template (36 entries)",
+          "evidence": "All 42 IIX ProRes modes already present in program templates",
+          "status": "proven"
+        }
+      ],
+      "soc_silicon_enablement": "UNKNOWN \u2014 static analysis cannot prove whether the ProRes IP block behind MMIO 0x0D15_4248 is active vs fuse-disabled on S5 II silicon. CRITICAL RISK: doBootActivate() at 0x11f593aa4 passes w1=-1 (TMO_FEVR infinite wait) to wait for callbackProResCodec(); a fused-off IP block could deadlock the codec task until battery pull."
+    },
+    "verdict": {
+      "c4k_0x01e6_and_5_8k_0x01d0_on_sd": "NO-GO for recording production (hard-gated to USB-SSD by 0x11d064ea0 f2>4; 5.8K 1293M also exceeds V90 SD bandwidth; SoC IP enablement UNKNOWN with infinite-wait hang risk)",
+      "minimal_format_and_setter_probe": "CONDITIONAL-GO for Stage 3a non-recording menu/setter/fallback test (2 writes: 0x10f9fef48 0x0b->0x09 + P001 pair[10] -> 0x01ef/0x81ef FHD ProRes 422 151M, f2=4)",
+      "fhd_0x01ef_silicon_probe": "CONDITIONAL-GO only as an explicit, battery-pull-ready Stage 3b probe AFTER Stage 3a settles cleanly, because FHD f2=4 bypasses the 0x11d064ea0 USB-SSD gate and isolates SoC ProRes IP presence on an SD card"
+    }
+  }
+}

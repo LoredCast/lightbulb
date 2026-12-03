@@ -1,0 +1,1565 @@
+{
+  "checks": [
+    {
+      "name": "raster_6k_id_01",
+      "ok": true,
+      "detail": "id 0x01 must be 5952x3968"
+    },
+    {
+      "name": "raster_5_4k_id_04",
+      "ok": true,
+      "detail": "id 0x04 must be 5376x3584"
+    },
+    {
+      "name": "raster_3_3k_id_09",
+      "ok": true,
+      "detail": "id 0x09 must be 3328x2496"
+    },
+    {
+      "name": "raster_fhd_id_0e",
+      "ok": true,
+      "detail": "id 0x0E must be 1920x1080"
+    },
+    {
+      "name": "raster_4k_3_2_id_1a",
+      "ok": true,
+      "detail": "id 0x1A must be 3840x2560"
+    },
+    {
+      "name": "raster_sentinel_0x32",
+      "ok": true,
+      "detail": "last entry id=0x32"
+    },
+    {
+      "name": "raster_3k_absent_in_table",
+      "ok": true,
+      "detail": "no 2976x1984 raster entry"
+    },
+    {
+      "name": "master_count_459",
+      "ok": true,
+      "detail": "records=459"
+    },
+    {
+      "name": "master_w2_04_141",
+      "ok": true,
+      "detail": "w2=4 count=141"
+    },
+    {
+      "name": "master_w2_1a_0",
+      "ok": true,
+      "detail": "w2=0x1A count=0"
+    },
+    {
+      "name": "master_w2_0e_0",
+      "ok": true,
+      "detail": "w2=0x0E count=0"
+    },
+    {
+      "name": "master_w2_01_3",
+      "ok": true,
+      "detail": "w2=1 count=3"
+    },
+    {
+      "name": "master_w2_09_11",
+      "ok": true,
+      "detail": "w2=9 count=11"
+    },
+    {
+      "name": "master_0158_raw_class",
+      "ok": true,
+      "detail": "0x0158=[344, 9, 10, 0, 1, 2215, 1, 2, 3, 2]"
+    },
+    {
+      "name": "master_0167_fhd_w2_4",
+      "ok": true,
+      "detail": "0x0167=[359, 9, 4, 3, 1, 227, 1, 2, 2, 1]"
+    },
+    {
+      "name": "master_01ef_fhd_w2_4",
+      "ok": true,
+      "detail": "0x01ef=[495, 9, 4, 3, 1, 151, 1, 2, 1, 1]"
+    },
+    {
+      "name": "master_01ee_fhd_w2_4",
+      "ok": true,
+      "detail": "0x01ee=[494, 9, 4, 6, 1, 252, 1, 2, 1, 1]"
+    },
+    {
+      "name": "raw_desc_65",
+      "ok": true,
+      "detail": "records=65"
+    },
+    {
+      "name": "raw_all_ids_sequential",
+      "ok": true,
+      "detail": "0x3B1..0x3F1 contiguous"
+    },
+    {
+      "name": "raw_all_tags_R",
+      "ok": true,
+      "detail": "every record has an R* tag"
+    },
+    {
+      "name": "raw_all_profiles_known",
+      "ok": true,
+      "detail": "profiles limited to 0x42/0x43/0x44/0x4C/0x4D"
+    },
+    {
+      "name": "raw_desc_3b1_rdg_42_2215",
+      "ok": true,
+      "detail": "0x3B1={'va': 4805404888, 'id': 945, 'tag': 'RDG', 'profile': 66, 'bps': 2215000000}"
+    },
+    {
+      "name": "raw_desc_3b3_rdi_43_1903",
+      "ok": true,
+      "detail": "0x3B3={'va': 4805405008, 'id': 947, 'tag': 'RDI', 'profile': 67, 'bps': 1903000000}"
+    },
+    {
+      "name": "raw_desc_3b7_rdm_44_1268",
+      "ok": true,
+      "detail": "0x3B7={'va': 4805405248, 'id': 951, 'tag': 'RDM', 'profile': 68, 'bps': 1268000000}"
+    },
+    {
+      "name": "raw_pair_3b3_3b7_two_thirds",
+      "ok": true,
+      "detail": "ratio=0.666316"
+    },
+    {
+      "name": "raw_low_tier_03df",
+      "ok": true,
+      "detail": "0x03df={'va': 4805407648, 'id': 991, 'tag': 'RFU', 'profile': 77, 'bps': 648000000}"
+    },
+    {
+      "name": "raw_low_tier_03e0",
+      "ok": true,
+      "detail": "0x03e0={'va': 4805407708, 'id': 992, 'tag': 'RFV', 'profile': 77, 'bps': 541000000}"
+    },
+    {
+      "name": "raw_low_tier_03e1",
+      "ok": true,
+      "detail": "0x03e1={'va': 4805407768, 'id': 993, 'tag': 'RFW', 'profile': 77, 'bps': 519000000}"
+    },
+    {
+      "name": "raw_desc_3e5_1989",
+      "ok": true,
+      "detail": "0x3E5={'va': 4805408008, 'id': 997, 'tag': 'RGC', 'profile': 66, 'bps': 1989000000}"
+    },
+    {
+      "name": "prores_desc_34",
+      "ok": true,
+      "detail": "records=34"
+    },
+    {
+      "name": "prores_all_ids_sequential",
+      "ok": true,
+      "detail": "0x3F2..0x413 contiguous"
+    },
+    {
+      "name": "prores_all_tags_R",
+      "ok": true,
+      "detail": "every record has an R* tag"
+    },
+    {
+      "name": "prores_all_profiles_known",
+      "ok": true,
+      "detail": "profiles limited to 0x43/0x44/0x4C/0x4D"
+    },
+    {
+      "name": "prores_desc_03ff",
+      "ok": true,
+      "detail": "0x03ff={'va': 4805409548, 'id': 1023, 'tag': 'RHD', 'profile': 67, 'bps': 226000000}"
+    },
+    {
+      "name": "prores_desc_0405",
+      "ok": true,
+      "detail": "0x0405={'va': 4805409908, 'id': 1029, 'tag': 'RHJ', 'profile': 68, 'bps': 151000000}"
+    },
+    {
+      "name": "prores_desc_0409",
+      "ok": true,
+      "detail": "0x0409={'va': 4805410148, 'id': 1033, 'tag': 'RIB', 'profile': 76, 'bps': 227000000}"
+    },
+    {
+      "name": "prores_desc_040f",
+      "ok": true,
+      "detail": "0x040f={'va': 4805410508, 'id': 1039, 'tag': 'RIH', 'profile': 77, 'bps': 151000000}"
+    },
+    {
+      "name": "prores_pair_409_40f_two_thirds",
+      "ok": true,
+      "detail": "ratio=0.665198"
+    },
+    {
+      "name": "prores_fhd_422_near_150_935",
+      "ok": true,
+      "detail": "RHJ=151000000 live=150935024"
+    },
+    {
+      "name": "prores_fhd_hq_near_226_4",
+      "ok": true,
+      "detail": "RHD=226000000 RIB=227000000 live=226400000"
+    },
+    {
+      "name": "mode_4k32_four_variants",
+      "ok": true,
+      "detail": "count=4"
+    },
+    {
+      "name": "mode_4k32_codec_fields",
+      "ok": true,
+      "detail": "all four 3840x2560 records must have f3c=4, f40=0x3C, f44=4, bps=48M"
+    },
+    {
+      "name": "mode_4k32_fps_codes",
+      "ok": true,
+      "detail": "f34=['0x16', '0x15', '0x14', '0x13']"
+    },
+    {
+      "name": "mode_6k_192m",
+      "ok": true,
+      "detail": "count=4"
+    },
+    {
+      "name": "mode_5_4k_192m",
+      "ok": true,
+      "detail": "count=2"
+    },
+    {
+      "name": "mode_3k_absent",
+      "ok": true,
+      "detail": "no 2976x1984 mode record"
+    },
+    {
+      "name": "rcp_4k32_24p_name",
+      "ok": true,
+      "detail": "RCP_MODE_3840x2560_HEVC_420_IBBP_50M_24p"
+    },
+    {
+      "name": "rcp_4k32_variants",
+      "ok": true,
+      "detail": "{'4k32_24p': 'RCP_MODE_3840x2560_HEVC_420_IBBP_50M_24p', '4k32_25p': 'RCP_MODE_3840x2560_HEVC_420_IBBP_50M_25p', '4k32_23p': 'RCP_MODE_3840x2560_HEVC_420_IBBP_50M_23p', '4k32_29p': 'RCP_MODE_3840x2560_HEVC_420_IBBP_50M_29p', '4k_rawhq_24p': 'RCP_MODE_3840x2160_PRORES_RAW_HQ_24p', '5_7k_raw_24p': 'RCP_MODE_5728x3024_PRORES_RAW_24p'}"
+    },
+    {
+      "name": "rcp_4k_rawhq_24p",
+      "ok": true,
+      "detail": "RCP_MODE_3840x2160_PRORES_RAW_HQ_24p"
+    },
+    {
+      "name": "rcp_5_7k_raw_24p",
+      "ok": true,
+      "detail": "RCP_MODE_5728x3024_PRORES_RAW_24p"
+    },
+    {
+      "name": "rcp_no_4k32_raw",
+      "ok": true,
+      "detail": "no 3840x2560 ProRes RAW name at the 4K 3:2 slot"
+    },
+    {
+      "name": "prores_format_cmp8",
+      "ok": true,
+      "detail": "0x71000c3f"
+    },
+    {
+      "name": "prores_format_cmp9",
+      "ok": true,
+      "detail": "0x7100247f"
+    },
+    {
+      "name": "prores_format_cmp10",
+      "ok": true,
+      "detail": "0x7100287f"
+    },
+    {
+      "name": "prores_format_cmp11",
+      "ok": true,
+      "detail": "0x71002c7f"
+    },
+    {
+      "name": "prores_format_8_rawhq",
+      "ok": true,
+      "detail": "RAWHQ"
+    },
+    {
+      "name": "prores_format_9_raw",
+      "ok": true,
+      "detail": "RAW"
+    },
+    {
+      "name": "prores_format_10_rawhq1pass",
+      "ok": true,
+      "detail": "RAWHQ1pass"
+    },
+    {
+      "name": "prores_format_11_raw1pass",
+      "ok": true,
+      "detail": "RAW1pass"
+    },
+    {
+      "name": "prores_cfa_strings",
+      "ok": true,
+      "detail": "CFA strings"
+    },
+    {
+      "name": "mov_fourcc_apcn",
+      "ok": true,
+      "detail": "apcn"
+    },
+    {
+      "name": "mov_fourcc_apch",
+      "ok": true,
+      "detail": "apch"
+    },
+    {
+      "name": "mov_fourcc_aprn",
+      "ok": true,
+      "detail": "aprn"
+    },
+    {
+      "name": "mov_fourcc_aprh",
+      "ok": true,
+      "detail": "aprh"
+    },
+    {
+      "name": "mov_add_aprh",
+      "ok": true,
+      "detail": "0x91376021"
+    },
+    {
+      "name": "mov_add_aprn",
+      "ok": true,
+      "detail": "0x91374021"
+    },
+    {
+      "name": "mov_add_apcn",
+      "ok": true,
+      "detail": "0x91370021"
+    },
+    {
+      "name": "mov_add_apch",
+      "ok": true,
+      "detail": "0x91372021"
+    },
+    {
+      "name": "whole_image_no_2976x1984",
+      "ok": true,
+      "detail": "hits=0"
+    }
+  ],
+  "ok": true,
+  "raster_count_incl_sentinel": 47,
+  "rasters": [
+    {
+      "va": 4557452480,
+      "id": 0,
+      "w": 0,
+      "h": 0
+    },
+    {
+      "va": 4557452492,
+      "id": 1,
+      "w": 5952,
+      "h": 3968
+    },
+    {
+      "va": 4557452504,
+      "id": 2,
+      "w": 5952,
+      "h": 3136
+    },
+    {
+      "va": 4557452516,
+      "id": 3,
+      "w": 4992,
+      "h": 3744
+    },
+    {
+      "va": 4557452528,
+      "id": 4,
+      "w": 5376,
+      "h": 3584
+    },
+    {
+      "va": 4557452540,
+      "id": 5,
+      "w": 5888,
+      "h": 3312
+    },
+    {
+      "va": 4557452552,
+      "id": 6,
+      "w": 5824,
+      "h": 4368
+    },
+    {
+      "va": 4557452564,
+      "id": 7,
+      "w": 5728,
+      "h": 3024
+    },
+    {
+      "va": 4557452576,
+      "id": 8,
+      "w": 4352,
+      "h": 3264
+    },
+    {
+      "va": 4557452588,
+      "id": 9,
+      "w": 3328,
+      "h": 2496
+    },
+    {
+      "va": 4557452600,
+      "id": 10,
+      "w": 4096,
+      "h": 2160
+    },
+    {
+      "va": 4557452612,
+      "id": 11,
+      "w": 3840,
+      "h": 2160
+    },
+    {
+      "va": 4557452624,
+      "id": 14,
+      "w": 1920,
+      "h": 1080
+    },
+    {
+      "va": 4557452636,
+      "id": 15,
+      "w": 1280,
+      "h": 720
+    },
+    {
+      "va": 4557452648,
+      "id": 16,
+      "w": 640,
+      "h": 480
+    },
+    {
+      "va": 4557452660,
+      "id": 17,
+      "w": 800,
+      "h": 480
+    },
+    {
+      "va": 4557452672,
+      "id": 18,
+      "w": 320,
+      "h": 240
+    },
+    {
+      "va": 4557452684,
+      "id": 21,
+      "w": 4128,
+      "h": 2176
+    },
+    {
+      "va": 4557452696,
+      "id": 22,
+      "w": 4096,
+      "h": 2160
+    },
+    {
+      "va": 4557452708,
+      "id": 23,
+      "w": 3680,
+      "h": 2760
+    },
+    {
+      "va": 4557452720,
+      "id": 24,
+      "w": 3536,
+      "h": 2656
+    },
+    {
+      "va": 4557452732,
+      "id": 27,
+      "w": 5760,
+      "h": 4320
+    },
+    {
+      "va": 4557452744,
+      "id": 28,
+      "w": 5728,
+      "h": 3024
+    },
+    {
+      "va": 4557452756,
+      "id": 29,
+      "w": 4352,
+      "h": 3264
+    },
+    {
+      "va": 4557452768,
+      "id": 25,
+      "w": 5776,
+      "h": 3056
+    },
+    {
+      "va": 4557452780,
+      "id": 26,
+      "w": 3840,
+      "h": 2560
+    },
+    {
+      "va": 4557452792,
+      "id": 30,
+      "w": 3840,
+      "h": 2880
+    },
+    {
+      "va": 4557452804,
+      "id": 31,
+      "w": 5952,
+      "h": 2512
+    },
+    {
+      "va": 4557452816,
+      "id": 32,
+      "w": 4096,
+      "h": 1728
+    },
+    {
+      "va": 4557452828,
+      "id": 33,
+      "w": 8064,
+      "h": 5376
+    },
+    {
+      "va": 4557452840,
+      "id": 34,
+      "w": 8128,
+      "h": 4288
+    },
+    {
+      "va": 4557452852,
+      "id": 35,
+      "w": 7680,
+      "h": 4320
+    },
+    {
+      "va": 4557452864,
+      "id": 36,
+      "w": 7200,
+      "h": 4800
+    },
+    {
+      "va": 4557452876,
+      "id": 37,
+      "w": 6000,
+      "h": 4000
+    },
+    {
+      "va": 4557452888,
+      "id": 41,
+      "w": 8128,
+      "h": 5418
+    },
+    {
+      "va": 4557452900,
+      "id": 42,
+      "w": 8128,
+      "h": 4302
+    },
+    {
+      "va": 4557452912,
+      "id": 43,
+      "w": 7232,
+      "h": 4820
+    },
+    {
+      "va": 4557452924,
+      "id": 44,
+      "w": 4752,
+      "h": 3568
+    },
+    {
+      "va": 4557452936,
+      "id": 38,
+      "w": 4736,
+      "h": 3552
+    },
+    {
+      "va": 4557452948,
+      "id": 39,
+      "w": 5760,
+      "h": 3040
+    },
+    {
+      "va": 4557452960,
+      "id": 45,
+      "w": 5088,
+      "h": 3392
+    },
+    {
+      "va": 4557452972,
+      "id": 46,
+      "w": 4800,
+      "h": 3600
+    },
+    {
+      "va": 4557452984,
+      "id": 40,
+      "w": 4800,
+      "h": 3600
+    },
+    {
+      "va": 4557452996,
+      "id": 47,
+      "w": 6432,
+      "h": 4288
+    },
+    {
+      "va": 4557453008,
+      "id": 48,
+      "w": 5696,
+      "h": 2992
+    },
+    {
+      "va": 4557453020,
+      "id": 49,
+      "w": 5184,
+      "h": 3888
+    },
+    {
+      "va": 4557453032,
+      "id": 50,
+      "w": 8129,
+      "h": 5419
+    }
+  ],
+  "master_count": 459,
+  "master_w2_counts": {
+    "0x00": 2,
+    "0x01": 3,
+    "0x02": 2,
+    "0x03": 17,
+    "0x04": 141,
+    "0x05": 86,
+    "0x06": 77,
+    "0x07": 1,
+    "0x08": 65,
+    "0x09": 11,
+    "0x0a": 40,
+    "0x0b": 12,
+    "0x0f": 2
+  },
+  "master_known": {
+    "0x0157": [
+      343,
+      9,
+      10,
+      3,
+      1,
+      2769,
+      1,
+      2,
+      3,
+      2
+    ],
+    "0x0158": [
+      344,
+      9,
+      10,
+      0,
+      1,
+      2215,
+      1,
+      2,
+      3,
+      2
+    ],
+    "0x0167": [
+      359,
+      9,
+      4,
+      3,
+      1,
+      227,
+      1,
+      2,
+      2,
+      1
+    ],
+    "0x01ee": [
+      494,
+      9,
+      4,
+      6,
+      1,
+      252,
+      1,
+      2,
+      1,
+      1
+    ],
+    "0x01ef": [
+      495,
+      9,
+      4,
+      3,
+      1,
+      151,
+      1,
+      2,
+      1,
+      1
+    ]
+  },
+  "raw_descriptor_count": 65,
+  "raw_descriptors": [
+    {
+      "va": 4805404888,
+      "id": 945,
+      "tag": "RDG",
+      "profile": 66,
+      "bps": 2215000000
+    },
+    {
+      "va": 4805404948,
+      "id": 946,
+      "tag": "RDH",
+      "profile": 66,
+      "bps": 2217000000
+    },
+    {
+      "va": 4805405008,
+      "id": 947,
+      "tag": "RDI",
+      "profile": 67,
+      "bps": 1903000000
+    },
+    {
+      "va": 4805405068,
+      "id": 948,
+      "tag": "RDJ",
+      "profile": 67,
+      "bps": 1587000000
+    },
+    {
+      "va": 4805405128,
+      "id": 949,
+      "tag": "RDK",
+      "profile": 67,
+      "bps": 1522000000
+    },
+    {
+      "va": 4805405188,
+      "id": 950,
+      "tag": "RDL",
+      "profile": 67,
+      "bps": 1524000000
+    },
+    {
+      "va": 4805405248,
+      "id": 951,
+      "tag": "RDM",
+      "profile": 68,
+      "bps": 1268000000
+    },
+    {
+      "va": 4805405308,
+      "id": 952,
+      "tag": "RDN",
+      "profile": 68,
+      "bps": 1058000000
+    },
+    {
+      "va": 4805405368,
+      "id": 953,
+      "tag": "RDO",
+      "profile": 68,
+      "bps": 1015000000
+    },
+    {
+      "va": 4805405428,
+      "id": 954,
+      "tag": "RDP",
+      "profile": 68,
+      "bps": 1016000000
+    },
+    {
+      "va": 4805405488,
+      "id": 955,
+      "tag": "REA",
+      "profile": 66,
+      "bps": 1000000000
+    },
+    {
+      "va": 4805405548,
+      "id": 956,
+      "tag": "REB",
+      "profile": 66,
+      "bps": 1000000000
+    },
+    {
+      "va": 4805405608,
+      "id": 957,
+      "tag": "REC",
+      "profile": 66,
+      "bps": 1000000000
+    },
+    {
+      "va": 4805405668,
+      "id": 958,
+      "tag": "RED",
+      "profile": 66,
+      "bps": 1000000000
+    },
+    {
+      "va": 4805405728,
+      "id": 959,
+      "tag": "REE",
+      "profile": 66,
+      "bps": 1000000000
+    },
+    {
+      "va": 4805405788,
+      "id": 960,
+      "tag": "REF",
+      "profile": 66,
+      "bps": 1000000000
+    },
+    {
+      "va": 4805405848,
+      "id": 961,
+      "tag": "REG",
+      "profile": 66,
+      "bps": 1000000000
+    },
+    {
+      "va": 4805405908,
+      "id": 962,
+      "tag": "REH",
+      "profile": 66,
+      "bps": 1000000000
+    },
+    {
+      "va": 4805405968,
+      "id": 963,
+      "tag": "REI",
+      "profile": 67,
+      "bps": 1000000000
+    },
+    {
+      "va": 4805406028,
+      "id": 964,
+      "tag": "REJ",
+      "profile": 67,
+      "bps": 1000000000
+    },
+    {
+      "va": 4805406088,
+      "id": 965,
+      "tag": "REK",
+      "profile": 67,
+      "bps": 1000000000
+    },
+    {
+      "va": 4805406148,
+      "id": 966,
+      "tag": "REL",
+      "profile": 67,
+      "bps": 1000000000
+    },
+    {
+      "va": 4805406208,
+      "id": 967,
+      "tag": "REM",
+      "profile": 68,
+      "bps": 1000000000
+    },
+    {
+      "va": 4805406268,
+      "id": 968,
+      "tag": "REN",
+      "profile": 68,
+      "bps": 1000000000
+    },
+    {
+      "va": 4805406328,
+      "id": 969,
+      "tag": "REO",
+      "profile": 68,
+      "bps": 1000000000
+    },
+    {
+      "va": 4805406388,
+      "id": 970,
+      "tag": "REP",
+      "profile": 68,
+      "bps": 1000000000
+    },
+    {
+      "va": 4805406448,
+      "id": 971,
+      "tag": "RFA",
+      "profile": 66,
+      "bps": 4242000000
+    },
+    {
+      "va": 4805406508,
+      "id": 972,
+      "tag": "RFB",
+      "profile": 66,
+      "bps": 3539000000
+    },
+    {
+      "va": 4805406568,
+      "id": 973,
+      "tag": "RFC",
+      "profile": 66,
+      "bps": 2121000000
+    },
+    {
+      "va": 4805406628,
+      "id": 974,
+      "tag": "RFD",
+      "profile": 66,
+      "bps": 1769000000
+    },
+    {
+      "va": 4805406688,
+      "id": 975,
+      "tag": "RFE",
+      "profile": 66,
+      "bps": 1697000000
+    },
+    {
+      "va": 4805406748,
+      "id": 976,
+      "tag": "RFF",
+      "profile": 66,
+      "bps": 1697000000
+    },
+    {
+      "va": 4805406808,
+      "id": 977,
+      "tag": "RFG",
+      "profile": 66,
+      "bps": 2828000000
+    },
+    {
+      "va": 4805406868,
+      "id": 978,
+      "tag": "RFH",
+      "profile": 66,
+      "bps": 2359000000
+    },
+    {
+      "va": 4805406928,
+      "id": 979,
+      "tag": "RFI",
+      "profile": 66,
+      "bps": 1414000000
+    },
+    {
+      "va": 4805406988,
+      "id": 980,
+      "tag": "RFJ",
+      "profile": 66,
+      "bps": 1180000000
+    },
+    {
+      "va": 4805407048,
+      "id": 981,
+      "tag": "RFK",
+      "profile": 66,
+      "bps": 1131000000
+    },
+    {
+      "va": 4805407108,
+      "id": 982,
+      "tag": "RFL",
+      "profile": 66,
+      "bps": 1131000000
+    },
+    {
+      "va": 4805407168,
+      "id": 983,
+      "tag": "RFM",
+      "profile": 76,
+      "bps": 1944000000
+    },
+    {
+      "va": 4805407228,
+      "id": 984,
+      "tag": "RFN",
+      "profile": 76,
+      "bps": 1622000000
+    },
+    {
+      "va": 4805407288,
+      "id": 985,
+      "tag": "RFO",
+      "profile": 76,
+      "bps": 972000000
+    },
+    {
+      "va": 4805407348,
+      "id": 986,
+      "tag": "RFP",
+      "profile": 76,
+      "bps": 811000000
+    },
+    {
+      "va": 4805407408,
+      "id": 987,
+      "tag": "RFQ",
+      "profile": 76,
+      "bps": 778000000
+    },
+    {
+      "va": 4805407468,
+      "id": 988,
+      "tag": "RFR",
+      "profile": 76,
+      "bps": 779000000
+    },
+    {
+      "va": 4805407528,
+      "id": 989,
+      "tag": "RFS",
+      "profile": 77,
+      "bps": 1296000000
+    },
+    {
+      "va": 4805407588,
+      "id": 990,
+      "tag": "RFT",
+      "profile": 77,
+      "bps": 1081000000
+    },
+    {
+      "va": 4805407648,
+      "id": 991,
+      "tag": "RFU",
+      "profile": 77,
+      "bps": 648000000
+    },
+    {
+      "va": 4805407708,
+      "id": 992,
+      "tag": "RFV",
+      "profile": 77,
+      "bps": 541000000
+    },
+    {
+      "va": 4805407768,
+      "id": 993,
+      "tag": "RFW",
+      "profile": 77,
+      "bps": 519000000
+    },
+    {
+      "va": 4805407828,
+      "id": 994,
+      "tag": "RFX",
+      "profile": 77,
+      "bps": 519000000
+    },
+    {
+      "va": 4805407888,
+      "id": 995,
+      "tag": "RGA",
+      "profile": 66,
+      "bps": 3977000000
+    },
+    {
+      "va": 4805407948,
+      "id": 996,
+      "tag": "RGB",
+      "profile": 66,
+      "bps": 3318000000
+    },
+    {
+      "va": 4805408008,
+      "id": 997,
+      "tag": "RGC",
+      "profile": 66,
+      "bps": 1989000000
+    },
+    {
+      "va": 4805408068,
+      "id": 998,
+      "tag": "RGD",
+      "profile": 66,
+      "bps": 1659000000
+    },
+    {
+      "va": 4805408128,
+      "id": 999,
+      "tag": "RGE",
+      "profile": 66,
+      "bps": 1591000000
+    },
+    {
+      "va": 4805408188,
+      "id": 1000,
+      "tag": "RGF",
+      "profile": 66,
+      "bps": 1591000000
+    },
+    {
+      "va": 4805408248,
+      "id": 1001,
+      "tag": "RGG",
+      "profile": 66,
+      "bps": 2652000000
+    },
+    {
+      "va": 4805408308,
+      "id": 1002,
+      "tag": "RGH",
+      "profile": 66,
+      "bps": 2212000000
+    },
+    {
+      "va": 4805408368,
+      "id": 1003,
+      "tag": "RGI",
+      "profile": 66,
+      "bps": 1326000000
+    },
+    {
+      "va": 4805408428,
+      "id": 1004,
+      "tag": "RGJ",
+      "profile": 66,
+      "bps": 1106000000
+    },
+    {
+      "va": 4805408488,
+      "id": 1005,
+      "tag": "RGK",
+      "profile": 66,
+      "bps": 1061000000
+    },
+    {
+      "va": 4805408548,
+      "id": 1006,
+      "tag": "RGL",
+      "profile": 66,
+      "bps": 1061000000
+    },
+    {
+      "va": 4805408608,
+      "id": 1007,
+      "tag": "RGM",
+      "profile": 67,
+      "bps": 1988000000
+    },
+    {
+      "va": 4805408668,
+      "id": 1008,
+      "tag": "RGN",
+      "profile": 67,
+      "bps": 1658000000
+    },
+    {
+      "va": 4805408728,
+      "id": 1009,
+      "tag": "RGO",
+      "profile": 67,
+      "bps": 994000000
+    }
+  ],
+  "prores_descriptor_count": 34,
+  "prores_descriptors": [
+    {
+      "va": 4805408768,
+      "id": 1010,
+      "tag": "RGO",
+      "profile": 67,
+      "bps": 829000000
+    },
+    {
+      "va": 4805408828,
+      "id": 1011,
+      "tag": "RGP",
+      "profile": 67,
+      "bps": 795000000
+    },
+    {
+      "va": 4805408888,
+      "id": 1012,
+      "tag": "RGQ",
+      "profile": 67,
+      "bps": 795000000
+    },
+    {
+      "va": 4805408948,
+      "id": 1013,
+      "tag": "RGR",
+      "profile": 67,
+      "bps": 1326000000
+    },
+    {
+      "va": 4805409008,
+      "id": 1014,
+      "tag": "RGS",
+      "profile": 68,
+      "bps": 1106000000
+    },
+    {
+      "va": 4805409068,
+      "id": 1015,
+      "tag": "RGT",
+      "profile": 68,
+      "bps": 663000000
+    },
+    {
+      "va": 4805409128,
+      "id": 1016,
+      "tag": "RGU",
+      "profile": 68,
+      "bps": 553000000
+    },
+    {
+      "va": 4805409188,
+      "id": 1017,
+      "tag": "RGV",
+      "profile": 68,
+      "bps": 530000000
+    },
+    {
+      "va": 4805409248,
+      "id": 1018,
+      "tag": "RGW",
+      "profile": 68,
+      "bps": 530000000
+    },
+    {
+      "va": 4805409308,
+      "id": 1019,
+      "tag": "RGX",
+      "profile": 68,
+      "bps": 566000000
+    },
+    {
+      "va": 4805409368,
+      "id": 1020,
+      "tag": "RHA",
+      "profile": 67,
+      "bps": 472000000
+    },
+    {
+      "va": 4805409428,
+      "id": 1021,
+      "tag": "RHB",
+      "profile": 67,
+      "bps": 283000000
+    },
+    {
+      "va": 4805409488,
+      "id": 1022,
+      "tag": "RHC",
+      "profile": 67,
+      "bps": 236000000
+    },
+    {
+      "va": 4805409548,
+      "id": 1023,
+      "tag": "RHD",
+      "profile": 67,
+      "bps": 226000000
+    },
+    {
+      "va": 4805409608,
+      "id": 1024,
+      "tag": "RHE",
+      "profile": 67,
+      "bps": 226000000
+    },
+    {
+      "va": 4805409668,
+      "id": 1025,
+      "tag": "RHF",
+      "profile": 67,
+      "bps": 377000000
+    },
+    {
+      "va": 4805409728,
+      "id": 1026,
+      "tag": "RHG",
+      "profile": 68,
+      "bps": 315000000
+    },
+    {
+      "va": 4805409788,
+      "id": 1027,
+      "tag": "RHH",
+      "profile": 68,
+      "bps": 189000000
+    },
+    {
+      "va": 4805409848,
+      "id": 1028,
+      "tag": "RHI",
+      "profile": 68,
+      "bps": 157000000
+    },
+    {
+      "va": 4805409908,
+      "id": 1029,
+      "tag": "RHJ",
+      "profile": 68,
+      "bps": 151000000
+    },
+    {
+      "va": 4805409968,
+      "id": 1030,
+      "tag": "RHK",
+      "profile": 68,
+      "bps": 151000000
+    },
+    {
+      "va": 4805410028,
+      "id": 1031,
+      "tag": "RHL",
+      "profile": 68,
+      "bps": 454000000
+    },
+    {
+      "va": 4805410088,
+      "id": 1032,
+      "tag": "RIA",
+      "profile": 76,
+      "bps": 378000000
+    },
+    {
+      "va": 4805410148,
+      "id": 1033,
+      "tag": "RIB",
+      "profile": 76,
+      "bps": 227000000
+    },
+    {
+      "va": 4805410208,
+      "id": 1034,
+      "tag": "RIC",
+      "profile": 76,
+      "bps": 189000000
+    },
+    {
+      "va": 4805410268,
+      "id": 1035,
+      "tag": "RID",
+      "profile": 76,
+      "bps": 181000000
+    },
+    {
+      "va": 4805410328,
+      "id": 1036,
+      "tag": "RIE",
+      "profile": 76,
+      "bps": 182000000
+    },
+    {
+      "va": 4805410388,
+      "id": 1037,
+      "tag": "RIF",
+      "profile": 76,
+      "bps": 302000000
+    },
+    {
+      "va": 4805410448,
+      "id": 1038,
+      "tag": "RIG",
+      "profile": 77,
+      "bps": 252000000
+    },
+    {
+      "va": 4805410508,
+      "id": 1039,
+      "tag": "RIH",
+      "profile": 77,
+      "bps": 151000000
+    },
+    {
+      "va": 4805410568,
+      "id": 1040,
+      "tag": "RII",
+      "profile": 77,
+      "bps": 126000000
+    },
+    {
+      "va": 4805410628,
+      "id": 1041,
+      "tag": "RIJ",
+      "profile": 77,
+      "bps": 121000000
+    },
+    {
+      "va": 4805410688,
+      "id": 1042,
+      "tag": "RIK",
+      "profile": 77,
+      "bps": 121000000
+    },
+    {
+      "va": 4805410748,
+      "id": 1043,
+      "tag": "RIL",
+      "profile": 77,
+      "bps": 200000000
+    }
+  ],
+  "mode_record_count": 247,
+  "mode_records_3840x2560": [
+    {
+      "va": 4794316608,
+      "w": [
+        1000,
+        3,
+        45,
+        0,
+        45,
+        10800,
+        45,
+        21600,
+        0,
+        0,
+        400,
+        3840,
+        2560,
+        22,
+        2,
+        4,
+        60,
+        4,
+        12,
+        0,
+        1,
+        48000000,
+        50000,
+        0
+      ]
+    },
+    {
+      "va": 4794316704,
+      "w": [
+        1001,
+        1,
+        160,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        400,
+        3840,
+        2560,
+        21,
+        2,
+        4,
+        60,
+        4,
+        12,
+        0,
+        1,
+        48000000,
+        50000,
+        0
+      ]
+    },
+    {
+      "va": 4794316800,
+      "w": [
+        1000,
+        1,
+        160,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        400,
+        3840,
+        2560,
+        20,
+        2,
+        4,
+        60,
+        4,
+        12,
+        0,
+        1,
+        48000000,
+        50000,
+        0
+      ]
+    },
+    {
+      "va": 4794316896,
+      "w": [
+        1000,
+        1,
+        160,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        400,
+        3840,
+        2560,
+        19,
+        2,
+        4,
+        60,
+        4,
+        15,
+        0,
+        1,
+        48000000,
+        50000,
+        0
+      ]
+    }
+  ],
+  "rcp_names": {
+    "4k32_24p": "RCP_MODE_3840x2560_HEVC_420_IBBP_50M_24p",
+    "4k32_25p": "RCP_MODE_3840x2560_HEVC_420_IBBP_50M_25p",
+    "4k32_23p": "RCP_MODE_3840x2560_HEVC_420_IBBP_50M_23p",
+    "4k32_29p": "RCP_MODE_3840x2560_HEVC_420_IBBP_50M_29p",
+    "4k_rawhq_24p": "RCP_MODE_3840x2160_PRORES_RAW_HQ_24p",
+    "5_7k_raw_24p": "RCP_MODE_5728x3024_PRORES_RAW_24p"
+  },
+  "prores_format_strings": {
+    "0x11f9b6bb8": "RAWHQ",
+    "0x11f9b6bc0": "RAW",
+    "0x11f9b6bc8": "RAWHQ1pass",
+    "0x11f9b6bd8": "RAW1pass",
+    "0x11f9b6be8": "/RGrGbB",
+    "0x11f9b6bf0": "/GrRBGb",
+    "0x11f9b6bf8": "/GbBRGr",
+    "0x11f9b6c00": "/BGbGrR"
+  },
+  "mov_fourcc": {
+    "0x1f9eedc0": "apcn",
+    "0x1f9eedc8": "apch",
+    "0x1f9eedd0": "aprn",
+    "0x1f9eedd8": "aprh"
+  },
+  "pair_2976x1984_hits": [],
+  "summary": {
+    "raster_table": "complete through sentinel 0x32; 0x1A is 3840x2560",
+    "master_table": "459 records; w2=4 is a readout/class, not the output raster",
+    "raw_descriptors": "0x3B1-0x3F1, 65 records; 0x43/0x44 pairs are ~2/3",
+    "prores_descriptors": "0x3F2-0x413, 34 records; FHD 151M/226-227M tiers match live clips",
+    "4k32_mode": "stock 3840x2560 HEVC 420 IBBP 48M, 23/24/25/29p record variants",
+    "prores_raw": "format 8=RAWHQ, 9=RAW, 10=RAWHQ1pass, 11=RAW1pass; aprn/aprh mux path proven",
+    "camera": "not enrolled on USB; no live RAW clip in B9"
+  }
+}

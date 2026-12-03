@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Lightbulb Studio
+Comment=Install, start and patch Lightbulb OS on the Lumix S5 II
+Exec=lightbulb-studio
+Icon=camera-photo
+Terminal=false
+Categories=Utility;Photography;
+StartupWMClass=org.s5iiunlock.LightbulbStudio

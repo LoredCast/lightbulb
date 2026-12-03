@@ -1,0 +1,312 @@
+package org.s5iiunlock.lightbulb;
+
+import android.app.PendingIntent;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbDeviceConnection;
+import android.hardware.usb.UsbManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.ParcelFileDescriptor;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
+import android.provider.DocumentsContract;
+import android.provider.DocumentsContract.Document;
+import android.system.Os;
+import android.system.StructStatVfs;
+import java.io.ByteArrayOutputStream;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.util.ArrayList;
+import org.libsdl.app.SDLActivity;
+
+/** SDL's activity plus the Android-only parts: USB permission and SD card documents. */
+public class MainActivity extends SDLActivity {
+    private static final int PICK_CARD = 0x4C42;
+    private static MainActivity self;
+
+    private static native void nativeInit();
+    private static native void nativeCardPicked(String treeUri);
+
+    @Override protected String[] getLibraries() { return new String[] {"SDL3", "main"}; }
+
+    @Override protected void onCreate(Bundle b) {
+        self = this;
+        super.onCreate(b);
+        fastestDisplayMode();
+        if (!mBrokenLibraries) nativeInit();
+    }
+
+    /** Android may otherwise keep the app at 60 Hz on a 120 Hz screen. */
+    private void fastestDisplayMode() {
+        android.view.Display d = getWindowManager().getDefaultDisplay();
+        android.view.Display.Mode best = d.getMode();
+        for (android.view.Display.Mode m : d.getSupportedModes())
+            if (m.getPhysicalWidth() == best.getPhysicalWidth() && m.getPhysicalHeight() == best.getPhysicalHeight()
+                    && m.getRefreshRate() > best.getRefreshRate()) best = m;
+        android.view.WindowManager.LayoutParams p = getWindow().getAttributes();
+        p.preferredDisplayModeId = best.getModeId();
+        getWindow().setAttributes(p);
+    }
+
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        System.exit(0);  // native state must not survive into the next start
+    }
+
+    // ------------------------------------------------------------------ USB
+    private static UsbDeviceConnection conn;
+    private static String askedFor = "";
+
+    /** File descriptor, or -1 not plugged in, -2 waiting for permission, -3 could not open. */
+    public static synchronized int usbOpen() {
+        UsbManager m = (UsbManager) self.getSystemService(Context.USB_SERVICE);
+        if (m == null) return -1;
+        UsbDevice cam = null;
+        for (UsbDevice d : m.getDeviceList().values())
+            if (d.getVendorId() == 0x04DA && d.getProductId() == 0x2370) cam = d;
+        if (cam == null) { askedFor = ""; return -1; }
+        if (!m.hasPermission(cam)) {
+            if (!askedFor.equals(cam.getDeviceName())) {
+                askedFor = cam.getDeviceName();
+                Intent i = new Intent("org.s5iiunlock.lightbulb.USB").setPackage(self.getPackageName());
+                m.requestPermission(cam, PendingIntent.getBroadcast(self, 0, i, PendingIntent.FLAG_MUTABLE));
+            }
+            return -2;
+        }
+        usbClose();
+        conn = m.openDevice(cam);
+        return conn == null ? -3 : conn.getFileDescriptor();
+    }
+
+    public static synchronized void usbClose() {
+        if (conn != null) conn.close();
+        conn = null;
+    }
+
+    public static synchronized void usbAskAgain() { askedFor = ""; }
+
+    // -------------------------------------------------------------- SD card
+    public static void pickCard() {
+        self.runOnUiThread(() -> {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            try { self.startActivityForResult(i, PICK_CARD); } catch (Exception e) { /* no file manager */ }
+        });
+    }
+
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        if (code == PICK_CARD) {
+            if (result == RESULT_OK && data != null && data.getData() != null) {
+                Uri u = data.getData();
+                try {
+                    getContentResolver().takePersistableUriPermission(
+                            u, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                } catch (SecurityException e) { /* works until the app closes */ }
+                nativeCardPicked(u.toString());
+            }
+            return;
+        }
+        super.onActivityResult(code, result, data);
+    }
+
+    /** 0 not needed on this Android version, 1 allowed, 2 not allowed yet */
+    public static int allFiles() {
+        if (Build.VERSION.SDK_INT < 30) return 0;
+        return Environment.isExternalStorageManager() ? 1 : 2;
+    }
+
+    public static void askAllFiles() {
+        if (Build.VERSION.SDK_INT < 30) return;
+        self.runOnUiThread(() -> {
+            try {
+                self.startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + self.getPackageName())));
+            } catch (Exception e) {
+                self.startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            }
+        });
+    }
+
+    /** path \t name \t read-only (0/1) for every removable card this app may open directly */
+    public static String[] volumes() {
+        ArrayList<String> out = new ArrayList<>();
+        if (allFiles() == 1) {
+            StorageManager sm = (StorageManager) self.getSystemService(Context.STORAGE_SERVICE);
+            for (StorageVolume v : sm.getStorageVolumes()) {
+                if (v.isPrimary() || !v.isRemovable() || v.getDirectory() == null) continue;
+                boolean ro = Environment.MEDIA_MOUNTED_READ_ONLY.equals(v.getState());
+                if (!ro && !Environment.MEDIA_MOUNTED.equals(v.getState())) continue;
+                out.add(v.getDirectory().getPath() + "\t" + v.getDescription(self) + "\t" + (ro ? 1 : 0));
+            }
+        }
+        return out.toArray(new String[0]);
+    }
+
+    public static void openStorageSettings() {
+        self.runOnUiThread(() -> {
+            try { self.startActivity(new Intent(android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS)); }
+            catch (Exception e) { self.startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS)); }
+        });
+    }
+
+    private static ContentResolver cr() { return self.getContentResolver(); }
+
+    private static String rootId(Uri tree) { return DocumentsContract.getTreeDocumentId(tree); }
+
+    /** Document id of tree + relative path, or null. Looks names up step by step (any provider). */
+    private static String find(Uri tree, String rel) {
+        String id = rootId(tree);
+        for (String part : rel.split("/")) {
+            if (part.isEmpty()) continue;
+            id = child(tree, id, part);
+            if (id == null) return null;
+        }
+        return id;
+    }
+
+    private static String child(Uri tree, String parent, String name) {
+        Uri kids = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent);
+        try (Cursor c = cr().query(kids, new String[] {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+            while (c != null && c.moveToNext())
+                if (name.equalsIgnoreCase(c.getString(1))) return c.getString(0);
+        }
+        return null;
+    }
+
+    private static Uri doc(Uri tree, String id) { return DocumentsContract.buildDocumentUriUsingTree(tree, id); }
+
+    /** {kind (0 none, 1 file, 2 folder), size, time} */
+    public static long[] cardStat(String t, String rel) {
+        try {
+            Uri tree = Uri.parse(t);
+            String id = find(tree, rel);
+            if (id == null) return new long[] {0, 0, 0};
+            try (Cursor c = cr().query(doc(tree, id),
+                    new String[] {Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED}, null, null, null)) {
+                if (c == null || !c.moveToFirst()) return new long[] {0, 0, 0};
+                return new long[] {Document.MIME_TYPE_DIR.equals(c.getString(0)) ? 2 : 1, c.getLong(1), c.getLong(2)};
+            }
+        } catch (Exception e) { return new long[] {0, 0, 0}; }
+    }
+
+    public static byte[] cardRead(String t, String rel, long max) {
+        try {
+            Uri tree = Uri.parse(t);
+            String id = find(tree, rel);
+            if (id == null) return null;
+            try (ParcelFileDescriptor fd = cr().openFileDescriptor(doc(tree, id), "r");
+                 FileInputStream in = new FileInputStream(fd.getFileDescriptor())) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[65536];
+                int n;
+                while (out.size() < max && (n = in.read(buf, 0, (int) Math.min(buf.length, max - out.size()))) > 0) out.write(buf, 0, n);
+                return out.toByteArray();
+            }
+        } catch (Exception e) { return null; }
+    }
+
+    /** "" when done, otherwise what went wrong. */
+    public static String cardWrite(String t, String rel, byte[] data) {
+        try {
+            Uri tree = Uri.parse(t);
+            int slash = rel.lastIndexOf('/');
+            String name = rel.substring(slash + 1), dir = rootId(tree);
+            for (String part : (slash < 0 ? "" : rel.substring(0, slash)).split("/")) {
+                if (part.isEmpty()) continue;
+                String next = child(tree, dir, part);
+                if (next == null) {
+                    Uri made = DocumentsContract.createDocument(cr(), doc(tree, dir), Document.MIME_TYPE_DIR, part);
+                    if (made == null) return "could not create the folder " + part;
+                    next = DocumentsContract.getDocumentId(made);
+                }
+                dir = next;
+            }
+            String id = child(tree, dir, name);
+            if (id == null) {
+                String mime = name.toUpperCase().endsWith(".TXT") ? "text/plain" : "application/octet-stream";
+                Uri made = DocumentsContract.createDocument(cr(), doc(tree, dir), mime, name);
+                if (made == null) return "could not create " + name;
+                id = DocumentsContract.getDocumentId(made);
+                String real = nameOf(tree, id);
+                if (!name.equalsIgnoreCase(real)) {
+                    DocumentsContract.deleteDocument(cr(), doc(tree, id));
+                    return "the system named the file " + real + " instead of " + name;
+                }
+            }
+            try (ParcelFileDescriptor fd = cr().openFileDescriptor(doc(tree, id), "rwt");
+                 FileOutputStream out = new FileOutputStream(fd.getFileDescriptor())) {
+                out.write(data);
+                out.flush();
+                fd.getFileDescriptor().sync();
+            }
+            return "";
+        } catch (Exception e) { return String.valueOf(e.getMessage()); }
+    }
+
+    private static String nameOf(Uri tree, String id) {
+        try (Cursor c = cr().query(doc(tree, id), new String[] {Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+            return c != null && c.moveToFirst() ? c.getString(0) : "";
+        }
+    }
+
+    public static String cardRemove(String t, String rel) {
+        try {
+            Uri tree = Uri.parse(t);
+            String id = find(tree, rel);
+            if (id == null) return "not found";
+            return DocumentsContract.deleteDocument(cr(), doc(tree, id)) ? "" : "could not delete";
+        } catch (Exception e) { return String.valueOf(e.getMessage()); }
+    }
+
+    public static String cardRename(String t, String rel, String name) {
+        try {
+            Uri tree = Uri.parse(t);
+            String id = find(tree, rel);
+            if (id == null) return "not found";
+            return DocumentsContract.renameDocument(cr(), doc(tree, id), name) != null ? "" : "could not rename";
+        } catch (Exception e) { return String.valueOf(e.getMessage()); }
+    }
+
+    /** name \t kind \t size \t time per entry */
+    public static String[] cardList(String t, String rel) {
+        ArrayList<String> out = new ArrayList<>();
+        try {
+            Uri tree = Uri.parse(t);
+            String id = find(tree, rel);
+            if (id == null) return new String[0];
+            try (Cursor c = cr().query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id),
+                    new String[] {Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED},
+                    null, null, null)) {
+                while (c != null && c.moveToNext())
+                    out.add(c.getString(0) + "\t" + (Document.MIME_TYPE_DIR.equals(c.getString(1)) ? 2 : 1) + "\t" + c.getLong(2) + "\t" + c.getLong(3));
+            }
+        } catch (Exception e) { /* card gone */ }
+        return out.toArray(new String[0]);
+    }
+
+    /** {free, total}, or null when the provider does not say. */
+    public static long[] cardSpace(String t) {
+        try {
+            Uri tree = Uri.parse(t);
+            try (ParcelFileDescriptor fd = cr().openFileDescriptor(doc(tree, rootId(tree)), "r")) {
+                StructStatVfs s = Os.fstatvfs(fd.getFileDescriptor());
+                return new long[] {s.f_bavail * s.f_frsize, s.f_blocks * s.f_frsize};
+            }
+        } catch (Exception e) { return null; }
+    }
+
+    public static String cardLabel(String t) {
+        try {
+            Uri tree = Uri.parse(t);
+            String n = nameOf(tree, rootId(tree));
+            return n == null || n.isEmpty() ? "SD card" : n;
+        } catch (Exception e) { return "SD card"; }
+    }
+}

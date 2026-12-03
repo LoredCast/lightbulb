@@ -1,0 +1,1635 @@
+{
+  "schema_version": "b18-offline-v1",
+  "rtdump_sha256": "b38ad07a5566b1ac523efb3ba98084da14d4e12da4cabe015d27d03acf1e44d2",
+  "read_only_host_analysis": true,
+  "proven_symbols": {
+    "selector_fn_va": "0x11d25c9e0",
+    "selector_fn_off": "0xce8ded0",
+    "dispatch_table_va": "0x11eab4c30",
+    "dispatch_table_off": "0xe6e6120",
+    "dispatch_table_entries": 96,
+    "aux_table_va": "0x11eab4db0",
+    "aux_table_off": "0xe6e62a0",
+    "fps_table_va": "0x11eab8470",
+    "fps_table_off": "0xe6e9960",
+    "drv_mode_resolver_va": "0x11d25af70",
+    "drv_mode_table_picker_va": "0x11d25d4e0",
+    "secondary_wrapper_table_va": "0x11eab8790",
+    "secondary_wrapper_u32_0_7": [
+      0,
+      1,
+      0,
+      0,
+      14,
+      12,
+      14,
+      12
+    ],
+    "imx410_trampoline_va": "0x11d39f810",
+    "imx410_lookup_va": "0x11d3a9f10"
+  },
+  "active_drive_mode_count": 64,
+  "used_dispatch_ids": [
+    1,
+    4,
+    5,
+    6,
+    7,
+    11,
+    12,
+    13,
+    15,
+    16,
+    18,
+    19,
+    20,
+    22,
+    23
+  ],
+  "unused_dispatch_ids": [
+    0,
+    2,
+    3,
+    8,
+    9,
+    10,
+    14,
+    17,
+    21,
+    24
+  ],
+  "drive_modes": [
+    {
+      "drv_mode": 0,
+      "dispatch_id": 5,
+      "mode_index": 9,
+      "active_w": 2020,
+      "active_h": 1342,
+      "bits": 12,
+      "bin": [
+        3,
+        3
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1392,
+      "nominal_fps": 59.94,
+      "fps_raw_u16": 5994,
+      "aux_u32_hex": "0x10000000"
+    },
+    {
+      "drv_mode": 1,
+      "dispatch_id": 23,
+      "mode_index": 4,
+      "active_w": 6064,
+      "active_h": 1342,
+      "bits": 12,
+      "bin": [
+        1,
+        3
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1392,
+      "nominal_fps": 59.94,
+      "fps_raw_u16": 5994,
+      "aux_u32_hex": "0x10000000"
+    },
+    {
+      "drv_mode": 2,
+      "dispatch_id": 5,
+      "mode_index": 9,
+      "active_w": 2020,
+      "active_h": 1342,
+      "bits": 12,
+      "bin": [
+        3,
+        3
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1392,
+      "nominal_fps": 119.88,
+      "fps_raw_u16": 11988,
+      "aux_u32_hex": "0x10000002"
+    },
+    {
+      "drv_mode": 3,
+      "dispatch_id": 1,
+      "mode_index": 1,
+      "active_w": 6064,
+      "active_h": 4040,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 4116,
+      "nominal_fps": 29.97,
+      "fps_raw_u16": 2997,
+      "aux_u32_hex": "0x10000012"
+    },
+    {
+      "drv_mode": 6,
+      "dispatch_id": 4,
+      "mode_index": 5,
+      "active_w": 2020,
+      "active_h": 1342,
+      "bits": 12,
+      "bin": [
+        3,
+        3
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 1392,
+      "nominal_fps": 59.94,
+      "fps_raw_u16": 5994,
+      "aux_u32_hex": "0x10000001"
+    },
+    {
+      "drv_mode": 7,
+      "dispatch_id": 5,
+      "mode_index": 9,
+      "active_w": 2020,
+      "active_h": 1342,
+      "bits": 12,
+      "bin": [
+        3,
+        3
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1392,
+      "nominal_fps": 119.88,
+      "fps_raw_u16": 11988,
+      "aux_u32_hex": "0x10000003"
+    },
+    {
+      "drv_mode": 8,
+      "dispatch_id": 6,
+      "mode_index": 10,
+      "active_w": 2020,
+      "active_h": 672,
+      "bits": 12,
+      "bin": [
+        3,
+        6
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 714,
+      "nominal_fps": 239.77,
+      "fps_raw_u16": 23977,
+      "aux_u32_hex": "0x10000004"
+    },
+    {
+      "drv_mode": 10,
+      "dispatch_id": 1,
+      "mode_index": 1,
+      "active_w": 6064,
+      "active_h": 4040,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 4116,
+      "nominal_fps": 29.97,
+      "fps_raw_u16": 2997,
+      "aux_u32_hex": "0x10000000"
+    },
+    {
+      "drv_mode": 11,
+      "dispatch_id": 1,
+      "mode_index": 1,
+      "active_w": 6064,
+      "active_h": 4040,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 4116,
+      "nominal_fps": 25.0,
+      "fps_raw_u16": 2500,
+      "aux_u32_hex": "0x10000000"
+    },
+    {
+      "drv_mode": 12,
+      "dispatch_id": 1,
+      "mode_index": 1,
+      "active_w": 6064,
+      "active_h": 4040,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 4116,
+      "nominal_fps": 23.98,
+      "fps_raw_u16": 2398,
+      "aux_u32_hex": "0x10000000"
+    },
+    {
+      "drv_mode": 13,
+      "dispatch_id": 1,
+      "mode_index": 1,
+      "active_w": 6064,
+      "active_h": 4040,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 4116,
+      "nominal_fps": 24.0,
+      "fps_raw_u16": 2400,
+      "aux_u32_hex": "0x10000000"
+    },
+    {
+      "drv_mode": 14,
+      "dispatch_id": 23,
+      "mode_index": 4,
+      "active_w": 6064,
+      "active_h": 1342,
+      "bits": 12,
+      "bin": [
+        1,
+        3
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1392,
+      "nominal_fps": 59.94,
+      "fps_raw_u16": 5994,
+      "aux_u32_hex": "0x10000000"
+    },
+    {
+      "drv_mode": 15,
+      "dispatch_id": 23,
+      "mode_index": 4,
+      "active_w": 6064,
+      "active_h": 1342,
+      "bits": 12,
+      "bin": [
+        1,
+        3
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1392,
+      "nominal_fps": 50.0,
+      "fps_raw_u16": 5000,
+      "aux_u32_hex": "0x10000000"
+    },
+    {
+      "drv_mode": 16,
+      "dispatch_id": 23,
+      "mode_index": 4,
+      "active_w": 6064,
+      "active_h": 1342,
+      "bits": 12,
+      "bin": [
+        1,
+        3
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1392,
+      "nominal_fps": 47.95,
+      "fps_raw_u16": 4795,
+      "aux_u32_hex": "0x10000000"
+    },
+    {
+      "drv_mode": 17,
+      "dispatch_id": 23,
+      "mode_index": 4,
+      "active_w": 6064,
+      "active_h": 1342,
+      "bits": 12,
+      "bin": [
+        1,
+        3
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1392,
+      "nominal_fps": 48.0,
+      "fps_raw_u16": 4800,
+      "aux_u32_hex": "0x10000000"
+    },
+    {
+      "drv_mode": 18,
+      "dispatch_id": 11,
+      "mode_index": 20,
+      "active_w": 6064,
+      "active_h": 2360,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 2422,
+      "nominal_fps": 59.94,
+      "fps_raw_u16": 5994,
+      "aux_u32_hex": "0x10000006"
+    },
+    {
+      "drv_mode": 19,
+      "dispatch_id": 11,
+      "mode_index": 20,
+      "active_w": 6064,
+      "active_h": 2360,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 2422,
+      "nominal_fps": 50.0,
+      "fps_raw_u16": 5000,
+      "aux_u32_hex": "0x10000007"
+    },
+    {
+      "drv_mode": 20,
+      "dispatch_id": 11,
+      "mode_index": 20,
+      "active_w": 6064,
+      "active_h": 2360,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 2422,
+      "nominal_fps": 47.95,
+      "fps_raw_u16": 4795,
+      "aux_u32_hex": "0x10000009"
+    },
+    {
+      "drv_mode": 21,
+      "dispatch_id": 11,
+      "mode_index": 20,
+      "active_w": 6064,
+      "active_h": 2360,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 2422,
+      "nominal_fps": 48.0,
+      "fps_raw_u16": 4800,
+      "aux_u32_hex": "0x10000008"
+    },
+    {
+      "drv_mode": 22,
+      "dispatch_id": 7,
+      "mode_index": 12,
+      "active_w": 3032,
+      "active_h": 2012,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2068,
+      "nominal_fps": 59.94,
+      "fps_raw_u16": 5994,
+      "aux_u32_hex": "0x10000006"
+    },
+    {
+      "drv_mode": 23,
+      "dispatch_id": 7,
+      "mode_index": 12,
+      "active_w": 3032,
+      "active_h": 2012,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2068,
+      "nominal_fps": 50.0,
+      "fps_raw_u16": 5000,
+      "aux_u32_hex": "0x10000007"
+    },
+    {
+      "drv_mode": 24,
+      "dispatch_id": 7,
+      "mode_index": 12,
+      "active_w": 3032,
+      "active_h": 2012,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2068,
+      "nominal_fps": 47.95,
+      "fps_raw_u16": 4795,
+      "aux_u32_hex": "0x10000009"
+    },
+    {
+      "drv_mode": 25,
+      "dispatch_id": 7,
+      "mode_index": 12,
+      "active_w": 3032,
+      "active_h": 2012,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2068,
+      "nominal_fps": 48.0,
+      "fps_raw_u16": 4800,
+      "aux_u32_hex": "0x10000008"
+    },
+    {
+      "drv_mode": 26,
+      "dispatch_id": 7,
+      "mode_index": 12,
+      "active_w": 3032,
+      "active_h": 2012,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2068,
+      "nominal_fps": 59.94,
+      "fps_raw_u16": 5994,
+      "aux_u32_hex": "0x1000000e"
+    },
+    {
+      "drv_mode": 27,
+      "dispatch_id": 7,
+      "mode_index": 12,
+      "active_w": 3032,
+      "active_h": 2012,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2068,
+      "nominal_fps": 50.0,
+      "fps_raw_u16": 5000,
+      "aux_u32_hex": "0x1000000f"
+    },
+    {
+      "drv_mode": 28,
+      "dispatch_id": 7,
+      "mode_index": 12,
+      "active_w": 3032,
+      "active_h": 2012,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2068,
+      "nominal_fps": 47.95,
+      "fps_raw_u16": 4795,
+      "aux_u32_hex": "0x10000011"
+    },
+    {
+      "drv_mode": 29,
+      "dispatch_id": 7,
+      "mode_index": 12,
+      "active_w": 3032,
+      "active_h": 2012,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2068,
+      "nominal_fps": 48.0,
+      "fps_raw_u16": 4800,
+      "aux_u32_hex": "0x10000010"
+    },
+    {
+      "drv_mode": 30,
+      "dispatch_id": 13,
+      "mode_index": 22,
+      "active_w": 4160,
+      "active_h": 2320,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2382,
+      "nominal_fps": 59.94,
+      "fps_raw_u16": 5994,
+      "aux_u32_hex": "0x4000000a"
+    },
+    {
+      "drv_mode": 31,
+      "dispatch_id": 13,
+      "mode_index": 22,
+      "active_w": 4160,
+      "active_h": 2320,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2382,
+      "nominal_fps": 50.0,
+      "fps_raw_u16": 5000,
+      "aux_u32_hex": "0x4000000b"
+    },
+    {
+      "drv_mode": 32,
+      "dispatch_id": 13,
+      "mode_index": 22,
+      "active_w": 4160,
+      "active_h": 2320,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2382,
+      "nominal_fps": 47.95,
+      "fps_raw_u16": 4795,
+      "aux_u32_hex": "0x4000000c"
+    },
+    {
+      "drv_mode": 33,
+      "dispatch_id": 13,
+      "mode_index": 22,
+      "active_w": 4160,
+      "active_h": 2320,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2382,
+      "nominal_fps": 48.0,
+      "fps_raw_u16": 4800,
+      "aux_u32_hex": "0x4000000c"
+    },
+    {
+      "drv_mode": 34,
+      "dispatch_id": 1,
+      "mode_index": 1,
+      "active_w": 6064,
+      "active_h": 4040,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 4116,
+      "nominal_fps": 29.97,
+      "fps_raw_u16": 2997,
+      "aux_u32_hex": "0x4000000a"
+    },
+    {
+      "drv_mode": 35,
+      "dispatch_id": 1,
+      "mode_index": 1,
+      "active_w": 6064,
+      "active_h": 4040,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 4116,
+      "nominal_fps": 25.0,
+      "fps_raw_u16": 2500,
+      "aux_u32_hex": "0x4000000b"
+    },
+    {
+      "drv_mode": 36,
+      "dispatch_id": 1,
+      "mode_index": 1,
+      "active_w": 6064,
+      "active_h": 4040,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 4116,
+      "nominal_fps": 23.98,
+      "fps_raw_u16": 2398,
+      "aux_u32_hex": "0x4000000c"
+    },
+    {
+      "drv_mode": 37,
+      "dispatch_id": 1,
+      "mode_index": 1,
+      "active_w": 6064,
+      "active_h": 4040,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 4116,
+      "nominal_fps": 24.0,
+      "fps_raw_u16": 2400,
+      "aux_u32_hex": "0x4000000c"
+    },
+    {
+      "drv_mode": 38,
+      "dispatch_id": 12,
+      "mode_index": 21,
+      "active_w": 4160,
+      "active_h": 2772,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2848,
+      "nominal_fps": 29.97,
+      "fps_raw_u16": 2997,
+      "aux_u32_hex": "0x4000000a"
+    },
+    {
+      "drv_mode": 39,
+      "dispatch_id": 12,
+      "mode_index": 21,
+      "active_w": 4160,
+      "active_h": 2772,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2848,
+      "nominal_fps": 50.0,
+      "fps_raw_u16": 5000,
+      "aux_u32_hex": "0x4000000b"
+    },
+    {
+      "drv_mode": 40,
+      "dispatch_id": 12,
+      "mode_index": 21,
+      "active_w": 4160,
+      "active_h": 2772,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2848,
+      "nominal_fps": 47.95,
+      "fps_raw_u16": 4795,
+      "aux_u32_hex": "0x4000000c"
+    },
+    {
+      "drv_mode": 41,
+      "dispatch_id": 12,
+      "mode_index": 21,
+      "active_w": 4160,
+      "active_h": 2772,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2848,
+      "nominal_fps": 48.0,
+      "fps_raw_u16": 4800,
+      "aux_u32_hex": "0x4000000c"
+    },
+    {
+      "drv_mode": 42,
+      "dispatch_id": 18,
+      "mode_index": 11,
+      "active_w": 3032,
+      "active_h": 1708,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 1750,
+      "nominal_fps": 59.94,
+      "fps_raw_u16": 5994,
+      "aux_u32_hex": "0x40000005"
+    },
+    {
+      "drv_mode": 43,
+      "dispatch_id": 18,
+      "mode_index": 11,
+      "active_w": 3032,
+      "active_h": 1708,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 1750,
+      "nominal_fps": 50.0,
+      "fps_raw_u16": 5000,
+      "aux_u32_hex": "0x40000006"
+    },
+    {
+      "drv_mode": 44,
+      "dispatch_id": 18,
+      "mode_index": 11,
+      "active_w": 3032,
+      "active_h": 1708,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 1750,
+      "nominal_fps": 47.95,
+      "fps_raw_u16": 4795,
+      "aux_u32_hex": "0x40000008"
+    },
+    {
+      "drv_mode": 45,
+      "dispatch_id": 18,
+      "mode_index": 11,
+      "active_w": 3032,
+      "active_h": 1708,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 1750,
+      "nominal_fps": 48.0,
+      "fps_raw_u16": 4800,
+      "aux_u32_hex": "0x40000008"
+    },
+    {
+      "drv_mode": 46,
+      "dispatch_id": 7,
+      "mode_index": 12,
+      "active_w": 3032,
+      "active_h": 2012,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2068,
+      "nominal_fps": 59.94,
+      "fps_raw_u16": 5994,
+      "aux_u32_hex": "0x1000000e"
+    },
+    {
+      "drv_mode": 47,
+      "dispatch_id": 7,
+      "mode_index": 12,
+      "active_w": 3032,
+      "active_h": 2012,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2068,
+      "nominal_fps": 50.0,
+      "fps_raw_u16": 5000,
+      "aux_u32_hex": "0x1000000f"
+    },
+    {
+      "drv_mode": 48,
+      "dispatch_id": 7,
+      "mode_index": 12,
+      "active_w": 3032,
+      "active_h": 2012,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2068,
+      "nominal_fps": 47.95,
+      "fps_raw_u16": 4795,
+      "aux_u32_hex": "0x10000011"
+    },
+    {
+      "drv_mode": 49,
+      "dispatch_id": 7,
+      "mode_index": 12,
+      "active_w": 3032,
+      "active_h": 2012,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2068,
+      "nominal_fps": 48.0,
+      "fps_raw_u16": 4800,
+      "aux_u32_hex": "0x10000010"
+    },
+    {
+      "drv_mode": 50,
+      "dispatch_id": 22,
+      "mode_index": 16,
+      "active_w": 3032,
+      "active_h": 1176,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1218,
+      "nominal_fps": 119.88,
+      "fps_raw_u16": 11988,
+      "aux_u32_hex": "0x40000014"
+    },
+    {
+      "drv_mode": 51,
+      "dispatch_id": 22,
+      "mode_index": 16,
+      "active_w": 3032,
+      "active_h": 1176,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1218,
+      "nominal_fps": 100.0,
+      "fps_raw_u16": 10000,
+      "aux_u32_hex": "0x40000015"
+    },
+    {
+      "drv_mode": 54,
+      "dispatch_id": 16,
+      "mode_index": 7,
+      "active_w": 2020,
+      "active_h": 1156,
+      "bits": 12,
+      "bin": [
+        3,
+        3
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1192,
+      "nominal_fps": 119.88,
+      "fps_raw_u16": 11988,
+      "aux_u32_hex": "0x40000014"
+    },
+    {
+      "drv_mode": 55,
+      "dispatch_id": 16,
+      "mode_index": 7,
+      "active_w": 2020,
+      "active_h": 1156,
+      "bits": 12,
+      "bin": [
+        3,
+        3
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1192,
+      "nominal_fps": 100.0,
+      "fps_raw_u16": 10000,
+      "aux_u32_hex": "0x40000015"
+    },
+    {
+      "drv_mode": 57,
+      "dispatch_id": 16,
+      "mode_index": 7,
+      "active_w": 2020,
+      "active_h": 1156,
+      "bits": 12,
+      "bin": [
+        3,
+        3
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1192,
+      "nominal_fps": 120.0,
+      "fps_raw_u16": 12000,
+      "aux_u32_hex": "0x40000014"
+    },
+    {
+      "drv_mode": 66,
+      "dispatch_id": 13,
+      "mode_index": 22,
+      "active_w": 4160,
+      "active_h": 2320,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2382,
+      "nominal_fps": 59.94,
+      "fps_raw_u16": 5994,
+      "aux_u32_hex": "0x4000001c"
+    },
+    {
+      "drv_mode": 67,
+      "dispatch_id": 13,
+      "mode_index": 22,
+      "active_w": 4160,
+      "active_h": 2320,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2382,
+      "nominal_fps": 50.0,
+      "fps_raw_u16": 5000,
+      "aux_u32_hex": "0x4000001d"
+    },
+    {
+      "drv_mode": 68,
+      "dispatch_id": 13,
+      "mode_index": 22,
+      "active_w": 4160,
+      "active_h": 2320,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2382,
+      "nominal_fps": 47.95,
+      "fps_raw_u16": 4795,
+      "aux_u32_hex": "0x4000001f"
+    },
+    {
+      "drv_mode": 69,
+      "dispatch_id": 13,
+      "mode_index": 22,
+      "active_w": 4160,
+      "active_h": 2320,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2382,
+      "nominal_fps": 48.0,
+      "fps_raw_u16": 4800,
+      "aux_u32_hex": "0x4000001e"
+    },
+    {
+      "drv_mode": 70,
+      "dispatch_id": 12,
+      "mode_index": 21,
+      "active_w": 4160,
+      "active_h": 2772,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2848,
+      "nominal_fps": 29.97,
+      "fps_raw_u16": 2997,
+      "aux_u32_hex": "0x4000001c"
+    },
+    {
+      "drv_mode": 71,
+      "dispatch_id": 12,
+      "mode_index": 21,
+      "active_w": 4160,
+      "active_h": 2772,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2848,
+      "nominal_fps": 50.0,
+      "fps_raw_u16": 5000,
+      "aux_u32_hex": "0x4000001d"
+    },
+    {
+      "drv_mode": 72,
+      "dispatch_id": 12,
+      "mode_index": 21,
+      "active_w": 4160,
+      "active_h": 2772,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2848,
+      "nominal_fps": 47.95,
+      "fps_raw_u16": 4795,
+      "aux_u32_hex": "0x4000001f"
+    },
+    {
+      "drv_mode": 73,
+      "dispatch_id": 12,
+      "mode_index": 21,
+      "active_w": 4160,
+      "active_h": 2772,
+      "bits": 12,
+      "bin": [
+        1,
+        1
+      ],
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2848,
+      "nominal_fps": 48.0,
+      "fps_raw_u16": 4800,
+      "aux_u32_hex": "0x4000001e"
+    },
+    {
+      "drv_mode": 78,
+      "dispatch_id": 15,
+      "mode_index": 6,
+      "active_w": 2020,
+      "active_h": 952,
+      "bits": 12,
+      "bin": [
+        3,
+        3
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 988,
+      "nominal_fps": null,
+      "fps_raw_u16": 65535,
+      "aux_u32_hex": "0x40000022"
+    },
+    {
+      "drv_mode": 79,
+      "dispatch_id": 16,
+      "mode_index": 7,
+      "active_w": 2020,
+      "active_h": 1156,
+      "bits": 12,
+      "bin": [
+        3,
+        3
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1192,
+      "nominal_fps": null,
+      "fps_raw_u16": 65535,
+      "aux_u32_hex": "0x40000021"
+    },
+    {
+      "drv_mode": 80,
+      "dispatch_id": 19,
+      "mode_index": 13,
+      "active_w": 3032,
+      "active_h": 952,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 994,
+      "nominal_fps": null,
+      "fps_raw_u16": 65535,
+      "aux_u32_hex": "0x40000022"
+    },
+    {
+      "drv_mode": 81,
+      "dispatch_id": 20,
+      "mode_index": 14,
+      "active_w": 3032,
+      "active_h": 1152,
+      "bits": 12,
+      "bin": [
+        2,
+        2
+      ],
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1194,
+      "nominal_fps": null,
+      "fps_raw_u16": 65535,
+      "aux_u32_hex": "0x40000021"
+    }
+  ],
+  "unused_imx410_dispatches": [
+    {
+      "dispatch_id": 0,
+      "mode_index": 0,
+      "mode_va_hex": "0x11ead94b0",
+      "mode_file_off_hex": "0xe70a9a0",
+      "active_w": 6064,
+      "active_h": 4040,
+      "bits": 14,
+      "bin_h": 1,
+      "bin_v": 1,
+      "sub_h": 1,
+      "sub_v": 1,
+      "f50_line_ticks": 739,
+      "f82_vtotal": 4116,
+      "inferred_max_fps": 21.0,
+      "inferred_active_readout_ms": 46.63
+    },
+    {
+      "dispatch_id": 2,
+      "mode_index": 2,
+      "mode_va_hex": "0x11ead9630",
+      "mode_file_off_hex": "0xe70ab20",
+      "active_w": 4160,
+      "active_h": 2160,
+      "bits": 12,
+      "bin_h": 1,
+      "bin_v": 1,
+      "sub_h": 1,
+      "sub_v": 1,
+      "f50_line_ticks": 519,
+      "f82_vtotal": 2236,
+      "inferred_max_fps": 55.2,
+      "inferred_active_readout_ms": 17.51
+    },
+    {
+      "dispatch_id": 3,
+      "mode_index": 3,
+      "mode_va_hex": "0x11ead96f0",
+      "mode_file_off_hex": "0xe70abe0",
+      "active_w": 4160,
+      "active_h": 2160,
+      "bits": 12,
+      "bin_h": 1,
+      "bin_v": 1,
+      "sub_h": 1,
+      "sub_v": 1,
+      "f50_line_ticks": 350,
+      "f82_vtotal": 2236,
+      "inferred_max_fps": 81.8,
+      "inferred_active_readout_ms": 11.81
+    },
+    {
+      "dispatch_id": 8,
+      "mode_index": 17,
+      "mode_va_hex": "0x11eada170",
+      "mode_file_off_hex": "0xe70b660",
+      "active_w": 3032,
+      "active_h": 2012,
+      "bits": 12,
+      "bin_h": 2,
+      "bin_v": 2,
+      "sub_h": 2,
+      "sub_v": 2,
+      "f50_line_ticks": 350,
+      "f82_vtotal": 2068,
+      "inferred_max_fps": 88.5,
+      "inferred_active_readout_ms": 11.0
+    },
+    {
+      "dispatch_id": 9,
+      "mode_index": 18,
+      "mode_va_hex": "0x11eada230",
+      "mode_file_off_hex": "0xe70b720",
+      "active_w": 2020,
+      "active_h": 336,
+      "bits": 12,
+      "bin_h": 3,
+      "bin_v": 12,
+      "sub_h": 3,
+      "sub_v": 3,
+      "f50_line_ticks": 350,
+      "f82_vtotal": 374,
+      "inferred_max_fps": 489.1,
+      "inferred_active_readout_ms": 1.84
+    },
+    {
+      "dispatch_id": 10,
+      "mode_index": 19,
+      "mode_va_hex": "0x11eada2f0",
+      "mode_file_off_hex": "0xe70b7e0",
+      "active_w": 6064,
+      "active_h": 4040,
+      "bits": 12,
+      "bin_h": 1,
+      "bin_v": 1,
+      "sub_h": 1,
+      "sub_v": 1,
+      "f50_line_ticks": 350,
+      "f82_vtotal": 4116,
+      "inferred_max_fps": 44.4,
+      "inferred_active_readout_ms": 22.09
+    },
+    {
+      "dispatch_id": 14,
+      "mode_index": 23,
+      "mode_va_hex": "0x11eada5f0",
+      "mode_file_off_hex": "0xe70bae0",
+      "active_w": 4160,
+      "active_h": 2772,
+      "bits": 12,
+      "bin_h": 1,
+      "bin_v": 1,
+      "sub_h": 1,
+      "sub_v": 1,
+      "f50_line_ticks": 350,
+      "f82_vtotal": 2848,
+      "inferred_max_fps": 64.2,
+      "inferred_active_readout_ms": 15.15
+    },
+    {
+      "dispatch_id": 17,
+      "mode_index": 8,
+      "mode_va_hex": "0x11ead9ab0",
+      "mode_file_off_hex": "0xe70afa0",
+      "active_w": 2020,
+      "active_h": 1138,
+      "bits": 12,
+      "bin_h": 3,
+      "bin_v": 3,
+      "sub_h": 3,
+      "sub_v": 2,
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1174,
+      "inferred_max_fps": 155.8,
+      "inferred_active_readout_ms": 6.22
+    },
+    {
+      "dispatch_id": 21,
+      "mode_index": 15,
+      "mode_va_hex": "0x11ead9ff0",
+      "mode_file_off_hex": "0xe70b4e0",
+      "active_w": 3032,
+      "active_h": 1112,
+      "bits": 12,
+      "bin_h": 2,
+      "bin_v": 2,
+      "sub_h": 2,
+      "sub_v": 2,
+      "f50_line_ticks": 350,
+      "f82_vtotal": 1154,
+      "inferred_max_fps": 158.5,
+      "inferred_active_readout_ms": 6.08
+    },
+    {
+      "dispatch_id": 24,
+      "mode_index": 5,
+      "mode_va_hex": "0x11ead9870",
+      "mode_file_off_hex": "0xe70ad60",
+      "active_w": 2020,
+      "active_h": 1342,
+      "bits": 12,
+      "bin_h": 3,
+      "bin_v": 3,
+      "sub_h": 3,
+      "sub_v": 2,
+      "f50_line_ticks": 519,
+      "f82_vtotal": 1392,
+      "inferred_max_fps": 88.6,
+      "inferred_active_readout_ms": 10.88
+    }
+  ],
+  "drv_mode_descriptor_tables": [
+    {
+      "pool_va_hex": "0x11d25d700",
+      "desc_va_hex": "0x11eab5058",
+      "array_va_hex": "0x11eab7d38",
+      "array_file_off_hex": "0xe6e9228",
+      "record_stride": 24,
+      "record_count": 22,
+      "referenced_drv_modes": [
+        30,
+        42,
+        78,
+        79,
+        80,
+        81
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d25d708",
+      "desc_va_hex": "0x11eab5048",
+      "array_va_hex": "0x11eab79d8",
+      "array_file_off_hex": "0xe6e8ec8",
+      "record_stride": 24,
+      "record_count": 36,
+      "referenced_drv_modes": [
+        30,
+        42,
+        78,
+        79,
+        80,
+        81
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d25d710",
+      "desc_va_hex": "0x11eab5038",
+      "array_va_hex": "0x11eab7678",
+      "array_file_off_hex": "0xe6e8b68",
+      "record_stride": 24,
+      "record_count": 36,
+      "referenced_drv_modes": [
+        30,
+        42,
+        78,
+        79,
+        80,
+        81
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d25d718",
+      "desc_va_hex": "0x11eab5018",
+      "array_va_hex": "0x11eab6fb8",
+      "array_file_off_hex": "0xe6e84a8",
+      "record_stride": 24,
+      "record_count": 36,
+      "referenced_drv_modes": [
+        30,
+        42,
+        78,
+        79,
+        80,
+        81
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d25d720",
+      "desc_va_hex": "0x11eab5028",
+      "array_va_hex": "0x11eab7318",
+      "array_file_off_hex": "0xe6e8808",
+      "record_stride": 24,
+      "record_count": 36,
+      "referenced_drv_modes": [
+        30,
+        42,
+        78,
+        79,
+        80,
+        81
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d25d728",
+      "desc_va_hex": "0x11eab4fe8",
+      "array_va_hex": "0x11eab5e90",
+      "array_file_off_hex": "0xe6e7380",
+      "record_stride": 24,
+      "record_count": 113,
+      "referenced_drv_modes": [
+        30,
+        32,
+        34,
+        36,
+        38,
+        40,
+        42,
+        44,
+        46,
+        48,
+        50,
+        54,
+        66,
+        68,
+        70,
+        72
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d25d730",
+      "desc_va_hex": "0x11eab4ff8",
+      "array_va_hex": "0x11eab6928",
+      "array_file_off_hex": "0xe6e7e18",
+      "record_stride": 24,
+      "record_count": 70,
+      "referenced_drv_modes": [
+        31,
+        35,
+        36,
+        39,
+        43,
+        47,
+        51,
+        55,
+        67,
+        71
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d25d738",
+      "desc_va_hex": "0x11eab5008",
+      "array_va_hex": "0x11eab5608",
+      "array_file_off_hex": "0xe6e6af8",
+      "record_stride": 24,
+      "record_count": 51,
+      "referenced_drv_modes": [
+        33,
+        37,
+        41,
+        45,
+        49,
+        57,
+        69,
+        73
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d25d740",
+      "desc_va_hex": "0x11eab5078",
+      "array_va_hex": "0x11eab5cb0",
+      "array_file_off_hex": "0xe6e71a0",
+      "record_stride": 24,
+      "record_count": 10,
+      "referenced_drv_modes": [
+        0,
+        1,
+        3,
+        10,
+        14,
+        18,
+        22,
+        26
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d25d748",
+      "desc_va_hex": "0x11eab5088",
+      "array_va_hex": "0x11eab5da0",
+      "array_file_off_hex": "0xe6e7290",
+      "record_stride": 24,
+      "record_count": 10,
+      "referenced_drv_modes": [
+        0,
+        1,
+        3,
+        11,
+        15,
+        19,
+        23,
+        27
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d25d750",
+      "desc_va_hex": "0x11eab5098",
+      "array_va_hex": "0x11eab5bc0",
+      "array_file_off_hex": "0xe6e70b0",
+      "record_stride": 24,
+      "record_count": 10,
+      "referenced_drv_modes": [
+        0,
+        1,
+        3,
+        13,
+        17,
+        21,
+        25,
+        29
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d25d758",
+      "desc_va_hex": "0x11eab50a8",
+      "array_va_hex": "0x11eab5ad0",
+      "array_file_off_hex": "0xe6e6fc0",
+      "record_stride": 24,
+      "record_count": 10,
+      "referenced_drv_modes": [
+        0,
+        1,
+        3,
+        12,
+        16,
+        20,
+        24,
+        28
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d25d760",
+      "desc_va_hex": "0x11eab4fd8",
+      "array_va_hex": "0x11eab50f8",
+      "array_file_off_hex": "0xe6e65e8",
+      "record_stride": 24,
+      "record_count": 14,
+      "referenced_drv_modes": [
+        0,
+        1,
+        2,
+        3,
+        6,
+        7,
+        8,
+        10,
+        14,
+        18,
+        22,
+        26
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d25d768",
+      "desc_va_hex": "0x11eab50b8",
+      "array_va_hex": "0x11eab5428",
+      "array_file_off_hex": "0xe6e6918",
+      "record_stride": 24,
+      "record_count": 10,
+      "referenced_drv_modes": [
+        0,
+        1,
+        3,
+        10,
+        14,
+        18,
+        22,
+        26
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d25d770",
+      "desc_va_hex": "0x11eab50c8",
+      "array_va_hex": "0x11eab5518",
+      "array_file_off_hex": "0xe6e6a08",
+      "record_stride": 24,
+      "record_count": 10,
+      "referenced_drv_modes": [
+        0,
+        1,
+        3,
+        11,
+        15,
+        19,
+        23,
+        27
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d25d778",
+      "desc_va_hex": "0x11eab50d8",
+      "array_va_hex": "0x11eab5338",
+      "array_file_off_hex": "0xe6e6828",
+      "record_stride": 24,
+      "record_count": 10,
+      "referenced_drv_modes": [
+        0,
+        1,
+        3,
+        13,
+        17,
+        21,
+        25,
+        29
+      ]
+    },
+    {
+      "pool_va_hex": "0x11d25d780",
+      "desc_va_hex": "0x11eab50e8",
+      "array_va_hex": "0x11eab5248",
+      "array_file_off_hex": "0xe6e6738",
+      "record_stride": 24,
+      "record_count": 10,
+      "referenced_drv_modes": [
+        0,
+        1,
+        3,
+        12,
+        16,
+        20,
+        24,
+        28
+      ]
+    }
+  ]
+}

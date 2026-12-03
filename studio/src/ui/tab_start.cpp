@@ -1,0 +1,310 @@
+// Tab 2: start Lightbulb OS on the camera and control it.
+#include <algorithm>
+#include <cstdio>
+
+#include "core/camera_consts.h"
+#include "core/log.h"
+#include "imgui.h"
+#include "nlohmann/json.hpp"
+#include "platform/platform.h"
+#include "platform/usb/usb.h"
+#include "ui/app.h"
+#include "ui/theme.h"
+#include "ui/widgets.h"
+
+namespace lb::ui {
+
+static std::string uptime(uint32_t ms) {
+  uint32_t s = ms / 1000;
+  char buf[32];
+  if (s < 60) std::snprintf(buf, sizeof buf, "%us", s);
+  else if (s < 3600) std::snprintf(buf, sizeof buf, "%um %02us", s / 60, s % 60);
+  else std::snprintf(buf, sizeof buf, "%uh %02um", s / 3600, (s / 60) % 60);
+  return buf;
+}
+
+static void kv(const char* k, const std::string& v, ImU32 vc = col::Text) {
+  ImGui::TableNextRow();
+  ImGui::TableNextColumn();
+  TextDim("%s", k);
+  ImGui::TableNextColumn();
+  ImGui::PushStyleColor(ImGuiCol_Text, vc);
+  ImGui::TextWrapped("%s", v.c_str());
+  ImGui::PopStyleColor();
+}
+
+void App::tab_start() {
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  bool b = busy();
+
+  // ---------------------------------------------------------------- hero
+  BeginCard("##hero", {0, 0}, cam_connected_ && cam_.pre.ok);
+  if (!cam_checked_) {
+    Spinner(10);
+    ImGui::SameLine();
+    Hero("Looking for the camera");
+  } else if (!cam_connected_) {
+    Hero("Connect your camera");
+    TextWrappedDim("Plug in the Lumix S5 II with a USB cable and switch it on.");
+    if (!cam_error_.empty()) {
+      VSpace(2);
+      ImGui::PushFont(fonts().mono, size::Small);
+      ImGui::PushStyleColor(ImGuiCol_Text, col::TextFaint);
+      ImGui::TextWrapped("%s", cam_error_.c_str());
+      ImGui::PopStyleColor();
+      ImGui::PopFont();
+    }
+    VSpace(6);
+    if (SecondaryButton("Try again", {0, 0}, !b)) reset_camera();
+    if (!settings_.demo_mode && !platform::native_usb_available() && settings_.repo_root.empty()) {
+      ImGui::SameLine();
+      if (PrimaryButton("Set up USB in Settings")) open_settings();
+    }
+  } else if (!cam_.pre.ok) {
+    Hero("This camera can't run Lightbulb", col::Bad);
+    TextWrappedDim("%s", cam_.pre.explain().c_str());
+  } else {
+    if (cam_.os_running) {
+      Hero("Lightbulb is running", col::Ok);
+      TextDim("Up %s   heartbeat %u", uptime(cam_.uptime_ms).c_str(), cam_.heartbeat);
+    } else {
+      Hero("Ready to start");
+      TextWrappedDim("Lumix S5 II, firmware 3.7. Lightbulb OS v1.3 boots from the SD card.");
+      if (cam_.os_state == CameraStatus::OsState::Error)
+        TextColored(col::Bad, "The last Lightbulb session stopped with an error (%u errors logged). See Diagnostics, Camera log.",
+                    cam_.err_count);
+      else if (cam_.os_state == CameraStatus::OsState::CleanExit)
+        TextSmallWrappedDim("The last Lightbulb session exited cleanly.");
+    }
+    VSpace(8);
+
+    if (!cam_.os_running) {
+      if (PrimaryButton("Start Lightbulb", {std::min(260 * sc, ImGui::GetContentRegionAvail().x), 56 * sc}, !b, "Busy")) boot(false);
+      Flow(200 * sc);
+      ImGui::BeginGroup();
+      ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 4 * sc);
+      if (ImGui::Checkbox("Warm start", &settings_.warm_boot)) save_settings();
+      if (ImGui::IsItemHovered()) Tooltip("Skips uploading the loader when it is already in the camera");
+      if (LinkButton("Check without starting")) { if (!b) boot(true); }
+      if (ImGui::IsItemHovered()) Tooltip("Dry run: checks everything, boots nothing");
+      ImGui::EndGroup();
+    } else {
+      SectionLabel("OPEN ON CAMERA");
+      struct M { const char* name; const char* sub; RigAction a; };
+      M mods[] = {{"Patches", "Patch menu on camera", RigAction::LaunchPatches},
+                  {"Workbench", "Tools and tests", RigAction::LaunchWorkbench},
+                  {"Settings", "Lightbulb settings", RigAction::LaunchSettings},
+                  {"Doom", "Yes, really", RigAction::LaunchDoom}};
+      // 4 across on wide windows, 2x2 when narrow, one per row on phone-sized windows.
+      int cols = compact_ ? 1 : narrow_ ? 2 : 4;
+      float gap = ImGui::GetStyle().ItemSpacing.x;
+      float tw = (ImGui::GetContentRegionAvail().x - gap * (cols - 1)) / cols;
+      for (int i = 0; i < 4; ++i) {
+        if (i % cols) ImGui::SameLine();
+        ImGui::PushID(i);
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        float th = (compact_ ? 58 : 70) * sc;
+        if (ImGui::InvisibleButton("mod", {tw, th}) && !b) rig(mods[i].a);
+        bool hov = ImGui::IsItemHovered();
+        auto* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(p, {p.x + tw, p.y + th}, hov ? IM_COL32(30, 30, 30, 255) : IM_COL32(18, 18, 18, 255), 12 * sc);
+        ImGui::PushFont(fonts().bold, size::Body);
+        dl->AddText({p.x + 16 * sc, p.y + 14 * sc}, col::Text, mods[i].name);
+        if (hov && b) Tooltip("Busy");
+        ImGui::PopFont();
+        ImGui::PushFont(fonts().body, size::Small);
+        dl->AddText({p.x + 16 * sc, p.y + th - 30 * sc}, col::TextDim, mods[i].sub);
+        ImGui::PopFont();
+        ImGui::PopID();
+      }
+      VSpace(6);
+      const char* rec = compact_ ? "Back to REC" : "Back to REC, keep patches";
+      if (PrimaryButton(rec, {compact_ ? ImGui::GetContentRegionAvail().x : 0, 48 * sc}, !b, "Busy")) unload_rec();
+      if (ImGui::IsItemHovered()) Tooltip("Returns to recording with patches active and arms AF-ON + DISP to reboot Lightbulb from the card.");
+      Flow(ButtonWidth("Stop module"));
+      if (SecondaryButton("Stop module", {0, 48 * sc}, !b, "Busy")) rig(RigAction::StopModule);
+      Flow(ButtonWidth("Quit Lightbulb"));
+      if (DangerButton("Quit Lightbulb", {0, 48 * sc}, !b, "Busy"))
+        confirm_ = Confirm{"Quit Lightbulb?", "Stops Lightbulb on the camera. To keep recording with patches active, use Back to REC instead.",
+                           "Quit Lightbulb", [this] { rig(RigAction::Quit); }};
+    }
+  }
+  EndCard();
+
+  // ---------------------------------------------------------------- camera facts
+  if (cam_connected_) {
+    VSpace(8);
+    BeginCard("##facts");
+    if (ImGui::BeginTable("facts", narrow_ ? 2 : 4, ImGuiTableFlags_SizingStretchSame)) {
+      auto cell = [](const char* k, const std::string& v, ImU32 c = col::Text) {
+        ImGui::TableNextColumn();  // wraps to a new row automatically after the last column
+        TextSmallDim("%s", k);
+        ImGui::PushStyleColor(ImGuiCol_Text, c);
+        ImGui::TextUnformatted(v.c_str());
+        ImGui::PopStyleColor();
+      };
+      cell("CAMERA", cam_.pre.model == fw::MODEL_EXPECTED ? "Lumix S5 II" : hex(cam_.pre.model, 4));
+      cell("FIRMWARE", cam_.pre.fw16 == fw::FW_LOW16_EXPECTED ? "3.7" : hex(cam_.pre.fw16, 4),
+           cam_.pre.fw16 == fw::FW_LOW16_EXPECTED ? col::Text : col::Bad);
+      cell("SENSOR MODE", cam_.imx_label);
+      cell(compact_ ? "BOOT HOOK" : "AF-ON + DISP BOOT", cam_.boot_hook_armed ? "Armed" : "Not armed", cam_.boot_hook_armed ? col::Ok : col::TextDim);
+      ImGui::EndTable();
+    }
+    EndCard();
+  }
+
+  draw_tool_out();
+}
+
+void App::tab_diagnostics() {
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  Hero("Diagnostics");
+  TextWrappedDim("Logs and low-level details. The support bundle collects all of it in one file.");
+  VSpace(6);
+  int prev = diag_tab_;
+  if (compact_) Segmented("diag", {"Camera", "Card", "ISP", "More"}, &diag_tab_);
+  else Segmented("diag", {"Camera log", "Card logs", "ISP audit", "Details"}, &diag_tab_);
+  const char* exp = narrow_ ? "Export bundle" : "Export support bundle";
+  float ew = ButtonWidth(exp);
+  float right_edge = RightEdge();
+  if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + ew <= right_edge) {
+    ImGui::SameLine();
+    RightAlign(ew);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 4 * sc);
+  }
+  if (SecondaryButton(exp, {0, 0}, !busy(), "Busy")) export_bundle();
+  if (last_bundle_) {
+#ifdef __ANDROID__
+    if (LinkButton("Save the bundle to the phone")) save_bundle_copy();
+    if (false) {
+#else
+    TextSmallWrappedDim("Saved %s", last_bundle_->string().c_str());
+    if (LinkButton("Show in folder")) {
+#endif
+      // Can wait a few seconds for the file manager, so not on the UI thread.
+      jobs_.submit("Opening folder", [p = *last_bundle_](JobContext&) -> Status {
+        platform::reveal_in_file_manager(p);
+        return {};
+      }, true);
+    }
+  }
+  VSpace(4);
+
+  bool b = busy();
+  switch (diag_tab_) {
+    case 0: {
+      if (!cam_connected_) { TextDim("Connect the camera to read its RAM log."); break; }
+      // Load it once by itself; after a failure, wait for Refresh instead of retrying every frame.
+      if (prev != 0) ram_log_tried_ = false;
+      if (!b && !ram_log_loaded_ && !ram_log_tried_) read_ram_log();
+      if (SecondaryButton("Refresh", {0, 0}, !b)) read_ram_log();
+      TextSmallWrappedDim("Boot hook magic %s, k19 hits %u, stage-1 bytes %u, main rc %s", hex(ram_diag_.btn[1]).c_str(),
+                   ram_diag_.btn[2], ram_diag_.stage1[4], hex(ram_diag_.stage1[5]).c_str());
+      ImGui::PushFont(fonts().mono, size::Small);
+      ImGui::InputTextMultiline("##ramlog", ram_log_.data(), ram_log_.size() + 1, {-1, 260 * sc}, ImGuiInputTextFlags_ReadOnly);
+      ImGui::PopFont();
+      break;
+    }
+    case 1: {
+      const SdCard* c = selected_card();
+      if (!c) { TextDim("Pick an SD card in the SD card tab to read its logs."); break; }
+      if (prev != 1 || sd_logs_card_ != sel_card_) load_sd_logs();
+      if (SecondaryButton("Refresh", {0, 0}, !b)) load_sd_logs();
+      TextSmallDim("%s/DATA", c->vol.label.c_str());
+      if (sd_logs_.empty()) { TextDim("No log files on the card."); break; }
+      // Side by side on wide windows, stacked when narrow.
+      ImGui::BeginChild("##files", {narrow_ ? -1 : 240 * sc, narrow_ ? 140 * sc : 280 * sc}, ImGuiChildFlags_Borders);
+      for (auto& f : sd_logs_) {
+        if (ImGui::Selectable(f.name.c_str(), f.name == sd_log_name_)) open_sd_log(f);
+        if (ImGui::IsItemHovered()) Tooltip("%s, %s", human_bytes(f.size).c_str(), f.mtime.c_str());
+      }
+      ImGui::EndChild();
+      if (!narrow_) ImGui::SameLine();
+      ImGui::PushFont(fonts().mono, size::Small);
+      ImGui::InputTextMultiline("##sdlog", sd_log_text_.data(), sd_log_text_.size() + 1, {-1, 280 * sc}, ImGuiInputTextFlags_ReadOnly);
+      ImGui::PopFont();
+      break;
+    }
+    case 2: {
+      if (!cam_connected_) { TextDim("Connect the camera to audit the image pipeline."); break; }
+      if (SecondaryButton("Run audit", {0, 0}, !b)) isp_audit();
+      if (isp_raw_.empty()) break;
+      // b22_isp_pipeline_audit.py writes {"decoded": {"stages": [...]}, ...}
+      if (isp_parsed_from_ != isp_raw_) {
+        auto full = nlohmann::json::parse(isp_raw_, nullptr, false);
+        isp_json_ = (!full.is_discarded() && full.is_object() && full.contains("decoded")) ? nlohmann::json(full["decoded"]) : full;
+        isp_parsed_from_ = isp_raw_;
+      }
+      const auto& j = isp_json_;
+      if (!j.is_discarded() && j.is_object() && j.contains("stages") && j["stages"].is_array()) {
+        int active = 0;
+        for (auto& s : j["stages"]) active += s.is_object() && (s.contains("active") && s["active"].is_boolean() && s["active"].get<bool>());
+        TextDim("%d of %d stages active", active, int(j["stages"].size()));
+        if (ImGui::BeginTable("isp", narrow_ ? 2 : 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+          for (auto& s : j["stages"]) {
+            if (!s.is_object()) continue;
+            const char* dk = s.contains("detail") ? "detail" : "summary";  // demo data / real audit
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            bool known = s.contains("active") && s["active"].is_boolean();
+            bool on = known && s["active"].get<bool>();
+            Dot(!known ? col::TextFaint : on ? col::Warn : col::Ok, 4, false);
+            ImGui::SameLine();
+            ImGui::TextWrapped("%s", (s.contains("name") && s["name"].is_string() ? s["name"].get<std::string>() : std::string()).c_str());
+            if (narrow_ && s.contains(dk) && s[dk].is_string()) {
+              ImGui::PushFont(fonts().mono, size::Small);
+              ImGui::PushStyleColor(ImGuiCol_Text, col::TextDim);
+              ImGui::TextWrapped("%s", s[dk].get<std::string>().c_str());
+              ImGui::PopStyleColor();
+              ImGui::PopFont();
+            }
+            ImGui::TableNextColumn();
+            TextDim("%s", !known ? "unknown" : on ? "active" : "off");
+            if (!narrow_) {
+              ImGui::TableNextColumn();
+              ImGui::PushFont(fonts().mono, size::Small);
+              std::string d = s.contains(dk) ? (s[dk].is_string() ? s[dk].get<std::string>() : s[dk].dump()) : "";
+              ImGui::TextWrapped("%s", d.c_str());
+              ImGui::PopFont();
+            }
+          }
+          ImGui::EndTable();
+        }
+      } else {
+        std::string dump = j.is_discarded() ? isp_raw_ : j.dump(2);
+        ImGui::PushFont(fonts().mono, size::Small);
+        ImGui::InputTextMultiline("##isp", dump.data(), dump.size() + 1, {-1, 280 * sc}, ImGuiInputTextFlags_ReadOnly);
+        ImGui::PopFont();
+      }
+      break;
+    }
+    case 3: {
+      if (!cam_connected_) { TextDim("Not connected."); break; }
+      if (SecondaryButton(compact_ ? "RIG! audit" : "Run on-camera audit (RIG! audit)", {0, 0}, !b && cam_.os_running, "Lightbulb must be running"))
+        rig(RigAction::Audit);
+      if (ImGui::BeginTable("details", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+        kv("Link", cam_.link_name);
+        kv("Model / FW / NR10", hex(cam_.pre.model, 4) + " / " + hex(cam_.pre.fw16, 4) + " / " + hex(cam_.pre.nr10, 4),
+           cam_.pre.ok ? col::Text : col::Bad);
+        kv("op66", hex(cam_.op66) + (cam_.op66_stock ? "  stock" : "  patched"));
+        kv("Site A", hex(cam_.sitea) + (cam_.sitea_stock ? "  stock" : "  hooked"));
+        kv("Site B", hex(cam_.siteb) + (cam_.siteb_stock ? "  stock" : "  hooked"));
+        kv("Status page", hex(cam_.status_magic) + (cam_.os_running ? "  running" : ""));
+        kv("Uptime / heartbeat", std::to_string(cam_.uptime_ms) + " ms / " + std::to_string(cam_.heartbeat));
+        kv("Active module / loaded", std::to_string(cam_.active_mod_id) + " / " + std::to_string(cam_.loaded_size) + " B");
+        kv("Boot hook", "busy " + std::to_string(cam_.btn[0]) + "  magic " + hex(cam_.btn[1]) + "  k19 " +
+                            std::to_string(cam_.btn[2]) + "  trig " + std::to_string(cam_.btn[3]) + "  open " +
+                            hex(cam_.btn[4], 4) + "  read " + std::to_string(cam_.btn[5]) + "  rc " + hex(cam_.btn[6]));
+        kv("Stage-1", "done " + hex(cam_.stage1[0]) + "  open " + hex(cam_.stage1[1], 4) + "  read " +
+                          hex(cam_.stage1[2], 4) + "  close " + hex(cam_.stage1[3], 4) + "  bytes " +
+                          std::to_string(cam_.stage1[4]) + "  rc " + hex(cam_.stage1[5]));
+        kv("IMX410", cam_.imx_label + "  (#" + std::to_string(cam_.imx_idx) + ", " + hex(cam_.imx_ptr, 9) + ")");
+        ImGui::EndTable();
+      }
+      break;
+    }
+  }
+  draw_tool_out();
+}
+
+}  // namespace lb::ui

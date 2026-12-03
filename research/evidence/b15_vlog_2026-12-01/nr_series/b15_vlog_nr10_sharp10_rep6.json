@@ -1,0 +1,45 @@
+{
+  "schema": "s5ii-b15-video-nr-snapshot-v1",
+  "mock": false,
+  "label": "vlog-nr10-sharp10-rep6",
+  "setting": {
+    "name": "nr",
+    "value": 10
+  },
+  "model": "0x157",
+  "fw_low16": "0x374",
+  "pipe": 0,
+  "pointers": {
+    "r2y_param_base": 372244480,
+    "r2y_control_table_base": 4694582552,
+    "caller_struct": 4689637032
+  },
+  "regions": {
+    "r2y_params": {
+      "name": "r2y_params",
+      "va": 372256648,
+      "va_hex": "0x16302f88",
+      "length": 96,
+      "sha256": "030241749e3d1ad73a22a8526f3908323861bab03587c6359905f9fa30debfbf",
+      "bytes": "5000ec000000000005000500050005000000000000000000c00090010803000005000500050005000000000000000000c0009001080300001400000000000000ff01ff01ff0100000000000028012802ff01ff01ff0100000000000028012802"
+    },
+    "r2y_control_table": {
+      "name": "r2y_control_table",
+      "va": 4694582552,
+      "va_hex": "0x117d1a518",
+      "length": 8,
+      "sha256": "c73269735ec5390e8115931ec282fe266d5d2282d4e563579ebd470cbf3597f9",
+      "bytes": "0503110500000000"
+    },
+    "caller_bytes": {
+      "name": "caller_bytes",
+      "va": 4689637216,
+      "va_hex": "0x117862f60",
+      "length": 4,
+      "sha256": "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+      "bytes": "00000000"
+    }
+  },
+  "errors": [],
+  "note": "Read-only op 0x75 (DRAM) and op 0x48 (R2Y MMIO) capture. No bypass is inferred."
+}

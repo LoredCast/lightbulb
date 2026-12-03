@@ -1,0 +1,25 @@
+Native-control DOOM.TXT live test (S5 II, E1M1, param0=0x0005012C)
+
+PASS:
+- Engine loaded (359,776 B), WAD verified, TSK "DOOM" task 0x10001FE spawned.
+- E1M1 starts and is playable.
+- Native D-pad works: Up/Down/Left/Right walk/turn exactly as mapped
+  (Bank 0 bits 0x04/0x08/0x01/0x02 confirmed correct).
+
+FAIL / OPEN:
+- Camera OSD overlay still visible over the game.
+- Camera UI still reacts to button presses despite the suppression hook:
+  menus/photos/recording/focus still occur. The hook calls stock
+  0x1D0A_ACC0(msg) and returns 1 for TSK1019, but stock has already performed
+  the UI action inside that call; the 0x1D0A_BA14 return-1 skip is too late.
+- Joystick does nothing in-game and still moves the camera AF point.
+  The joystick directions/press are not in the K19 Bank0/Bank2 bitmasks;
+  they are almost certainly the analog TSK2265/TSK4283 evt 0x000EE000
+  payloads (v1: 0x0000103E / 0x00001001).
+
+REQUESTED NEXT FIX:
+1. Move suppression to a site/path that runs BEFORE the stock UI action
+   (or skip calling stock 0x1D0A_ACC0 for TSK1019 and only feed the key path).
+2. Map/suppress the analog joystick via TSK2265/TSK4283 0xEE000
+   (payload word [2] changes) so it controls Doom and not AF focus.
+3. Optional: hide the camera OSD overlay while Doom runs (separate plane).

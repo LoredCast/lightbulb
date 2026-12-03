@@ -1,0 +1,19 @@
+{
+  "active_fmt": "0x9",
+  "proxy": "0x0",
+  "eep_fmt": "0x209",
+  "eep_qual": "0x158",
+  "handler": "0xaa0003e4",
+  "gate": "0xd2804821",
+  "p001": "0xffff0158",
+  "ui": "0x1010158",
+  "fmtbuf": "0x40009",
+  "master_f2": "0xa",
+  "master_f5": 2215,
+  "desc_bps": "0x840637c0",
+  "mode_w": 5728,
+  "mode_h": 3024,
+  "mode_f3c": "0x9",
+  "mode_bps": "0x840533eb",
+  "cfg_ptr": "0x1160a88f0"
+}

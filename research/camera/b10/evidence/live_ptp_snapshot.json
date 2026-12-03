@@ -1,0 +1,69 @@
+{
+  "read_only": true,
+  "properties": {
+    "0x06000010": {
+      "desc_rc": "0x2001",
+      "desc_len": 772,
+      "desc_sha256": "a1077d2e174df9993ca18875231f3367d7214c742b2cb3e4ca255a9c832ac162",
+      "value_rc": "0x2002",
+      "value_len": 0
+    },
+    "0x06000011": {
+      "desc_rc": "0x2001",
+      "desc_len": 102,
+      "desc_sha256": "4c9f058a95e5371413952aebde261cf3f030b1c4b3b85aaec8465e49ceec6819",
+      "value_rc": "0x2002",
+      "value_len": 0
+    },
+    "0x06000012": {
+      "desc_rc": "0x2001",
+      "desc_len": 98,
+      "desc_sha256": "68289ee213eb0e19955effc6990dc4a910770f50c91146d99b1663f76cca6d32",
+      "value_rc": "0x2002",
+      "value_len": 0
+    },
+    "0x06000013": {
+      "desc_rc": "0x2001",
+      "desc_len": 96,
+      "desc_sha256": "d4b1c71578e41f9a5f760f4781a340bfaacc422de2c431003317d297413e05c7",
+      "value_rc": "0x2002",
+      "value_len": 0
+    },
+    "0x06000014": {
+      "desc_rc": "0x2001",
+      "desc_len": 100,
+      "desc_sha256": "aa43b00e447cb00226040ad440362baf67d71c0da31dee4fdf114c4d66c4f3a1",
+      "value_rc": "0x2002",
+      "value_len": 0
+    },
+    "0x020000a2": {
+      "desc_rc": "0x2001",
+      "desc_len": 94,
+      "desc_sha256": "4002e059192e598445e0a0741dfb6d7ca9a87153a66092a96bb78cf1e482ecec",
+      "value_rc": "0x2001",
+      "value_len": 10,
+      "value_sha256": "c3b400096d0bc4c289561804f9d228ff54507e4353f94bf2d095fcf85ad0f1aa",
+      "value_hex": "a2000002020000000400",
+      "parsed_value_hex": "0400",
+      "parsed_u16": 4
+    }
+  },
+  "raw_files": [
+    "desc_06000010.bin",
+    "desc_06000011.bin",
+    "desc_06000012.bin",
+    "desc_06000013.bin",
+    "desc_06000014.bin",
+    "desc_020000a2.bin",
+    "value_020000a2.bin",
+    "desc_quality_06000013.bin"
+  ],
+  "device_info_rc": "0x2001",
+  "device_info_len": 233,
+  "device_info_strings": "ddP0Panasonic3.7",
+  "open_session_rc": "0x2001",
+  "open_session_via": "standard 0x1002",
+  "quality_current_raw": 839,
+  "quality_current_hex": "0x0347",
+  "quality_current_name": "mp4lite_30p_50mbps_3_8k_10bit"
+}
