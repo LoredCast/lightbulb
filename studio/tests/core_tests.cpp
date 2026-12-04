@@ -988,7 +988,8 @@ static void test_safety_hardening() {
 static void test_log_and_jobs() {
   namespace fs = std::filesystem;
   fs::path dir = fs::temp_directory_path() / ("lb_log_test_" + std::to_string(std::rand()));
-  fs::remove_all(dir);
+  std::error_code ec;
+  fs::remove_all(dir, ec);
   log_info("before the file");  // earlier lines are written when the file is set
   ActivityLog::get().set_file(dir / "studio.log");
   CHECK(ActivityLog::get().file() == dir / "studio.log");
@@ -1022,8 +1023,11 @@ static void test_log_and_jobs() {
   CHECK(count("ERROR Test task: failed (") == 1);
   CHECK(count("during \"Checking values at 0x11D217654\": value at") == 1);
 
-  std::ifstream f(dir / "studio.log");
-  std::string file((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  std::string file;
+  {
+    std::ifstream f(dir / "studio.log");  // closed before the folder is removed (Windows)
+    file.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+  }
   CHECK(file.find("INFO  before the file") != std::string::npos);
   CHECK(file.find("ERROR Test task: failed") != std::string::npos);
   // Lines carry the date and milliseconds: "YYYY-MM-DD HH:MM:SS.mmm LEVEL text".
@@ -1033,8 +1037,10 @@ static void test_log_and_jobs() {
   CHECK(format_duration(std::chrono::milliseconds(850)) == "850 ms");
   CHECK(format_duration(std::chrono::milliseconds(3200)) == "3.2 s");
   CHECK(format_duration(std::chrono::milliseconds(125000)) == "2 min 05 s");
-  ActivityLog::get().set_file({});
-  fs::remove_all(dir);
+  ActivityLog::get().set_file({});  // closes the log file
+  CHECK(ActivityLog::get().file().empty());
+  fs::remove_all(dir, ec);
+  CHECK(!ec && !fs::exists(dir));
 }
 
 int main() {
