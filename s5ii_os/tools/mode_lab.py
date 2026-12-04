@@ -1306,6 +1306,8 @@ class _MockBus:
             0x11DA61544: 0x52800023, 0x11DA61570: 0x529FFFE2, 0x11DA61574: 0x72A01FE2,
             0x11DABEEC8: 0xD503201F, 0x11DABF048: 0x121F7842,
             0x11DABF618: 0x121F7842, 0x11DABFE28: 0x121F7842, 0x11DAC0654: 0x121F7842,
+            0x11DABF28C: 0x121F7842, 0x11DABFA9C: 0x121F7842, 0x11DAC02B8: 0x121F7842,
+            0x11DAC148C: 0x121F78E7, 0x11D217654: 0x52800000,
             0x11DA69C78: 0xD503201F,
             0x10F883E54: 0x00800080, 0x11DA61254: 0x52800002, 0x11DA6126C: 0x52800002, 0x11DAC1698: 0xD503201F,
             0x11DAC4F44: 0xB933001F, 0x11DAC11D4: 0xB934001F, 0x11DAC09B8: 0xB931001F, 0x11DAC0ECC: 0xB932141F,
@@ -1732,8 +1734,11 @@ def cmd_restore(args: argparse.Namespace) -> int:
 def cmd_verify_nr(args: argparse.Namespace) -> int:
     bus = _open_bus(args.mock, pace_ms=getattr(args, "pace", 0.5))
     try:
-        tdnr_w = bus.read16(0x10F883E7E)
-        bldof0 = bus.read16(0x10F881BD8)
+        # B24: the eep_fix tables (WGHT, BLDOF, RAW ELF) are no longer patched; B25 replaces
+        # the WGHT patch with one instruction in pq_3dnr.c.
+        wght_code = bus.read32(0x11D217654)
+        edge_cfg = (bus.read32(0x11DABF28C), bus.read32(0x11DABFA9C), bus.read32(0x11DAC02B8))
+        csy_cfg = bus.read32(0x11DAC148C)
         a_sel_code = bus.read32(0x11DA61544)
         a_lo_code = bus.read32(0x11DA61570)
         a_hi_code = bus.read32(0x11DA61574)
@@ -1742,7 +1747,6 @@ def cmd_verify_nr(args: argparse.Namespace) -> int:
         hed_code = bus.read32(0x11DABF618)
         cnr_code = bus.read32(0x11DA69C78)
 
-        elf1 = bus.read16(0x10F883E56)
         spnr = (bus.read32(0x11DA61254), bus.read32(0x11DA6126C))
         csy_code = bus.read32(0x11DAC1698)
         lpf = (bus.read32(0x11DAC4F44), bus.read32(0x11DAC11D4))
@@ -1762,8 +1766,7 @@ def cmd_verify_nr(args: argparse.Namespace) -> int:
         mm_cnr = bus.read32(0x16405000) & 1
 
         rows = [
-            ("3DNR WGHT table", tdnr_w == 0xFF10, f"0x{tdnr_w:04x}"),
-            ("3DNR BLDOF[0] floor", bldof0 == 0x00FF, f"0x{bldof0:04x}"),
+            ("3DNR weight max (SW)", wght_code == 0x52800000, f"code=0x{wght_code:08x}"),
             ("3DNR Alpha CODE32", (a_sel_code == 0x52800023 and a_lo_code == 0x529FFFE2 and a_hi_code == 0x72A01FE2),
              f"{a_sel_code:08x}/{a_lo_code:08x}/{a_hi_code:08x}"),
             ("3DNR Alpha HW MMIO", (mm_asel == 1 and (mm_aval & 0xFFFFFF) == 0xFFFFFF),
@@ -1772,12 +1775,14 @@ def cmd_verify_nr(args: argparse.Namespace) -> int:
             ("R2Y EdgeNR (SW / HW)", (enr_code == 0x121F7842 and (mm_enr & 1) == 0), f"code=0x{enr_code:08x} hw={mm_enr & 1}"),
             ("R2Y Sharp H/M/L (SW/HW)", (hed_code == 0x121F7842 and (mm_hed | mm_med | mm_led) == 0),
              f"code=0x{hed_code:08x} hw={mm_hed}/{mm_med}/{mm_led}"),
-            ("Post-R2Y CNR_C (SW/HW)", (cnr_code == 0xD503201F and mm_cnr == 0), f"code=0x{cnr_code:08x} hw={mm_cnr}"),
-            ("RAW noise filter table", elf1 == 0x0080, f"0x{elf1:04x}"),
+            ("R2Y Sharp setup path (SW)", edge_cfg == (0x121F7842,) * 3,
+             f"code={edge_cfg[0]:08x}/{edge_cfg[1]:08x}/{edge_cfg[2]:08x}"),
+            ("Chroma NR live+offline", (cnr_code == 0xD503201F and mm_cnr == 0), f"code=0x{cnr_code:08x} hw={mm_cnr}"),
             ("Spatial NR (SW/HW)", spnr == (0x52800002, 0x52800002) and mm_spnr == 0, f"code={spnr[0]:08x}/{spnr[1]:08x} hw={mm_spnr}"),
-            ("Color suppression (SW/HW)", csy_code == 0xD503201F and mm_csy == 0, f"code=0x{csy_code:08x} hw={mm_csy}"),
-            ("Softening filters (SW/HW)", lpf == (0xB933001F, 0xB934001F) and mm_lpf == 0, f"code={lpf[0]:08x}/{lpf[1]:08x} hw=0x{mm_lpf:x}"),
-            ("Edge detail, curve (SW/HW)", edt == (0xB931001F, 0xB932141F) and mm_edt == 0, f"code={edt[0]:08x}/{edt[1]:08x} hw=0x{mm_edt:x}"),
+            ("Color suppression (SW/HW)", csy_code == 0xD503201F and csy_cfg == 0x121F78E7 and mm_csy == 0,
+             f"code=0x{csy_code:08x}/0x{csy_cfg:08x} hw={mm_csy}"),
+            ("Skin LPF + color NR (SW/HW)", lpf == (0xB933001F, 0xB934001F) and mm_lpf == 0, f"code={lpf[0]:08x}/{lpf[1]:08x} hw=0x{mm_lpf:x}"),
+            ("Edge dot-noise, CRef (SW/HW)", edt == (0xB931001F, 0xB932141F) and mm_edt == 0, f"code={edt[0]:08x}/{edt[1]:08x} hw=0x{mm_edt:x}"),
         ]
         print("=== S5 II Live Processing Bypass Verifier (SW Code + HW MMIO) ===")
         all_ok = True

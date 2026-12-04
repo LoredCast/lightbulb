@@ -70,8 +70,10 @@ Result<fs::path> export_support_bundle(Camera* cam, const Settings& s, const std
   }
 
   json act = json::array();
-  for (auto& e : ActivityLog::get().snapshot()) act.push_back(format_time(e.when, true) + " " + e.text);
+  for (auto& e : ActivityLog::get().snapshot())
+    act.push_back(format_time(e.when, true, true) + " " + level_name(e.level) + " " + e.text);
   b["activity"] = act;
+  b["activity_log_file"] = ActivityLog::get().file().string();
 
   std::error_code ec;
   fs::create_directories(out_dir, ec);

@@ -110,6 +110,8 @@ MockLink::MockLink() {
       {0x11DAC4F44, 0xB9330002}, {0x11DAC11D4, 0xB9340002}, {0x11DAC09B8, 0xB9310003}, {0x11DAC0ECC, 0xB9321402},
       {0x11CF7F9B4, 0x1A801294},
       {0x11DABF618, 0x330000C2}, {0x11DABFE28, 0x330000C2}, {0x11DAC0654, 0x330000A2},
+      {0x11DABF28C, 0x33000222}, {0x11DABFA9C, 0x33000222}, {0x11DAC02B8, 0x33000122},
+      {0x11DAC148C, 0x33000047}, {0x11D217654, 0x12001C00},
       {0x11CE5A05C, 0x5282E000}, {0x11CE5A064, 0x52819E00}, {0x11D153C98, 0x5282E000},
       {0x11D153CA0, 0x52819E00}, {0x11D2AEA2C, 0x5282E000}, {0x11D2AEA34, 0x52819E00},
       {0x11CE5A084, 0x5282E800}, {0x11CE5A08C, 0x5281F000}, {0x11D153CD4, 0x5282E800},
@@ -211,8 +213,8 @@ Result<ToolOutput> MockLink::isp_audit(std::string& raw) {
 {"id":"5a_R2Y_YNR","name":"R2Y Luma Noise Reduction","active":false,"detail":"ctl=0x0"},
 {"id":"5b_R2Y_EDGENR","name":"R2Y Edge Noise Reduction","active":false,"detail":"ctl=0x0"},
 {"id":"5c_R2Y_EDGE","name":"R2Y Sharpening (High/Med/Low)","active":false,"detail":"H=0 M=0 L=0"},
-{"id":"5d_R2Y_EDGEDETAIL","name":"R2Y Edge Detail & Curve","active":false,"detail":"ctl=0x0"},
-{"id":"5e_R2Y_LPF","name":"R2Y Softening Filters (Y, C)","active":false,"detail":"SLPF=0 CLPF=0"},
+{"id":"5d_R2Y_EDGEDETAIL","name":"R2Y Edge Dot-Noise & CRef Edge Adj","active":false,"detail":"ctl=0x0"},
+{"id":"5e_R2Y_LPF","name":"R2Y Skin LPF & Color NR","active":false,"detail":"SLPF=0 CLPF=0"},
 {"id":"5f_R2Y_COLORSUP","name":"R2Y Color Suppression","active":false,"detail":"ctl=0x0"},
 {"id":"6_CNR_OTF","name":"Post-R2Y OTF Chroma & Luma NR","active":false,"detail":"OTF_C=0 OTF_Y=0"}]})JSON";
   ToolOutput o;

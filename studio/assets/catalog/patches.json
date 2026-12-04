@@ -103,9 +103,9 @@
   },
   {
    "id": "cnr_otf_c",
-   "name": "Post-R2Y Chroma NR (SW)",
+   "name": "Chroma NR (live + offline)",
    "group": "NR OFF",
-   "desc": "SW bypass: IM_CNR_OTF_Ctrl_C -> OTF_C mid/low/edge=0",
+   "desc": "IM_CNR_OTF_Ctrl_C and IM_CNR_OFL_Ctrl_C: chroma NR off",
    "probe": {
     "kind": "code32",
     "addr": 4792425592
@@ -219,6 +219,12 @@
        "addr": 4792784536,
        "stock": 855638114,
        "val": 3573751839
+      },
+      {
+       "kind": "code32",
+       "addr": 4792784012,
+       "stock": 855638087,
+       "val": 304052455
       }
      ]
     }
@@ -226,9 +232,9 @@
   },
   {
    "id": "r2y_lpf",
-   "name": "Softening Filters (Y, C)",
+   "name": "Skin Smoothing + Color NR",
    "group": "NR OFF",
-   "desc": "Brightness and color low-pass filters, off in every setting",
+   "desc": "Skin smoothing filter and R2Y color NR off in every setting",
    "probe": {
     "kind": "code32",
     "addr": 4792799044
@@ -254,6 +260,35 @@
        "addr": 4792783316,
        "stock": 3107192834,
        "val": 3107192863
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "tdnr_wght_max",
+   "name": "3DNR Weight Max (code)",
+   "group": "NR OFF",
+   "desc": "Least temporal blending at any NR setting (code, not eep_fix)",
+   "probe": {
+    "kind": "code32",
+    "addr": 4783699540
+   },
+   "choices": [
+    {
+     "label": "STOCK (BY NR)",
+     "probe_val": 301997056,
+     "ops": []
+    },
+    {
+     "label": "MAX WEIGHT (0x7FF)",
+     "probe_val": 1384120320,
+     "ops": [
+      {
+       "kind": "code32",
+       "addr": 4783699540,
+       "stock": 301997056,
+       "val": 1384120320
       }
      ]
     }
@@ -297,6 +332,24 @@
        "val": 304052290
       },
       {
+       "kind": "code32",
+       "addr": 4792775308,
+       "stock": 855638562,
+       "val": 304052290
+      },
+      {
+       "kind": "code32",
+       "addr": 4792777372,
+       "stock": 855638562,
+       "val": 304052290
+      },
+      {
+       "kind": "code32",
+       "addr": 4792779448,
+       "stock": 855638306,
+       "val": 304052290
+      },
+      {
        "kind": "dram32_rmw",
        "addr": 4694582552,
        "clear_mask": 1,
@@ -320,9 +373,9 @@
   },
   {
    "id": "r2y_edge_detail",
-   "name": "Edge Detail and Curve",
+   "name": "Edge Dot-Noise + CRef Adj",
    "group": "SHARP OFF",
-   "desc": "Rest of the sharpening block: edge detail and edge curve off",
+   "desc": "Edge dot-noise filter and color-reference edge adjust off",
    "probe": {
     "kind": "code32",
     "addr": 4792781240

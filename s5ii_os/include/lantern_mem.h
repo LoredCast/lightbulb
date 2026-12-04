@@ -168,14 +168,31 @@ _Static_assert(LANTERN_FRAME_POOL_BASE + LANTERN_FRAME_POOL_SIZE <= LANTERN_RING
 #define S5II_SW_TDNR_ALPHA_HI_STOCK  0x33101C22U
 #define S5II_SW_R2Y_YNR_VA           0x11DABEEC8UL /* IM_R2Y_Ctrl_Ynr: bfxil w3,w2,#0,#2 -> nop */
 #define S5II_SW_R2Y_YNR_STOCK        0x33000443U
-#define S5II_SW_R2Y_EDGENR_VA        0x11DABF048UL /* IM_R2Y_Ctrl_EdgeNR: bfxil w2,w3,#0,#1 -> and w2,w2,#~1 */
+#define S5II_SW_R2Y_EDGENR_VA        0x11DABF048UL /* IM_R2Y_Ctrl_Edge_NoiseReduction: bfxil w2,w3,#0,#1 -> and w2,w2,#~1 */
 #define S5II_SW_R2Y_EDGENR_STOCK     0x33000062U
-#define S5II_SW_R2Y_HIGHEDGE_VA      0x11DABF618UL /* IM_R2Y_Ctrl_HighEdge: bfxil w2,w6,#0,#1 -> and w2,w2,#~1 */
+#define S5II_SW_R2Y_HIGHEDGE_VA      0x11DABF618UL /* IM_R2Y_Fr2y_IQ_Ctrl_HighEdge (pq): bfxil w2,w6,#0,#1 -> and w2,w2,#~1 */
 #define S5II_SW_R2Y_HIGHEDGE_STOCK   0x330000C2U
-#define S5II_SW_R2Y_MEDEDGE_VA       0x11DABFE28UL /* IM_R2Y_Ctrl_MedEdge: bfxil w2,w6,#0,#1 -> and w2,w2,#~1 */
+#define S5II_SW_R2Y_MEDEDGE_VA       0x11DABFE28UL /* IM_R2Y_Fr2y_IQ_Ctrl_MediumEdge (pq): bfxil w2,w6,#0,#1 -> and w2,w2,#~1 */
 #define S5II_SW_R2Y_MEDEDGE_STOCK    0x330000C2U
-#define S5II_SW_R2Y_LOWEDGE_VA       0x11DAC0654UL /* IM_R2Y_Ctrl_LowEdge: bfxil w2,w5,#0,#1 -> and w2,w2,#~1 */
+#define S5II_SW_R2Y_LOWEDGE_VA       0x11DAC0654UL /* IM_R2Y_Fr2y_IQ_Ctrl_LowEdge (pq): bfxil w2,w5,#0,#1 -> and w2,w2,#~1 */
 #define S5II_SW_R2Y_LOWEDGE_STOCK    0x330000A2U
+/* B25: the setup path (ce_imgpipe_r2y_set_config -> IM_R2Y_Ctrl_*Edge, IM_R2Y_Ctrl_Chroma_Suppress)
+ * sets the same enable bits from its own settings. These four sites clear them there too. */
+#define S5II_SW_R2Y_HIGHEDGE_CFG_VA     0x11DABF28CUL /* IM_R2Y_Ctrl_HighEdge: bfxil w2,w17,#0,#1 -> and w2,w2,#~1 */
+#define S5II_SW_R2Y_HIGHEDGE_CFG_STOCK  0x33000222U
+#define S5II_SW_R2Y_MEDEDGE_CFG_VA      0x11DABFA9CUL /* IM_R2Y_Ctrl_MediumEdge: bfxil w2,w17,#0,#1 -> and w2,w2,#~1 */
+#define S5II_SW_R2Y_MEDEDGE_CFG_STOCK   0x33000222U
+#define S5II_SW_R2Y_LOWEDGE_CFG_VA      0x11DAC02B8UL /* IM_R2Y_Ctrl_LowEdge: bfxil w2,w9,#0,#1 -> and w2,w2,#~1 */
+#define S5II_SW_R2Y_LOWEDGE_CFG_STOCK   0x33000122U
+#define S5II_SW_R2Y_CSY_VA              0x11DAC1698UL /* IM_R2Y_Fr2y_IQ_Ctrl_Chroma_Suppress: bfxil -> nop */
+#define S5II_SW_R2Y_CSY_STOCK           0x33000062U
+#define S5II_SW_R2Y_CSY_CFG_VA          0x11DAC148CUL /* IM_R2Y_Ctrl_Chroma_Suppress: bfxil w7,w2,#0,#1 -> and w7,w7,#~1 */
+#define S5II_SW_R2Y_CSY_CFG_STOCK       0x33000047U
+/* B25: pq_3dnr.c reads every movie-mode 3DNR weight through one `and w0,w0,#0xff`.
+ * `mov w0,#0` takes the branch that clamps all weights to 0x7FF, at every NR setting.
+ * Code only: replaces the removed eep_fix table patch (tdnr_wght, B24). */
+#define S5II_SW_TDNR_WGHT_VA            0x11D217654UL
+#define S5II_SW_TDNR_WGHT_STOCK         0x12001C00U
 #define S5II_R2Y_HIGHEDGE_SHDW_VA    0x117D1A518UL /* IM_R2Y HighEdge shadow word (.bss) */
 #define S5II_R2Y_LOWEDGE_SHDW_VA     0x117D1A520UL /* IM_R2Y LowEdge shadow word (.bss) */
 #define S5II_R2Y_MEDEDGE_SHDW_VA     0x117D1A528UL /* IM_R2Y MedEdge shadow word (.bss) */
@@ -185,11 +202,11 @@ _Static_assert(LANTERN_FRAME_POOL_BASE + LANTERN_FRAME_POOL_SIZE <= LANTERN_RING
 #define S5II_SW_CNR_OTFC_1_STOCK     0x33000062U
 #define S5II_SW_CNR_OTFC_2_VA        0x11DA69CA4UL /* IM_CNR_OTF_Ctrl_C +0x5020 en: bfxil -> nop */
 #define S5II_SW_CNR_OTFC_2_STOCK     0x33000062U
-#define S5II_SW_CNR_OTFC_P0_VA       0x11DA698E4UL /* IM_CNR_OTF_Ctrl_C indexed main: bfxil -> nop */
+#define S5II_SW_CNR_OTFC_P0_VA       0x11DA698E4UL /* IM_CNR_OFL_Ctrl_C (offline) main: bfxil -> nop */
 #define S5II_SW_CNR_OTFC_P0_STOCK    0x33000003U
-#define S5II_SW_CNR_OTFC_P1_VA       0x11DA69908UL /* IM_CNR_OTF_Ctrl_C indexed +8: bfxil -> nop */
+#define S5II_SW_CNR_OTFC_P1_VA       0x11DA69908UL /* IM_CNR_OFL_Ctrl_C (offline) +8: bfxil -> nop */
 #define S5II_SW_CNR_OTFC_P1_STOCK    0x33000062U
-#define S5II_SW_CNR_OTFC_P2_VA       0x11DA69918UL /* IM_CNR_OTF_Ctrl_C indexed +20: bfxil -> nop */
+#define S5II_SW_CNR_OTFC_P2_VA       0x11DA69918UL /* IM_CNR_OFL_Ctrl_C (offline) +20: bfxil -> nop */
 #define S5II_SW_CNR_OTFC_P2_STOCK    0x33000062U
 
 /* Proven MC8223 FW 3.7 HEVC Bitrate Structs (low 32 bits of 0x1_1DC2_xxxx ptrs) */

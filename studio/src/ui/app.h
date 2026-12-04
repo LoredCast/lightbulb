@@ -36,6 +36,7 @@ struct AppOptions {
   bool demo_patches = false; // --demo-patches: preselect a few patches (screenshots)
   bool open_settings = false; // --settings: open the settings dialog (screenshots)
   bool demo_deploy = false;  // --demo-deploy: run the SD install once the card is found (screenshots)
+  bool show_activity = false; // --activity: open the activity log panel (screenshots)
 };
 
 class App {
@@ -108,6 +109,12 @@ class App {
   std::vector<LogEntry> activity_;  // copy of the activity log, refreshed when it changes
   std::vector<std::string> activity_times_;
   uint64_t activity_ver_ = 0;
+  // "Copied" feedback after a copy button or a click on a log line.
+  Clock::time_point copied_at_{};
+  std::string copied_what_;
+  void copy_text(const std::string& text, const std::string& what);
+  // One line under a running job: elapsed time, and a note when a step takes long.
+  std::string busy_timing(const JobRunner::View& v, bool long_form) const;
   std::string ram_log_;
   LogsReport ram_diag_{};
   bool ram_log_loaded_ = false, ram_log_tried_ = false;

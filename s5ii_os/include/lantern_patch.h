@@ -91,5 +91,9 @@ void     kern_cell_write(uint8_t kind, uintptr_t addr, uint32_t val);
 bool     kern_patches_preconditions_ok(void);
 void     kern_patches_get_precond_diag(uint16_t *model_out, uint16_t *fw16_out, uint16_t *nr10_out);
 void     kern_patches_set_tdnr_all_floor(bool all_floor);
+/* One line on the last patch change (what was written, or why not), for the menu banner. */
+const char *kern_patches_last_note(void);
+/* Patch changes refused or only partly applied since boot. */
+uint32_t kern_patches_problem_count(void);
 
 #endif /* LANTERN_PATCH_H */

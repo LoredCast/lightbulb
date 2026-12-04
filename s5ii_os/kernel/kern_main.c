@@ -547,15 +547,26 @@ int kern_settings_load_sd(void)
         else if (strcmp(k, "wad_keep_cached") == 0)          s.wad_keep_cached          = v ? 1U : 0U;
         else if (strcmp(k, "auto_shutdown_min") == 0)        s.auto_shutdown_min        = (uint8_t)v;
     }
+    uint32_t t0 = kern_time_ms();
+    uint32_t problems0 = kern_patches_problem_count();
     int arc = kern_apply_settings(&s);
+    uint32_t unknown = 0;
     for (uint32_t i = 0; i < dyn_n; i++) {
         int idx = kern_patches_find_by_id(dyn_ids[i]);
-        if (idx < 0) continue;
+        if (idx < 0) {
+            lantern_log_printf("CFG: patch.%s is not in this version; ignored\n", dyn_ids[i]);
+            unknown++;
+            continue;
+        }
         if (dyn_vals[i] == 0U && kern_patches_get((uint32_t)idx)->cur_choice == 0U) continue;
         (void)kern_patches_set_choice((uint32_t)idx, dyn_vals[i]);
     }
-    lantern_log_printf("CFG: loaded '%s' (%u B, dyn_patches=%u)\n",
-                       LANTERN_CFG_SD_PATH, (unsigned)got, (unsigned)dyn_n);
+    uint32_t problems = kern_patches_problem_count() - problems0;
+    lantern_log_printf("CFG: loaded '%s' (%u B, dyn_patches=%u, unknown=%u, problems=%u) in %u ms\n",
+                       LANTERN_CFG_SD_PATH, (unsigned)got, (unsigned)dyn_n, (unsigned)unknown,
+                       (unsigned)problems, (unsigned)(kern_time_ms() - t0));
+    if (problems != 0U)
+        lantern_log_printf("CFG: last patch problem: %s\n", kern_patches_last_note());
     return arc;
 }
 
@@ -929,7 +940,9 @@ int kern_launch_module(uint32_t idx)
                        (unsigned)idx, m->name, (unsigned)m->min_abi_major,
                        (unsigned)m->min_abi_minor, (unsigned)m->svc_mask);
 
+    uint32_t t_start = kern_time_ms();
     int rc = m->start(&g_mod_svcs[idx]);
+    uint32_t t_took = kern_time_ms() - t_start;
     if (rc != 0) {
         const char *msg = (m->get_summary && m->get_summary()[0]) ? m->get_summary() : "Module start failed";
         strncpy(g_mod_last_err[idx], msg, sizeof(g_mod_last_err[idx]) - 1);
@@ -940,11 +953,13 @@ int kern_launch_module(uint32_t idx)
         kern_disp_set_game_owner(false);
         kern_disp_release();
         kern_input_flush();
-        lantern_log_printf("KERN: module '%s' start failed rc=%d (%s)\n", m->name, rc, msg);
+        lantern_log_printf("KERN: module '%s' start failed rc=%d after %u ms (%s)\n", m->name, rc,
+                           (unsigned)t_took, msg);
         home_ui_render();
         return rc;
     }
 
+    lantern_log_printf("KERN: module '%s' started in %u ms\n", m->name, (unsigned)t_took);
     g_active_mod_idx = idx;
     return 0;
 }
@@ -1369,9 +1384,23 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     kern_input_init(param0);
     kern_input_set_chord_mode(g_settings.home_chord_mode);
     kern_input_set_toggle_mode(g_settings.toggle_hotkey);
+    /* Show what is happening while the card is read and saved patches are applied. */
+    {
+        const lantern_theme_t *th = kern_get_theme();
+        kern_disp_clear(th->bg);
+        kern_disp_draw_text_ex(16, 8, LANTERN_VERSION_STR, th->fg, LCOL_TRANSP, 2, 2);
+        kern_disp_draw_text_ex(40, 200, "Loading settings and patches from the SD card...", th->fg, LCOL_TRANSP, 1, 2);
+        kern_disp_commit();
+    }
     /* Auto-load saved user config from \DATA\BULBCFG.TXT if present on SD card */
+    uint32_t boot_problems0 = kern_patches_problem_count();
     (void)kern_settings_load_sd();
     home_ui_init();
+    if (kern_patches_problem_count() != boot_problems0) {
+        char note[96];
+        snprintf(note, sizeof(note), "Saved patch failed: %s", kern_patches_last_note());
+        home_ui_set_banner(note, kern_get_theme()->err);
+    }
     home_ui_render();
 
     if (param0 & LANTERN_PARAM_AUTORECIPE) {

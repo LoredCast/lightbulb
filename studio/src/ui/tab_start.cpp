@@ -43,6 +43,12 @@ void App::tab_start() {
     Spinner(10);
     ImGui::SameLine();
     Hero("Looking for the camera");
+    // The first check can take a few seconds (USB open, then reading status): say which step.
+    auto v = jobs_.view();
+    if (v.busy && !v.stage.empty()) {
+      std::string tm = busy_timing(v, false);
+      TextSmallWrappedDim("%s%s", v.stage.c_str(), tm.empty() ? "" : ("  " + tm).c_str());
+    }
   } else if (!cam_connected_) {
     Hero("Connect your camera");
     TextWrappedDim("Plug in the Lumix S5 II with a USB cable and switch it on.");
@@ -201,6 +207,9 @@ void App::tab_diagnostics() {
       if (prev != 0) ram_log_tried_ = false;
       if (!b && !ram_log_loaded_ && !ram_log_tried_) read_ram_log();
       if (SecondaryButton("Refresh", {0, 0}, !b)) read_ram_log();
+      ImGui::SameLine();
+      bool copied = Clock::now() - copied_at_ < std::chrono::seconds(2) && copied_what_ == "ramlog";
+      if (SecondaryButton(copied ? "Copied" : "Copy", {0, 0}, !ram_log_.empty(), "Nothing read yet")) copy_text(ram_log_, "ramlog");
       TextSmallWrappedDim("Boot hook magic %s, k19 hits %u, stage-1 bytes %u, main rc %s", hex(ram_diag_.btn[1]).c_str(),
                    ram_diag_.btn[2], ram_diag_.stage1[4], hex(ram_diag_.stage1[5]).c_str());
       ImGui::PushFont(fonts().mono, size::Small);
@@ -213,6 +222,10 @@ void App::tab_diagnostics() {
       if (!c) { TextDim("Pick an SD card in the SD card tab to read its logs."); break; }
       if (prev != 1 || sd_logs_card_ != sel_card_) load_sd_logs();
       if (SecondaryButton("Refresh", {0, 0}, !b)) load_sd_logs();
+      ImGui::SameLine();
+      bool copied = Clock::now() - copied_at_ < std::chrono::seconds(2) && copied_what_ == "sdlog";
+      if (SecondaryButton(copied ? "Copied" : "Copy", {0, 0}, !sd_log_text_.empty(), "Pick a log file first"))
+        copy_text(sd_log_text_, "sdlog");
       TextSmallDim("%s/DATA", c->vol.label.c_str());
       if (sd_logs_.empty()) { TextDim("No log files on the card."); break; }
       // Side by side on wide windows, stacked when narrow.

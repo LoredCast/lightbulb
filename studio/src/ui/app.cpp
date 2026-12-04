@@ -64,12 +64,16 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
     sel_["rec_59k_br"] = 1;
   }
   set_accent_kelvin(settings_.accent_kelvin);
+  // Every activity line also goes to a file, so a crash or a closed window leaves a trace.
+  ActivityLog::get().set_file(platform::data_dir() / "logs" / "studio.log");
   log_info(std::string("Lightbulb Studio ") + LB_VERSION + " started" + (settings_.demo_mode ? " in demo mode" : ""));
+  if (auto lf = ActivityLog::get().file(); !lf.empty()) log_info("Log file: " + lf.string());
   if (settings_.demo_mode) prepare_demo_assets();
   scan_cards(true);
   poll_camera();
   if (opt_.demo_boot) boot(false);
   if (opt_.open_settings) open_settings();
+  show_activity_ = opt_.show_activity;
 }
 
 App::~App() {
@@ -493,7 +497,9 @@ void App::draw_footer() {
     ImGui::SameLine(0, 10 * sc);
     std::string t = v.title + (v.stage.empty() || compact_ ? "" : "  -  " + v.stage);
     if (v.fraction >= 0) t += "  " + std::to_string(int(v.fraction * 100)) + "%";
+    if (std::string tm = busy_timing(v, false); !tm.empty()) t += "  " + tm;
     clipped_text(t, col::Text);
+    if (ImGui::IsItemHovered()) Tooltip("%s\n%s\n%s", v.title.c_str(), v.stage.c_str(), busy_timing(v, true).c_str());
     if (v.fraction >= 0 && !narrow_) {
       float bar = 160 * sc;
       if (ImGui::GetItemRectMax().x + 16 * sc + bar < row_sx + left_max - (v.cancellable ? ButtonWidth("Cancel") + 16 * sc : 0)) {
@@ -514,9 +520,22 @@ void App::draw_footer() {
     std::string first = oc->message.substr(0, oc->message.find('\n'));
     std::string t = oc->ok ? oc->title + " - done" : oc->title + " failed: " + first;
     clipped_text(t, oc->ok ? col::Text : col::Bad);
-    if (ImGui::IsItemHovered() && !oc->message.empty()) Tooltip("%s\n\n(click to dismiss)", oc->message.c_str());
-    if (ImGui::IsItemClicked()) dismissed_outcome_ = oc->seq;
+    bool just_copied = Clock::now() - copied_at_ < 2s && copied_what_ == "error";
+    if (ImGui::IsItemHovered())
+      Tooltip("%s\n\n%s", oc->details().c_str(), oc->ok ? "(click to dismiss)" : "(click to copy these details)");
+    if (ImGui::IsItemClicked()) {
+      if (oc->ok) dismissed_outcome_ = oc->seq;
+      else copy_text(oc->details(), "error");
+    }
+    // Room permitting: Copy (failures only) and Dismiss. Measure both before drawing either.
+    const char* copy_lbl = just_copied ? "Copied" : "Copy";
+    float cw = oc->ok ? 0.f : ImGui::CalcTextSize(copy_lbl).x + 14 * sc;
     float dw = ImGui::CalcTextSize("Dismiss").x;
+    if (!oc->ok && ImGui::GetItemRectMax().x + cw <= row_sx + left_max) {
+      ImGui::SameLine(0, 14 * sc);
+      ImGui::AlignTextToFramePadding();
+      if (LinkButton(copy_lbl)) copy_text(oc->details(), "error");
+    }
     if (ImGui::GetItemRectMax().x + 14 * sc + dw <= row_sx + left_max) {
       ImGui::SameLine(0, 14 * sc);
       ImGui::AlignTextToFramePadding();
@@ -547,6 +566,20 @@ void App::draw_activity() {
   float sc = ImGui::GetStyle().FontScaleDpi;
   VSpace(4);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14 * sc, 10 * sc});
+  // Actions above the list: copy everything, or open the folder with the log file.
+  {
+    bool copied_all = Clock::now() - copied_at_ < 2s && copied_what_ == "log";
+    if (LinkButton(copied_all ? "Copied" : "Copy log")) copy_text(ActivityLog::get().text(), "log");
+    if (ImGui::IsItemHovered()) Tooltip("Copy every line below, with date and level");
+#ifndef __ANDROID__  // no file manager to show it in
+    auto lf = ActivityLog::get().file();
+    if (!lf.empty()) {
+      ImGui::SameLine(0, 16 * sc);
+      if (LinkButton(compact_ ? "Log file" : "Show log file")) platform::reveal_in_file_manager(lf);
+      if (ImGui::IsItemHovered()) Tooltip("%s", lf.string().c_str());
+    }
+#endif
+  }
   ImGui::BeginChild("##activity", {0, 0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
   ImGui::PushFont(fonts().mono, size::Small);
   uint64_t ver = ActivityLog::get().version();
@@ -554,12 +587,13 @@ void App::draw_activity() {
   if (log_changed) {
     activity_ = ActivityLog::get().snapshot();
     activity_times_.clear();
-    for (auto& e : activity_) activity_times_.push_back(format_time(e.when));
+    for (auto& e : activity_) activity_times_.push_back(format_time(e.when, false, true));
     activity_ver_ = ver;
   }
   for (size_t i = 0; i < activity_.size(); ++i) {
     auto& e = activity_[i];
     ImU32 c = e.level == Level::Error ? col::Bad : e.level == Level::Warn ? col::Warn : e.level == Level::Ok ? col::Ok : col::TextDim;
+    ImGui::BeginGroup();
     ImGui::PushStyleColor(ImGuiCol_Text, col::TextFaint);
     ImGui::TextUnformatted(activity_times_[i].c_str());
     ImGui::PopStyleColor();
@@ -567,6 +601,14 @@ void App::draw_activity() {
     ImGui::PushStyleColor(ImGuiCol_Text, c);
     ImGui::TextWrapped("%s", e.text.c_str());
     ImGui::PopStyleColor();
+    ImGui::EndGroup();
+    // A click copies the line (with date and level), so errors can be pasted into a report.
+    if (ImGui::IsItemHovered()) {
+      ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), IM_COL32(255, 255, 255, 14));
+      bool copied = Clock::now() - copied_at_ < 2s && copied_what_ == "line" + std::to_string(i);
+      Tooltip("%s", copied ? "Copied" : "Click to copy this line");
+    }
+    if (ImGui::IsItemClicked()) copy_text(format_entry(e), "line" + std::to_string(i));
   }
   if (log_changed) ImGui::SetScrollHereY(1.0f);
   ImGui::PopFont();
@@ -814,7 +856,15 @@ void App::draw_tool_out() {
   ImGui::TextUnformatted(tool_out_->title.c_str());
   ImGui::PopFont();
   ImGui::SameLine();
-  RightAlign(ImGui::CalcTextSize("Clear").x);
+  bool copied = Clock::now() - copied_at_ < 2s && copied_what_ == "toolout";
+  const char* copy_lbl = copied ? "Copied" : "Copy";
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  bool can_copy = !tool_out_->text.empty();
+  RightAlign(ImGui::CalcTextSize("Clear").x + (can_copy ? ImGui::CalcTextSize(copy_lbl).x + 16 * sc : 0.f));
+  if (can_copy) {
+    if (LinkButton(copy_lbl)) copy_text(tool_out_->title + "\n" + tool_out_->text + "\n", "toolout");
+    ImGui::SameLine(0, 16 * sc);
+  }
   bool clear = LinkButton("Clear");
   if (!tool_out_->text.empty()) {
     ImGui::PushFont(fonts().mono, size::Small);
@@ -843,6 +893,7 @@ void App::draw_busy_card() {
   if (!v.stage.empty()) {
     TextSmallWrappedDim("%s", v.stage.c_str());
   }
+  if (std::string tm = busy_timing(v, true); !tm.empty()) TextSmallWrappedDim("%s", tm.c_str());
   VSpace(4);
   float frac = v.fraction >= 0 ? v.fraction : float(0.15 + 0.70 * (0.5 + 0.5 * std::sin(ImGui::GetTime() * 3.0)));
   Progress(frac, {ImGui::GetContentRegionAvail().x, 8 * sc});
@@ -851,6 +902,34 @@ void App::draw_busy_card() {
     if (SecondaryButton("Cancel")) jobs_.cancel();
   }
   EndCard();
+}
+
+void App::copy_text(const std::string& text, const std::string& what) {
+  ImGui::SetClipboardText(text.c_str());
+  copied_at_ = Clock::now();
+  copied_what_ = what;
+}
+
+// "12 s", or with long_form "Running for 12 s. No new step for 9 s: ...". Empty in the first second.
+std::string App::busy_timing(const JobRunner::View& v, bool long_form) const {
+  using namespace std::chrono;
+  auto secs = [](milliseconds d) {
+    long long s = duration_cast<seconds>(d).count();
+    char b[32];
+    if (s < 60) std::snprintf(b, sizeof b, "%lld s", s);
+    else std::snprintf(b, sizeof b, "%lld min %02lld s", s / 60, s % 60);
+    return std::string(b);
+  };
+  auto e = v.elapsed(), st = v.stage_elapsed();
+  if (e < 1s) return {};
+  bool stale = st >= 8s && !v.stage.empty();
+  if (!long_form) return secs(e) + (stale ? " (this step: " + secs(st) + ")" : "");
+  std::string t = "Running for " + secs(e);
+  if (stale)
+    t += ". This step has taken " + secs(st) + ": USB transfers to the camera can be slow. " +
+         (v.cancellable ? "Cancel is safe." : "Keep the camera on and connected.");
+  if (v.queued) t += "  " + std::to_string(v.queued) + " more task" + (v.queued == 1 ? "" : "s") + " waiting.";
+  return t;
 }
 
 // ============================================================== actions
@@ -1021,9 +1100,11 @@ void App::poll_camera() {
   jobs_.submit(
       "Checking camera",
       [this, w, was_connected, streak, env = CAM_ENV](JobContext& ctx) -> Status {
+        if (!w->cam) ctx.progress(env.settings.demo_mode ? "Opening the demo camera" : "Opening the USB connection", -1.f);
         Status s = ensure_camera(w->cam, env);
         bool hard_gone = false;
         if (s) {
+          if (!was_connected) ctx.progress("Reading model, firmware and Lightbulb status", -1.f);
           auto st = w->cam->status();
           if (st) {
             ctx.post([this, st = *st] {

@@ -231,9 +231,9 @@ Result<ToolOutput> isp_audit(S5Protocol& cam, std::string& raw_json_out) {
   add("5c_R2Y_EDGE", "R2Y Sharpening (High/Med/Low Edge)", (he | me | lo) & 1,
       fmt("High=0x%08x(%d) Med=0x%08x(%d) Low=0x%08x(%d)", he, int(he & 1), me, int(me & 1), lo, int(lo & 1)), "0x1630_2F80 / 3000 / 3080");
   uint32_t ed = mm["r2y_edge_detail"][0], ec = mm["r2y_edge_curve"][0];
-  add("5d_R2Y_EDGEDETAIL", "R2Y Edge Detail & Curve", (ed & 0x11) | (ec & 1), fmt("detail=0x%08x curve=0x%08x", ed, ec), "0x1630_3100 / 0x1630_3214");
+  add("5d_R2Y_EDGEDETAIL", "R2Y Edge Dot-Noise & CRef Edge Adj", (ed & 0x11) | (ec & 1), fmt("detail=0x%08x curve=0x%08x", ed, ec), "0x1630_3100 / 0x1630_3214");
   uint32_t sl = mm["r2y_slpf"][0], cl = mm["r2y_clpf"][0], cs = mm["r2y_color_sup"][0];
-  add("5e_R2Y_LPF", "R2Y Softening Filters (Y, C)", (sl & 0x1110011) | (cl & 0x11), fmt("SLPF=0x%08x CLPF=0x%08x", sl, cl), "0x1630_3300 / 0x1630_3400");
+  add("5e_R2Y_LPF", "R2Y Skin LPF & Color NR", (sl & 0x1110011) | (cl & 0x11), fmt("SLPF=0x%08x CLPF=0x%08x", sl, cl), "0x1630_3300 / 0x1630_3400");
   add("5f_R2Y_COLORSUP", "R2Y Color Suppression", cs & 1, fmt("ctl=0x%08x", cs), "0x1630_3480");
   uint32_t oc = mm["cnr_otf_c_en"][0], oy = mm["cnr_otf_y_en"][0];
   add("6_CNR_OTF", "Post-R2Y OTF Chroma & Luma NR", (oc | oy) & 1,

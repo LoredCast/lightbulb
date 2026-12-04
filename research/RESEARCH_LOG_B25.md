@@ -1,0 +1,104 @@
+# Research log — B25: noise reduction and sharpening, checked against the dump
+
+Continues [RESEARCH_LOG_B24.md](RESEARCH_LOG_B24.md). Date: 2026-12-04.
+Source: the full memory dump `rtdump.bin` (2026-11-28), the firmware's own error strings, the repo's live reads and clip tests.
+
+**How sure is it?** `[PROVEN]` read in the code · `[INFERRED]` follows from it · `[UNKNOWN]` open.
+
+## Main findings
+
+1. All 21 code changes of the noise reduction and sharpening patches match the stock instructions in the dump. The instructions they put in do what the patch says. `[PROVEN]`
+2. The firmware writes the edge and chroma-suppression enable bits from two places. Lightbulb patched only one of them, so a pipeline setup (for example a mode change) could turn them back on. Four new one-instruction patches close this. `[PROVEN]` in the code, not tested on a camera.
+3. Every movie-mode read of the 3DNR weight table goes through one instruction. Changing it gives every non-zero weight its maximum at any NR setting, without writing eep_fix. `[PROVEN]` in the code, not tested on a camera.
+4. Three patch labels were wrong (below). `[PROVEN]`
+
+## Function names
+
+The firmware's error strings name each patched function:
+
+| Address | Function | Register |
+|---|---|---|
+| `0x1_1DAB_EE70` | `IM_R2Y_Ctrl_Ynr` | `+0x2F00` |
+| `0x1_1DAB_EFE0` | `IM_R2Y_Ctrl_Edge_NoiseReduction` | `+0x2F40` |
+| `0x1_1DAB_F5B0`, `0x1_1DAB_FDC0`, `0x1_1DAC_05F0` | `IM_R2Y_Fr2y_IQ_Ctrl_High/Medium/LowEdge` (tuning) | `+0x2F80`, `3000`, `3080` |
+| `0x1_1DAB_F0D0`, `0x1_1DAB_F8E0`, `0x1_1DAC_00F0` | `IM_R2Y_Ctrl_High/Medium/LowEdge` (setup) | same |
+| `0x1_1DAC_0940` | `IM_R2Y_Ctrl_EdgeDotNoise` | `+0x3100` |
+| `0x1_1DAC_0E50` | `IM_R2Y_Ctrl_CRefEdgeAdj` | `+0x3214` |
+| `0x1_1DAC_1160` | `IM_R2Y_Ctrl_Color_NR` | `+0x3400` |
+| `0x1_1DAC_4EB0` | `IM_R2Y_Fr2y_IQ_Ctrl_SkinLpf` | `+0x3300` |
+| `0x1_1DAC_1640` | `IM_R2Y_Fr2y_IQ_Ctrl_Chroma_Suppress` (tuning) | `+0x3480` |
+| `0x1_1DAC_1380` | `IM_R2Y_Ctrl_Chroma_Suppress` (setup) | `+0x3480` |
+| `0x1_1DA6_9C20` | `IM_CNR_OTF_Ctrl_C` (live chroma NR) | |
+| `0x1_1DA6_9880` | `IM_CNR_OFL_Ctrl_C` (offline chroma NR) | |
+| `0x1_1DA6_1530` | `IM_3DNR_Set_Alpha` (only caller `ce_imgpipe_tdnr`, `0x1_1D4D_D160`) | |
+| `0x1_1DA6_1240` | `IM_3DNR_Set_Spnr` | |
+
+Callers: `pq_r2y.c` (`0x1_1D23_CC00`) calls the tuning functions. `ce_imgpipe_r2y_set_config` (`0x1_1D49_35F0`) calls the setup functions. YNR, EdgeNR, EdgeDotNoise, CRefEdgeAdj, Color_NR, SkinLpf, both chroma NR functions, SPNR and the 3DNR alpha each have a single writer. `[PROVEN]`
+
+## Label fixes
+
+| Patch | Was | Is |
+|---|---|---|
+| `r2y_lpf` | Softening filters (brightness, color) | Skin smoothing (`3300`) and R2Y color NR (`3400`) |
+| `r2y_edge_detail` | Edge detail and curve | Edge dot-noise filter (`3100`) and color-reference edge adjust (`3214`) |
+| `cnr_otf_c` | Post-R2Y chroma NR | Live (`OTF`) and offline (`OFL`) chroma NR: three sites each |
+
+The ISP audit stages `5d` and `5e` are renamed the same way.
+
+## New patches
+
+| Site | Stock | Patched | Patch |
+|---|---|---|---|
+| `0x1_1DAB_F28C` high edge, setup | `0x33000222` `bfxil w2,w17,#0,#1` | `0x121F7842` `and w2,w2,#~1` | `r2y_edge` |
+| `0x1_1DAB_FA9C` medium edge, setup | `0x33000222` | `0x121F7842` | `r2y_edge` |
+| `0x1_1DAC_02B8` low edge, setup | `0x33000122` `bfxil w2,w9,#0,#1` | `0x121F7842` | `r2y_edge` |
+| `0x1_1DAC_148C` chroma suppress, setup | `0x33000047` `bfxil w7,w2,#0,#1` | `0x121F78E7` `and w7,w7,#~1` | `r2y_csy` |
+| `0x1_1D21_7654` 3DNR weight read (`pq_3dnr.c`) | `0x12001C00` `and w0,w0,#0xff` | `0x52800000` `mov w0,#0` | `tdnr_wght_max` (new) |
+
+Stock words read from the dump, encodings checked with a disassembler. `[PROVEN]`
+
+**3DNR weight.** The code at `0x1_1D21_7640` loads the table word, splits it into a high and a low byte, and scales the four weights at `x19+0x68`. With the low byte 0 it skips the division and uses `0xFFFFFFFF` as the factor. The result is clamped to `0x7FF`, so every non-zero weight becomes 2047. A zero weight stays 0. Every movie-mode case of the jump table at `0x1_1D21_9838` goes through `0x1_1D21_7650`. `[PROVEN]` That this equals B21's "max" test (least temporal blending, +6% frame-to-frame noise against stock) is `[INFERRED]`.
+
+## Safety
+
+- All five sites are in the camera program in RAM (`0x1_1CA3_9000` and up). It is loaded again at every start and is not one of B24's RAM copies that can be saved to flash. `[PROVEN]`
+- The never-write range `0x1_0F81_0000` to `0x1_0F91_63FF` stays blocked. Tests in Lightbulb OS and Studio now check, for every 4-byte address in that range, that no write kind is allowed. They also check that no patch op lies in it. `[PROVEN]` in the tests.
+- Studio and Lightbulb OS allow exactly the two new words outside existing windows (`0x1_1DAC_148C`, `0x1_1D21_7654`), not their neighbours. The three edge sites were already inside the `IM_R2Y` window.
+- A battery pull undoes every change.
+
+## Not covered by any patch
+
+- In R2Y: `EdgeBlend`, `CRefEdgeTextureAdjCommon`, `GammaRand` (dither), `FgrEnable`.
+- In chroma NR: purple-fringe correction and the `SPRD`/`SPRS` stages.
+- Before demosaic: defect-pixel correction, PAS `FIR` and `LNR`.
+- Demosaic interpolation mode, the resize filter (`RSZ`) of downscaled modes, the encoder.
+
+Already off at V-Log, NR −5, Sharpness −5 (B21, live audit): RAW NR (B2B ELF), LTM detail, the demosaic high-pass filter, spatial NR, and the luma part of chroma NR. `[PROVEN]` from live reads.
+
+Clip tests in the repo (4K, ISO 12800, V-Log): with all patches on, chroma noise is about 2× stock, luma noise within 3%, edges about 5% softer. `[PROVEN]` from the measurements.
+
+## s5unlockv2 (S5, firmware 2.9)
+
+Its six "Cinema Mode" patches change a tuning table number from `0x1D`/`0x1E` to `0x0B`, skip three checks so that table is accepted, and turn one conditional branch at `0x8651_4FBC` into an always-taken one (temporal NR off, per its README). It steers the S5's own tuning code. `[PROVEN]` from the patch bytes.
+
+It is 32-bit Thumb code for different addresses and **must never be sent to an S5 II**. Both S5 firmware files in `reference/firmware` are encrypted, so the code around the patches was not read. `[PROVEN]`
+
+## Closest to everything off
+
+1. On the camera: V-Log, NR −5, Sharpness −5.
+2. Lightbulb's all-off preset (now 10 patches), then change the recording mode or Photo Style once.
+3. Probably: 1:1 modes such as 6K and 5.9K, so the resize filter is not used. `[INFERRED]`, the resize filter is not mapped.
+
+Demosaic, defect-pixel correction and compression always stay on. RAW is the only fully unprocessed path.
+
+## Open
+
+- None of the five new patches has run on a camera. `[UNKNOWN]`
+- Whether `0xFFFFFF` in `tdnr_alpha` means "100% current frame" or the opposite. A recording of a moving subject with the alpha at `0` would show it. `[UNKNOWN]`
+- How often the tuning layer writes after a setup. Reading the edge registers right after stopping a recording would show whether the setup path turned them back on. `[UNKNOWN]`
+- All register reads so far were taken in Service Mode while idle. USB reads time out during recording. `[UNKNOWN]`
+
+## Tracing (same change)
+
+- Lightbulb OS log lines carry the time since boot. Each patch change logs written, already-set, blocked and mismatched counts. A patch whose every value was blocked or not as expected stays at stock, and the menu shows the address and value found.
+- Studio writes its activity log to `logs/studio.log`, logs each task's steps and duration, and every error can be copied.
