@@ -25,5 +25,5 @@ Everything learned about the S5 II (firmware 3.7) so far.
 
 **Names:** *Lantern* is Lightbulb's old name. *Astra* and *Neon* are reviewers named in older notes.
 
-**Missing files:** notes may name firmware extracts, `rtdump.bin`, clips or handoff packages. These are [not published](../README.md#whats-deliberately-not-here).
+**Missing files:** notes may name firmware extracts, `rtdump.bin`, clips or handoff packages. These are [not published](../README.md#not-in-this-repo).
 Paths and statuses in old notes can be out of date. Some scripts in `camera/` and `raw_encoder/` expect their original folder layout.
