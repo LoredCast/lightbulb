@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased
+## Studio 2.3.1, OS 1.5
 
-**Recording modes: live view crash fixed** ([B25](research/RESEARCH_LOG_B25.md)) (not tested on a camera yet)
+**Recording modes: live view crash fixed** ([B25](research/RESEARCH_LOG_B25.md)) (the fix is not tested on a camera yet)
 - 3K Open Gate 50/60p crashed the camera when selected, in live view. Studio 2.2.0 and Lightbulb OS 1.4 added an untested patch to the display aspect code for all Open Gate and XPan modes. It is removed again, and the camera can no longer be patched there.
-- Live view in these modes looks stretched again, as in the tested versions. Recordings are not stretched.
+- 6K XPan 50/60p and Full height 48p did not crash. XPan live view stayed stretched with that patch, so it did not help.
+- Live view in the Open Gate and XPan modes looks stretched, as in the tested versions. Recordings are not stretched.
+
+**Lightbulb OS 1.5: processing patches** from Studio 2.3.0 (B25): sharpening and color suppression also off in the pipeline setup code, and the new 3DNR Weight Max (code). Not tested on a camera.
 
 **Lightbulb OS: easier to trace**
 - Log lines start with the time since boot, e.g. `[   12.345]`. A full log says so instead of stopping silently.
@@ -26,7 +29,7 @@
 - Model, firmware and noise tables are checked once per USB connection.
 - On Windows, the pauses between USB commands are timed exactly. Before, they could take 15 ms instead of 1-2 ms.
 
-**Processing patches** ([B25](research/RESEARCH_LOG_B25.md)): in Studio now, in Lightbulb OS from its next release
+**Processing patches** ([B25](research/RESEARCH_LOG_B25.md)): in Studio now, in Lightbulb OS from 1.5
 - Sharpening and color suppression are now also switched off in the pipeline setup code. Before, a mode change could turn them back on. Not tested on a camera.
 - New, experimental: **3DNR Weight Max (code)**. One instruction gives every temporal NR weight its maximum at any NR setting. It replaces the removed eep_fix patch and writes only code in RAM. Not tested on a camera.
 - Three labels were wrong: "Softening Filters" is skin smoothing and R2Y color NR; "Edge Detail and Curve" is the edge dot-noise filter and color-reference edge adjust; "Post-R2Y Chroma NR" also covers offline chroma NR. The ISP audit uses the new names too.
