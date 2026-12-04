@@ -14,6 +14,10 @@
 //   op 0x48  read 32 bits at a VA   (operands 00 03 <u64 va>)            reply op 0x49
 //   op 0x76  write 16 bits at index (operands <u32 index><u16 value>)    reply op 0x01
 //
+// op 0x75 is an uncached ldrh at 0x4_0000_0000 + 2 * index. op 0x48 at the same 0x4_ address
+// is an uncached ldr of the same memory, so DRAM reads use it where it is safe (uncached48):
+// half the USB commands for the same bytes.
+//
 // The byte pipe (UsbPipe) is separate so the protocol is testable without hardware
 // and so Android can hand in a file descriptor from UsbManager.
 #pragma once
@@ -22,6 +26,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "core/result.h"
@@ -63,15 +68,24 @@ bool checksum_ok(const std::vector<uint8_t>& frame);
 // read_bytes75, the 0x4_ uncached alias, which maps to the same index).
 Result<uint32_t> index_from_va(uint64_t va);
 
+// The uncached 0x4_ alias of [va, va + len) when op 0x48 may read it: 4-byte aligned DRAM
+// (0x1_ or 0x4_ alias) entirely below bit 31. op 0x48 sign-extends bit 31 and crashes the
+// camera on such addresses (the video ring, STAGE, the log ring), so those stay on op 0x75.
+std::optional<uint64_t> uncached48(uint64_t va, size_t len);
+
 }  // namespace s5
 
 class S5Protocol {
  public:
   struct Options {
-    int timeout_ms = 2000;     // normal 2-byte op 0x75/0x76/0x48 timeout (trigger66 uses its own)
+    // Normal op 0x75/0x76/0x48 timeout (trigger66 uses its own). A reply takes ~3 ms and the
+    // Python dumpers use 80-150 ms; about 1 in 700 commands times out (RESEARCH_LOG_B24), so
+    // this is what each of those costs before the queue is drained and the anchors checked.
+    int timeout_ms = 500;
     int write_pace_us = 2000;  // inter-halfword write pacing (2 ms)
     int read_pace_us = 1000;   // inter-halfword read pacing (1 ms)
     bool verify_anchors = true;  // after timeout/error, drain queue & verify immutable model/FW anchors
+    bool dram_reads_48 = true;   // read aligned DRAM below bit 31 with op 0x48 (4 B) instead of op 0x75 (2 B)
     std::function<void(std::chrono::milliseconds)> sleep;  // injectable for tests
   };
   explicit S5Protocol(std::unique_ptr<UsbPipe> pipe);
@@ -90,6 +104,10 @@ class S5Protocol {
   Result<uint32_t> read32_48(uint64_t va);  // op 0x48 mode 3; refuses VAs with bit 31 set
   Status write16_index(uint32_t index, uint16_t value);
   Result<std::vector<uint8_t>> read_bytes75(uint64_t va, size_t len);
+  // Like read_bytes75, 4 bytes per command: va must be s5::uncached48(va, len), len a multiple of 4.
+  Result<std::vector<uint8_t>> read_bytes48(uint64_t va, size_t len);
+  // A halfword that needed a retry is sent again after the resync and the block carries on;
+  // callers read the block back (stage, commit program, cells) instead of rewriting it all.
   Status write_block(uint64_t va, const std::vector<uint8_t>& data,
                      const std::function<void(size_t done, size_t total)>& progress = {});
 
@@ -99,6 +117,7 @@ class S5Protocol {
   void pace_write();
   void pace_read();
 
+  const Options& options() const { return opt_; }
   UsbPipe& pipe() { return *pipe_; }
   uint64_t transfers() const { return transfers_; }
   uint64_t retries() const { return retries_; }

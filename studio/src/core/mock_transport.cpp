@@ -168,6 +168,7 @@ Status MockLink::write32(uint64_t va, uint32_t val) {
 }
 
 Result<ToolOutput> MockLink::boot(bool dry_run, bool warm) {
+  if (!dry_run) new_epoch();
   ToolOutput o;
   o.ok = true;
   o.command = std::string("rig.py boot") + (dry_run ? "" : " --execute") + (warm ? " --warm" : "");
@@ -187,6 +188,7 @@ Result<ToolOutput> MockLink::boot(bool dry_run, bool warm) {
 }
 
 Result<ToolOutput> MockLink::rig(RigAction a) {
+  new_epoch();
   ToolOutput o;
   o.ok = true;
   o.command = std::string("rig.py ") + rig_action_name(a);

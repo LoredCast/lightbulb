@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+**Studio: faster USB patching** (not tested on a camera yet)
+- Applying a small patch takes about 0.2 s instead of 1.1 s, a recording mode about 10 s instead of 25 s (emulated camera, with the measured 1 in 700 USB timeouts).
+- Memory reads below bit 31 use op `0x48` on the uncached alias: 4 bytes per command instead of 2. Addresses with bit 31 set still use op `0x75`.
+- A USB command times out after 500 ms instead of 2 s. After a timeout, a block write sends that halfword again and carries on instead of starting the block over.
+- The 496-byte camera program is read back in full after it is uploaded and once per USB connection, not before every apply. The list of writes is still read back in full before each run; a halfword that comes back wrong is written again, one that stays wrong stops the run.
+- Stock values are read once and compared with the known firmware value; a value that matches nothing is read again. Only cells with no known value are read twice.
+- Only code and read-modify-write cells are read before they are written. Every write is read back once, restores in Apply too.
+- Values that are already set are not staged again, so adding a recording mode to one that is on takes about 9 s instead of 35 s.
+- Model, firmware and noise tables are checked once per USB connection.
+- On Windows, the pauses between USB commands are timed exactly. Before, they could take 15 ms instead of 1-2 ms.
+
 **Lightbulb OS and Studio: processing patches** ([B25](research/RESEARCH_LOG_B25.md))
 - Sharpening and color suppression are now also switched off in the pipeline setup code. Before, a mode change could turn them back on. Not tested on a camera.
 - New, experimental: **3DNR Weight Max (code)**. One instruction gives every temporal NR weight its maximum at any NR setting. It replaces the removed eep_fix patch and writes only code in RAM. Not tested on a camera.
