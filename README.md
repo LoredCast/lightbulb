@@ -17,7 +17,7 @@ Software and research notes for the **Panasonic Lumix S5 II** (DC-S5M2), firmwar
 > A crash can ruin a recording. See [recovery](s5ii_os/docs/status/RECOVERY.md).
 
 > [!CAUTION]
-> These patches work on RAM so should never do anything that can't be undone with a battery pull, I can't however be absolutely certain that no device will ever take any damge at all forever, so if you are uncomfortable with that, don't understand what that means or are relying on your camera with your life, wait for more testing or stay away from tinkering with your expensive camera!
+> These work on RAM so should never do anything that can't be undone with a battery pull, I can't however be absolutely certain that no device will ever take any damge at all forever, so if you are uncomfortable with that, don't understand what that means or are relying on your camera with your life, wait for more testing or stay away from tinkering with your expensive camera!
 
 ## What works
 
