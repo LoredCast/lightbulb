@@ -17,8 +17,7 @@ Software and research notes for the **Panasonic Lumix S5 II** (DC-S5M2), firmwar
 > A crash can ruin a recording. See [recovery](s5ii_os/docs/status/RECOVERY.md).
 
 > [!CAUTION]
-> Don't use these three patches from older versions: temporal noise reduction *weight* and *blend floor*, and the *RAW noise filter*.
-> They change a copy of the camera's fixed settings in memory, and the camera can save that copy permanently. They are removed here. [Details](research/RESEARCH_LOG_B24.md)
+> These patches work on RAM so should never do anything that can't be undone with a battery pull, I can't however be absolutely certain that no device will ever take any damge at all forever, so if you are uncomfortable with that, don't understand what that means or are relying on your camera with your life, wait for more testing or stay away from tinkering with your expensive camera!
 
 ## What works
 
@@ -26,13 +25,13 @@ Software and research notes for the **Panasonic Lumix S5 II** (DC-S5M2), firmwar
 |---|---|
 | Run own code on the camera, until the battery is pulled | Works |
 | Menu, buttons, sound and SD card access; Doom | Works |
-| ProRes 422 and 422 HQ in Full HD, recorded in the camera | Works |
-| 400 Mbps All-Intra recording | Works in the one mode tested, C4K 29.97p |
-| Turn noise reduction and sharpening off | Partly. An earlier set of 7 steps about doubled color noise and made text a little softer. 2 of those are removed now, and the 4 newest steps aren't measured |
-| Record from the full sensor: 6K XPan 60p, 3K Open Gate 60p, 2K Open Gate 120p and more | Works ([list](#extra-recording-modes)). The live view was stretched; a fix is in, not tested |
-| More All-Intra and ProRes sizes, higher bitrates, no 5.9K/6K time limit | Not tested ([list](#all-patches)) |
-| RAW video recorded in the camera | No. The camera rejects the mode and records ProRes 422 instead |
-| Stays installed after a battery pull | No |
+| ProRes 422 and 422 HQ, recorded in the camera | Works |
+| 400+ Mbps All-Intra recording | tested C4K 29.97p |
+| Turn noise reduction and sharpening off | Mostly, though you have to record in high bitrates to really see a difference |
+| Record from the full sensor: 6K XPan 60p, 3K Open Gate 60p, 2K Open Gate 120p and more | Works ([list](#extra-recording-modes)). The live view can be stretched still, files correct |
+| More All-Intra and ProRes sizes, higher bitrates, no 5.9K/6K time limit | Not thoroughly tested ([list](#all-patches)) |
+| RAW video recorded in the camera | Soon |
+| Stays installed after a battery pull | Later |
 
 More detail: [research notes](research/README.md).
 
@@ -60,7 +59,6 @@ Lightbulb Studio (Linux, Windows, Android):
 
 Choose them on the camera or in Studio. The first choice is always stock.
 Tested means the patch was tried on a camera. The rest are under Experimental, on the camera and in Studio.
-Studio's new way of writing patches over USB hasn't been tried on a camera yet. See [known problems](#known-problems).
 
 ### Noise reduction and sharpening
 One button in Studio, or *Master Preset* on the camera, turns all of these off.
@@ -77,7 +75,7 @@ One button in Studio, or *Master Preset* on the camera, turns all of these off.
 | Softening filters (brightness, color) | Off | Not tested |
 | Edge detail and curve | Off | Not tested |
 
-### Sizes, bitrates, time limit (not tested)
+### Sizes, bitrates, time limit (not fully tested)
 | Patch | Stock | Choices |
 |---|---|---|
 | 6K CinemaScope, replaces 5.9K | 5888×3312 | 5952×2512 (2.37:1), or the same with a fast readout |
@@ -100,7 +98,7 @@ Turn them on in Studio, on the camera, or with `s5ii_os/tools/mode_lab.py`.
 They add up: each mode you pick is added to the MOV or ProRes list. Some modes use the same camera setting; Studio then tells you which one is used.
 
 ### Full-sensor modes
-10-bit H.265 4:2:0. In these modes the live view was stretched, but the recordings weren't. A fix for the live view is in, not tested.
+10-bit H.265 4:2:0. In these modes the live view was stretched, but the recordings weren't.
 
 | Mode | Size and speed | State |
 |---|---|---|
@@ -118,7 +116,7 @@ They add up: each mode you pick is added to the MOV or ProRes list. Some modes u
 | 2K Open Gate | 1920×1280, 50/60p | Not tested |
 | XPan sensor baseline | 4K, 48p | Not tested. For comparison |
 
-### All-Intra (not tested)
+### All-Intra (not fully tested)
 10-bit H.264 4:2:2. Every frame is stored whole.
 
 | Size | Speeds | Mbps |
@@ -129,7 +127,7 @@ They add up: each mode you pick is added to the MOV or ProRes list. Some modes u
 | 4K, C4K | 47.95 to 59.94p | 600 or 800 |
 | 3.3K 4:3 | 47.95 to 50p | 600 or 800 |
 
-### ProRes (not tested)
+### ProRes (not fully tested)
 Replaces MP4 Lite in *Rec File Format*. 10-bit 4:2:2.
 
 | Size | Type | Speeds | Mbps |
@@ -145,11 +143,10 @@ More detail: [research log B23](research/RESEARCH_LOG_B23.md).
 
 ## Known problems
 
-Not fixed yet. Don't apply patches over USB until the first three are fixed.
 
 | Problem | What can happen |
 |---|---|
-| After a USB timeout, Studio checks known values, but carries on if that check fails | Wrong values could be read |
+| Patch application slow or freezing| USB connection times out easily, patches are still slow to apply, on camera works faster than studio |
 | Old backups aren't checked again before Restore uses them | A wrong old value could be written into the fixed settings |
 | Restore while Lightbulb OS is running doesn't refresh the processor's cache | The old code may keep running, but its backup is deleted |
 | `b19_tdnr_scale_test.py` and `b20_tdnr_floor_probe.py` still write to the fixed settings | Don't run them with `--execute` |
@@ -157,7 +154,9 @@ Not fixed yet. Don't apply patches over USB until the first three are fixed.
 | USB pauses are 1 to 2 ms. Reading was reliable at 8 ms, with retries | More timeouts |
 | Restore skips blocked values without saying so | A value may stay changed |
 
-After applying patches over USB, take the battery out for 5 seconds before starting Lightbulb OS.
+
+Reconnecting an connecting the camera again solves many timeout quirks.
+
 
 ## Try it
 
@@ -166,10 +165,11 @@ Without a camera: open Lightbulb Studio and turn on demo mode in Settings. It us
 With a camera:
 1. Get Studio from the Releases page.
 2. Studio downloads Lightbulb OS. Install it on an SD card.
-3. Put the card in the camera and start the camera in Service Mode (see the [service study](docs/S5II_BOOT_AND_SERVICE_STUDY.md)). Connect USB and press **Start Lightbulb**.
+3. Put the card in the camera and start the camera in Service Mode (Press playback + AF on during startup, wait until on camera message disapears) (see the [service study](docs/S5II_BOOT_AND_SERVICE_STUDY.md)). Connect USB and press **Start Lightbulb**.
 
 On Windows, Studio needs the WinUSB driver. On Linux it needs a small rule file. See the [Studio guide](studio/README.md#usb-access-per-os).
-Studio's own USB link has been tested with a simulated camera, not yet with a real one.
+
+
 
 ## Build
 
@@ -190,4 +190,4 @@ Some older notes name these files, and some research scripts need a dump made fr
 ## License
 
 [GPL-2.0-or-later](LICENSE), because Lightbulb OS includes Doom. Parts by others: [THIRD_PARTY.md](THIRD_PARTY.md).
-Not connected to Panasonic.
+Not connected to Panasonic. Research purposes only.

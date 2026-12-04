@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## Studio 2.2.0, OS 1.4
 
 **Lightbulb OS 1.4**
 - New **Experimental** tab in Camera Patches.
@@ -11,6 +11,8 @@
 - The demosaic high-pass patch is gone; the filter is already 0.
 
 **Studio**
+- Downloads Lightbulb OS from GitHub by itself.
+- Finds its own updates. Release builds can install them.
 - 28 extra recording modes, applied like `mode_lab.py`. Picked modes add up.
 - All-Intra (Full HD to C4K, 200 to 800 Mbps) and ProRes (Full HD, C4K, 3.3K) as experimental modes.
 - Recording modes can be saved to the SD card; Lightbulb OS 1.4 switches them on.
@@ -32,10 +34,6 @@
 
 **Tools**
 - New: `s5ii_os/dump_tool` copies camera memory to the SD card. Run once on a camera; the file hasn't been compared yet.
-
-## Studio 2.2.0
-- Downloads Lightbulb OS from GitHub by itself.
-- Finds its own updates. Release builds can install them.
 
 ## Studio 2.1.1, OS 1.3
 - **Studio:** Linux, Windows and Android apps. Android app is 1.9 MB, down from 14 MB; fixed a crash on touch.
