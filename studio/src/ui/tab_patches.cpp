@@ -196,6 +196,12 @@ void App::tab_patches() {
     if (live && cam_.modes_active && !cam_.modes_known)
       TextColored(col::Warn, "Another tool set recording modes on this camera. Applying replaces them.");
     auto merged = merge_modes(mc, sel_modes_);
+    // Modes that can't be on together (the catalog never changes, so worked out once).
+    static const auto excl = [&] {
+      std::map<std::string, std::vector<std::string>> e;
+      for (auto& m : mc.modes) e[m.id] = hard_conflicts(mc, m.id);
+      return e;
+    }();
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, 4 * sc});
     auto small = [&](ImU32 c, const std::string& t) {
       ImGui::PushFont(fonts().body, size::Small);
@@ -213,8 +219,13 @@ void App::tab_patches() {
       VSpace(8);
       bool on = sel_modes_.count(m.id) != 0;
       if (SwitchRow(m.name.c_str(), &on)) {
-        if (on) sel_modes_.insert(m.id);
-        else sel_modes_.erase(m.id);
+        if (on) {
+          for (auto& id : excl.at(m.id))
+            if (sel_modes_.erase(id)) log_info("Switched off " + mc.find(id)->name + ": it can't be on together with " + m.name + ".");
+          sel_modes_.insert(m.id);
+        } else {
+          sel_modes_.erase(m.id);
+        }
         save_settings();
       }
       // What each entry records: one line, in columns when there is room.
@@ -257,9 +268,13 @@ void App::tab_patches() {
       for (auto& c : merged.conflicts) {
         if (c.loser != m.id) continue;
         std::string w = mc.find(c.winner)->name;
-        if (c.hard) small(col::Warn, "Needs the same settings as \"" + w + "\", which wins. This one will probably record wrong.");
+        if (c.hard) small(col::Warn, "Can't be on together with \"" + w + "\": they need the same camera settings. Switch one off.");
         else small(col::TextDim, "Shares framing with \"" + w + "\", which wins. The crop or preview may be off.");
       }
+      if (!on)
+        for (auto& id : excl.at(m.id))
+          if (sel_modes_.count(id))
+            small(col::TextDim, "Switching this on switches off \"" + mc.find(id)->name + "\": they need the same camera settings.");
       ImGui::PopID();
     }
     ImGui::PopStyleVar();

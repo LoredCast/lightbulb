@@ -99,7 +99,7 @@ settings copies the camera can save to flash ([B24](research/RESEARCH_LOG_B24.md
 ## Extra recording modes
 
 Turn them on in Studio, on the camera, or with `s5ii_os/tools/mode_lab.py`.
-They add up: each mode you pick is added to the MOV or ProRes list. Some modes use the same camera setting; Studio then tells you which one is used.
+They add up: each mode you pick is added to the MOV or ProRes list. Some modes need the same camera settings with different values and can't be on together, for example 6K XPan 50/60p and 3K Open Gate 50/60p. Switching one on switches the other off, in Studio and in Lightbulb OS.
 
 ### Full-sensor modes
 10-bit H.265 4:2:0. In these modes the live view was stretched, but the recordings weren't.

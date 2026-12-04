@@ -46,8 +46,10 @@ struct ModeCatalog {
 Result<ModeCatalog> parse_modes(const std::string& json_text);
 const ModeCatalog& builtin_modes();
 
-// `winner` keeps its value. hard: the loser needs the same sensor, scaler or menu entry
-// and will probably record wrong. Otherwise only framing or preview may be off.
+// `winner` keeps its value. hard: both need the same sensor, scaler, size code or menu entry with
+// different values. Such modes can't be on together: the loser still writes its other cells and
+// breaks the winner too (6K XPan 60p with 3K Open Gate 60p kept recording after Stop).
+// Otherwise only framing or preview may be off.
 struct ModeConflict { std::string winner, loser; bool hard; };
 
 struct ModeMerge {
@@ -57,6 +59,11 @@ struct ModeMerge {
 };
 using ModeSet = std::set<std::string>;
 ModeMerge merge_modes(const ModeCatalog& cat, const ModeSet& ids);
+
+// Modes that can't be on together with `id` (hard conflicts), in catalog order.
+std::vector<std::string> hard_conflicts(const ModeCatalog& cat, const std::string& id);
+// Why these modes can't be on together; empty when they can.
+std::string modes_conflict_error(const ModeCatalog& cat, const ModeSet& ids);
 
 // Do this patch choice and these modes write the same cells?
 bool patch_shares_cells(const ModeCatalog& cat, const ModeSet& ids, const Patch& p, int choice);

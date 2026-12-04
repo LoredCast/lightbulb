@@ -28,6 +28,7 @@
 #include "core/updates.h"
 #include "core/settings.h"
 #include "platform/platform.h"
+#include "lb_assets.h"
 #include "nlohmann/json.hpp"
 
 namespace fs = std::filesystem;
@@ -838,8 +839,30 @@ static void test_modes() {
   CHECK(conflict("6k_xpan_60p", "3k_og_60p") == 2);
   auto all = merge_modes(c, {"full_height_48p", "6k_xpan_60p", "ff_12bit_48p", "2k_og_120p"});
   CHECK(all.rows[kRowsListNtsc].size() == 7 && all.rows[kRowsList24].empty());
-  ModeSet every;
-  for (auto& m : c.modes) every.insert(m.id);
+  // Modes that can't be on together: the generator's lists (also in Lightbulb OS) match the rule here.
+  {
+    auto blob = lb::assets::modes_json();
+    auto raw = nlohmann::json::parse(std::string(reinterpret_cast<const char*>(blob.data()), blob.size()));
+    bool same = true, symmetric = true;
+    for (auto& jm : raw.at("modes")) {
+      auto mine = hard_conflicts(c, jm.at("id"));
+      same &= mine == jm.at("conflicts").get<std::vector<std::string>>();
+      for (auto& o : mine) {
+        auto back = hard_conflicts(c, o);
+        symmetric &= std::find(back.begin(), back.end(), jm.at("id").get<std::string>()) != back.end();
+      }
+    }
+    CHECK(same && symmetric);
+  }
+  auto x60 = hard_conflicts(c, "6k_xpan_60p");
+  CHECK(std::find(x60.begin(), x60.end(), "3k_og_60p") != x60.end() && hard_conflicts(c, "full_height_48p").empty());
+  CHECK(!modes_conflict_error(c, {"6k_xpan_60p", "3k_og_60p"}).empty() && modes_conflict_error(c, {"6k_xpan_60p", "6k_xpan_48p", "full_height_48p"}).empty());
+  ModeSet every;  // as many as can be on together: each mode unless it conflicts with an earlier one
+  for (auto& m : c.modes) {
+    auto ex = hard_conflicts(c, m.id);
+    if (std::none_of(ex.begin(), ex.end(), [&](auto& id) { return every.count(id) != 0; })) every.insert(m.id);
+  }
+  CHECK(every.size() >= 20 && modes_conflict_error(c, every).empty());
 
   auto link = std::make_unique<MockLink>();
   auto* raw = link.get();
@@ -855,6 +878,11 @@ static void test_modes() {
     return true;
   };
   CHECK(!cam.status()->modes_active);
+  // Modes that can't be on together are refused before anything is read or written.
+  size_t writes0 = raw->writes().size();
+  auto both = cam.set_modes({"6k_xpan_60p", "3k_og_60p"}, {}, false);
+  CHECK(!both && both.error().find("can't be on together") != std::string::npos && raw->writes().size() == writes0);
+  CHECK(!cam.set_modes({"6k_xpan_60p", "3k_og_60p"}, {}, true));
   auto dry = cam.set_modes({"2k_og_120p"}, {}, true);
   CHECK(dry && *dry > 150 && !cam.status()->modes_active && raw->writes().empty());
   ModeSet one{"2k_og_120p"}, two{"2k_og_120p", "full_height_48p"};

@@ -52,6 +52,7 @@ static void     wr32(uint32_t lo, uint32_t v) { kern_cell_write(LPATCH_OP_DRAM32
 uint32_t       kern_modes_count(void)     { return (uint32_t)N_MODES; }
 const kmode_t *kern_modes_get(uint32_t i) { return i < N_MODES ? &k_modes[i] : NULL; }
 uint32_t       kern_modes_mask(void)      { return g_mask; }
+uint32_t       kern_modes_excl(uint32_t i) { return i < N_MODES ? k_mode_excl[i] : 0U; }
 
 void kern_modes_init(void)
 {
@@ -119,6 +120,12 @@ int kern_modes_apply(uint32_t mask)
     static uint32_t n_rows[KMODES_TABLES];
 
     if (!kern_patches_preconditions_ok()) return -2;
+    for (uint32_t m = 0; m < N_MODES; m++)
+        if ((mask & (1U << m)) && (mask & k_mode_excl[m])) {
+            lantern_log_printf("MODES: %s can't be on together with mask 0x%08x; nothing changed\n",
+                               k_modes[m].id, (unsigned)(mask & k_mode_excl[m]));
+            return -7;
+        }
 
     /* Which op decides each cell. */
     memset(next, 0, sizeof(next));

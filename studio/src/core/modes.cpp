@@ -102,6 +102,29 @@ ModeMerge merge_modes(const ModeCatalog& cat, const ModeSet& ids) {
   return out;
 }
 
+std::vector<std::string> hard_conflicts(const ModeCatalog& cat, const std::string& id) {
+  std::vector<std::string> out;
+  for (auto& m : cat.modes) {
+    if (m.id == id) continue;
+    for (auto& c : merge_modes(cat, {id, m.id}).conflicts)
+      if (c.hard) {
+        out.push_back(m.id);
+        break;
+      }
+  }
+  return out;
+}
+
+std::string modes_conflict_error(const ModeCatalog& cat, const ModeSet& ids) {
+  for (auto& c : merge_modes(cat, ids).conflicts) {
+    if (!c.hard) continue;
+    auto name = [&](const std::string& id) { auto m = cat.find(id); return "\"" + (m ? m->name : id) + "\""; };
+    return name(c.winner) + " and " + name(c.loser) +
+           " can't be on together: they need the same camera settings with different values. Switch one off. Nothing was changed.";
+  }
+  return {};
+}
+
 bool patch_shares_cells(const ModeCatalog& cat, const ModeSet& ids, const Patch& p, int choice) {
   if (choice <= 0 || choice >= int(p.choices.size())) return false;
   auto merged = merge_modes(cat, ids);

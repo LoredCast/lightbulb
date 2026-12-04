@@ -17,6 +17,7 @@
 #include "lantern_internal.h"
 #include "lantern_mod.h"
 #include "lantern_patch.h"
+#include "lantern_modes.h"
 
 #define PATCH_VIS_ROWS   7
 #define PATCH_MAX_ROWS   (LANTERN_MAX_PATCHES + 6U)
@@ -461,7 +462,12 @@ static void adjust_selected_row(int dir)
             if (!p || p->choice_count < 2U) break;
             uint8_t nxt = (uint8_t)(((int)p->cur_choice + dir + (int)p->choice_count) % (int)p->choice_count);
             uint32_t problems0 = kern_patches_problem_count();
+            uint32_t modes0 = kern_modes_mask();
             int rc = kern_patches_set_choice(r->patch_idx, nxt);
+            const kmode_t *off = NULL;  /* a mode this one switched off */
+            for (uint32_t i = 0; i < kern_modes_count() && !off; i++)
+                if ((modes0 & ~kern_modes_mask() & (1U << i)) && strcmp(kern_modes_get(i)->id, p->id) != 0)
+                    off = kern_modes_get(i);
             if (rc == 0 && kern_patches_problem_count() != problems0) {
                 /* Partly applied: show which address and that the log has the rest. */
                 lantern_settings_t s = *kern_get_settings();
@@ -473,7 +479,9 @@ static void adjust_selected_row(int dir)
                 lantern_settings_t s = *kern_get_settings();
                 sync_settings_from_patches(&s);
                 kern_apply_settings(&s);
-                if (p->flags & LPATCH_FLAG_MODE)
+                if (off)
+                    snprintf(g_banner, sizeof(g_banner), "%s ON, %s OFF: can't be on together", p->name, off->name);
+                else if (p->flags & LPATCH_FLAG_MODE)
                     snprintf(g_banner, sizeof(g_banner), "%s %s: switch Rec File Format once to see it",
                              p->name, p->choices[nxt].label);
                 else
