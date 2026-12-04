@@ -237,8 +237,7 @@ bool kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes
             { 0x1CF7F9B4U, 0x1CF7F9B8U }, /* 5.9K/6K time limit */
             { 0x1D064EC8U, 0x1D064ECCU }, { 0x1D064F08U, 0x1D064F0CU }, /* ProRes size, All-Intra rate gates */
             /* Recording modes: image size, live view, menu badge */
-            { 0x1CB4A2A0U, 0x1CB4A2E0U }, { 0x1CE59DD0U, 0x1CE5A0D0U }, { 0x1CF781B0U, 0x1CF782B0U },
-            { 0x1D061F00U, 0x1D061F70U }, { 0x1D14E300U, 0x1D14E340U },
+            { 0x1CB4A2A0U, 0x1CB4A2E0U }, { 0x1CE59DD0U, 0x1CE5A0D0U }, { 0x1D14E300U, 0x1D14E340U },
             { 0x1D14F800U, 0x1D14F840U }, { 0x1D153B70U, 0x1D153E00U }, { 0x1D157B20U, 0x1D157B50U },
             { 0x1D158420U, 0x1D158450U }, { 0x1D15AF40U, 0x1D15AF60U }, { 0x1D15BC20U, 0x1D15BC50U },
             { 0x1D253010U, 0x1D253050U }, { 0x1D2ACA20U, 0x1D2ACE00U }, { 0x1D2AEA10U, 0x1D2AEA50U },

@@ -37,11 +37,11 @@ NAMES = {
 }
 NOTES = {
     "full_height_48p": "Tested at 48p: full sensor height 4:3. Crop aligned to 5312x3984 and 33K tile columns zero-terminated to eliminate the x=1280 center strip.",
-    "6k_xpan_60p": "Tested at 59.94p: smooth and unstretched. LCD/EVF display aspect routed to 65:24 XPan.",
-    "3k_og_60p": "Tested at 59.94p: clean full-sensor 3:2. LCD/EVF display aspect routed to 3:2.",
-    "3k_og_48p": "Tested at 48p: clean full-sensor 3:2. LCD/EVF display aspect routed to 3:2.",
+    "6k_xpan_60p": "Tested at 59.94p: smooth, recordings unstretched. Live view looks stretched.",
+    "3k_og_60p": "Tested at 59.94p: clean full-sensor 3:2. Live view looks stretched; the recording is not.",
+    "3k_og_48p": "Tested at 48p: clean full-sensor 3:2. Live view looks stretched; the recording is not.",
     "ff_12bit_48p": "Tested at 48p (H.265 4:2:0).",
-    "2k_og_120p": "Tested at 119.88p. LCD/EVF display aspect routed to 3:2. 100p now has sensor timing, not tested yet.",
+    "2k_og_120p": "Tested at 119.88p. Live view looks stretched; the recording is not. 100p now has sensor timing, not tested yet.",
     "sensor_xpan_48p": "Only the sensor readout changes, for comparing.",
     "3k_scope_hfr": "Changed after a test where the screen went black after 2 s: now uses the stock 100/120p sensor mode. Not tested again yet.",
     "3k_ultra_hfr": "Same fix as 3K CinemaScope. Not tested yet.",

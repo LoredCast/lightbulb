@@ -597,23 +597,16 @@ def _lv_aspect_ops(
     for pva in LV_POOL_17_9_VAS:
         ops.append({"kind": "code32", "addr": pva, "stock": 256, "val": cw})
         ops.append({"kind": "code32", "addr": pva + 4, "stock": 135, "val": ch})
+    # The display aspect code is left stock. v9 also changed get_movie_aspect (0x1_1D06_1F10,
+    # 0x1_1D06_1F64) and its caller (0x1_1CF7_8234, 0x1_1CF7_82A4, 0x1_1CF7_81C0) to report 3:2
+    # (0x200) or XPan (0x900) for every 16:9/17:9 quality, to fix the stretched live view. That
+    # was never tested, and 3K Open Gate 50/60p crashed the camera in live view with it.
+    # Stock returns 0x200 only for the 24-30p 3:2 qualities and never returns 0x900.
     if route_xpan:
         ops.append({"kind": "dram16", "addr": LV_MATCH_16_9_VA + 4, "val": 0x0900})
         ops.append({"kind": "dram16", "addr": LV_MATCH_17_9_VA + 4, "val": 0x0900})
-        # UI/LCD/EVF display aspect (dispcontrol.c / evm_aspect.c / get_movie_aspect):
-        # 0x300 (16:9) -> 0x900 (65:24 XPan) for FHD/4K/5.9K modes, and 0x600 (17:9) -> 0x900 for C4K.
-        ops.append({"kind": "code32", "addr": 0x11D061F10, "stock": 0x52806000, "val": _enc_movz(0, 0x0900)})
-        ops.append({"kind": "code32", "addr": 0x11CF78234, "stock": 0x52806015, "val": _enc_movz(21, 0x0900)})
-        ops.append({"kind": "code32", "addr": 0x11CF782A4, "stock": 0x52806000, "val": _enc_movz(0, 0x0900)})
-        if c4k_w is not None:
-            ops.append({"kind": "code32", "addr": 0x11D061F64, "stock": 0x5280C000, "val": _enc_movz(0, 0x0900)})
-            ops.append({"kind": "code32", "addr": 0x11CF781C0, "stock": 0x5280C015, "val": _enc_movz(21, 0x0900)})
     elif route_3_2:
         ops.append({"kind": "dram16", "addr": LV_MATCH_16_9_VA + 4, "val": 0x0200})
-        # UI/LCD/EVF display aspect: 0x300 (16:9) -> 0x200 (3:2) so Open Gate fills 3:2 LCD unstretched!
-        ops.append({"kind": "code32", "addr": 0x11D061F10, "stock": 0x52806000, "val": _enc_movz(0, 0x0200)})
-        ops.append({"kind": "code32", "addr": 0x11CF78234, "stock": 0x52806015, "val": _enc_movz(21, 0x0200)})
-        ops.append({"kind": "code32", "addr": 0x11CF782A4, "stock": 0x52806000, "val": _enc_movz(0, 0x0200)})
     return ops
 
 
@@ -1166,8 +1159,6 @@ def _addr_allowed(kind: str, addr: int) -> bool:
         return any(lo <= addr < hi for lo, hi in (
             (0x11CB4A2A0, 0x11CB4A2E0),
             (0x11CE59DD0, 0x11CE5A0D0),
-            (0x11CF781B0, 0x11CF782B0),
-            (0x11D061F00, 0x11D061F70),
             (0x11D064EC8, 0x11D064ECC),
             (0x11D064F08, 0x11D064F0C),
             (0x11D14E300, 0x11D14E340),
