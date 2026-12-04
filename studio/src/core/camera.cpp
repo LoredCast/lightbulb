@@ -119,7 +119,15 @@ Status Camera::write_cell(OpKind k, uint64_t addr, uint32_t v) {
   return is16(k) ? link_->write16(addr, uint16_t(v)) : link_->write32(addr, v);
 }
 
+Status Camera::write_cell_from(OpKind k, uint64_t addr, uint32_t cur, uint32_t v) {
+  if (cur == v) return {};  // already holds the value; the read-back still checks it
+  return is16(k) ? link_->write16(addr, uint16_t(v)) : link_->write32_changed(addr, cur, v);
+}
+
 Result<Preconditions> Camera::check_preconditions() {
+  // Model, firmware and noise tables do not change within a USB session: a passed check holds
+  // until the link's epoch changes (replug, battery pull, boot).
+  if (pre_ok_ && pre_epoch_ == link_->epoch()) return *pre_ok_;
   Preconditions p;
   LB_READ(model, link_->read16(MODEL_VA));
   LB_READ(fw, link_->read32(FW_VA));
@@ -128,6 +136,10 @@ Result<Preconditions> Camera::check_preconditions() {
   p.fw16 = uint16_t(fw & 0xFFFF);
   p.nr10 = nr10;
   p.ok = p.model == MODEL_EXPECTED && p.fw16 == FW_LOW16_EXPECTED && p.nr10 == TDNR_NR10_STOCK;
+  if (p.ok) {
+    pre_ok_ = p;
+    pre_epoch_ = link_->epoch();
+  }
   return p;
 }
 
@@ -224,7 +236,8 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
   rep.dry_run = dry_run;
   // Use the one-step op 0x66 commit stub (dc cvac + ic ialluis across all cores) for CODE32
   // and cached R2Y .bss shadows whenever the camera is in clean Service Mode without Lightbulb OS.
-  bool can_stub_flush = !dry_run && check_modes_possible().ok();
+  uint32_t commit_state[2] = {0, 0};  // {word0, handler}, handed to the commit below
+  bool can_stub_flush = !dry_run && check_modes_possible(&commit_state[0], &commit_state[1]).ok();
   auto is_bss_shadow = [](OpKind k, uint64_t a) {
     return (k == OpKind::Dram32 || k == OpKind::Dram32Rmw) && a >= 0x117D1A510ull && a < 0x117D1A538ull;
   };
@@ -284,32 +297,39 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
     }
   }
 
-  // Read every cell to back up TWICE, compare with known stock values, and persist ALL stock
-  // originals in ONE atomic save BEFORE touching camera memory.
+  // Read every cell to back up once, compare it with the known stock/patched values, and persist
+  // ALL stock originals in ONE atomic save BEFORE touching camera memory. Only a value that
+  // matches nothing is read again (a late USB reply looks the same), and only a cell with no
+  // known stock value to compare against is read twice.
+  // These reads also serve as the pre-write read below: code only changes when we write it.
+  std::map<std::string, uint32_t> just_read;
   if (!dry_run && !to_backup.empty()) {
     for (size_t i = 0; i < to_backup.size(); ++i) {
       auto& cand = to_backup[i];
       if ((i & 3) == 0 || i + 1 == to_backup.size())
         prog("Verifying stock values (" + std::to_string(i + 1) + "/" + std::to_string(to_backup.size()) + ")",
              0.04f + 0.16f * float(i + 1) / float(to_backup.size()));
+      const bool checkable = cand.known_stock && !link_->is_mock();
+      auto expected = [&](uint32_t v) { return v == *cand.known_stock || cand.known_patched.count(v) != 0; };
       LB_READ(r1, read_cell(cand.kind, cand.addr));
-      LB_READ(r2, read_cell(cand.kind, cand.addr));
-      if (r1 != r2)
-        return err("Unstable USB read at " + hex(cand.addr, 9) + " while backing up stock value (" +
-                   hex(r1) + " vs " + hex(r2) + "). Nothing was written.");
-      uint32_t stock_val = r1;
-      if (cand.known_stock && !link_->is_mock()) {
-        if (r1 == *cand.known_stock) {
-          stock_val = *cand.known_stock;
-        } else if (cand.known_patched.count(r1)) {
-          // Cell already holds a known patched/mode value: save the true FW 3.7 stock value!
-          stock_val = *cand.known_stock;
-        } else {
-          // Unexpected value (neither known FW 3.7 stock nor any known patch/mode value): refuse to guess.
-          return err("Unexpected memory value at " + hex(cand.addr, 9) + " (got " + hex(r1) + ", expected stock " +
-                     hex(*cand.known_stock) + "). Nothing was written.");
-        }
+      uint32_t got = r1;
+      if (!checkable || !expected(got)) {
+        LB_READ(r2, read_cell(cand.kind, cand.addr));
+        if (!checkable && r1 != r2)
+          return err("Unstable USB read at " + hex(cand.addr, 9) + " while backing up stock value (" +
+                     hex(r1) + " vs " + hex(r2) + "). Nothing was written.");
+        got = r2;
       }
+      uint32_t stock_val = got;
+      if (checkable) {
+        // Unexpected value (neither known FW 3.7 stock nor any known patch/mode value): refuse to guess.
+        if (!expected(got))
+          return err("Unexpected memory value at " + hex(cand.addr, 9) + " (got " + hex(got) + ", expected stock " +
+                     hex(*cand.known_stock) + "). Nothing was written.");
+        // Stock, or a known patched/mode value: either way save the true FW 3.7 stock value.
+        stock_val = *cand.known_stock;
+      }
+      just_read[BackupStore::key(cand.kind, cand.addr)] = got;
       backup_.put(BackupStore::key(cand.kind, cand.addr), stock_val);
     }
     prog("Saving stock backup", 0.21f);
@@ -358,6 +378,8 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
             stub_verify.push_back({pid, kind, addr});
           } else {
             if (auto w = write_cell(kind, addr, orig); !w) return err("Restore failed at " + hex(addr, 9) + ": " + w.error());
+            auto rb = read_cell(kind, addr);
+            if (!rb || *rb != orig) rep.verify_failed.push_back(pid + " @" + hex(addr, 9));
           }
         }
         rep.ops.push_back({pid, "restore", kind, addr, 0, orig});
@@ -376,7 +398,17 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
           rep.skipped.push_back(std::string("guardrail blocked ") + kind_name(op.kind) + " @" + hex(addr, 9));
           continue;
         }
-        LB_READ(cur, read_cell(op.kind, addr));
+        // Code is read before it is written (it must be stock or ours), RMW cells for the bits
+        // they keep, and every cell for a preview. Other cells are simply written and read back.
+        const bool rmw = op.kind == OpKind::Dram32Rmw || op.kind == OpKind::Mmio32Rmw;
+        auto known = just_read.find(BackupStore::key(op.kind, addr));
+        std::optional<uint32_t> now;
+        if (known != just_read.end() && !rmw) now = known->second;
+        if (!now && (dry_run || rmw || op.kind == OpKind::Code32)) {
+          LB_READ(fresh, read_cell(op.kind, addr));
+          now = fresh;
+        }
+        const uint32_t cur = now.value_or(0);
         if (op.kind == OpKind::Code32 && op.stock && cur != *op.stock && cur != op.val) {
           rep.skipped.push_back("CODE32 mismatch @" + hex(addr, 9) + " cur=" + hex(cur) + " exp=" + hex(*op.stock));
           continue;
@@ -388,9 +420,10 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
             stub_writes.push_back({addr, tgt, false});
             stub_verify.push_back({pid, op.kind, addr});
           } else {
-            if (auto w = write_cell(op.kind, addr, tgt); !w)
+            if (auto w = now ? write_cell_from(op.kind, addr, cur, tgt) : write_cell(op.kind, addr, tgt); !w)
               return err("Write failed at " + hex(addr, 9) + " (" + pid + "): " + w.error() +
                          ". Earlier writes are kept; use Restore stock to undo them.");
+            if (known != just_read.end()) just_read.erase(known);  // changed now: read it again next time
             auto rb = read_cell(op.kind, addr);
             if (!rb || *rb != tgt) rep.verify_failed.push_back(pid + " @" + hex(addr, 9));
           }
@@ -408,7 +441,7 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
     auto sub = [&](const std::string& s, float f) {
       prog(s, work_hi + (0.90f - work_hi) * std::clamp(f, 0.f, 1.f));
     };
-    LB_TRY(commit_stub_writes(stub_writes, /*unarm_after=*/false, sub));
+    LB_TRY(commit_stub_writes(stub_writes, /*unarm_after=*/false, sub, commit_state));
     rep.caches_flushed = true;
     for (size_t i = 0; i < stub_writes.size(); ++i) {
       auto& v = stub_verify[i];
@@ -445,7 +478,8 @@ Result<int> Camera::restore_all(bool dry_run, const StepProgress& progress) {
   if (dry_run) return int(entries.size());
 
   std::vector<StubWrite> stub_writes;
-  bool can_stub_flush = check_modes_possible().ok();
+  uint32_t commit_state[2] = {0, 0};  // {word0, handler}, handed to the commit below
+  bool can_stub_flush = check_modes_possible(&commit_state[0], &commit_state[1]).ok();
   auto is_bss_shadow = [](OpKind k, uint64_t a) {
     return (k == OpKind::Dram32 || k == OpKind::Dram32Rmw) && a >= 0x117D1A510ull && a < 0x117D1A538ull;
   };
@@ -470,7 +504,7 @@ Result<int> Camera::restore_all(bool dry_run, const StepProgress& progress) {
   if (!stub_writes.empty()) {
     // Keep OP66_VA armed (unarm_after = false) until battery pull so Restore -> Apply never hits I-cache poison!
     auto sub = [&](const std::string& s, float f) { prog(s, 0.50f + 0.25f * std::clamp(f, 0.f, 1.f)); };
-    LB_TRY(commit_stub_writes(stub_writes, /*unarm_after=*/false, sub));
+    LB_TRY(commit_stub_writes(stub_writes, /*unarm_after=*/false, sub, commit_state));
   }
 
   // Read back EVERY SINGLE restored cell before removing it from backup_.

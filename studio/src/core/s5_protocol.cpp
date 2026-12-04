@@ -7,6 +7,19 @@
 #include "core/log.h"
 #include "core/shutdown.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+#endif
+
 namespace lb {
 
 namespace s5 {
@@ -53,11 +66,42 @@ Result<uint32_t> index_from_va(uint64_t va) {
   return uint32_t((va - CACHE_BASE) / 2);
 }
 
+std::optional<uint64_t> uncached48(uint64_t va, size_t len) {
+  if (va >= CACHE_BASE && va < 2 * CACHE_BASE) va += UNCACHED_DELTA;
+  constexpr uint64_t kBit31 = UNCACHED_BASE + 0x8000'0000ull;  // first 0x4_ address with bit 31 set
+  if (len == 0 || (va & 3) || va < UNCACHED_BASE || va >= kBit31 || len > kBit31 - va) return std::nullopt;
+  return va;
+}
+
 }  // namespace s5
 
 namespace {
 void put_u32(std::vector<uint8_t>& v, uint32_t x) {
   for (int i = 0; i < 4; ++i) v.push_back(uint8_t(x >> (8 * i)));
+}
+
+// Waits about `us`. The pacing is 1-2 ms, but on Windows Sleep() (and so sleep_for) rounds up
+// to the 15.6 ms system tick unless the process raised the timer resolution, which made every
+// paced USB command ~5x slower there. A high-resolution waitable timer is exact.
+void pause_us(int us) {
+#ifdef _WIN32
+  struct Timer {
+    HANDLE h = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    ~Timer() { if (h) CloseHandle(h); }
+  };
+  thread_local Timer t;
+  if (t.h) {
+    LARGE_INTEGER due;
+    due.QuadPart = -int64_t(us) * 10;  // relative, in 100 ns units
+    if (SetWaitableTimer(t.h, &due, 0, nullptr, nullptr, FALSE) && WaitForSingleObject(t.h, INFINITE) == WAIT_OBJECT_0)
+      return;
+  }
+  // Windows before 10 1803 has no high-resolution timer: spin instead of oversleeping.
+  auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(us);
+  while (std::chrono::steady_clock::now() < until) std::this_thread::yield();
+#else
+  std::this_thread::sleep_for(std::chrono::microseconds(us));
+#endif
 }
 }  // namespace
 
@@ -72,7 +116,7 @@ void S5Protocol::pace_write() {
   if (custom_sleep_) {
     opt_.sleep(std::chrono::milliseconds(0));
   } else if (opt_.write_pace_us > 0) {
-    std::this_thread::sleep_for(std::chrono::microseconds(opt_.write_pace_us));
+    pause_us(opt_.write_pace_us);
   }
 }
 
@@ -80,7 +124,7 @@ void S5Protocol::pace_read() {
   if (custom_sleep_) {
     opt_.sleep(std::chrono::milliseconds(0));
   } else if (opt_.read_pace_us > 0) {
-    std::this_thread::sleep_for(std::chrono::microseconds(opt_.read_pace_us));
+    pause_us(opt_.read_pace_us);
   }
 }
 
@@ -148,6 +192,7 @@ void S5Protocol::drain_and_wait(int attempt, int base_ms) {
   };
   drain_queue();
   opt_.sleep(std::chrono::milliseconds(base_ms * (attempt + 1)));
+  drain_queue();  // a reply that came in while waiting is not taken for the next one
   if (!opt_.verify_anchors || pipe_->gone() || stopping()) return;
   // Replies carry no address: prove stream alignment by reading two immutable firmware anchors.
   for (int k = 0; k < 3 && !pipe_->gone() && !stopping(); ++k) {
@@ -237,6 +282,32 @@ Result<std::vector<uint8_t>> S5Protocol::read_bytes75(uint64_t va, size_t len) {
   return err("USB block read could not complete cleanly at " + hex(va, 9));
 }
 
+Result<std::vector<uint8_t>> S5Protocol::read_bytes48(uint64_t va, size_t len) {
+  // Callers pass the alias uncached48 returned; check again so no caller can send op 0x48 to a
+  // bit-31 address (read32_48 refuses those too).
+  if ((len & 3) || s5::uncached48(va, len) != va) return err("op 0x48 block read refused at " + hex(va, 9));
+  const size_t n_words = len / 4;
+  for (int pass = 0; pass < 3; ++pass) {
+    uint64_t start_retries = retries_;
+    std::vector<uint8_t> out;
+    out.reserve(len);
+    bool clean = true;
+    for (size_t i = 0; i < n_words; ++i) {
+      auto w = read32_48(va + 4 * i);
+      if (!w) return err(w.error());
+      for (int b = 0; b < 4; ++b) out.push_back(uint8_t(*w >> (8 * b)));
+      if (i + 1 < n_words) pace_read();
+      if (retries_ != start_retries && pass < 2) {
+        // A timeout/resync happened mid-block: redo the entire block so no stale reply can slip in.
+        clean = false;
+        break;
+      }
+    }
+    if (clean) return out;
+  }
+  return err("USB block read could not complete cleanly at " + hex(va, 9));
+}
+
 Status S5Protocol::trigger66(int timeout_ms) {
   int normal = std::exchange(opt_.timeout_ms, timeout_ms);
   Status s = [&]() -> Status {
@@ -252,22 +323,15 @@ Status S5Protocol::write_block(uint64_t va, const std::vector<uint8_t>& data,
   if (data.size() & 1) return err("write_block needs an even length");
   auto base = s5::index_from_va(va);
   if (!base) return err(base.error());
-  for (int pass = 0; pass < 3; ++pass) {
-    uint64_t start_retries = retries_;
-    bool clean = true;
-    for (size_t off = 0; off < data.size(); off += 2) {
-      LB_TRY(write16_index(*base + uint32_t(off / 2), uint16_t(data[off] | data[off + 1] << 8)));
-      if (progress) progress(off + 2, data.size());
-      pace_write();
-      if (retries_ != start_retries && pass < 2) {
-        // A timeout/resync happened mid-block: redo the entire block cleanly from byte 0.
-        clean = false;
-        break;
-      }
-    }
-    if (clean) return {};
+  // Writes are idempotent and every reply before a timeout was in step, so after a retry (queue
+  // drained, anchors checked, halfword sent again) the block simply carries on. Starting over
+  // from byte 0 made a timeout late in a 2 KiB stage upload cost the whole upload again.
+  for (size_t off = 0; off < data.size(); off += 2) {
+    LB_TRY(write16_index(*base + uint32_t(off / 2), uint16_t(data[off] | data[off + 1] << 8)));
+    if (progress) progress(off + 2, data.size());
+    pace_write();
   }
-  return err("USB block write could not complete cleanly at " + hex(va, 9));
+  return {};
 }
 
 }  // namespace lb

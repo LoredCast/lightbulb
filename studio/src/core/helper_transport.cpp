@@ -70,6 +70,7 @@ Status HelperLink::ensure_open() {
     return err(std::string("USB helper sent garbage: ") + e.what());
   }
   proc_ = std::move(proc);
+  new_epoch();  // a new USB session
   return {};
 }
 
@@ -148,11 +149,13 @@ Result<ToolOutput> HelperLink::run_tool(const std::vector<std::string>& args, st
 }
 
 Result<ToolOutput> HelperLink::boot(bool dry_run, bool warm) {
+  if (!dry_run) new_epoch();
   release();
   return lantern::boot(cfg_, dry_run, warm);
 }
 
 Result<ToolOutput> HelperLink::rig(RigAction a) {
+  new_epoch();
   release();
   return lantern::rig(cfg_, a);
 }

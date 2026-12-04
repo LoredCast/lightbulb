@@ -47,10 +47,17 @@ void put32(std::vector<uint8_t>& b, uint32_t v) {
   for (int i = 0; i < 4; ++i) b.push_back(uint8_t(v >> (8 * i)));
 }
 
-// Reads back every single byte of a staged buffer or program before allowing op 0x66 to run.
+// Reads back every byte of a staged buffer or program before op 0x66 may run. With `repair`,
+// halfwords that read back wrong are written again and checked again (up to 3 rounds), so one
+// write lost to a USB timeout does not throw away the whole upload.
 Status verify_bytes(Link& link, uint64_t va, const std::vector<uint8_t>& want, const std::string& label,
-                    float p0, float p1, const StepProgress& progress) {
+                    float p0, float p1, const StepProgress& progress, bool repair = false) {
   constexpr size_t kChunk = 64;
+  std::vector<size_t> bad;  // byte offsets of halfwords that differ
+  auto mismatch = [&](size_t off) {
+    return err("Readback mismatch while " + label + " at " + hex(va + off, 9) + " (byte " + std::to_string(off) +
+               " of " + std::to_string(want.size()) + ")");
+  };
   for (size_t off = 0; off < want.size(); off += kChunk) {
     size_t n = std::min(kChunk, want.size() - off);
     auto got = link.read_bytes(va + off, n);
@@ -58,10 +65,10 @@ Status verify_bytes(Link& link, uint64_t va, const std::vector<uint8_t>& want, c
     if (got->size() != n)
       return err("Short readback while " + label + " at " + hex(va + off, 9));
     for (size_t i = 0; i < n; ++i) {
-      if ((*got)[i] != want[off + i]) {
-        return err("Readback mismatch while " + label + " at " + hex(va + off + i, 9) + " (byte " +
-                   std::to_string(off + i) + " of " + std::to_string(want.size()) + ")");
-      }
+      if ((*got)[i] == want[off + i]) continue;
+      if (!repair) return mismatch(off + i);
+      size_t h = (off + i) & ~size_t(1);
+      if (bad.empty() || bad.back() != h) bad.push_back(h);
     }
     if (progress) {
       size_t done = off + n;
@@ -69,6 +76,19 @@ Status verify_bytes(Link& link, uint64_t va, const std::vector<uint8_t>& want, c
                p0 + (p1 - p0) * float(done) / float(std::max<size_t>(1, want.size())));
     }
   }
+  auto half = [&](size_t h) { return uint16_t(want[h] | (h + 1 < want.size() ? want[h + 1] : 0) << 8); };
+  for (int round = 0; round < 3 && !bad.empty(); ++round) {
+    if (progress) progress(label + ": writing " + std::to_string(bad.size()) + " halfwords again", p1);
+    std::vector<size_t> still;
+    for (size_t h : bad) {
+      LB_TRY(link.write16(va + h, half(h)));
+      auto r = link.read16(va + h);
+      if (!r) return err("Readback failed while " + label + " at " + hex(va + h, 9) + ": " + r.error());
+      if (*r != half(h)) still.push_back(h);
+    }
+    bad.swap(still);
+  }
+  if (!bad.empty()) return mismatch(bad.front());
   return {};
 }
 
@@ -124,7 +144,7 @@ Status Camera::read_modes(CameraStatus& s) {
   return {};
 }
 
-Status Camera::check_modes_possible() {
+Status Camera::check_modes_possible(uint32_t* word0_out, uint32_t* handler_out) {
   auto rd = [&](uint64_t va, uint32_t& out) -> Status {
     auto r = link_->read32(va);
     if (!r) return err(r.error());
@@ -142,6 +162,8 @@ Status Camera::check_modes_possible() {
   if (word0 != 0 && word0 != STUB_WORD0)
     return err("Another program is in the camera's memory (Lightbulb was started before). Take the battery out for 5 seconds, then set the modes first.");
   if (word0 == 0 && handler != OP66_STOCK) return err("The camera is in an unknown state. Take the battery out for 5 seconds.");
+  if (word0_out) *word0_out = word0;
+  if (handler_out) *handler_out = handler;
   return {};
 }
 
@@ -185,6 +207,7 @@ Result<int> Camera::set_modes(const ModeSet& ids, const Selections& patches, boo
       if (cat.cells[i].kind == OpKind::Code32) known[cat.cells[i].addr].insert(v);
 
   std::vector<W> writes;
+  std::map<int, uint32_t> target;  // touched cell -> the value it gets
   for (int i : touch) {
     auto& c = cat.cells[i];
     if (!addr_allowed(c.kind, c.addr)) return err("Blocked address " + hex(c.addr, 9) + " in a recording mode");
@@ -192,6 +215,7 @@ Result<int> Camera::set_modes(const ModeSet& ids, const Selections& patches, boo
     if (auto m = merged.cells.find(i); m != merged.cells.end()) v = m->second;
     else if (auto p = patched.find({is16(c.kind), c.addr}); p != patched.end()) v = p->second;
     writes.push_back({c.addr, v, is16(c.kind)});
+    target[i] = v;
   }
 
   // Recording menu: copy the stock tables and add our entries, or point back at the stock tables.
@@ -241,18 +265,32 @@ Result<int> Camera::set_modes(const ModeSet& ids, const Selections& patches, boo
     out = *r;
     return {};
   };
-  LB_TRY(check_modes_possible());
-  uint32_t word0, handler;
-  LB_TRY(rd(CAVE, word0));
-  LB_TRY(rd(OP66_VA, handler));
-  if (!now.modes_active)
-    for (auto& t : tables())
-      for (auto p : t.ptrs) {
-        uint32_t lo, hi;
-        LB_TRY(rd(p, lo));
-        LB_TRY(rd(p + 4, hi));
-        if ((uint64_t(hi) << 32 | lo) != t.stock) return err("The camera's recording menu isn't stock at " + hex(p, 9));
-      }
+  uint32_t word0 = 0, handler = 0;
+  LB_TRY(check_modes_possible(&word0, &handler));
+  // What the camera holds right now at entries that may already have their value. A staged op
+  // costs 8 bytes of op 0x76 writes and op 0x75 readback (8 commands); a read costs 1.
+  std::map<std::pair<uint64_t, bool>, uint32_t> holds;  // (addr, 16-bit) -> value
+  auto read_into = [&](uint64_t a, bool half) -> Status {
+    if (half) {
+      auto r = link_->read16(a);
+      if (!r) return err(r.error());
+      holds[{a, true}] = *r;
+    } else {
+      uint32_t v = 0;
+      LB_TRY(rd(a, v));
+      holds[{a, false}] = v;
+    }
+    return {};
+  };
+  // Menu pointers: checked to be stock before the menu is first moved; otherwise their hi word
+  // never changes and the lo word usually doesn't.
+  for (auto& t : tables())
+    for (auto p : t.ptrs) {
+      LB_TRY(read_into(p, false));
+      LB_TRY(read_into(p + 4, false));
+      uint64_t cur = uint64_t(holds[{p + 4, false}]) << 32 | holds[{p, false}];
+      if (!now.modes_active && cur != t.stock) return err("The camera's recording menu isn't stock at " + hex(p, 9));
+    }
   size_t code_total = 0;
   for (int i : touch)
     if (cat.cells[i].kind == OpKind::Code32) ++code_total;
@@ -263,28 +301,42 @@ Result<int> Camera::set_modes(const ModeSet& ids, const Selections& patches, boo
     ++code_checked;
     if (code_total > 0 && ((code_checked & 3) == 1 || code_checked == code_total))
       prog("Checking code anchors (" + std::to_string(code_checked) + "/" + std::to_string(code_total) + ")",
-           0.05f + 0.12f * float(code_checked) / float(code_total));
-    uint32_t cur;
-    LB_TRY(rd(c.addr, cur));
+           0.05f + 0.07f * float(code_checked) / float(code_total));
+    LB_TRY(read_into(c.addr, false));
+    uint32_t cur = holds[{c.addr, false}];
     if (cur != c.stock && !known[c.addr].count(cur))
       return err("Unexpected code at " + hex(c.addr, 9) + " (" + hex(cur) + "). Nothing was changed.");
   }
+  // Other cells are read only where they most likely hold their value already: set by a mode
+  // that stays on, or left stock (or as a patch that stays on set it) and staying that way.
+  auto before = merge_modes(cat, now.modes).cells;  // empty when the modes on the camera are unknown
+  std::vector<int> likely;
+  for (int i : touch) {
+    auto& c = cat.cells[i];
+    if (c.kind == OpKind::Code32) continue;
+    uint32_t was = c.stock;
+    if (auto m = before.find(i); m != before.end()) was = m->second;
+    else if (auto p = patched.find({is16(c.kind), c.addr}); p != patched.end()) was = p->second;
+    if (was == target[i]) likely.push_back(i);
+  }
+  for (size_t k = 0; k < likely.size(); ++k) {
+    auto& c = cat.cells[likely[k]];
+    if ((k & 15) == 0 || k + 1 == likely.size())
+      prog("Checking current values (" + std::to_string(k + 1) + "/" + std::to_string(likely.size()) + ")",
+           0.12f + 0.06f * float(k + 1) / float(likely.size()));
+    LB_TRY(read_into(c.addr, is16(c.kind)));
+  }
+  // Entries that already hold their value need no stage entry. The stub still ends every
+  // commit with ic ialluis, and every staged code cell is read back after the commit.
+  std::set<uint64_t> unchanged;  // code not staged, so not read back afterwards either
+  std::erase_if(writes, [&](const W& w) {
+    auto it = holds.find({w.addr, w.half});
+    bool same = it != holds.end() && it->second == w.val;
+    if (same && !w.half) unchanged.insert(w.addr);
+    return same;
+  });
 
-  if (word0 == 0) {
-    LB_TRY(link_->write_block(CAVE, cat.stub, [&](size_t done, size_t total) {
-      if ((done & 15) == 0 || done == total)
-        prog("Uploading commit stub (" + std::to_string(done) + " / " + std::to_string(total) + " B)",
-             0.18f + 0.10f * float(done) / float(std::max<size_t>(1, total)));
-    }));
-  }
-  // Always read back EVERY byte of the commit program in CAVE before arming/executing op 0x66.
-  LB_TRY(verify_bytes(*link_, CAVE, cat.stub, "Verifying commit stub", 0.28f, 0.36f, progress));
-  if (handler != HANDLER_BRANCH) {
-    prog("Arming commit handler", 0.37f);
-    LB_TRY(link_->write32(OP66_VA, HANDLER_BRANCH));
-    LB_TRY(rd(OP66_VA, handler));
-    if (handler != HANDLER_BRANCH) return err("Could not prepare the camera. Nothing was changed.");
-  }
+  LB_TRY(ready_commit_program(word0, handler, 0.18f, 0.37f, progress));
 
   (void)unarm_when_empty;  // Keep OP66_VA armed until battery pull to avoid ARM64 I-cache poison.
   std::vector<uint8_t> buf;
@@ -297,27 +349,8 @@ Result<int> Camera::set_modes(const ModeSet& ids, const Selections& patches, boo
     put32(buf, uint32_t(w.addr) | (w.half ? 1 : 0));
     put32(buf, w.val);
   }
-  LB_TRY(link_->write_block(STAGE, buf, [&](size_t done, size_t total) {
-    if ((done & 31) == 0 || done == total)
-      prog("Staging mode writes (" + std::to_string(done) + " / " + std::to_string(total) + " B)",
-           0.38f + 0.24f * float(done) / float(std::max<size_t>(1, total)));
-  }));
-  // Read back EVERY byte of the staged address/value list before executing op 0x66.
-  if (auto v = verify_bytes(*link_, STAGE, buf, "Verifying stage buffer", 0.62f, 0.80f, progress); !v) {
-    (void)link_->write32(STAGE, 0);  // disarm magic so nothing can execute
-    return err(v.error() + ". Aborted before running op 0x66; nothing was applied.");
-  }
-  prog("Committing " + std::to_string(writes.size()) + " writes & flushing caches", 0.82f);
-  auto run = link_->run_op66();  // the answer may get lost; the report below decides
-  uint32_t done, applied;
-  LB_TRY(rd(STAGE + 8, done));
-  LB_TRY(rd(STAGE + 12, applied));
-  if (done == STAGE_DONE_ERR)
-    return err("The camera commit stub rejected an out-of-range address (PAE6, " + std::to_string(applied) +
-               " of " + std::to_string(writes.size()) + "). Take the battery out for 5 seconds.");
-  if (done != STAGE_DONE || applied != writes.size())
-    return err("The camera did not confirm the recording modes (" + hex(done) + ", " + std::to_string(applied) + " of " +
-               std::to_string(writes.size()) + ")" + (run ? "" : ": " + run.error()) + ". Take the battery out for 5 seconds.");
+  LB_TRY(run_stage(buf, writes.size(), "mode writes", "the recording modes", ". Take the battery out for 5 seconds.",
+                   0.38f, 0.85f, progress));
   prog("Verifying mode state", 0.86f);
   CameraStatus after;
   LB_TRY(read_modes(after));
@@ -328,10 +361,11 @@ Result<int> Camera::set_modes(const ModeSet& ids, const Selections& patches, boo
     auto& c = cat.cells[i];
     if (c.kind != OpKind::Code32) continue;
     ++code_verified;
+    if (unchanged.count(c.addr)) continue;
     if (code_total > 0 && ((code_verified & 3) == 1 || code_verified == code_total))
       prog("Verifying code (" + std::to_string(code_verified) + "/" + std::to_string(code_total) + ")",
            0.88f + 0.11f * float(code_verified) / float(code_total));
-    uint32_t cur;
+    uint32_t cur = 0;
     LB_TRY(rd(c.addr, cur));
     auto m = merged.cells.find(i);
     auto p = patched.find({false, c.addr});
@@ -342,38 +376,97 @@ Result<int> Camera::set_modes(const ModeSet& ids, const Selections& patches, boo
   return int(writes.size());
 }
 
-Status Camera::commit_stub_writes(const std::vector<StubWrite>& writes, bool unarm_after,
-                                  const StepProgress& progress) {
+// Puts the commit program in the cave and arms op 0x66. Every byte is read back after an upload,
+// and once per link epoch (USB session) when it was already there; check_modes_possible still
+// checks its first word every time.
+Status Camera::ready_commit_program(uint32_t word0, uint32_t handler, float p0, float p1,
+                                    const StepProgress& progress) {
   auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
-  if (writes.empty()) return {};
-  if (writes.size() > MAX_OPS) return err("Too many changes for one commit step");
   auto& cat = builtin_modes();
+  const float mid = p0 + (p1 - p0) * 0.6f;
+  bool uploaded = false;
+  if (word0 == 0) {
+    stub_ok_ = false;
+    LB_TRY(link_->write_block(CAVE, cat.stub, [&](size_t done, size_t total) {
+      if ((done & 15) == 0 || done == total)
+        prog("Uploading commit stub (" + std::to_string(done) + " / " + std::to_string(total) + " B)",
+             p0 + (mid - p0) * float(done) / float(std::max<size_t>(1, total)));
+    }));
+    uploaded = true;
+  }
+  if (!stub_ok_ || stub_epoch_ != link_->epoch()) {
+    // Only a program that has never run is patched in place: one that ran may be in the I-cache.
+    uint64_t ep = link_->epoch();
+    LB_TRY(verify_bytes(*link_, CAVE, cat.stub, "Verifying commit stub", uploaded ? mid : p0, p1, progress,
+                        /*repair=*/uploaded));
+    stub_ok_ = true;
+    stub_epoch_ = ep;
+  }
+  if (handler != HANDLER_BRANCH) {
+    prog("Arming commit handler", p1);
+    LB_TRY(link_->write32(OP66_VA, HANDLER_BRANCH));
+    auto h = link_->read32(OP66_VA);
+    if (!h) return err(h.error());
+    if (*h != HANDLER_BRANCH) return err("Could not prepare the camera. Nothing was changed.");
+  }
+  return {};
+}
+
+// Writes the stage, reads every byte back (writing halfwords that came back wrong again), runs
+// op 0x66 and checks the program's report.
+Status Camera::run_stage(const std::vector<uint8_t>& buf, size_t n_ops, const std::string& staged,
+                         const std::string& what, const std::string& if_failed, float p0, float p1,
+                         const StepProgress& progress) {
+  auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
+  const float mid = p0 + (p1 - p0) * 0.55f, run_at = p0 + (p1 - p0) * 0.92f;
+  LB_TRY(link_->write_block(STAGE, buf, [&](size_t done, size_t total) {
+    if ((done & 31) == 0 || done == total)
+      prog("Staging " + staged + " (" + std::to_string(done) + " / " + std::to_string(total) + " B)",
+           p0 + (mid - p0) * float(done) / float(std::max<size_t>(1, total)));
+  }));
+  // Every byte of the address/value list is checked before op 0x66 runs.
+  if (auto v = verify_bytes(*link_, STAGE, buf, "Verifying stage buffer", mid, run_at, progress, /*repair=*/true); !v) {
+    (void)link_->write32(STAGE, 0);  // disarm magic so nothing can execute
+    return err(v.error() + ". Aborted before running op 0x66; nothing was applied.");
+  }
+  prog("Committing " + std::to_string(n_ops) + " writes & flushing caches", run_at);
+  const bool stub_was_ok = stub_ok_;
+  stub_ok_ = false;  // until the program reports back
+  auto run = link_->run_op66();  // the answer may get lost; the report below decides
   auto rd = [&](uint64_t va, uint32_t& out) -> Status {
     auto r = link_->read32(va);
     if (!r) return err(r.error());
     out = *r;
     return {};
   };
+  // The program writes DONE only after its last op, so the applied count is read only on failure.
+  uint32_t done = 0, applied = uint32_t(n_ops);
+  LB_TRY(rd(STAGE + 8, done));
+  if (done != STAGE_DONE) LB_TRY(rd(STAGE + 12, applied));
+  if (done == STAGE_DONE_ERR)
+    return err("The camera commit stub rejected an out-of-range address (PAE6, " + std::to_string(applied) + " of " +
+               std::to_string(n_ops) + ")" + if_failed);
+  if (done != STAGE_DONE || applied != n_ops)
+    return err("The camera did not confirm " + what + " (" + hex(done) + ", " + std::to_string(applied) + " of " +
+               std::to_string(n_ops) + ")" + (run ? "" : ": " + run.error()) + if_failed);
+  stub_ok_ = stub_was_ok;  // still tied to the epoch it was read back in
+  return {};
+}
+
+Status Camera::commit_stub_writes(const std::vector<StubWrite>& writes, bool unarm_after,
+                                  const StepProgress& progress, const uint32_t* checked) {
+  auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
+  if (writes.empty()) return {};
+  if (writes.size() > MAX_OPS) return err("Too many changes for one commit step");
   prog("Preparing cache-flush stub", 0.05f);
-  LB_TRY(check_modes_possible());
   uint32_t word0 = 0, handler = 0;
-  LB_TRY(rd(CAVE, word0));
-  LB_TRY(rd(OP66_VA, handler));
-  if (word0 == 0) {
-    LB_TRY(link_->write_block(CAVE, cat.stub, [&](size_t done, size_t total) {
-      if ((done & 15) == 0 || done == total)
-        prog("Uploading commit stub (" + std::to_string(done) + " / " + std::to_string(total) + " B)",
-             0.08f + 0.16f * float(done) / float(std::max<size_t>(1, total)));
-    }));
+  if (checked) {  // the caller ran check_modes_possible in this operation
+    word0 = checked[0];
+    handler = checked[1];
+  } else {
+    LB_TRY(check_modes_possible(&word0, &handler));
   }
-  // Always read back EVERY byte of the commit program in CAVE before arming/executing op 0x66.
-  LB_TRY(verify_bytes(*link_, CAVE, cat.stub, "Verifying commit stub", 0.24f, 0.36f, progress));
-  if (handler != HANDLER_BRANCH) {
-    prog("Arming commit handler", 0.38f);
-    LB_TRY(link_->write32(OP66_VA, HANDLER_BRANCH));
-    LB_TRY(rd(OP66_VA, handler));
-    if (handler != HANDLER_BRANCH) return err("Could not arm the cache-flush commit handler.");
-  }
+  LB_TRY(ready_commit_program(word0, handler, 0.08f, 0.38f, progress));
   (void)unarm_after;  // Keep OP66_VA armed until battery pull to avoid ARM64 I-cache poison.
   std::vector<uint8_t> buf;
   put32(buf, STAGE_MAGIC);
@@ -384,27 +477,7 @@ Status Camera::commit_stub_writes(const std::vector<StubWrite>& writes, bool una
     put32(buf, uint32_t(w.addr) | (w.half ? 1 : 0));
     put32(buf, w.val);
   }
-  LB_TRY(link_->write_block(STAGE, buf, [&](size_t done, size_t total) {
-    if ((done & 15) == 0 || done == total)
-      prog("Staging code patch (" + std::to_string(done) + " / " + std::to_string(total) + " B)",
-           0.40f + 0.24f * float(done) / float(std::max<size_t>(1, total)));
-  }));
-  // Read back EVERY byte of the staged address/value list before executing op 0x66.
-  if (auto v = verify_bytes(*link_, STAGE, buf, "Verifying stage buffer", 0.64f, 0.86f, progress); !v) {
-    (void)link_->write32(STAGE, 0);  // disarm magic so nothing can execute
-    return err(v.error() + ". Aborted before running op 0x66; nothing was applied.");
-  }
-  prog("Flushing CPU caches (op 0x66)", 0.88f);
-  auto run = link_->run_op66();
-  uint32_t done, applied;
-  LB_TRY(rd(STAGE + 8, done));
-  LB_TRY(rd(STAGE + 12, applied));
-  if (done == STAGE_DONE_ERR)
-    return err("The camera commit stub rejected an out-of-range address (PAE6, " + std::to_string(applied) +
-               " of " + std::to_string(writes.size()) + ").");
-  if (done != STAGE_DONE || applied != writes.size())
-    return err("The camera did not confirm the code commit (" + hex(done) + ", " + std::to_string(applied) + " of " +
-               std::to_string(writes.size()) + ")" + (run ? "" : ": " + run.error()) + ".");
+  LB_TRY(run_stage(buf, writes.size(), "code patch", "the code commit", ".", 0.40f, 0.98f, progress));
   prog("Caches flushed", 1.0f);
   return {};
 }

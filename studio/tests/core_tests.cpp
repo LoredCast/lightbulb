@@ -482,6 +482,17 @@ static void test_s5_retries() {
   CHECK(proto.transfers() == before + 1);
   cam->unplugged = false;
   CHECK(!proto.read32_48(0x80000000).ok());              // bit 31: refused like peek48
+  // op 0x48 DRAM reads: only the uncached alias, 4-aligned, entirely below bit 31.
+  CHECK(lb::s5::uncached48(0x11FCF0000, 496) == 0x41FCF0000ull);
+  CHECK(lb::s5::uncached48(0x41FCF0280, 28) == 0x41FCF0280ull);
+  CHECK(lb::s5::uncached48(0x17FFFFFFC, 4) == 0x47FFFFFFCull);
+  CHECK(!lb::s5::uncached48(0x17FFFFFFC, 8));             // runs into bit 31
+  CHECK(!lb::s5::uncached48(0x1C8C04000, 4));             // STAGE: bit 31
+  CHECK(!lb::s5::uncached48(0x4C8C0F000, 4));             // status page: bit 31
+  CHECK(!lb::s5::uncached48(0x11FCF0002, 4));             // unaligned
+  CHECK(!lb::s5::uncached48(0x16300000, 4));              // MMIO is not DRAM
+  CHECK(!lb::s5::uncached48(0x11FCF0000, 0));
+  CHECK(!proto.read_bytes48(0x4C8C0F000, 4).ok() && !proto.read_bytes48(0x11FCF0000, 4).ok());  // only the 0x4_ alias below bit 31
   CHECK(!proto.read_bytes75(0x0C8C0F000, 2).ok());        // not a DRAM alias
   CHECK(!proto.write_block(0x1C8C0F001, {1, 2}).ok());    // odd address
   CHECK(cam->protocol_errors == 0);
@@ -529,8 +540,29 @@ static void test_native_link_camera() {
 
   // MMIO writes are refused.
   CHECK(!raw->write32(0x16D00000, 1).ok());
-  // Native 16-bit read16/write16 use a single USB op 0x75 / op 0x76 transfer (not 2/4 via read32+write32).
+  // 32-bit DRAM reads below bit 31 are one op 0x48 on the uncached alias; above it, two op 0x75.
+  (void)emu.mem.write32(0x11FCF0100, 0xCAFEF00D);
+  (void)emu.mem.write32(0x1C8C04100, 0x12345678);
   auto xfers_before = raw->protocol()->transfers();
+  auto r48 = raw->read32(0x11FCF0100);
+  CHECK(r48.ok() && *r48 == 0xCAFEF00D && raw->protocol()->transfers() == xfers_before + 1);
+  xfers_before = raw->protocol()->transfers();
+  auto r75 = raw->read32(0x1C8C04100);
+  CHECK(r75.ok() && *r75 == 0x12345678 && raw->protocol()->transfers() == xfers_before + 2);
+  xfers_before = raw->protocol()->transfers();
+  auto blk = raw->read_bytes(0x11FCF0100, 64);
+  CHECK(blk.ok() && lbtest::rd32(*blk, 0) == 0xCAFEF00D && raw->protocol()->transfers() == xfers_before + 16);
+  // Only the halfwords that change are written.
+  auto hw = emu.halfword_writes.size();
+  CHECK(raw->write32_changed(0x11FCF0100, 0xCAFEF00D, 0xCAFE0001).ok() && emu.halfword_writes.size() == hw + 1);
+  CHECK(emu.halfword_writes.back().first == 0x11FCF0100 && *emu.mem.read32(0x11FCF0100) == 0xCAFE0001);
+  CHECK(raw->write32_changed(0x11FCF0100, 0xCAFE0001, 0xBEEF0001).ok() && emu.halfword_writes.size() == hw + 2);
+  CHECK(emu.halfword_writes.back().first == 0x11FCF0102 && *emu.mem.read32(0x11FCF0100) == 0xBEEF0001);
+  CHECK(raw->write32_changed(0x11FCF0100, 0xBEEF0001, 0xBEEF0001).ok() && emu.halfword_writes.size() == hw + 2);
+  CHECK(raw->write32_changed(0x11FCF0100, 0xBEEF0001, 0x00010002).ok() && emu.halfword_writes.size() == hw + 4);
+  CHECK(*emu.mem.read32(0x11FCF0100) == 0x00010002);
+  // Native 16-bit read16/write16 use a single USB op 0x75 / op 0x76 transfer (not 2/4 via read32+write32).
+  xfers_before = raw->protocol()->transfers();
   auto w16 = raw->read16(0x11F200682);
   CHECK(w16.ok() && *w16 == 0x0038 && raw->protocol()->transfers() == xfers_before + 1);
   xfers_before = raw->protocol()->transfers();
@@ -541,6 +573,67 @@ static void test_native_link_camera() {
   CHECK(b.ok() && b->ok && emu.halfword_writes.size() == writes);
   raw->release();
   CHECK(cam.status().ok() && opens == 2);
+  CHECK(emu.protocol_errors == 0);
+}
+
+// A lost reply in the middle of a block costs that halfword again, not the whole block.
+static void test_write_block_resumes() {
+  auto pipe = std::make_unique<lbtest::EmulatedCamera>();
+  auto* cam = pipe.get();
+  lb::S5Protocol proto(std::move(pipe), no_sleep());
+  std::vector<uint8_t> data(64);
+  for (size_t i = 0; i < data.size(); ++i) data[i] = uint8_t(0x30 + i);
+  cam->drop_reply_in = 20;  // the 21st halfword is written but its answer never comes
+  CHECK(proto.write_block(0x1C8C04100, data).ok());
+  CHECK(proto.retries() == 1);
+  CHECK(cam->halfword_writes.size() == 33);  // 32 + the one sent again
+  auto back = proto.read_bytes75(0x1C8C04100, 64);
+  CHECK(back.ok() && *back == data);
+  CHECK(cam->protocol_errors == 0);
+}
+
+// The commit program is read back in full once per USB session, not on every commit.
+static void test_commit_program_once_per_session() {
+  lbtest::EmulatedCamera emu;
+  TempDir td;
+  auto link = lb::NativeUsbLink::open(
+      lb::LiveConfig{}, [&]() -> lb::Result<std::unique_ptr<lb::UsbPipe>> {
+        return std::unique_ptr<lb::UsbPipe>(new lbtest::PipeRef(emu));
+      },
+      no_sleep());
+  CHECK(link.ok());
+  lb::NativeUsbLink* raw = link->get();
+  Camera cam(std::move(*link), td.p / "backup.json");
+  CHECK(cam.apply({{"tdnr_alpha", 1}}, false).ok());  // uploads and reads back the program
+  auto before = raw->protocol()->transfers();
+  auto warm = cam.apply({{"r2y_ynr", 1}}, false);
+  CHECK(warm.ok() && warm->verify_failed.empty() && warm->caches_flushed);
+  CHECK(raw->protocol()->transfers() - before < 124);  // a full readback alone is 124 commands
+  (void)emu.mem.write32(0x11FCF0100, 0xDEADBEEF);    // the cave changes behind Studio's back
+  CHECK(cam.apply({{"r2y_lpf", 1}}, false).ok());     // same session: not read again
+  raw->release();                                     // replug or battery pull: a new session
+  auto again = cam.apply({{"tdnr_spnr", 1}}, false);
+  CHECK(!again.ok() && again.error().find("Readback mismatch") != std::string::npos);
+  CHECK(emu.protocol_errors == 0);
+}
+
+// With dram_reads_48 off, DRAM reads use op 0x75 only (the behaviour before op 0x48 reads).
+static void test_native_link_no48() {
+  lbtest::EmulatedCamera emu;
+  auto o = no_sleep();
+  o.dram_reads_48 = false;
+  auto link = lb::NativeUsbLink::open(
+      lb::LiveConfig{}, [&]() -> lb::Result<std::unique_ptr<lb::UsbPipe>> {
+        return std::unique_ptr<lb::UsbPipe>(new lbtest::PipeRef(emu));
+      },
+      o);
+  CHECK(link.ok());
+  (void)emu.mem.write32(0x11FCF0100, 0xCAFEF00D);
+  auto before = (*link)->protocol()->transfers();
+  auto r = (*link)->read32(0x11FCF0100);
+  CHECK(r.ok() && *r == 0xCAFEF00D && (*link)->protocol()->transfers() == before + 2);
+  before = (*link)->protocol()->transfers();
+  CHECK((*link)->read_bytes(0x11FCF0100, 8).ok() && (*link)->protocol()->transfers() == before + 4);
   CHECK(emu.protocol_errors == 0);
 }
 
@@ -758,8 +851,21 @@ static void test_modes() {
   auto dry = cam.set_modes({"2k_og_120p"}, {}, true);
   CHECK(dry && *dry > 150 && !cam.status()->modes_active && raw->writes().empty());
   ModeSet one{"2k_og_120p"}, two{"2k_og_120p", "full_height_48p"};
+  // A cell expected to hold its value already (here: stock, which the mode keeps) but which
+  // doesn't is still staged and set.
+  int keep = -1;
+  for (auto& [i, v] : merge_modes(c, one).cells)
+    if (v == c.cells[i].stock && c.cells[i].kind != OpKind::Code32) { keep = i; break; }
+  CHECK(keep >= 0);
+  auto& kc = c.cells[keep];
+  if (is16(kc.kind)) (void)raw->write16(kc.addr, uint16_t(kc.stock ^ 0x5A));
+  else (void)raw->write32(kc.addr, kc.stock ^ 0x5A5A);
   CHECK(cam.set_modes(one, {}, false) && cam.status()->modes == one);
-  CHECK(cam.set_modes(two, {}, false) && cam.status()->modes == two);  // stacks
+  CHECK(cells_are(merge_modes(c, one)));
+  auto planned = cam.set_modes(two, {}, true);
+  auto staged = cam.set_modes(two, {}, false);
+  CHECK(planned && staged && cam.status()->modes == two);  // stacks
+  CHECK(*staged < *planned);  // what "one" already set is not staged again
   CHECK(cells_are(merge_modes(c, two)));
   CHECK(*raw->read32(0x1028CF4C0) == 0x010100DB && *raw->read32(0x1028CF4F0) == 0x010100FB && *raw->read32(0x1028CF500) == 0xFFFF);
   CHECK(*raw->read32(0x11CB4AA68) == 0x028CF000 && *raw->read32(0x11D001D40) == 0x028D0A00);
@@ -821,13 +927,17 @@ class FaultLink : public MockLink {
   uint64_t ignore_write_va = 0;       // silently drop writes to this VA
   uint64_t flip_read_va = 0;          // XOR read value on every 2nd read of this VA
   int flip_reads_seen = 0;
+  bool flip_once = false;             // only the first flipped read is wrong
   uint64_t corrupt_block_va = 0;      // corrupt byte at corrupt_block_off during write_block(va)
   size_t corrupt_block_off = 0;
   int op66_calls = 0;
 
   Result<uint32_t> read32(uint64_t va) override {
     auto r = MockLink::read32(va);
-    if (r && flip_read_va && va == flip_read_va && (++flip_reads_seen % 2 == 0)) return *r ^ 0x100u;
+    if (r && flip_read_va && va == flip_read_va && (++flip_reads_seen % 2 == 0)) {
+      if (flip_once) flip_read_va = 0;
+      return *r ^ 0x100u;
+    }
     return r;
   }
   Status write32(uint64_t va, uint32_t val) override {
@@ -908,17 +1018,30 @@ static void test_safety_hardening() {
     CHECK(*cam2.link().read16(0x10F883E7E) == 0x8080);
   }
 
-  // 6: Double-read catches unstable USB reads; already-patched cell saves real FW 3.7 stock; garbage refused.
+  // 6: Backup reads: a cell with no known stock value is read twice and an unstable read refused;
+  // a read that matches nothing is read again; already-patched cell saves real FW 3.7 stock; garbage refused.
   {
     TempDir td;
-    // Unstable double-read refuses before writing anything.
+    // No known stock value (R2Y .bss shadow): unstable double-read refuses before writing anything.
     auto l1 = std::make_unique<FaultLink>();
-    l1->flip_read_va = 0x11DA61544;
+    l1->flip_read_va = 0x117D1A518;
     FaultLink* r1 = l1.get();
     Camera c1(std::move(l1), td.p / "b1.json");
-    auto a1 = c1.apply({{"tdnr_alpha", 1}}, false);
+    auto a1 = c1.apply({{"r2y_edge", 1}}, false);
     CHECK(!a1.ok() && a1.error().find("Unstable USB read") != std::string::npos);
     CHECK(r1->writes().empty() && r1->op66_calls == 0);
+
+    // A cell with a known stock value is read once; a bad first read is read again, not refused.
+    auto l0 = std::make_unique<FaultLink>();
+    l0->flip_read_va = 0x11DA61544;
+    l0->flip_reads_seen = 1;  // the very first read comes back wrong
+    l0->flip_once = true;
+    fs::path b0 = td.p / "b0.json";
+    Camera c0(std::move(l0), b0);
+    auto a0 = c0.apply({{"tdnr_alpha", 1}}, false);
+    CHECK(a0.ok() && a0->verify_failed.empty());
+    BackupStore s0(b0);
+    CHECK(s0.load().ok() && s0.cells().at("code32:0x11da61544") == 0x39400023u);
 
     // Already-patched cell with missing backup saves TRUE FW 3.7 stock (0x39400023), NOT patched 0x52800023!
     auto l2 = std::make_unique<FaultLink>();
@@ -943,29 +1066,47 @@ static void test_safety_hardening() {
     CHECK(r3->writes().empty());
   }
 
-  // 7: Full byte-for-byte CAVE & STAGE readback aborts before op 0x66 + V8 camera-side bounds (PAE6).
+  // 7: Full byte-for-byte CAVE & STAGE readback before op 0x66: a halfword that came back wrong is
+  // written again; one that stays wrong aborts before op 0x66. Plus V8 camera-side bounds (PAE6).
   {
     TempDir td;
-    // Corrupt 1 byte in the middle of CAVE (byte 200 of 496): full readback catches it before op 0x66!
+    // Corrupt 1 byte in the middle of a fresh CAVE upload (byte 200 of 496): rewritten, then committed.
     auto l1 = std::make_unique<FaultLink>();
     l1->corrupt_block_va = 0x11FCF0000;
     l1->corrupt_block_off = 200;
     FaultLink* r1 = l1.get();
     Camera c1(std::move(l1), td.p / "c1.json");
     auto a1 = c1.apply({{"tdnr_alpha", 1}}, false);
-    CHECK(!a1.ok() && a1.error().find("Readback mismatch") != std::string::npos);
-    CHECK(r1->op66_calls == 0);
+    CHECK(a1.ok() && a1->verify_failed.empty() && r1->op66_calls == 1);
+    auto cave = r1->read_bytes(0x11FCF0000, 496);
+    CHECK(cave.ok() && *cave == builtin_modes().stub);
+    // A CAVE word that never takes the write: caught, op 0x66 never runs.
+    auto l1b = std::make_unique<FaultLink>();
+    l1b->ignore_write_va = 0x11FCF00C8;
+    FaultLink* r1b = l1b.get();
+    Camera c1b(std::move(l1b), td.p / "c1b.json");
+    auto a1b = c1b.apply({{"tdnr_alpha", 1}}, false);
+    CHECK(!a1b.ok() && a1b.error().find("Readback mismatch") != std::string::npos);
+    CHECK(r1b->op66_calls == 0);
 
-    // Corrupt 1 byte in the middle of STAGE (byte 20): full readback catches it, disarms magic, never runs op 0x66!
+    // Corrupt 1 byte in the middle of STAGE (byte 20): rewritten, then committed.
     auto l2 = std::make_unique<FaultLink>();
     l2->corrupt_block_va = 0x1C8C04000;
     l2->corrupt_block_off = 20;
     FaultLink* r2 = l2.get();
     Camera c2(std::move(l2), td.p / "c2.json");
     auto a2 = c2.apply({{"tdnr_alpha", 1}}, false);
-    CHECK(!a2.ok() && a2.error().find("Readback mismatch") != std::string::npos);
-    CHECK(r2->op66_calls == 0);
-    CHECK(*r2->read32(0x1C8C04000) == 0);  // stage magic disarmed
+    CHECK(a2.ok() && a2->verify_failed.empty() && r2->op66_calls == 1);
+    CHECK(c2.status()->patch_states["tdnr_alpha"] == 1);
+    // A STAGE word that never takes the write: caught, magic disarmed, op 0x66 never runs.
+    auto l2b = std::make_unique<FaultLink>();
+    l2b->ignore_write_va = 0x1C8C04014;
+    FaultLink* r2b = l2b.get();
+    Camera c2b(std::move(l2b), td.p / "c2b.json");
+    auto a2b = c2b.apply({{"tdnr_alpha", 1}}, false);
+    CHECK(!a2b.ok() && a2b.error().find("Readback mismatch") != std::string::npos);
+    CHECK(r2b->op66_calls == 0);
+    CHECK(*r2b->read32(0x1C8C04000) == 0);  // stage magic disarmed
 
     // Camera-side V8 stub rejects an out-of-range write (EEPROM mirror 0x10F883E7E) with PAE6!
     MockLink m;
@@ -1068,6 +1209,9 @@ int main() {
       {"card behind the document API", test_document_card},
       {"closing stops camera work", test_stop},
       {"native USB: camera flows on an emulated S5 II", test_native_link_camera},
+      {"native USB: op 0x75 only when op 0x48 reads are off", test_native_link_no48},
+      {"native USB: a lost reply does not restart a block write", test_write_block_resumes},
+      {"commit program read back once per USB session", test_commit_program_once_per_session},
   };
   for (auto& t : tests) {
     int before = g_fail;

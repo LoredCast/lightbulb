@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -104,7 +105,8 @@ class Camera {
   Result<ApplyReport> apply(const Selections& sel, bool dry_run, const StepProgress& progress = {});
   // Makes exactly these recording modes active (camera_modes.cpp). Returns the number of writes.
   // `patches`: choices that stay on, so taking a mode away doesn't undo them.
-  Status check_modes_possible();
+  // Also hands back the commit-program word and op 0x66 handler it read, so callers need not read them again.
+  Status check_modes_possible(uint32_t* word0_out = nullptr, uint32_t* handler_out = nullptr);
   Result<int> set_modes(const ModeSet& ids, const Selections& patches, bool dry_run,
                         bool unarm_when_empty = true, const StepProgress& progress = {});
   Result<int> restore_all(bool dry_run, const StepProgress& progress = {});
@@ -124,10 +126,22 @@ class Camera {
   Result<uint32_t> read_cell(OpKind k, uint64_t addr);
   Status read_modes(CameraStatus& s);
   Status write_cell(OpKind k, uint64_t addr, uint32_t v);
+  // write_cell when the cell holds `cur` right now: skips what already matches.
+  Status write_cell_from(OpKind k, uint64_t addr, uint32_t cur, uint32_t v);
+  // `checked`: {word0, handler} from a check_modes_possible earlier in the same operation.
   Status commit_stub_writes(const std::vector<StubWrite>& writes, bool unarm_after,
-                            const StepProgress& progress = {});
+                            const StepProgress& progress = {}, const uint32_t* checked = nullptr);
+  Status ready_commit_program(uint32_t word0, uint32_t handler, float p0, float p1, const StepProgress& progress);
+  Status run_stage(const std::vector<uint8_t>& buf, size_t n_ops, const std::string& staged, const std::string& what,
+                   const std::string& if_failed, float p0, float p1, const StepProgress& progress);
 
   std::unique_ptr<Link> link_;
+  // The commit program in the cave was read back in full in link epoch stub_epoch_ and has not
+  // failed since: later commits in that epoch skip the 496-byte readback.
+  bool stub_ok_ = false;
+  uint64_t stub_epoch_ = 0;
+  std::optional<Preconditions> pre_ok_;  // a passed identity check, valid in link epoch pre_epoch_
+  uint64_t pre_epoch_ = 0;
   BackupStore backup_;
   const Catalog& cat_;
 };

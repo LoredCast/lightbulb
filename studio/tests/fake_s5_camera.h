@@ -37,6 +37,7 @@ class FramePipe : public lb::UsbPipe {
   std::vector<std::string> log;  // "ctrl:N" / "out:<hex>"
   int protocol_errors = 0;
   int drop_replies = 0;      // lose the next N replies (host sees a timeout)
+  int drop_reply_in = -1;    // lose the reply of the op this many ops from now (0 = the next one)
   int corrupt_replies = 0;   // send the next N replies with a bad checksum
   int late_replies = 0;      // next N ops time out, then inject stale 0xDEAD packets into IN FIFO
   int late_stale_pairs = 5;  // >3 pairs (10 packets) so a partial 3-packet drain would desync
@@ -86,6 +87,7 @@ class FramePipe : public lb::UsbPipe {
       --drop_replies;
       return {};
     }
+    if (drop_reply_in >= 0 && drop_reply_in-- == 0) return {};
     if (corrupt_replies > 0) {
       --corrupt_replies;
       r[14] ^= 0x55;

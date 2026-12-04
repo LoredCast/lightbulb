@@ -46,6 +46,9 @@ class Link {
   virtual Result<uint32_t> read32(uint64_t va) = 0;
   virtual Result<std::vector<uint8_t>> read_bytes(uint64_t va, size_t len) = 0;
   virtual Status write32(uint64_t va, uint32_t val) = 0;
+  // write32 when the cell is known to hold old_val right now (just read). A link that writes in
+  // halfwords may skip the halves that already match.
+  virtual Status write32_changed(uint64_t va, uint32_t /*old_val*/, uint32_t new_val) { return write32(va, new_val); }
   virtual Status write_block(uint64_t va, const std::vector<uint8_t>& data, const ByteProgress& progress = {});  // length is a multiple of 4
   virtual Status run_op66() = 0;  // runs the commit program (see camera_modes.cpp)
 
@@ -57,6 +60,17 @@ class Link {
   virtual Result<ToolOutput> boot(bool dry_run, bool warm, const StepProgress& /*progress*/) { return boot(dry_run, warm); }
   virtual Result<ToolOutput> rig(RigAction a) = 0;
   virtual Result<ToolOutput> isp_audit(std::string& raw_json_out) = 0;
+
+  // Changes when camera memory may have changed outside this link's memory primitives: a new USB
+  // session (replug, battery pull), a boot or a Lightbulb OS command. A check made in the same
+  // epoch (the commit program in the cave) need not be repeated.
+  uint64_t epoch() const { return epoch_; }
+
+ protected:
+  void new_epoch() { ++epoch_; }
+
+ private:
+  uint64_t epoch_ = 0;
 };
 
 }  // namespace lb

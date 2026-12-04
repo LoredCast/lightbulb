@@ -26,6 +26,7 @@ Result<S5Protocol*> NativeUsbLink::proto() {
     if (!pipe) return err(pipe.error());
     last_pipe_ = (*pipe)->describe();
     proto_ = std::make_unique<S5Protocol>(std::move(*pipe), opt_);
+    new_epoch();
   }
   return proto_.get();
 }
@@ -56,6 +57,12 @@ Result<uint32_t> NativeUsbLink::read32(uint64_t va) {
   auto p = proto();
   if (!p) return err(p.error());
   if (is_mmio(va)) return (*p)->read32_48(va);
+  if (auto u = s5::uncached48(va, 4); u && (*p)->options().dram_reads_48) {
+    // One op 0x48 command on the uncached alias: the same memory op 0x75 reads, in half the commands.
+    auto r = (*p)->read32_48(*u);
+    if (r) (*p)->pace_read();
+    return r;
+  }
   auto b = (*p)->read_bytes75(va, 4);
   if (!b) return err(b.error());
   auto& v = *b;
@@ -65,6 +72,8 @@ Result<uint32_t> NativeUsbLink::read32(uint64_t va) {
 Result<std::vector<uint8_t>> NativeUsbLink::read_bytes(uint64_t va, size_t len) {
   auto p = proto();
   if (!p) return err(p.error());
+  if (auto u = s5::uncached48(va, len); u && (len & 3) == 0 && (*p)->options().dram_reads_48)
+    return (*p)->read_bytes48(*u, len);
   return (*p)->read_bytes75(va, len);
 }
 
@@ -74,6 +83,16 @@ Status NativeUsbLink::write32(uint64_t va, uint32_t val) {
   if (!p) return err(p.error());
   // Like rig.py: halfword writes by index; the 0x4_ alias maps to the same index.
   return (*p)->write_block(va, {uint8_t(val), uint8_t(val >> 8), uint8_t(val >> 16), uint8_t(val >> 24)});
+}
+
+Status NativeUsbLink::write32_changed(uint64_t va, uint32_t old_val, uint32_t new_val) {
+  if (is_mmio(va)) return err("MMIO writes are not available over op 0x76 (" + hex(va) + ")");
+  // Each halfword is its own op 0x76, so leave out the ones that already hold the value.
+  bool lo = uint16_t(old_val) != uint16_t(new_val), hi = uint16_t(old_val >> 16) != uint16_t(new_val >> 16);
+  if ((va & 3) || (lo && hi)) return write32(va, new_val);
+  if (lo) return write16(va, uint16_t(new_val));
+  if (hi) return write16(va + 2, uint16_t(new_val >> 16));
+  return {};
 }
 
 Status NativeUsbLink::write_block(uint64_t va, const std::vector<uint8_t>& data, const ByteProgress& progress) {
@@ -93,6 +112,7 @@ Result<ToolOutput> NativeUsbLink::boot(bool dry_run, bool warm) {
 }
 
 Result<ToolOutput> NativeUsbLink::boot(bool dry_run, bool warm, const StepProgress& progress) {
+  if (!dry_run) new_epoch();  // the loader goes into the same cave as the commit program
   if (!lantern::check_tools(cfg_)) {  // no Lightbulb folder (always so on a phone)
     if (dry_run) return native::boot_plan();
     auto p = proto();
@@ -105,6 +125,7 @@ Result<ToolOutput> NativeUsbLink::boot(bool dry_run, bool warm, const StepProgre
 }
 
 Result<ToolOutput> NativeUsbLink::rig(RigAction a) {
+  new_epoch();
   release();
   return lantern::rig(cfg_, a);
 }

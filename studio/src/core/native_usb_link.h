@@ -28,6 +28,7 @@ class NativeUsbLink final : public Link {
   Result<uint32_t> read32(uint64_t va) override;
   Result<std::vector<uint8_t>> read_bytes(uint64_t va, size_t len) override;
   Status write32(uint64_t va, uint32_t val) override;
+  Status write32_changed(uint64_t va, uint32_t old_val, uint32_t new_val) override;
   Status write_block(uint64_t va, const std::vector<uint8_t>& data, const ByteProgress& progress = {}) override;
   Status run_op66() override;
 
