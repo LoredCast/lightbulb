@@ -57,7 +57,7 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
   patch_page_ = opt_.patch_page;
   if (opt_.demo_patches) {
     sel_modes_ = {"full_height_48p", "6k_xpan_60p", "2k_og_120p"};
-    if (opt_.patch_page) sel_modes_ = {"6k_xpan_60p", "ff_12bit_48p", "3k_og_60p"};
+    if (opt_.patch_page) sel_modes_ = {"3k_og_60p", "full_height_48p", "2k_og_120p"};
     sel_["tdnr_alpha"] = 1;
     sel_["r2y_edge"] = 1;
     sel_["rec_cs6k"] = 2;
@@ -1263,6 +1263,10 @@ void App::apply_patches(bool dry) {
   auto changes = pending_changes();
   bool with_modes = modes_to_write();
   if (changes.empty() && !with_modes) return;
+  if (auto e = with_modes ? modes_conflict_error(builtin_modes(), sel_modes_) : std::string(); !e.empty()) {
+    tool_out_ = ToolView{"Nothing applied", e, false, TabPatches};  // before any patch is written
+    return;
+  }
   auto w = worker_;
   save_settings();
   jobs_.submit(dry ? "Previewing patches" : "Applying patches", [this, w, changes, dry, with_modes, modes = sel_modes_, all = Selections(sel_.begin(), sel_.end()), env = CAM_ENV](JobContext& ctx) -> Status {
@@ -1360,6 +1364,10 @@ void App::restore_stock() {
 void App::save_patches_to_sd() {
   const SdCard* c = selected_card();
   if (!c) return;
+  if (auto e = modes_conflict_error(builtin_modes(), sel_modes_); !e.empty()) {
+    tool_out_ = ToolView{"Not saved", e, false, TabPatches};
+    return;
+  }
   std::map<std::string, long long> vals;
   for (auto& [k, v] : sel_) vals["patch." + k] = v;
   for (auto& m : builtin_modes().modes) vals["patch." + m.id] = sel_modes_.count(m.id);

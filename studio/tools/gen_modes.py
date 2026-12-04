@@ -168,11 +168,33 @@ def main():
                     "stock_impact": STOCK_IMPACT.get(key, ""), "tested": key in TESTED, "group": group,
                     "sensor": sensor(m, times), "entries": describe(m, dump, recs), "rows": ml.menu_rows(m), "ops": ops})
     assert len(out) <= 32  # the mark in camera memory has 32 bits
+    for m in out:
+        m["conflicts"] = [o["id"] for o in out if o is not m and hard_conflict(cells, m, o)]
     text = json.dumps({"stub": ml.COMMIT_STUB.hex(), "cells": cells, "modes": out}, separators=(",", ":"))
     (ROOT / "assets/catalog/modes.json").write_text(text.replace('{"id"', '\n{"id"') + "\n")
     (ROOT.parent / "s5ii_os/kernel/kern_modes_data.h").write_text(os_header(cells, out))
     print(f"{len(out)} modes, {len(cells)} cells written")
     return 0
+
+
+def soft_cell(a):
+    """Same as soft_cell() in src/core/modes.cpp: cells that only change framing or the live view."""
+    if 0x11EABEF00 <= a < 0x11EABF1B0 or 0x11EAC99E0 <= a < 0x11EAC9A40:
+        return True
+    for lo in (0x11D14E320, 0x11D14F818, 0x11D158438, 0x11D15BC30, 0x11D253020, 0x11D2F5770, 0x11D2F5760, 0x11D328800):
+        if a in (lo, lo + 4):
+            return True
+    return a in (0x11D153D54, 0x11D153DA4, 0x11D153DAC, 0x11D153CB0)
+
+
+def hard_conflict(cells, a, b):
+    """Same rule as merge_modes() in src/core/modes.cpp: a cell both set to different values, or the
+    same menu entry. Such modes can't be on together: the one that loses a cell still writes the rest
+    of its cells, which breaks the other (6K XPan 60p + 3K Open Gate 60p kept recording forever)."""
+    bv = dict((i, v) for i, v in b["ops"])
+    if any(i in bv and bv[i] != v and not soft_cell(cells[i][1]) for i, v in a["ops"]):
+        return True
+    return any(set(ra) & set(rb) for ra, rb in zip(a["rows"], b["rows"]))
 
 
 def catalog_id(cells, modes):
@@ -243,6 +265,13 @@ def os_header(cells, modes):
         L.append(f'    {{ "{m["id"]}", "{name}", "{one_line(m)}",')
         L.append(f'      {st}, {len(m["ops"])}, {qn}, {{ {", ".join(map(str, rows))} }}, {int(m["tested"])} }},')
         qn += sum(rows)
+    L.append("};")
+    ids = [m["id"] for m in modes]
+    L.append("/* Modes each mode can't be on together with (bit = index in k_modes). */")
+    L.append(f"static const uint32_t k_mode_excl[{len(modes)}] = {{")
+    for m in modes:
+        bits = sum(1 << ids.index(c) for c in m["conflicts"])
+        L.append(f"    0x{bits:08X}U, /* {m['id']} */")
     L += ["};", ""]
     return "\n".join(L)
 

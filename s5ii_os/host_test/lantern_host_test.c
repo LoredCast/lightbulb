@@ -1149,9 +1149,28 @@ int main(int argc, char **argv)
         CHECK(kern_patches_set_by_id("6k_xpan_60p", 1U) == -6 && kern_patches_get((uint32_t)kern_patches_find_by_id("6k_xpan_60p"))->cur_choice == 0U,
               "Modes: refuses to write over unknown code");
         kern_cell_write(LPATCH_OP_CODE32, 0x11D2AEA20UL, 0x52810E00U);
-        /* Everything at once fits, and everything goes back */
-        uint32_t all = (kern_modes_count() >= 32U) ? 0xFFFFFFFFU : ((1U << kern_modes_count()) - 1U);
-        CHECK(kern_modes_apply(all) == 0 && kern_modes_mask() == all, "Modes: all modes together fit");
+        /* Modes that need the same settings with different values can't be on together */
+        int ix = kern_patches_find_by_id("6k_xpan_60p"), io = kern_patches_find_by_id("3k_og_60p");
+        uint32_t bx = 0, bo = 0;
+        for (uint32_t i = 0; i < kern_modes_count(); i++) {
+            if (strcmp(kern_modes_get(i)->id, "6k_xpan_60p") == 0) bx = 1U << i;
+            if (strcmp(kern_modes_get(i)->id, "3k_og_60p") == 0) bo = 1U << i;
+        }
+        uint32_t mask0 = kern_modes_mask();
+        CHECK(ix >= 0 && io >= 0 && bx && bo && kern_modes_apply(mask0 | bx | bo) == -7 && kern_modes_mask() == mask0,
+              "Modes: XPan 60p with 3K Open Gate 60p refused, nothing changed");
+        CHECK(kern_patches_set_by_id("6k_xpan_60p", 1U) == 0 && kern_patches_set_by_id("3k_og_60p", 1U) == 0 &&
+              (kern_modes_mask() & (bx | bo)) == bo && kern_patches_get((uint32_t)ix)->cur_choice == 0U &&
+              kern_patches_get((uint32_t)io)->cur_choice == 1U &&
+              kern_patches_host_read_code32(0x11CE59E50UL) == (0x52800000U | (2880U << 5)),
+              "Modes: switching 3K Open Gate 60p on switches XPan 60p off");
+        CHECK(kern_patches_set_by_id("3k_og_60p", 0U) == 0 && kern_modes_mask() == mask0 &&
+              kern_patches_host_read_code32(0x11CE59E50UL) == 0x5281E000U, "Modes: and off again, code back to stock");
+        /* As many as can be on together fit, and everything goes back */
+        uint32_t all = 0;
+        for (uint32_t i = 0; i < kern_modes_count(); i++)
+            if (!(kern_modes_excl(i) & all)) all |= 1U << i;
+        CHECK(kern_modes_apply(all) == 0 && kern_modes_mask() == all, "Modes: every mode that can be on together fits");
         CHECK(kern_modes_apply(0U) == 0 && kern_patches_host_read_dram32(0x11CB4AA68UL) == 0x0FA00338U &&
               kern_patches_host_read_dram32(0x11D001D48UL) == 0x1E757060U &&
               kern_patches_host_read_dram32(0x10F9FEF48UL) == 0xBU &&

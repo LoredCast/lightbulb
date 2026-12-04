@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+**Recording modes that can't be on together** (not tested on a camera yet)
+- 6K XPan 50/60p together with 3K Open Gate 50/60p kept recording after Stop. Both rebuild the 4K 59.94p/50p entries at different sizes. Studio and Lightbulb OS let both be on: XPan won the shared settings, but 3K Open Gate still set the 4K picture width to 2880 and the tile columns, while XPan's encoder settings expected 3840.
+- Such modes can no longer be on together, in Studio and in Lightbulb OS. Switching one on switches the other off and says so. Apply, Save to SD card and the camera refuse a set that has both, before anything is written.
+- 12 modes are affected, mostly the 4K-based ones (XPan 48p and 50/60p, 3K Open Gate 48p and 50/60p, full-frame 12-bit 48p) and the Full HD-based ones (2K Open Gate, 3K CinemaScope and UltraScope). Full height 48p, All-Intra and ProRes go with everything.
+
 ## Studio 2.3.1, OS 1.5
 
 **Recording modes: live view crash fixed** ([B25](research/RESEARCH_LOG_B25.md)) (the fix is not tested on a camera yet)

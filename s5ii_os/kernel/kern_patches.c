@@ -1092,12 +1092,13 @@ static void register_modes(void)
     }
 }
 
+/* Switching a mode on switches off the modes it can't be on together with. */
 static uint32_t modes_mask_with(const lantern_patch_t *p, bool on)
 {
     uint32_t mask = kern_modes_mask();
     for (uint32_t i = 0; i < kern_modes_count(); i++)
         if (strcmp(kern_modes_get(i)->id, p->id) == 0)
-            mask = on ? (mask | (1U << i)) : (mask & ~(1U << i));
+            mask = on ? ((mask & ~kern_modes_excl(i)) | (1U << i)) : (mask & ~(1U << i));
     return mask;
 }
 
@@ -1160,8 +1161,16 @@ int kern_patches_set_choice(uint32_t idx, uint8_t choice)
     if (prev == choice && choice == 0U) return 0;
 
     if (p->flags & LPATCH_FLAG_MODE) {
+        uint32_t before = kern_modes_mask();
         int rc = kern_modes_apply(modes_mask_with(p, choice != 0U));
         if (rc == 0) p->cur_choice = choice;
+        if (rc == 0)
+            for (uint32_t i = 0; i < kern_modes_count(); i++) {
+                if (!(before & ~kern_modes_mask() & (1U << i)) || strcmp(kern_modes_get(i)->id, p->id) == 0) continue;
+                int j = kern_patches_find_by_id(kern_modes_get(i)->id);
+                if (j >= 0) g_patches[j].cur_choice = 0U;
+                lantern_log_printf("PATCH: %s -> OFF (can't be on together with %s)\n", kern_modes_get(i)->id, p->id);
+            }
         lantern_log_printf("PATCH: %s -> %s (rc=%d)\n", p->id, p->choices[choice].label, rc);
         if (rc == 0) snprintf(g_last_note, sizeof(g_last_note), "%s -> %s", p->id, p->choices[choice].label);
         else {

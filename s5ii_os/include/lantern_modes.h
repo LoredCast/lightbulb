@@ -6,7 +6,8 @@
 
 /* Extra recording modes: full-sensor modes, All-Intra and ProRes.
  * The data (kernel/kern_modes_data.h) is made from tools/mode_lab.py, the same source Studio uses.
- * Modes add up. Where two need the same memory cell, the earlier mode wins. */
+ * Modes add up. Two that need the same settings with different values can't be on together:
+ * switching one on switches the other off (6K XPan 60p with 3K Open Gate 60p kept recording). */
 
 #define KMODES_TABLES 6U /* menu list + whitelist for 59.94, 50 and 24 Hz */
 
@@ -25,7 +26,8 @@ typedef struct {
 uint32_t       kern_modes_count(void);
 const kmode_t *kern_modes_get(uint32_t i);
 uint32_t       kern_modes_mask(void);              /* modes that are on now */
-int            kern_modes_apply(uint32_t mask);    /* 0 = done, <0 = nothing was changed */
+int            kern_modes_apply(uint32_t mask);    /* 0 = done, <0 = nothing was changed, -7 = modes can't be on together */
+uint32_t       kern_modes_excl(uint32_t i);        /* modes that can't be on together with mode i */
 bool           kern_modes_owns(uint8_t lpatch_kind, uintptr_t addr);   /* an active mode uses this cell */
 bool           kern_modes_stock(uint8_t lpatch_kind, uintptr_t addr, uint32_t *out);
 void           kern_modes_init(void);

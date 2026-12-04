@@ -2689,3 +2689,34 @@ static const kmode_t k_modes[28] = {
     { "prores_max", "ProRes 422 HQ, over 800M", "3328x2496/4096x2160 29.97/25.00p ProRes 811-972M",
       1780, 2, 200, { 0, 2, 0, 1, 0, 0 }, 0 },
 };
+/* Modes each mode can't be on together with (bit = index in k_modes). */
+static const uint32_t k_mode_excl[28] = {
+    0x00000000U, /* full_height_48p */
+    0x0000001CU, /* 6k_xpan_60p */
+    0x000000D2U, /* 3k_og_60p */
+    0x000000D2U, /* 3k_og_48p */
+    0x000000CEU, /* ff_12bit_48p */
+    0x00000C00U, /* 2k_og_120p */
+    0x0000009CU, /* sensor_xpan_48p */
+    0x0000005CU, /* 6k_xpan_48p */
+    0x00000200U, /* 6k_xpan_24p */
+    0x00000100U, /* 3k_og_24p */
+    0x00001820U, /* 3k_scope_hfr */
+    0x00001420U, /* 3k_ultra_hfr */
+    0x00000C00U, /* 2k_og_60p */
+    0x00000000U, /* alli_fhd_200 */
+    0x00000000U, /* alli_fhd_hfr */
+    0x00000000U, /* alli_4k_400 */
+    0x00000000U, /* alli_c4k_400 */
+    0x00000000U, /* alli_33k_400 */
+    0x00000000U, /* alli_4k_600 */
+    0x00000000U, /* alli_c4k_600 */
+    0x00000000U, /* alli_33k_600 */
+    0x00000000U, /* alli_800 */
+    0x00000000U, /* prores_fhd */
+    0x00000000U, /* prores_c4k */
+    0x00000000U, /* prores_33k */
+    0x00000000U, /* prores_33k_hq */
+    0x00000000U, /* prores_c4k_hq */
+    0x00000000U, /* prores_max */
+};
