@@ -1,15 +1,62 @@
 #include "core/jobs.h"
 
+#include <cctype>
+
 #include "core/log.h"
 
 namespace lb {
 
+namespace {
+using SteadyClock = std::chrono::steady_clock;
+
+// "Applying 6K (3/12)" and "Applying 6K (4/12)" are the same step: compare without digits,
+// so the activity log gets one line per step, not one per counter tick.
+std::string step_key(const std::string& s) {
+  std::string k;
+  for (char c : s)
+    if (!std::isdigit(static_cast<unsigned char>(c))) k += c;
+  return k;
+}
+
+std::chrono::milliseconds since(SteadyClock::time_point t) {
+  if (t == SteadyClock::time_point{}) return std::chrono::milliseconds{0};
+  return std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now() - t);
+}
+}  // namespace
+
+std::chrono::milliseconds JobRunner::View::elapsed() const { return since(started); }
+std::chrono::milliseconds JobRunner::View::stage_elapsed() const { return since(stage_since); }
+
+std::string JobOutcome::details() const {
+  std::string out = "Lightbulb Studio";
+#ifdef LB_VERSION
+  out += std::string(" ") + LB_VERSION;
+#endif
+  out += "\nTime: " + format_entry({finished, ok ? Level::Ok : Level::Error, ""});
+  out += "\nTask: " + title + (ok ? " (done)" : " (failed)");
+  out += "\nTook: " + format_duration(elapsed);
+  if (!stage.empty()) out += "\nLast step: " + stage;
+  if (!message.empty()) out += "\n" + std::string(ok ? "Result" : "Error") + ": " + message;
+  out += "\n";
+  return out;
+}
+
 bool JobContext::progress(const std::string& stage, float fraction) {
+  bool quiet = false, new_step = false;
   {
     std::lock_guard lk(runner_->mu_);
+    if (runner_->view_.stage != stage) runner_->view_.stage_since = SteadyClock::now();
     runner_->view_.stage = stage;
     runner_->view_.fraction = fraction;
+    quiet = runner_->view_.quiet;
   }
+  // Only the worker thread calls progress(), so logged_stage_ needs no lock.
+  if (!stage.empty()) {
+    std::string key = step_key(stage);
+    new_step = key != runner_->logged_stage_;
+    if (new_step) runner_->logged_stage_ = key;
+  }
+  if (new_step && !quiet) log_info("  " + stage);
   runner_->wake();
   return !cancel_->load();
 }
@@ -103,7 +150,10 @@ void JobRunner::loop() {
       queue_.pop_front();
       cancel_ = false;
       view_ = View{true, item.quiet, item.cancellable, item.title, "", -1.f, queue_.size()};
+      view_.started = view_.stage_since = SteadyClock::now();
     }
+    logged_stage_.clear();
+    if (!item.quiet) log_info(item.title + ": started");
     JobContext ctx;
     ctx.runner_ = this;
     ctx.cancel_ = &cancel_;
@@ -115,15 +165,32 @@ void JobRunner::loop() {
     } catch (...) {
       st = err("Unexpected error");
     }
+    JobOutcome oc;
+    {
+      std::lock_guard lk(mu_);
+      oc.ok = st.ok();
+      oc.title = item.title;
+      oc.message = st.ok() ? "" : st.error();
+      oc.stage = view_.stage;
+      oc.elapsed = view_.elapsed();
+      oc.finished = std::chrono::system_clock::now();
+    }
+    bool cancelled = cancel_.load();
     if (!item.quiet || !st.ok()) {
-      if (st.ok()) log_ok(item.title + ": done");
-      else log_error(item.title + ": " + st.error());
+      std::string took = " (" + format_duration(oc.elapsed) + ")";
+      if (st.ok()) log_ok(item.title + ": done" + took);
+      else
+        log_error(item.title + (cancelled ? ": cancelled" : ": failed") + took +
+                  (oc.stage.empty() ? "" : " during \"" + oc.stage + "\"") + ": " + st.error());
     }
     {
       std::lock_guard lk(mu_);
       view_ = View{};
       view_.queued = queue_.size();
-      if (!item.quiet) outcome_ = JobOutcome{st.ok(), item.title, st.ok() ? "" : st.error(), ++seq_};
+      if (!item.quiet) {
+        oc.seq = ++seq_;
+        outcome_ = oc;
+      }
     }
     wake();
   }

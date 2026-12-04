@@ -68,12 +68,16 @@ One button in Studio, or *Master Preset* on the camera, turns all of these off.
 | Temporal noise reduction, alpha | Current frame only | Tested |
 | Brightness noise reduction | Off | Tested |
 | Edge smoothing ("EdgeNR") | Off | Tested |
-| Color noise reduction | Off | Tested |
-| Sharpening (high, medium, low) | All off | Tested |
+| Chroma noise reduction, live and offline | Off | Tested |
+| Sharpening (high, medium, low) | All off | Tested. The setup-path part (B25) is not tested |
 | Spatial noise reduction | Off | Not tested |
 | Color suppression in shadows and highlights | Off | Not tested |
-| Softening filters (brightness, color) | Off | Not tested |
-| Edge detail and curve | Off | Not tested |
+| Skin smoothing and R2Y color noise reduction | Off | Not tested |
+| Edge dot-noise filter and color-reference edge adjust | Off | Not tested |
+| Temporal noise reduction weight, set in code | Maximum at every NR setting | Not tested |
+
+All of these change instructions in the camera's program in RAM. None writes the
+settings copies the camera can save to flash ([B24](research/RESEARCH_LOG_B24.md), [B25](research/RESEARCH_LOG_B25.md)).
 
 ### Sizes, bitrates, time limit (not fully tested)
 | Patch | Stock | Choices |

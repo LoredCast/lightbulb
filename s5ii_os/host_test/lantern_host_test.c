@@ -945,9 +945,9 @@ int main(int argc, char **argv)
               kern_patches_host_read_code32(S5II_SW_TDNR_ALPHA_SEL_VA) == 0x52800023U,
               "v1.4: Master Preset 3DNR OFF activates pure volatile tdnr_alpha (1 active, 0 EEPROM)");
 
-        tap_btn(LBTN_RIGHT); /* -> ALL NR+SHARP OFF (9 pure volatile Code32 patches, 0 MMIO, 0 EEPROM!) */
+        tap_btn(LBTN_RIGHT); /* -> ALL NR+SHARP OFF (10 pure volatile Code32 patches, 0 MMIO, 0 EEPROM!) */
         kern_get_isp_status(&isp);
-        CHECK(isp.active_patches == 9U &&
+        CHECK(isp.active_patches == 10U &&
               isp.tdnr_nr0_word == 0x8080U &&
               kern_patches_host_read_code32(S5II_SW_TDNR_ALPHA_SEL_VA) == 0x52800023U &&
               kern_patches_host_read_code32(S5II_SW_TDNR_ALPHA_LO_VA)  == 0x529FFFE2U &&
@@ -963,9 +963,12 @@ int main(int argc, char **argv)
               kern_patches_host_read_code32(0x11DA61254UL) == 0x52800002U && /* spatial NR */
               kern_patches_host_read_code32(0x11DAC1698UL) == 0xD503201FU && /* color suppression */
               kern_patches_host_read_code32(0x11DAC4F44UL) == 0xB933001FU && /* softening filters */
-              kern_patches_host_read_code32(0x11DAC0ECCUL) == 0xB932141FU && /* edge curve */
+              kern_patches_host_read_code32(0x11DAC0ECCUL) == 0xB932141FU && /* color-reference edge adjust */
+              kern_patches_host_read_code32(S5II_SW_R2Y_HIGHEDGE_CFG_VA) == 0x121F7842U && /* setup-path edge */
+              kern_patches_host_read_code32(S5II_SW_R2Y_CSY_CFG_VA) == 0x121F78E7U &&      /* setup-path CSY */
+              kern_patches_host_read_code32(S5II_SW_TDNR_WGHT_VA) == 0x52800000U &&        /* 3DNR weight max */
               (isp.b2r_hpf_ctl & 1U) == 1U, /* b2r_hpf NOT touched -> 0 live MMIO writes! */
-              "v1.4: Master Preset ALL OFF applies all 9 volatile SW bypasses (0 MMIO, 0 EEPROM!)");
+              "v1.4: Master Preset ALL OFF applies all 10 volatile SW bypasses (0 MMIO, 0 EEPROM!)");
 
         /* v1.0/v1.3 crash-prevention rule: kern_isp_patches_tick must NOT hammer live ISP MMIO
          * mid-frame during recording (prevents APB clock-gate / pipeline hangs). */
@@ -990,11 +993,14 @@ int main(int argc, char **argv)
               kern_patches_host_read_code32(S5II_SW_R2Y_HIGHEDGE_VA)   == S5II_SW_R2Y_HIGHEDGE_STOCK &&
               kern_patches_host_read_code32(S5II_SW_CNR_OTFC_0_VA)     == S5II_SW_CNR_OTFC_0_STOCK &&
               kern_patches_host_read_dram32(S5II_R2Y_MEDEDGE_SHDW_VA)  == 0x08110005U &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_MEDEDGE_CFG_VA) == S5II_SW_R2Y_MEDEDGE_CFG_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_CSY_CFG_VA)     == S5II_SW_R2Y_CSY_CFG_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_TDNR_WGHT_VA)       == S5II_SW_TDNR_WGHT_STOCK &&
               isp.b2r_hpf_ctl == 1U,
               "v1.3: Restore All Stock cleanly restored exact saved ARM64 opcodes + 3DNR values");
 
-        CHECK(kern_settings_load_sd() == 0 && kern_active_patch_count() == 9U,
-              "v1.4: Reloaded all 9 pure volatile SW ISP bypass patch flags from \\DATA\\BULBCFG.TXT");
+        CHECK(kern_settings_load_sd() == 0 && kern_active_patch_count() == 10U,
+              "v1.4: Reloaded all 10 pure volatile SW ISP bypass patch flags from \\DATA\\BULBCFG.TXT");
 
         tap_btn(LBTN_Q);
         CHECK(kern_module_status(4) == MOD_IDLE, "v0.6: Camera Patches exited cleanly back to Home");
@@ -1011,8 +1017,8 @@ int main(int argc, char **argv)
     printf("\n--- Step 1I: v1.3 Patch Registry, CinemaScope, [REC MODES] & Boot Hook ---\n");
     {
         uint32_t base_cnt = kern_patches_count();
-        CHECK(base_cnt == 22U + kern_modes_count() && base_cnt <= LANTERN_MAX_PATCHES,
-              "22 patches and every extra recording mode registered");
+        CHECK(base_cnt == 23U + kern_modes_count() && base_cnt <= LANTERN_MAX_PATCHES,
+              "23 patches and every extra recording mode registered");
 
         /* Verify hardcoded volatile-only address guardrails */
         CHECK(kern_patches_addr_allowed(LPATCH_OP_MMIO32, S5II_R2Y_YNR_CTL_MMIO, 4U),
@@ -1033,6 +1039,61 @@ int main(int argc, char **argv)
               !kern_patches_addr_allowed(LPATCH_OP_CODE32, 0x11FCF0000UL, 4U) &&
               !kern_patches_addr_allowed(LPATCH_OP_MMIO32, 0x40000000UL, 4U),
               "v1.3: Guardrail strictly blocks cave, TSK4302, & legacy/flash");
+
+        /* B25: setup-path enable bits and the 3DNR weight read are allowed code sites */
+        CHECK(kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_SW_R2Y_HIGHEDGE_CFG_VA, 4U) &&
+              kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_SW_R2Y_MEDEDGE_CFG_VA, 4U) &&
+              kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_SW_R2Y_LOWEDGE_CFG_VA, 4U) &&
+              kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_SW_R2Y_CSY_CFG_VA, 4U) &&
+              kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_SW_TDNR_WGHT_VA, 4U) &&
+              !kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_SW_TDNR_WGHT_VA + 4UL, 4U) &&
+              !kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_SW_R2Y_CSY_CFG_VA - 4UL, 4U),
+              "B25: new code sites allowed, their neighbours are not");
+
+        /* B24: the RAM copies that can be saved to flash (0x1_0F81_0000..0x1_0F91_63FF) take no write */
+        {
+            bool blocked = true;
+            for (uintptr_t a = 0x10F810000UL; a < 0x10F916400UL; a += 0x200UL) {
+                if (kern_patches_addr_allowed(LPATCH_OP_DRAM16, a, 2U) ||
+                    kern_patches_addr_allowed(LPATCH_OP_DRAM32, a, 4U) ||
+                    kern_patches_addr_allowed(LPATCH_OP_CODE32, a, 4U)) { blocked = false; break; }
+            }
+            bool no_op_inside = true;
+            for (uint32_t i = 0; i < kern_patches_count(); i++) {
+                const lantern_patch_t *pp = kern_patches_get(i);
+                for (uint8_t ci = 1; pp && ci < pp->choice_count; ci++) {
+                    const lantern_patch_choice_t *ch = &pp->choices[ci];
+                    for (uint8_t k = 0; k < ch->op_count; k++) {
+                        const lantern_patch_op_t *op = &ch->ops[k];
+                        uint32_t n = op->count ? op->count : 1U;
+                        uintptr_t end = op->addr + (uintptr_t)n * (op->stride ? op->stride : 4U);
+                        if (op->addr < 0x10F916400UL && end > 0x10F810000UL) no_op_inside = false;
+                    }
+                }
+            }
+            CHECK(blocked && no_op_inside,
+                  "B24/B25: no patch op and no allowed address lies in the flash-backed RAM copies");
+        }
+
+        /* B25: the new ops apply and restore exactly */
+        CHECK(kern_patches_set_by_id("tdnr_wght_max", 1U) == 0 &&
+              kern_patches_host_read_code32(S5II_SW_TDNR_WGHT_VA) == 0x52800000U &&
+              kern_patches_set_by_id("r2y_edge", 1U) == 0 &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_HIGHEDGE_CFG_VA) == 0x121F7842U &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_MEDEDGE_CFG_VA) == 0x121F7842U &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_LOWEDGE_CFG_VA) == 0x121F7842U &&
+              kern_patches_set_by_id("r2y_csy", 1U) == 0 &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_CSY_VA) == 0xD503201FU &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_CSY_CFG_VA) == 0x121F78E7U,
+              "B25: 3DNR weight, setup-path edge and chroma-suppress sites patched");
+        CHECK(kern_patches_set_by_id("tdnr_wght_max", 0U) == 0 &&
+              kern_patches_set_by_id("r2y_edge", 0U) == 0 &&
+              kern_patches_set_by_id("r2y_csy", 0U) == 0 &&
+              kern_patches_host_read_code32(S5II_SW_TDNR_WGHT_VA) == S5II_SW_TDNR_WGHT_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_HIGHEDGE_CFG_VA) == S5II_SW_R2Y_HIGHEDGE_CFG_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_LOWEDGE_CFG_VA) == S5II_SW_R2Y_LOWEDGE_CFG_STOCK &&
+              kern_patches_host_read_code32(S5II_SW_R2Y_CSY_CFG_VA) == S5II_SW_R2Y_CSY_CFG_STOCK,
+              "B25: setting them back to stock restores the original instructions");
 
         /* Test [REC MODES] patches: 6K OG 300M (with GUI mbps), CS6K Fast 15ms, Sensor Lab, Extra Menu */
         CHECK(kern_patches_set_by_id("rec_6k_og_br", 1U) == 0 &&

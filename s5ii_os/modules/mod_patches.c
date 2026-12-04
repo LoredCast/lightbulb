@@ -76,7 +76,7 @@ static void sync_settings_from_patches(lantern_settings_t *s)
     s->patch_b2r_hpf_off        = 0U;
 }
 
-static const char *const k_off_ids[] = { "tdnr_spnr", "r2y_csy", "r2y_lpf", "r2y_edge_detail" };
+static const char *const k_off_ids[] = { "tdnr_spnr", "r2y_csy", "r2y_lpf", "r2y_edge_detail", "tdnr_wght_max" };
 #define N_OFF_IDS (sizeof(k_off_ids) / sizeof(k_off_ids[0]))
 
 static int detect_master_preset(void)
@@ -439,7 +439,16 @@ static void adjust_selected_row(int dir)
             int cur = detect_master_preset();
             if (cur == MPRESET_CUSTOM) cur = 0;
             int nxt = (cur + dir + 3) % 3;
+            uint32_t problems0 = kern_patches_problem_count();
             apply_master_preset(nxt);
+            uint32_t problems = kern_patches_problem_count() - problems0;
+            if (problems != 0U) {
+                /* Say which one failed instead of showing a preset that is only half on. */
+                snprintf(g_banner, sizeof(g_banner), "%u failed. Last: %s", (unsigned)problems,
+                         kern_patches_last_note());
+                g_banner_col = LCOL_RED;
+                break;
+            }
             snprintf(g_banner, sizeof(g_banner),
                      nxt == MPRESET_DISABLE_ALL ? "ALL OFF: every volatile NR, softening and sharpening stage"
                    : nxt == MPRESET_CLEAN_3DNR  ? "3DNR OFF: 100%% live frame via IM_3DNR_Set_Alpha (0 EEPROM)"
@@ -451,8 +460,16 @@ static void adjust_selected_row(int dir)
             const lantern_patch_t *p = kern_patches_get(r->patch_idx);
             if (!p || p->choice_count < 2U) break;
             uint8_t nxt = (uint8_t)(((int)p->cur_choice + dir + (int)p->choice_count) % (int)p->choice_count);
+            uint32_t problems0 = kern_patches_problem_count();
             int rc = kern_patches_set_choice(r->patch_idx, nxt);
-            if (rc == 0) {
+            if (rc == 0 && kern_patches_problem_count() != problems0) {
+                /* Partly applied: show which address and that the log has the rest. */
+                lantern_settings_t s = *kern_get_settings();
+                sync_settings_from_patches(&s);
+                kern_apply_settings(&s);
+                snprintf(g_banner, sizeof(g_banner), "%s", kern_patches_last_note());
+                g_banner_col = LCOL_RED;
+            } else if (rc == 0) {
                 lantern_settings_t s = *kern_get_settings();
                 sync_settings_from_patches(&s);
                 kern_apply_settings(&s);
@@ -462,15 +479,9 @@ static void adjust_selected_row(int dir)
                 else
                     snprintf(g_banner, sizeof(g_banner), "%s -> %s", p->name, p->choices[nxt].label);
                 g_banner_col = (nxt == 0U) ? LCOL_GREEN : LCOL_YELLOW;
-            } else if (p->flags & LPATCH_FLAG_MODE) {
-                snprintf(g_banner, sizeof(g_banner), "Not changed: the camera's memory isn't as expected (%d)", rc);
-                g_banner_col = LCOL_RED;
             } else {
-                uint16_t m = 0, f = 0, n = 0;
-                kern_patches_get_precond_diag(&m, &f, &n);
-                snprintf(g_banner, sizeof(g_banner),
-                         "BLOCKED rc=%d (M=%04X F=%04X N=%04X)",
-                         rc, (unsigned)m, (unsigned)f, (unsigned)n);
+                /* rc -2: camera check failed, -3: stock words not found, modes: tables differ */
+                snprintf(g_banner, sizeof(g_banner), "%s", kern_patches_last_note());
                 g_banner_col = LCOL_RED;
             }
             break;

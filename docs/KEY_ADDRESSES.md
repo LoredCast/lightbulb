@@ -61,7 +61,8 @@ Confirmed: `0x0158` → `0x3B1`; `0x0159` → `0x3B3`; `0x015B` → `0x3B7`;
 
 | Item | Address |
 | :--- | ---: |
-| R2Y edge-NR control | `0x1_1DABF0D0` |
+| R2Y high-edge control, setup path (`IM_R2Y_Ctrl_HighEdge`, B25; was listed as edge-NR) | `0x1_1DABF0D0` |
+| R2Y edge-NR control (`IM_R2Y_Ctrl_Edge_NoiseReduction`) | `0x1_1DABEFE0` |
 | R2Y caller | `0x1_1D494328` |
 | Caller parameter bytes | `[x26+0xb8..0xbb]` |
 | R2Y parameter block | `[0x1_1DABF590] + (pipe << 19) + 0x2f88..0x2fe4` |
@@ -89,10 +90,10 @@ Details: [research log B23](../research/RESEARCH_LOG_B23.md).
 | RAW noise filter strength, 20 values | `0x1_0F883E56` | **Don't write:** part of the fixed settings, which the camera can save permanently ([B24](../research/RESEARCH_LOG_B24.md)) |
 | Spatial noise filter on/off | `0x1_1DA61254`, `0x1_1DA6126C` | `39400022`, `39400422` → `52800002` |
 | Color suppression on/off | `0x1_1DAC1698` | `33000062` → `D503201F` |
-| Brightness softening control | `0x1_1DAC4F44` | `B9330002` → `B933001F` |
-| Color softening control | `0x1_1DAC11D4` | `B9340002` → `B934001F` |
-| Edge detail control | `0x1_1DAC09B8` | `B9310003` → `B931001F` |
-| Edge curve control | `0x1_1DAC0ECC` | `B9321402` → `B932141F` |
+| Skin smoothing control (`SkinLpf`, `+0x3300`; B23 called it brightness softening) | `0x1_1DAC4F44` | `B9330002` → `B933001F` |
+| R2Y color NR control (`Color_NR`, `+0x3400`; B23 called it color softening) | `0x1_1DAC11D4` | `B9340002` → `B934001F` |
+| Edge dot-noise control (`EdgeDotNoise`, `+0x3100`; B23 called it edge detail) | `0x1_1DAC09B8` | `B9310003` → `B931001F` |
+| Color-reference edge adjust (`CRefEdgeAdj`, `+0x3214`; B23 called it edge curve) | `0x1_1DAC0ECC` | `B9321402` → `B932141F` |
 | 5.9K/6K time limit | `0x1_1CF7F9B4` | `1A801294` → `D503201F` |
 | ProRes size check | `0x1_1D064EC8` | `7100101F` → `7100201F` |
 | 800 Mbps check | `0x1_1D064F08` | `710C7C1F` → `713FFC1F` |
@@ -100,6 +101,16 @@ Details: [research log B23](../research/RESEARCH_LOG_B23.md).
 | Sensor timing table | `0x1_1EADAC00` | 3 unused rows reused |
 | Sensor mode per slot | `0x1_1EAB4C30` | |
 | Speed per slot (× 100) | `0x1_1EAB8470` | |
+
+## B25: setup path and 3DNR weight
+
+Details: [research log B25](../research/RESEARCH_LOG_B25.md). Code in RAM only.
+
+| Item | Address | Stock → changed |
+| :--- | ---: | :--- |
+| High / medium / low edge enable, setup path | `0x1_1DABF28C`, `0x1_1DABFA9C`, `0x1_1DAC02B8` | `33000222`, `33000222`, `33000122` → `121F7842` |
+| Chroma suppress enable, setup path | `0x1_1DAC148C` | `33000047` → `121F78E7` |
+| 3DNR weight read (`pq_3dnr.c`), all movie NR settings | `0x1_1D217654` | `12001C00` → `52800000` |
 
 ## RAW stills (not video)
 

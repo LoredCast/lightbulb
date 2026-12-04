@@ -6394,14 +6394,14 @@
 },
 {
 "stage": "5d_R2Y_EDGEDETAIL",
-"name": "R2Y Edge Detail & Curve",
+"name": "R2Y Edge Dot-Noise & CRef Edge Adj",
 "active": true,
 "summary": "detail=0x494af5c2 curve=0x9e729427",
 "va": "0x1630_3100 / 0x1630_3214"
 },
 {
 "stage": "5e_R2Y_LPF",
-"name": "R2Y Softening Filters (Y, C)",
+"name": "R2Y Skin LPF & Color NR",
 "active": false,
 "summary": "SLPF=0xc228dc86 CLPF=0xfe97cfe8",
 "va": "0x1630_3300 / 0x1630_3400"

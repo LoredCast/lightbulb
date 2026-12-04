@@ -3,7 +3,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <atomic>
 #include <functional>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -12,6 +14,8 @@
 #include "core/camera.h"
 #include "core/catalog.h"
 #include "core/guardrails.h"
+#include "core/jobs.h"
+#include "core/log.h"
 #include "core/modes.h"
 #include "core/mock_transport.h"
 #include "core/native_boot.h"
@@ -60,7 +64,8 @@ static void test_sha256() {
 
 static void test_catalog() {
   auto& c = builtin_catalog();
-  CHECK(c.patches.size() == 22);
+  CHECK(c.patches.size() == 23);
+  CHECK(c.find("tdnr_wght_max") && c.find("tdnr_wght_max")->choices.size() == 2);  // B25: code, not eep_fix
   CHECK(!c.find("b2r_hpf"));     // MMIO @0x16220970 cannot be written over USB (already OFF in V-Log)
   CHECK(!c.find("tdnr_wght"));   // EEPROM mirror @0x10F883E7E removed
   CHECK(!c.find("tdnr_bldof"));  // EEPROM mirror @0x10F881BD8 removed
@@ -74,8 +79,8 @@ static void test_catalog() {
         ++ops;
         if (op.stock) ++with_stock;
       }
-  CHECK(ops == 707);
-  CHECK(with_stock == 704);
+  CHECK(ops == 712);
+  CHECK(with_stock == 709);
 }
 
 static void test_guardrails() {
@@ -92,6 +97,17 @@ static void test_guardrails() {
   CHECK(addr_allowed(OpKind::Dram32, 0x11DD08858));
   CHECK(addr_allowed(OpKind::Dram16, 0x11F200680));
   CHECK(!addr_allowed(OpKind::Dram32, 0x11DD08856));  // misaligned
+  // B25 code sites: exactly these words, not their neighbours.
+  for (uint64_t a : {0x11DABF28Cull, 0x11DABFA9Cull, 0x11DAC02B8ull, 0x11DAC148Cull, 0x11D217654ull})
+    CHECK(addr_allowed(OpKind::Code32, a));
+  CHECK(!addr_allowed(OpKind::Code32, 0x11D217650) && !addr_allowed(OpKind::Code32, 0x11D217658));
+  CHECK(!addr_allowed(OpKind::Code32, 0x11DAC1488) && !addr_allowed(OpKind::Code32, 0x11DAC1490));
+  // B24: the RAM copies the camera can save to flash take no new write of any kind.
+  int persistent_ok = 0;
+  for (uint64_t a = 0x10F810000; a < 0x10F916400; a += 4)
+    for (OpKind k : {OpKind::Dram16, OpKind::Dram32, OpKind::Dram32Rmw, OpKind::Code32, OpKind::Mmio32})
+      if (addr_allowed(k, a)) ++persistent_ok;
+  CHECK(persistent_ok == 0);
   // Every op in the catalog must pass the guardrail (so nothing is silently skipped).
   int blocked = 0;
   for (auto& p : builtin_catalog().patches)
@@ -100,6 +116,15 @@ static void test_guardrails() {
         for (int k = 0; k < op.count; ++k)
           if (!addr_allowed(op.kind, op.addr + uint64_t(k) * op.effective_stride())) ++blocked;
   CHECK(blocked == 0);
+  // And no catalog op lies in those persistent copies.
+  int persistent_ops = 0;
+  for (auto& p : builtin_catalog().patches)
+    for (auto& ch : p.choices)
+      for (auto& op : ch.ops) {
+        uint64_t end = op.addr + uint64_t(op.count) * op.effective_stride();
+        if (op.addr < 0x10F916400 && end > 0x10F810000) ++persistent_ops;
+      }
+  CHECK(persistent_ops == 0);
 }
 
 // Byte-for-byte parity with the original Python bridge: for every patch choice
@@ -137,7 +162,7 @@ static void test_apply_parity() {
       std::printf("  parity mismatch for %s\n", g["selections"].dump().c_str());
     }
   }
-  CHECK(cases == 42);
+  CHECK(cases == 43);
   CHECK(mismatched == 0);
 }
 
@@ -148,7 +173,7 @@ static void test_status_and_restore() {
   CHECK(st->pre.ok);
   CHECK(st->boot_hook_armed == false);  // sitea stock
   CHECK(!st->os_running);
-  CHECK(st->patch_states.size() == 22);
+  CHECK(st->patch_states.size() == 23);
   CHECK(st->patch_states["rec_cs6k"] == 0);
 
   auto rep = cam.apply({{"rec_cs6k", 1}, {"tdnr_alpha", 1}}, false);
@@ -186,7 +211,8 @@ static void test_status_and_restore() {
     if (f < last_frac) monotonic = false;
     last_frac = f;
   };
-  for (const char* pid : {"r2y_ynr", "tdnr_alpha", "cnr_otf_c", "r2y_edge", "r2y_edge_detail"}) {
+  for (const char* pid : {"r2y_ynr", "tdnr_alpha", "cnr_otf_c", "r2y_edge", "r2y_edge_detail", "r2y_csy",
+                          "tdnr_wght_max"}) {
     last_frac = -1.f;
     auto r = cam_proc.apply({{pid, 1}}, false, track);
     CHECK(r.ok() && r->has_code_writes && r->caches_flushed && r->verify_failed.empty());
@@ -958,8 +984,62 @@ static void test_safety_hardening() {
   }
 }
 
+// Activity log file, step lines and failure details: what a user copies into a bug report.
+static void test_log_and_jobs() {
+  namespace fs = std::filesystem;
+  fs::path dir = fs::temp_directory_path() / ("lb_log_test_" + std::to_string(std::rand()));
+  fs::remove_all(dir);
+  log_info("before the file");  // earlier lines are written when the file is set
+  ActivityLog::get().set_file(dir / "studio.log");
+  CHECK(ActivityLog::get().file() == dir / "studio.log");
+
+  JobRunner jobs;
+  std::atomic<int> done{0};
+  jobs.submit("Test task", [&](JobContext& ctx) -> Status {
+    ctx.progress("Reading block (1/3)", 0.1f);
+    ctx.progress("Reading block (2/3)", 0.5f);  // same step: no second log line
+    ctx.progress("Checking values at 0x11D217654", 0.9f);
+    ++done;
+    return err("value at 0x11D217654 is 0x12001c01, expected 0x12001c00");
+  });
+  for (int i = 0; i < 500 && (done == 0 || jobs.busy()); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  auto oc = jobs.last_outcome();
+  CHECK(oc && !oc->ok && oc->stage == "Checking values at 0x11D217654");
+  std::string d = oc ? oc->details() : "";
+  CHECK(d.find("Task: Test task (failed)") != std::string::npos);
+  CHECK(d.find("Last step: Checking values at 0x11D217654") != std::string::npos);
+  CHECK(d.find("Error: value at 0x11D217654") != std::string::npos);
+  CHECK(d.find("Took: ") != std::string::npos);
+
+  std::string all = ActivityLog::get().text();
+  auto count = [&](const std::string& needle) {
+    size_t n = 0;
+    for (size_t at = all.find(needle); at != std::string::npos; at = all.find(needle, at + 1)) ++n;
+    return n;
+  };
+  CHECK(count("Test task: started") == 1);
+  CHECK(count("Reading block") == 1);
+  CHECK(count("ERROR Test task: failed (") == 1);
+  CHECK(count("during \"Checking values at 0x11D217654\": value at") == 1);
+
+  std::ifstream f(dir / "studio.log");
+  std::string file((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  CHECK(file.find("INFO  before the file") != std::string::npos);
+  CHECK(file.find("ERROR Test task: failed") != std::string::npos);
+  // Lines carry the date and milliseconds: "YYYY-MM-DD HH:MM:SS.mmm LEVEL text".
+  auto nl = file.find("INFO  before the file");
+  CHECK(nl != std::string::npos && nl >= 24 && file[nl - 5] == '.' && file[nl - 24 + 4] == '-');
+
+  CHECK(format_duration(std::chrono::milliseconds(850)) == "850 ms");
+  CHECK(format_duration(std::chrono::milliseconds(3200)) == "3.2 s");
+  CHECK(format_duration(std::chrono::milliseconds(125000)) == "2 min 05 s");
+  ActivityLog::get().set_file({});
+  fs::remove_all(dir);
+}
+
 int main() {
   struct { const char* name; void (*fn)(); } tests[] = {
+      {"activity log file and job details", test_log_and_jobs},
       {"sha256", test_sha256},
       {"updates from GitHub", test_updates},
       {"catalog", test_catalog},

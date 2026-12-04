@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+**Lightbulb OS and Studio: processing patches** ([B25](research/RESEARCH_LOG_B25.md))
+- Sharpening and color suppression are now also switched off in the pipeline setup code. Before, a mode change could turn them back on. Not tested on a camera.
+- New, experimental: **3DNR Weight Max (code)**. One instruction gives every temporal NR weight its maximum at any NR setting. It replaces the removed eep_fix patch and writes only code in RAM. Not tested on a camera.
+- Three labels were wrong: "Softening Filters" is skin smoothing and R2Y color NR; "Edge Detail and Curve" is the edge dot-noise filter and color-reference edge adjust; "Post-R2Y Chroma NR" also covers offline chroma NR. The ISP audit uses the new names too.
+- The all-off preset now covers 10 patches. Tests check that no patch and no allowed address touches the RAM copies the camera can save (0x1_0F81_0000 to 0x1_0F91_63FF).
+
+**Lightbulb OS: easier to trace**
+- Log lines start with the time since boot, e.g. `[   12.345]`. A full log says so instead of stopping silently.
+- Each patch change logs how many values were written, already set, blocked or not as expected.
+- A patch that could not be applied stays at stock. The menu shows why in red, with the address and the value found. Before, it showed as on.
+- A start screen shows while settings and patches load from the card. A saved patch that fails at boot shows on Home.
+- Module starts log how long they took.
+
+**Studio: easier to trace**
+- The activity log is also written to `logs/studio.log` in the app's data folder, with date and milliseconds. "Copy log" and "Show log file" are above the list; a click on a line copies it.
+- Each task logs its start, each new step, and how long it took. A failure names the step it failed in.
+- Failures have a Copy button with time, task, last step, duration and full error. Results, camera log and card log can be copied too.
+- Long tasks show how long they have been running. If a step takes more than 8 seconds, it says so and whether Cancel is safe.
+- The first camera check shows which step it is on.
+- `mode_lab.py verify-nr` no longer checks the removed eep_fix patches and checks the new code sites.
+
 ## Studio 2.2.0, OS 1.4
 
 **Lightbulb OS 1.4**

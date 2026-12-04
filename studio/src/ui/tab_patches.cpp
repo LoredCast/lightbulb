@@ -23,7 +23,7 @@ static bool is_processing(const Patch& p) { return p.group == "NR OFF" || p.grou
 
 // Patches with a recorded camera test. The rest are on the Experimental page.
 static bool tested(const Patch& p) {
-  for (const char* id : {"tdnr_spnr", "r2y_csy", "r2y_lpf", "r2y_edge_detail"})
+  for (const char* id : {"tdnr_spnr", "r2y_csy", "r2y_lpf", "r2y_edge_detail", "tdnr_wght_max"})
     if (p.id == id) return false;
   return is_processing(p);
 }

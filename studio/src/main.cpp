@@ -51,6 +51,7 @@ Args parse(int argc, char** argv) {
     else if (s == "--demo-patches") a.app.demo_patches = true;
     else if (s == "--demo-deploy") a.app.demo_deploy = true;
     else if (s == "--settings") a.app.open_settings = true;
+    else if (s == "--activity") a.app.show_activity = true;
     else if (s == "--tab") {
       std::string t = next();
       a.app.initial_tab = t == "start" || t == "camera" ? lb::ui::TabStart : t == "diagnostics" ? lb::ui::TabDiag : t == "patches" ? lb::ui::TabPatches : lb::ui::TabSd;

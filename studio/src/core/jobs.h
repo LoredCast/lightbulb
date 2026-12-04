@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -34,7 +35,12 @@ struct JobOutcome {
   bool ok = true;
   std::string title;    // "SD card updated"
   std::string message;  // details or error text
+  std::string stage;    // the last step reported before it ended ("" if none)
+  std::chrono::milliseconds elapsed{0};
+  std::chrono::system_clock::time_point finished;
   uint64_t seq = 0;
+  // Everything needed to report it: when, what, which step, how long, the full error.
+  std::string details() const;
 };
 
 class JobRunner {
@@ -60,6 +66,9 @@ class JobRunner {
     float fraction = -1.f;  // <0 => indeterminate
     size_t queued = 0;
     bool user_work = false;  // a non-quiet job is running or waiting
+    std::chrono::steady_clock::time_point started{}, stage_since{};  // stage_since: last new step
+    std::chrono::milliseconds elapsed() const;
+    std::chrono::milliseconds stage_elapsed() const;  // time since the step last changed
   };
   View view() const;
   std::optional<JobOutcome> last_outcome() const;
@@ -81,6 +90,7 @@ class JobRunner {
   std::function<void()> wake_fn_;
   std::atomic<bool> wake_pending_{false};
   std::atomic<bool> cancel_{false};
+  std::string logged_stage_;  // worker thread only: last step written to the activity log
   bool stop_ = false;
   std::thread thread_;
 };

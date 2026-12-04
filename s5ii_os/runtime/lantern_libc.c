@@ -101,6 +101,8 @@ static heap_pool_t g_doom_arena;
 static volatile uint8_t *g_log_buf = NULL;
 static size_t            g_log_cap = 0;
 static uint32_t          g_log_pos = 0;
+static bool              g_log_full = false;
+static uint64_t          g_log_t0   = 0;  /* CNTVCT at libc init: log lines carry ms since then */
 
 static lantern_jmp_buf  *g_exit_jmp  = NULL;
 static int               g_exit_code = 0;
@@ -169,9 +171,11 @@ void lantern_libc_init(uintptr_t kheap_base, size_t kheap_size,
     pool_init(&g_kheap, kheap_base, kheap_size, 0x4B485031U);
     pool_init(&g_doom_arena, doom_arena_base, doom_arena_size, 0x444D4131U);
 
-    g_log_buf = (volatile uint8_t *)log_base;
-    g_log_cap = log_size;
-    g_log_pos = 0;
+    g_log_buf  = (volatile uint8_t *)log_base;
+    g_log_cap  = log_size;
+    g_log_pos  = 0;
+    g_log_full = false;
+    g_log_t0   = lantern_cntvct();
     if (g_log_buf && g_log_cap > 0)
         g_log_buf[0] = 0;
 
@@ -196,12 +200,22 @@ uint32_t lantern_log_length(void)      { return g_log_pos; }
 void lantern_set_exit_jmp(lantern_jmp_buf *env) { g_exit_jmp = env; }
 int  lantern_last_exit_code(void)      { return g_exit_code; }
 
+#define LOG_FULL_NOTE "\n[log full: later lines were dropped]\n"
+
 static void log_putc(char c)
 {
-    if (!g_log_buf || g_log_cap < 2)
+    if (!g_log_buf || g_log_cap < 2 || g_log_full)
         return;
-    if (g_log_pos + 1 < g_log_cap) {
+    size_t reserve = (g_log_cap > 128U) ? sizeof(LOG_FULL_NOTE) : 0U;
+    if (g_log_pos + 1 + reserve < g_log_cap) {
         g_log_buf[g_log_pos++] = (uint8_t)c;
+        g_log_buf[g_log_pos]   = 0;
+        return;
+    }
+    /* Say so once, instead of cutting the log off without a trace. */
+    g_log_full = true;
+    for (const char *m = LOG_FULL_NOTE; reserve && *m && g_log_pos + 1 < g_log_cap; m++) {
+        g_log_buf[g_log_pos++] = (uint8_t)*m;
         g_log_buf[g_log_pos]   = 0;
     }
 }
@@ -689,8 +703,15 @@ int printf(const char *fmt, ...)
     return r;
 }
 
+/* Kernel log lines start with the time since boot, "[   12.345] ", so a log
+ * read over USB or from the card shows what happened when, and what was slow. */
 void lantern_log_printf(const char *fmt, ...)
 {
+    bool bol = (g_log_pos == 0U) || (g_log_buf && g_log_buf[g_log_pos - 1U] == (uint8_t)'\n');
+    if (bol && fmt && fmt[0] != '\0' && fmt[0] != '\n') {
+        uint64_t ms = (lantern_cntvct() - g_log_t0) / 24000ULL; /* S5II_TICKS_PER_MS */
+        printf("[%5u.%03u] ", (unsigned)(ms / 1000ULL), (unsigned)(ms % 1000ULL));
+    }
     va_list ap;
     va_start(ap, fmt);
     vprintf(fmt, ap);

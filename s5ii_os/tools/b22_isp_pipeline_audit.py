@@ -263,23 +263,23 @@ def decode_snapshot(snap: dict[str, Any]) -> dict[str, Any]:
         "va": "0x1630_2F80 / 3000 / 3080",
     })
 
-    # 5d. R2Y edge detail and curve
+    # 5d. R2Y edge dot-noise (+0x3100) and color-reference edge adjust (+0x3214)
     edt = mwords("r2y_edge_detail")
     ecv = mwords("r2y_edge_curve")
     stages.append({
         "stage": "5d_R2Y_EDGEDETAIL",
-        "name": "R2Y Edge Detail & Curve",
+        "name": "R2Y Edge Dot-Noise & CRef Edge Adj",
         "active": bool(edt[0] & 0x11 or ecv[0] & 1) if edt and ecv else None,
         "summary": f"detail=0x{edt[0]:08x} curve=0x{ecv[0]:08x}" if edt and ecv else "missing",
         "va": "0x1630_3100 / 0x1630_3214",
     })
 
-    # 5e. R2Y low-pass (softening) filters
+    # 5e. R2Y skin low-pass (SkinLpf, +0x3300) and color NR (Color_NR, +0x3400)
     slpf = mwords("r2y_slpf")
     clpf = mwords("r2y_clpf")
     stages.append({
         "stage": "5e_R2Y_LPF",
-        "name": "R2Y Softening Filters (Y, C)",
+        "name": "R2Y Skin LPF & Color NR",
         "active": bool(slpf[0] & 0x1110011 or clpf[0] & 0x11) if slpf and clpf else None,
         "summary": f"SLPF=0x{slpf[0]:08x} CLPF=0x{clpf[0]:08x}" if slpf and clpf else "missing",
         "va": "0x1630_3300 / 0x1630_3400",

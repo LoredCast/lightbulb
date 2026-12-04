@@ -111,6 +111,12 @@ static void host_tdnr_ensure_init(void)
         host_code_seed(0x11DAC11D4UL, 0xB9340002U);
         host_code_seed(0x11DAC09B8UL, 0xB9310003U);
         host_code_seed(0x11DAC0ECCUL, 0xB9321402U);
+        /* B25: setup-path enable bits and the 3DNR weight read */
+        host_code_seed(S5II_SW_R2Y_HIGHEDGE_CFG_VA, S5II_SW_R2Y_HIGHEDGE_CFG_STOCK);
+        host_code_seed(S5II_SW_R2Y_MEDEDGE_CFG_VA,  S5II_SW_R2Y_MEDEDGE_CFG_STOCK);
+        host_code_seed(S5II_SW_R2Y_LOWEDGE_CFG_VA,  S5II_SW_R2Y_LOWEDGE_CFG_STOCK);
+        host_code_seed(S5II_SW_R2Y_CSY_CFG_VA,      S5II_SW_R2Y_CSY_CFG_STOCK);
+        host_code_seed(S5II_SW_TDNR_WGHT_VA,        S5II_SW_TDNR_WGHT_STOCK);
         host_code_seed(0x11CF7F9B4UL, 0x1A801294U);
         /* MOVZ dimension sites for 5.9K/CS6K and 6K Open Gate */
         host_code_seed(0x11CE5A05CUL, 0x5282E000U); /* 5888 */
@@ -224,9 +230,10 @@ bool kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes
         if (addr >= 0x11DABEEB0UL && end <= 0x11DAC0700UL) return true; /* IM_R2Y */
         static const uint32_t k_code[][2] = { /* 0x1_0000_0000 + [lo, hi) */
             { 0x1DA61254U, 0x1DA61270U }, /* Spatial NR */
-            { 0x1DAC09B8U, 0x1DAC09BCU }, { 0x1DAC0ECCU, 0x1DAC0ED0U }, /* Edge detail, curve */
-            { 0x1DAC11D4U, 0x1DAC11D8U }, { 0x1DAC4F44U, 0x1DAC4F48U }, /* Softening filters */
-            { 0x1DAC1698U, 0x1DAC169CU }, /* Color suppression */
+            { 0x1DAC09B8U, 0x1DAC09BCU }, { 0x1DAC0ECCU, 0x1DAC0ED0U }, /* Edge dot-noise, CRef edge adjust */
+            { 0x1DAC11D4U, 0x1DAC11D8U }, { 0x1DAC4F44U, 0x1DAC4F48U }, /* R2Y color NR, skin smoothing */
+            { 0x1DAC1698U, 0x1DAC169CU }, { 0x1DAC148CU, 0x1DAC1490U }, /* Color suppression (tuning, setup) */
+            { 0x1D217654U, 0x1D217658U }, /* pq_3dnr.c weight read */
             { 0x1CF7F9B4U, 0x1CF7F9B8U }, /* 5.9K/6K time limit */
             { 0x1D064EC8U, 0x1D064ECCU }, { 0x1D064F08U, 0x1D064F0CU }, /* ProRes size, All-Intra rate gates */
             /* Recording modes: image size, live view, menu badge */
@@ -434,8 +441,35 @@ static void restore_cell(uint8_t kind, uintptr_t addr)
     cell_write(kind, addr, sc->orig_val);
 }
 
-static void apply_choice_ops(const lantern_patch_t *p, const lantern_patch_choice_t *ch, bool only_if_diff)
+/* What one apply did, so the menu and the log can say exactly what happened. */
+typedef struct {
+    uint16_t written;    /* cells changed */
+    uint16_t already;    /* cells that already held the patched value */
+    uint16_t blocked;    /* ops refused by the address guardrail */
+    uint16_t mismatch;   /* code words that were neither stock nor patched */
+    uint16_t mode_owned; /* cells a recording mode is using right now */
+    uintptr_t first_bad; /* first blocked or mismatched address */
+    uint32_t  bad_cur, bad_exp;
+} apply_result_t;
+
+static char     g_last_note[96];
+static uint32_t g_problem_count = 0; /* patch changes that were refused or only partly applied */
+
+const char *kern_patches_last_note(void)     { return g_last_note; }
+uint32_t    kern_patches_problem_count(void) { return g_problem_count; }
+
+static void note_bad(apply_result_t *r, uintptr_t addr, uint32_t cur, uint32_t exp)
 {
+    if (r->first_bad != 0U) return;
+    r->first_bad = addr;
+    r->bad_cur   = cur;
+    r->bad_exp   = exp;
+}
+
+static apply_result_t apply_choice_ops(const lantern_patch_t *p, const lantern_patch_choice_t *ch, bool only_if_diff)
+{
+    apply_result_t r;
+    memset(&r, 0, sizeof(r));
     for (uint8_t i = 0; i < ch->op_count; i++) {
         const lantern_patch_op_t *op = &ch->ops[i];
         uint8_t cnt = op->count ? op->count : 1U;
@@ -445,23 +479,36 @@ static void apply_choice_ops(const lantern_patch_t *p, const lantern_patch_choic
         uint16_t stride = op->stride ? op->stride : ((op->kind == LPATCH_OP_DRAM16) ? 2U : 4U);
         uint32_t elem_sz = (op->kind == LPATCH_OP_DRAM16) ? 2U : 4U;
         uint32_t span = (uint32_t)(cnt - 1U) * (uint32_t)stride + elem_sz;
-        if (!kern_patches_addr_allowed(op->kind, op->addr, span))
+        if (!kern_patches_addr_allowed(op->kind, op->addr, span)) {
+            if (!only_if_diff)
+                lantern_log_printf("PATCH: %s op %u kind=%u @0x%lx span=%u refused by address guard\n",
+                                   p->id, (unsigned)i, (unsigned)op->kind, (unsigned long)op->addr, (unsigned)span);
+            r.blocked++;
+            note_bad(&r, op->addr, 0U, 0U);
             continue;
+        }
 
         if (only_if_diff && op->kind == LPATCH_OP_MMIO32)
             continue;
 
         if (op->kind == LPATCH_OP_CODE32) {
-            if (kern_modes_owns(op->kind, op->addr)) continue; /* recording modes win */
+            if (kern_modes_owns(op->kind, op->addr)) { r.mode_owned++; continue; } /* recording modes win */
             uint32_t cur = cell_read(LPATCH_OP_CODE32, op->addr);
             if (cur != op->clear_mask && cur != op->set_val) {
-                lantern_log_printf("PATCH: CODE32 mismatch @0x%lx cur=0x%08x exp=0x%08x; skipped\n",
-                                   (unsigned long)op->addr, (unsigned)cur, (unsigned)op->clear_mask);
+                if (!only_if_diff) /* the background re-assert would repeat this every tick */
+                    lantern_log_printf("PATCH: %s CODE32 mismatch @0x%lx cur=0x%08x exp=0x%08x (or 0x%08x); skipped\n",
+                                       p->id, (unsigned long)op->addr, (unsigned)cur, (unsigned)op->clear_mask,
+                                       (unsigned)op->set_val);
+                r.mismatch++;
+                note_bad(&r, op->addr, cur, op->clear_mask);
                 continue;
             }
             if (!only_if_diff) save_cell_once(LPATCH_OP_CODE32, op->addr);
             if (cur != op->set_val) {
                 cell_write(LPATCH_OP_CODE32, op->addr, op->set_val);
+                r.written++;
+            } else {
+                r.already++;
             }
             continue;
         }
@@ -469,14 +516,18 @@ static void apply_choice_ops(const lantern_patch_t *p, const lantern_patch_choic
         for (uint8_t k = 0; k < cnt; k++) {
             uintptr_t a = op->addr + (uintptr_t)k * (uintptr_t)stride;
             if (!only_if_diff) save_cell_once(op->kind, a);
-            if (kern_modes_owns(op->kind, a)) continue;
+            if (kern_modes_owns(op->kind, a)) { r.mode_owned++; continue; }
             uint32_t cur = cell_read(op->kind, a);
             uint32_t tgt = (cur & ~op->clear_mask) | op->set_val;
             if (!only_if_diff || cur != tgt) {
                 cell_write(op->kind, a, tgt);
+                r.written++;
+            } else {
+                r.already++;
             }
         }
     }
+    return r;
 }
 
 static void restore_choice_ops(const lantern_patch_t *p, const lantern_patch_choice_t *ch)
@@ -681,10 +732,10 @@ static void register_builtin_patches(void)
     c = add_choice(p, "DISABLED (SW OFF)");
     add_code32(c, S5II_SW_R2Y_EDGENR_VA, S5II_SW_R2Y_EDGENR_STOCK, 0x121F7842U);
 
-    /* 6) Post-R2Y Chroma NR Software Bypass (IM_CNR_OTF_Ctrl_C @0x11DA69C78..CA4 & 8E4..918) */
+    /* 6) Chroma NR: live IM_CNR_OTF_Ctrl_C @0x11DA69C78..CA4 and offline IM_CNR_OFL_Ctrl_C @0x11DA698E4..918 */
     p = reg_patch(
-        "cnr_otf_c", "Post-R2Y Chroma NR (SW)",
-        "SW bypass: IM_CNR_OTF_Ctrl_C -> OTF_C mid/low/edge=0 (PCLK-safe)",
+        "cnr_otf_c", "Chroma NR (live + offline)",
+        "IM_CNR_OTF_Ctrl_C and IM_CNR_OFL_Ctrl_C: chroma NR off",
         LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (ACTIVE)");
     c = add_choice(p, "DISABLED (SW OFF)");
     add_code32(c, S5II_SW_CNR_OTFC_0_VA,  S5II_SW_CNR_OTFC_0_STOCK,  0xD503201FU);
@@ -703,28 +754,39 @@ static void register_builtin_patches(void)
     add_code32(c, 0x11DA61254UL, 0x39400022U, 0x52800002U); /* mov w2, #0 */
     add_code32(c, 0x11DA6126CUL, 0x39400422U, 0x52800002U);
 
-    /* Color suppression (CSYCTL bit 0) */
+    /* Color suppression (CSYCTL bit 0), tuning path and setup path (B25) */
     p = reg_patch(
         "r2y_csy", "Color Suppression",
         "Fades color in shadows and highlights. Off = color kept",
         LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (ACTIVE)");
     c = add_choice(p, "DISABLED (SW OFF)");
-    add_code32(c, 0x11DAC1698UL, 0x33000062U, 0xD503201FU);
+    add_code32(c, S5II_SW_R2Y_CSY_VA,     S5II_SW_R2Y_CSY_STOCK,     0xD503201FU); /* nop */
+    add_code32(c, S5II_SW_R2Y_CSY_CFG_VA, S5II_SW_R2Y_CSY_CFG_STOCK, 0x121F78E7U); /* and w7, w7, #~1 */
 
-    /* Low-pass filters on brightness (SLPFCTL) and color (CLPFCTL) */
+    /* Skin smoothing (IM_R2Y_Fr2y_IQ_Ctrl_SkinLpf, +0x3300) and R2Y color NR (IM_R2Y_Ctrl_Color_NR, +0x3400) */
     p = reg_patch(
-        "r2y_lpf", "Softening Filters (Y, C)",
-        "Brightness and color low-pass filters, off in every setting",
+        "r2y_lpf", "Skin Smoothing + Color NR",
+        "Skin smoothing filter and R2Y color NR off in every setting",
         LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (AUTO)");
     c = add_choice(p, "DISABLED (SW OFF)");
     add_code32(c, 0x11DAC4F44UL, 0xB9330002U, 0xB933001FU); /* str wzr */
     add_code32(c, 0x11DAC11D4UL, 0xB9340002U, 0xB934001FU);
 
+    /* 3DNR weights at maximum in every movie NR setting (pq_3dnr.c, B25). Code only:
+     * the old table patch (tdnr_wght) wrote eep_fix and was removed in B24. */
+    p = reg_patch(
+        "tdnr_wght_max", "3DNR Weight Max (code)",
+        "Least temporal blending at any NR setting (code, not eep_fix)",
+        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (BY NR)");
+    c = add_choice(p, "MAX WEIGHT (0x7FF)");
+    add_code32(c, S5II_SW_TDNR_WGHT_VA, S5II_SW_TDNR_WGHT_STOCK, 0x52800000U); /* mov w0, #0 */
+
     /* ========================================================================
      * SECTION 2: SHARPENING / EDGE ENHANCEMENT — Software-Level Bypasses
      * ======================================================================== */
 
-    /* 7) R2Y Sharpening H/M/L Software Bypass (IM_R2Y_Ctrl_High/Med/LowEdge + .bss shadow) */
+    /* 7) R2Y Sharpening H/M/L: tuning path (IM_R2Y_Fr2y_IQ_Ctrl_*Edge), its .bss shadow,
+     *    and the setup path (IM_R2Y_Ctrl_*Edge from ce_imgpipe_r2y_set_config, B25) */
     p = reg_patch(
         "r2y_edge", "R2Y Sharpening H/M/L (SW)",
         "SW bypass: High/Med/Low Edge en=0 inside IM_R2Y (0 MMIO bangs)",
@@ -733,14 +795,18 @@ static void register_builtin_patches(void)
     add_code32(c, S5II_SW_R2Y_HIGHEDGE_VA, S5II_SW_R2Y_HIGHEDGE_STOCK, 0x121F7842U);
     add_code32(c, S5II_SW_R2Y_MEDEDGE_VA,  S5II_SW_R2Y_MEDEDGE_STOCK,  0x121F7842U);
     add_code32(c, S5II_SW_R2Y_LOWEDGE_VA,  S5II_SW_R2Y_LOWEDGE_STOCK,  0x121F7842U);
+    add_code32(c, S5II_SW_R2Y_HIGHEDGE_CFG_VA, S5II_SW_R2Y_HIGHEDGE_CFG_STOCK, 0x121F7842U);
+    add_code32(c, S5II_SW_R2Y_MEDEDGE_CFG_VA,  S5II_SW_R2Y_MEDEDGE_CFG_STOCK,  0x121F7842U);
+    add_code32(c, S5II_SW_R2Y_LOWEDGE_CFG_VA,  S5II_SW_R2Y_LOWEDGE_CFG_STOCK,  0x121F7842U);
     add_op(c, LPATCH_OP_DRAM32, S5II_R2Y_HIGHEDGE_SHDW_VA, 0x1U, 0U, 1U, 4U);
     add_op(c, LPATCH_OP_DRAM32, S5II_R2Y_LOWEDGE_SHDW_VA,  0x1U, 0U, 1U, 4U);
     add_op(c, LPATCH_OP_DRAM32, S5II_R2Y_MEDEDGE_SHDW_VA,  0x1U, 0U, 1U, 4U);
 
-    /* 8) Edge detail (EGDTCTL) and edge curve (EGCRVCTL) */
+    /* 8) Edge dot-noise (IM_R2Y_Ctrl_EdgeDotNoise, +0x3100) and color-reference
+     *    edge adjust (IM_R2Y_Ctrl_CRefEdgeAdj, +0x3214) */
     p = reg_patch(
-        "r2y_edge_detail", "Edge Detail and Curve",
-        "Rest of the sharpening block: edge detail and edge curve off",
+        "r2y_edge_detail", "Edge Dot-Noise + CRef Adj",
+        "Edge dot-noise filter and color-reference edge adjust off",
         LPATCH_GRP_SHARPEN, LPATCH_FLAG_NONE, "STOCK (ACTIVE)");
     c = add_choice(p, "DISABLED (SW OFF)");
     add_code32(c, 0x11DAC09B8UL, 0xB9310003U, 0xB931001FU);
@@ -1084,6 +1150,10 @@ int kern_patches_set_choice(uint32_t idx, uint8_t choice)
         kern_patches_get_precond_diag(&m, &f, &n);
         lantern_log_printf("PATCH: precond fail (M=0x%04x F=0x%04x N=0x%04x); refusing '%s'\n",
                            (unsigned)m, (unsigned)f, (unsigned)n, p->id);
+        snprintf(g_last_note, sizeof(g_last_note),
+                 "%s NOT applied: camera check M=%04X(0157) F=%04X(0374) N=%04X(A680)",
+                 p->id, (unsigned)m, (unsigned)f, (unsigned)n);
+        g_problem_count++;
         return -2;
     }
 
@@ -1094,6 +1164,12 @@ int kern_patches_set_choice(uint32_t idx, uint8_t choice)
         int rc = kern_modes_apply(modes_mask_with(p, choice != 0U));
         if (rc == 0) p->cur_choice = choice;
         lantern_log_printf("PATCH: %s -> %s (rc=%d)\n", p->id, p->choices[choice].label, rc);
+        if (rc == 0) snprintf(g_last_note, sizeof(g_last_note), "%s -> %s", p->id, p->choices[choice].label);
+        else {
+            snprintf(g_last_note, sizeof(g_last_note), "%s NOT changed: mode tables not as expected (rc=%d, see log)",
+                     p->id, rc);
+            g_problem_count++;
+        }
         return rc;
     }
 
@@ -1101,10 +1177,37 @@ int kern_patches_set_choice(uint32_t idx, uint8_t choice)
         restore_choice_ops(p, &p->choices[prev]);
     }
     p->cur_choice = choice;
-    if (choice > 0U) {
-        apply_choice_ops(p, &p->choices[choice], false);
+    if (choice == 0U) {
+        snprintf(g_last_note, sizeof(g_last_note), "%s: back to stock", p->id);
+        lantern_log_printf("PATCH: %s -> [0] %s (restored)\n", p->id, p->choices[0].label);
+    } else {
+        apply_result_t r = apply_choice_ops(p, &p->choices[choice], false);
+        uint32_t bad = (uint32_t)r.blocked + (uint32_t)r.mismatch;
+        lantern_log_printf("PATCH: %s -> [%u] %s: %u written, %u already set, %u mode-owned, %u blocked, %u mismatch\n",
+                           p->id, (unsigned)choice, p->choices[choice].label, (unsigned)r.written,
+                           (unsigned)r.already, (unsigned)r.mode_owned, (unsigned)r.blocked, (unsigned)r.mismatch);
+        if (bad != 0U && r.written == 0U && r.already == 0U) {
+            /* Nothing took effect: say so and keep showing stock. */
+            restore_choice_ops(p, &p->choices[choice]);
+            p->cur_choice = 0U;
+            if (r.mismatch)
+                snprintf(g_last_note, sizeof(g_last_note), "%s NOT applied: 0x%lx is 0x%08x, expected 0x%08x",
+                         p->id, (unsigned long)r.first_bad, (unsigned)r.bad_cur, (unsigned)r.bad_exp);
+            else
+                snprintf(g_last_note, sizeof(g_last_note), "%s NOT applied: 0x%lx refused by address guard",
+                         p->id, (unsigned long)r.first_bad);
+            lantern_log_printf("PATCH: %s\n", g_last_note);
+            g_problem_count++;
+            return -3;
+        }
+        if (bad != 0U) {
+            g_problem_count++;
+            snprintf(g_last_note, sizeof(g_last_note), "%s partly applied: %u of %u skipped, first 0x%lx (see log)",
+                     p->id, (unsigned)bad, (unsigned)(bad + r.written + r.already), (unsigned long)r.first_bad);
+        } else
+            snprintf(g_last_note, sizeof(g_last_note), "%s: %u written, %u already set",
+                     p->id, (unsigned)r.written, (unsigned)r.already);
     }
-    lantern_log_printf("PATCH: %s -> [%u] %s\n", p->id, (unsigned)choice, p->choices[choice].label);
     /* The menu copies hold what the stock tables had; make them again if this patch changed those. */
     if (kern_modes_mask() != 0U && strcmp(p->id, "rec_extra_menu") == 0)
         (void)kern_modes_apply(kern_modes_mask());
