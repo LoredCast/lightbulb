@@ -801,7 +801,14 @@ static void test_updates() {
 // The numbers below come from running mode_lab.py (see the conflict table in its data).
 static void test_modes() {
   auto& c = builtin_modes();
-  CHECK(c.modes.size() == 28 && c.cells.size() == 829 && c.stub.size() == 496);
+  CHECK(c.modes.size() == 28 && c.cells.size() == 824 && c.stub.size() == 496);
+  // The display aspect code (get_movie_aspect and its caller) stays stock: changing it to 3:2
+  // made 3K Open Gate 50/60p crash the camera in live view.
+  bool display_code = false;
+  for (auto& x : c.cells)
+    display_code |= (x.addr >= 0x11CF781B0 && x.addr < 0x11CF782B0) || (x.addr >= 0x11D061F00 && x.addr < 0x11D061F70);
+  CHECK(!display_code);
+  CHECK(!addr_allowed(OpKind::Code32, 0x11D061F10) && !addr_allowed(OpKind::Code32, 0x11CF78234));
   std::set<std::string> groups;
   for (auto& m : c.modes) {
     std::set<uint16_t> ids;

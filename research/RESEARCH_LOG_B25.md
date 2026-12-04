@@ -102,3 +102,11 @@ Demosaic, defect-pixel correction and compression always stay on. RAW is the onl
 
 - Lightbulb OS log lines carry the time since boot. Each patch change logs written, already-set, blocked and mismatched counts. A patch whose every value was blocked or not as expected stays at stock, and the menu shows the address and value found.
 - Studio writes its activity log to `logs/studio.log`, logs each task's steps and duration, and every error can be copied.
+
+## Recording modes: live view crash with 3K Open Gate 50/60p
+
+- Reported on the camera: with Studio 2.2.0/2.3.0 data, 3K Open Gate 50/60p crashes the camera as soon as it is selected and live view starts. `[PROVEN]`
+- The mode recorded clean at 59.94p in B23. After that test, three things changed: the tile row tables moved to other 66-byte slots, the menu names of the 4K 59.94p/50p entries were replaced, and the display aspect code was patched. `[PROVEN]` by diffing `mode_lab.py` v7 against v9.
+- The new slots (`0x1_1DD1_2624`, `…2D9E`, `…3518`, `…3452`) hold row tables, but no pointer in the dump and no `adrp`/`add` pair in the code refers to them. The name strings sit in a fixed-stride table without pointers and only change text. Both are unlikely causes. `[INFERRED]`
+- The display aspect patch changed `get_movie_aspect` (`0x1_1D06_1EE0`) and its caller at `0x1_1CF7_8234`/`…82A4` to return 3:2 (`0x200`) instead of 16:9 for every 16:9 quality, and XPan (`0x900`) for the XPan modes. Stock returns `0x200` only for the 24 to 30p 3:2 qualities (`0x138`–`0x13D`, `0x1F8`–`0x1F9`) and never returns `0x900`. 21 callers branch on the value, e.g. a separate 3:2 display layout at `0x1_1D27_F574`. So the patch put the camera into 3:2 at 48 to 120p and XPan display states it never has in stock. It was never tested and is the only change that touches live view. `[INFERRED]`
+- Removed from all modes and from the Studio, Lightbulb OS and `mode_lab.py` allow-lists. The live view data tables (`LV_ASPECT`, `LV_MATCH`, literal pools) stay as tested in B23, so live view looks stretched again; recordings are not. `[PROVEN]` for the change itself, not tested on a camera yet.

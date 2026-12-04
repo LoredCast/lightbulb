@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Recording modes: live view crash fixed** ([B25](research/RESEARCH_LOG_B25.md)) (not tested on a camera yet)
+- 3K Open Gate 50/60p crashed the camera when selected, in live view. Studio 2.2.0 and Lightbulb OS 1.4 added an untested patch to the display aspect code for all Open Gate and XPan modes. It is removed again, and the camera can no longer be patched there.
+- Live view in these modes looks stretched again, as in the tested versions. Recordings are not stretched.
+
 **Lightbulb OS: easier to trace**
 - Log lines start with the time since boot, e.g. `[   12.345]`. A full log says so instead of stopping silently.
 - Each patch change logs how many values were written, already set, blocked or not as expected.
