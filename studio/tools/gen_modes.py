@@ -36,7 +36,7 @@ NAMES = {
     "2k_og_60p": "2K Open Gate, 50/60p",
 }
 NOTES = {
-    "full_height_48p": "Tested at 48p: full sensor height 4:3. Crop aligned to 5312x3984 and 33K tile columns zero-terminated to eliminate the x=1280 center strip.",
+    "full_height_48p": "Tested at 48p: full sensor height 4:3. An 8-pixel strip in the middle is still there (x=1280 to 1287): it repeats the picture 32 pixels to its right, and the right half sits 8 pixels too far right.",
     "6k_xpan_60p": "Tested at 59.94p: smooth, recordings unstretched. Live view looks stretched.",
     "3k_og_60p": "Tested at 59.94p: clean full-sensor 3:2. Live view looks stretched; the recording is not.",
     "3k_og_48p": "Tested at 48p: clean full-sensor 3:2. Live view looks stretched; the recording is not.",
@@ -178,8 +178,10 @@ def main():
 
 
 def soft_cell(a):
-    """Same as soft_cell() in src/core/modes.cpp: cells that only change framing or the live view."""
-    if 0x11EABEF00 <= a < 0x11EABF1B0 or 0x11EAC99E0 <= a < 0x11EAC9A40:
+    """Same as soft_cell() in src/core/modes.cpp: cells that only change the live view.
+    The sensor crop table starts at 0x11EABEFE0 and is not soft: a mode that loses a crop records
+    the other mode's sensor area at its own size."""
+    if 0x11EABEF00 <= a < 0x11EABEFE0 or 0x11EAC99E0 <= a < 0x11EAC9A40:
         return True
     for lo in (0x11D14E320, 0x11D14F818, 0x11D158438, 0x11D15BC30, 0x11D253020, 0x11D2F5770, 0x11D2F5760, 0x11D328800):
         if a in (lo, lo + 4):

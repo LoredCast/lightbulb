@@ -17,7 +17,6 @@
 #include "lantern_internal.h"
 #include "lantern_mod.h"
 #include "lantern_patch.h"
-#include "lantern_modes.h"
 
 #define PATCH_VIS_ROWS   7
 #define PATCH_MAX_ROWS   (LANTERN_MAX_PATCHES + 6U)
@@ -462,12 +461,12 @@ static void adjust_selected_row(int dir)
             if (!p || p->choice_count < 2U) break;
             uint8_t nxt = (uint8_t)(((int)p->cur_choice + dir + (int)p->choice_count) % (int)p->choice_count);
             uint32_t problems0 = kern_patches_problem_count();
-            uint32_t modes0 = kern_modes_mask();
+            static uint8_t was[LANTERN_MAX_PATCHES];
+            for (uint32_t i = 0; i < kern_patches_count() && i < LANTERN_MAX_PATCHES; i++) was[i] = kern_patches_get(i)->cur_choice;
             int rc = kern_patches_set_choice(r->patch_idx, nxt);
-            const kmode_t *off = NULL;  /* a mode this one switched off */
-            for (uint32_t i = 0; i < kern_modes_count() && !off; i++)
-                if ((modes0 & ~kern_modes_mask() & (1U << i)) && strcmp(kern_modes_get(i)->id, p->id) != 0)
-                    off = kern_modes_get(i);
+            const lantern_patch_t *off = NULL;  /* a mode or patch this one switched off */
+            for (uint32_t i = 0; i < kern_patches_count() && i < LANTERN_MAX_PATCHES && !off; i++)
+                if (i != r->patch_idx && was[i] != 0U && kern_patches_get(i)->cur_choice == 0U) off = kern_patches_get(i);
             if (rc == 0 && kern_patches_problem_count() != problems0) {
                 /* Partly applied: show which address and that the log has the rest. */
                 lantern_settings_t s = *kern_get_settings();

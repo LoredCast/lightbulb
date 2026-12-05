@@ -171,7 +171,7 @@ Result<int> Camera::set_modes(const ModeSet& ids, const Selections& patches, boo
                               bool unarm_when_empty, const StepProgress& progress) {
   auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
   auto& cat = builtin_modes();
-  if (auto e = modes_conflict_error(cat, ids); !e.empty()) return err(e);
+  if (auto e = selection_conflict_error(cat_, cat, patches, ids); !e.empty()) return err(e);
   prog("Checking camera state", 0.02f);
   auto pre = check_preconditions();
   if (!pre) return err(pre.error());

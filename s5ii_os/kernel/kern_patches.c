@@ -1102,6 +1102,71 @@ static uint32_t modes_mask_with(const lantern_patch_t *p, bool on)
     return mask;
 }
 
+/* What one slot of a write decides: [addr, addr + width) and which bits. MMIO is its own space.
+ * CODE32 keeps the expected stock word in clear_mask and always writes the whole word. */
+typedef struct { uintptr_t addr; uint32_t width, bits, val; bool mmio; } slot_t;
+
+static uint32_t op_slots(const lantern_patch_op_t *op) { return op->count ? op->count : 1U; }
+
+static slot_t op_slot(const lantern_patch_op_t *op, uint32_t k)
+{
+    slot_t s;
+    s.width = op->kind == LPATCH_OP_DRAM16 ? 2U : 4U;
+    s.addr  = op->addr + (uintptr_t)k * (op->stride ? op->stride : s.width);
+    s.mmio  = op->kind == LPATCH_OP_MMIO32;
+    s.val   = op->set_val;
+    s.bits  = op->kind == LPATCH_OP_CODE32 ? 0xFFFFFFFFU : (op->clear_mask | op->set_val);
+    if (s.width == 2U) { s.val &= 0xFFFFU; s.bits &= 0xFFFFU; }
+    return s;
+}
+
+static bool slots_clash(slot_t a, slot_t b)
+{
+    if (a.mmio != b.mmio || a.addr + a.width <= b.addr || b.addr + b.width <= a.addr) return false;
+    for (uint32_t i = 0; i < a.width; i++) {
+        uintptr_t x = a.addr + i;
+        if (x < b.addr || x >= b.addr + b.width) continue;
+        uint32_t sa = 8U * i, sb = 8U * (uint32_t)(x - b.addr);
+        if ((((a.val >> sa) ^ (b.val >> sb)) & (a.bits >> sa) & (b.bits >> sb) & 0xFFU) != 0U) return true;
+    }
+    return false;
+}
+
+/* Patch choices and modes, or two patch choices, that set the same memory to different values can't
+ * be on together: the one that loses still writes the rest (like 6K XPan 60p with 3K Open Gate 60p). */
+static uint32_t choice_clash_modes(const lantern_patch_t *p, uint8_t c)
+{
+    uint32_t out = 0U;
+    if ((p->flags & LPATCH_FLAG_MODE) || c == 0U || c >= p->choice_count) return 0U;
+    for (uint8_t i = 0; i < p->choices[c].op_count; i++)
+        for (uint32_t k = 0; k < op_slots(&p->choices[c].ops[i]); k++) {
+            slot_t s = op_slot(&p->choices[c].ops[i], k);
+            if (!s.mmio) out |= kern_modes_clashing(s.addr, s.width, s.bits, s.val);
+        }
+    return out;
+}
+
+static bool choices_clash(const lantern_patch_t *a, uint8_t ca, const lantern_patch_t *b, uint8_t cb)
+{
+    if (a == b || ca == 0U || cb == 0U || ca >= a->choice_count || cb >= b->choice_count) return false;
+    if ((a->flags | b->flags) & LPATCH_FLAG_MODE) return false;
+    for (uint8_t i = 0; i < a->choices[ca].op_count; i++)
+        for (uint32_t k = 0; k < op_slots(&a->choices[ca].ops[i]); k++) {
+            slot_t s = op_slot(&a->choices[ca].ops[i], k);
+            for (uint8_t j = 0; j < b->choices[cb].op_count; j++)
+                for (uint32_t n = 0; n < op_slots(&b->choices[cb].ops[j]); n++)
+                    if (slots_clash(s, op_slot(&b->choices[cb].ops[j], n))) return true;
+        }
+    return false;
+}
+
+static int mode_index(const lantern_patch_t *p)
+{
+    for (uint32_t i = 0; i < kern_modes_count(); i++)
+        if (strcmp(kern_modes_get(i)->id, p->id) == 0) return (int)i;
+    return -1;
+}
+
 void kern_patches_init(void)
 {
     g_tdnr_all_floor = true;
@@ -1161,6 +1226,13 @@ int kern_patches_set_choice(uint32_t idx, uint8_t choice)
     if (prev == choice && choice == 0U) return 0;
 
     if (p->flags & LPATCH_FLAG_MODE) {
+        int mi = mode_index(p);
+        if (choice != 0U && mi >= 0)
+            for (uint32_t j = 0; j < g_patch_count; j++)
+                if (choice_clash_modes(&g_patches[j], g_patches[j].cur_choice) & (1U << mi)) {
+                    lantern_log_printf("PATCH: %s -> stock (can't be on together with %s)\n", g_patches[j].id, p->id);
+                    (void)kern_patches_set_choice(j, 0U);
+                }
         uint32_t before = kern_modes_mask();
         int rc = kern_modes_apply(modes_mask_with(p, choice != 0U));
         if (rc == 0) p->cur_choice = choice;
@@ -1179,6 +1251,29 @@ int kern_patches_set_choice(uint32_t idx, uint8_t choice)
             g_problem_count++;
         }
         return rc;
+    }
+
+    if (choice != 0U) {
+        uint32_t off = choice_clash_modes(p, choice) & kern_modes_mask();
+        if (off) {
+            int rc = kern_modes_apply(kern_modes_mask() & ~off);
+            if (rc != 0) {
+                snprintf(g_last_note, sizeof(g_last_note), "%s NOT applied: could not switch off a recording mode (rc=%d)", p->id, rc);
+                g_problem_count++;
+                return rc;
+            }
+            for (uint32_t i = 0; i < kern_modes_count(); i++) {
+                if (!(off & (1U << i))) continue;
+                int j = kern_patches_find_by_id(kern_modes_get(i)->id);
+                if (j >= 0) g_patches[j].cur_choice = 0U;
+                lantern_log_printf("PATCH: %s -> OFF (can't be on together with %s)\n", kern_modes_get(i)->id, p->id);
+            }
+        }
+        for (uint32_t j = 0; j < g_patch_count; j++)
+            if (choices_clash(p, choice, &g_patches[j], g_patches[j].cur_choice)) {
+                lantern_log_printf("PATCH: %s -> stock (can't be on together with %s)\n", g_patches[j].id, p->id);
+                (void)kern_patches_set_choice(j, 0U);
+            }
     }
 
     if (prev > 0U) {

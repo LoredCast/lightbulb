@@ -117,3 +117,24 @@ Demosaic, defect-pixel correction and compression always stay on. RAW is the onl
 - Reported on the camera: with both modes on (Studio 2.3.1 data), XPan 50/60p keeps recording after Stop. `[PROVEN]`
 - Both modes rebuild the same 4K 59.94p/50p entries (`0xB5`, `0xB6`) at different sizes. The merge gave XPan the 154 shared cells it disagrees on, but 18 cells only 3K Open Gate writes stayed: 8 code words that set the 4K picture width to 2880 (`0x1_1CE5_9E50`, `0x1_1D15_3D94`, `0x1_1D2A_CC34`, `0x1_1D2A_EA18`, …), the 2-column tile table (`[2, 45]` at `0x1_1DD1_2624`) and its pointer, and two crop pairs. XPan leaves those at stock because 3840 is the stock 4K width, so its encoder settings said 3840 while the scaler and tiles said 2880. A frame that never completes would keep the encoder from stopping. `[INFERRED]`
 - Studio and Lightbulb OS showed this pair as a hard conflict but let both be on. Now 18 pairs among 12 modes exclude each other (same rule in Studio's `merge_modes`, `gen_modes.py` and `k_mode_excl` in Lightbulb OS; a Studio test keeps them equal). Not tested on a camera yet.
+
+## Recording modes one at a time: clips from 2026-12-04 and 12-05
+
+- Clips `PS529016`–`PS529025`, each mode on its own: 3K Open Gate 50/60p (2880×1920, 59.94p, about 201 Mbps, two clips), 6K XPan 50/60p (3840×1600, 59.94p, 203 Mbps), Full height 48p (2560×1920, 48p, 199 Mbps), full-frame 12-bit 4K 48p (3840×2160, 203 Mbps), 2K Open Gate 120p (1920×1280, 119.88p, 162 Mbps). All H.265 Main 10 4:2:0, square pixels, 24-bit PCM. A full decode gives no errors, no frame is missing, and every file is closed. `[PROVEN]`
+- Not tested: 3K Open Gate 48p, the 50p entries, 2K Open Gate 100p.
+
+## Full height 48p: the center strip is still there
+
+- In every Full height clip on the card (`PS528964` 2 Dec to `PS529023` 5 Dec), the edges at x=1280 and x=1288 are 3 to 10× stronger than nearby columns. No other mode shows this. `[PROVEN]`
+- Measured on `PS529023` (48 frames, vertical detail of each column): columns 1280–1287 match columns 1312–1319 (correlation 0.96–0.97, more than neighbouring columns at 0.91). Column 1279 matches column 1288 (0.855; neighbours 0.912, 9 px apart 0.709). So the right half starts 8 px late, and the gap holds a copy of the picture 32 px to the right (8 columns of the image are lost). The fire clip shows flames jumping at both edges of the strip. `[PROVEN]`
+- The 5312-wide crop (half 1328, 16 px aligned) from v8 did not change it: the strip is the same before and after. `[PROVEN]`
+- `0x1_1D2A_ED00` (where the mode puts 5312 → 2560) only hands sizes to callers that work out scale ratios (`in × 1024 / out`, e.g. `0x1_1D2A_F000`). It does not place the halves. `[INFERRED]` from the code.
+- The encoder tile tables split stock 3.3K unevenly (`33KA` 1632 | 1696, `33KB` 1664 | 1664), and 3K Open Gate uses a split the 4K path never had (1440 | 1440) without a seam. So a tile split that differs from stock is not the cause by itself. `[INFERRED]`
+- 106 code sites load or compare 3328, 2496, 3536 or 2656; the mode patches 10. 3K Open Gate also leaves most 4K sites at stock and is clean, so an unpatched site alone does not explain it. `[UNKNOWN]` which one places the right half.
+- Next test on the camera: move the tile split of Full height to 1248 | 1312. If the strip moves to x=1248, it comes from the encoder side; if it stays at 1280, from the image pipe's halves.
+
+## Patches and modes that can't be on together
+
+- Byte by byte over Studio's catalogs: the 10 processing patches share no memory with any mode or other patch. Each patched code place exists once in the firmware (48 bytes around each matched once; `r2y_edge`'s two identical copies are both patched), so they also act in the extra modes. `[PROVEN]` for the data, `[INFERRED]` that the extra modes go through the same functions.
+- Patch and mode with different values in the same cells (all whole cells, none live-view only): CinemaScope 4K 48/60p, second choice, with 3K Open Gate 48p, 3K Open Gate 50/60p, 6K XPan 50/60p; 6K CinemaScope with 6K XPan 24p; Open Gate Size with 3K Open Gate 24p. Patch with patch: 6K CinemaScope FAST and Sensor Lab choices 2–7 (sensor mode at `0x1_1EAD_A6C8`). Before, the mode won the shared cells and the patch still wrote the rest, like the XPan + Open Gate case. Now they exclude each other in Studio and Lightbulb OS (the OS works it out from its own patch data). `[PROVEN]` for the overlap.
+- The "soft" rule (live view only) covered `0x1_1EAB_EF00`–`F1B0`, copied from the write window. From `0x1_1EAB_EFE0` that is the sensor crop table. 6K XPan 48p (5952×2208) and the Full HD-based modes (2K Open Gate 5952×3968, CinemaScope 5760×2304, UltraScope 5760×1920) share the full-frame 16:9 crops, so the loser recorded the other's crop. The soft range now ends at `0x1_1EAB_EFE0`: 4 more pairs, 22 in all. `[PROVEN]` for the overlap, not tested on a camera.

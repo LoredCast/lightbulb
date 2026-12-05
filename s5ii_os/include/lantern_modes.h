@@ -28,6 +28,9 @@ const kmode_t *kern_modes_get(uint32_t i);
 uint32_t       kern_modes_mask(void);              /* modes that are on now */
 int            kern_modes_apply(uint32_t mask);    /* 0 = done, <0 = nothing was changed, -7 = modes can't be on together */
 uint32_t       kern_modes_excl(uint32_t i);        /* modes that can't be on together with mode i */
+/* Modes that set the same memory as a write deciding `bits` of [addr, addr + width) to `val`, to
+ * other values. Such a patch can't be on together with them, like two modes. */
+uint32_t       kern_modes_clashing(uintptr_t addr, uint32_t width, uint32_t bits, uint32_t val);
 bool           kern_modes_owns(uint8_t lpatch_kind, uintptr_t addr);   /* an active mode uses this cell */
 bool           kern_modes_stock(uint8_t lpatch_kind, uintptr_t addr, uint32_t *out);
 void           kern_modes_init(void);

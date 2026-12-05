@@ -1137,12 +1137,20 @@ int main(int argc, char **argv)
               "Modes: ProRes and All-Intra entries, gate and 24 Hz list");
         CHECK(kern_patches_count_by_group_active(LPATCH_GRP_EXPERIMENTAL) == 7 &&
               kern_patches_count_by_group_active(LPATCH_GRP_REC_MODE) == 2, "Modes: tested and experimental groups");
-        /* A size patch and a mode want the same cells: the mode wins, then the patch gets them back */
+        /* A size patch and a mode that need the same cells with different values: the mode sets the patch
+         * to stock, and switching the mode off leaves everything stock */
         CHECK(kern_patches_set_by_id("rec_og_size", 4U) == 0 && kern_patches_set_by_id("3k_og_24p", 1U) == 0 &&
+              kern_patches_get((uint32_t)kern_patches_find_by_id("rec_og_size"))->cur_choice == 0U &&
               kern_patches_host_read_dram32(0x11EADACC0UL) == 7U && kern_patches_set_by_id("3k_og_24p", 0U) == 0 &&
-              kern_patches_host_read_code32(0x11CE5A084UL) == (0x52800000U | (2880U << 5)) &&
-              kern_patches_host_read_dram32(0x11EADACC0UL) == 2U && kern_patches_set_by_id("rec_og_size", 0U) == 0 &&
-              kern_patches_host_read_code32(0x11CE5A084UL) == 0x5282E800U,
+              kern_patches_host_read_code32(0x11CE5A084UL) == 0x5282E800U &&
+              kern_patches_host_read_dram32(0x11EADACC0UL) == 2U && kern_patches_host_read_dram32(0x11DD15F98UL) == 3072U,
+              "Modes: 3K Open Gate 24p sets Open Gate Size to stock, then everything is stock");
+        /* Same values are fine: the mode takes the shared cells, then the patch keeps them */
+        CHECK(kern_patches_set_by_id("rec_cs4k_60p", 1U) == 0 && kern_patches_set_by_id("6k_xpan_48p", 1U) == 0 &&
+              kern_patches_set_by_id("6k_xpan_48p", 0U) == 0 &&
+              kern_patches_get((uint32_t)kern_patches_find_by_id("rec_cs4k_60p"))->cur_choice == 1U &&
+              kern_patches_host_read_dram32(0x11DD14EBCUL) == 1728U && kern_patches_set_by_id("rec_cs4k_60p", 0U) == 0 &&
+              kern_patches_host_read_dram32(0x11DD14EBCUL) == 2160U,
               "Modes: shared cells go to the mode, back to the patch, back to stock");
         /* Unexpected code: refused, nothing written */
         kern_cell_write(LPATCH_OP_CODE32, 0x11D2AEA20UL, 0x12345678U);
@@ -1178,6 +1186,45 @@ int main(int argc, char **argv)
               kern_patches_host_read_dram32(0x11EADACA0UL) == 2U &&
               kern_patches_host_read_dram32(0x1028D0F00UL) == 0U, "Modes: everything back to stock");
         for (uint32_t i = 0; i < kern_modes_count(); i++) (void)kern_patches_set_by_id(kern_modes_get(i)->id, 0U);
+
+        /* Patches that set the same memory as a mode, or as another patch, can't be on together either */
+        {
+            int pcs = kern_patches_find_by_id("rec_cs4k_60p"), pog = kern_patches_find_by_id("3k_og_60p");
+            int pc6 = kern_patches_find_by_id("rec_cs6k"), plab = kern_patches_find_by_id("rec_sensor_lab");
+            CHECK(pcs >= 0 && pog >= 0 && pc6 >= 0 && plab >= 0, "Clash: patches found");
+            CHECK(kern_patches_set_by_id("3k_og_60p", 1U) == 0 && kern_patches_set_by_id("rec_cs4k_60p", 2U) == 0 &&
+                  kern_patches_get((uint32_t)pog)->cur_choice == 0U && kern_patches_get((uint32_t)pcs)->cur_choice == 2U &&
+                  kern_modes_mask() == 0U, "Clash: CinemaScope 4K switches 3K Open Gate 60p off");
+            CHECK(kern_patches_set_by_id("3k_og_60p", 1U) == 0 && kern_patches_get((uint32_t)pcs)->cur_choice == 0U &&
+                  kern_patches_get((uint32_t)pog)->cur_choice == 1U &&
+                  kern_patches_host_read_code32(0x11CE59E50UL) == (0x52800000U | (2880U << 5)),
+                  "Clash: 3K Open Gate 60p sets CinemaScope 4K back to stock");
+            CHECK(kern_patches_set_by_id("3k_og_60p", 0U) == 0 && kern_patches_set_by_id("rec_cs4k_60p", 1U) == 0 &&
+                  kern_patches_set_by_id("6k_xpan_48p", 1U) == 0 && kern_patches_get((uint32_t)pcs)->cur_choice == 1U,
+                  "Clash: CinemaScope 4K 2.37 stays on with 6K XPan 48p (same values)");
+            CHECK(kern_patches_set_by_id("6k_xpan_48p", 0U) == 0 && kern_patches_set_by_id("rec_cs4k_60p", 0U) == 0 &&
+                  kern_patches_set_by_id("rec_cs6k", 2U) == 0 && kern_patches_set_by_id("rec_sensor_lab", 2U) == 0 &&
+                  kern_patches_get((uint32_t)pc6)->cur_choice == 0U && kern_patches_get((uint32_t)plab)->cur_choice == 2U,
+                  "Clash: Sensor Lab sets 6K CinemaScope FAST back to stock");
+            CHECK(kern_patches_set_by_id("rec_sensor_lab", 0U) == 0 && kern_patches_set_by_id("rec_cs6k", 1U) == 0 &&
+                  kern_patches_set_by_id("rec_sensor_lab", 1U) == 0 && kern_patches_get((uint32_t)pc6)->cur_choice == 1U,
+                  "Clash: Sensor Lab's first choice goes with 6K CinemaScope");
+            (void)kern_patches_set_by_id("rec_sensor_lab", 0U);
+            (void)kern_patches_set_by_id("rec_cs6k", 0U);
+            /* Processing patches go with every mode */
+            static const char *const proc[] = { "tdnr_alpha", "r2y_ynr", "r2y_edgenr_cnr", "cnr_otf_c", "tdnr_spnr",
+                                                "r2y_csy", "r2y_lpf", "tdnr_wght_max", "r2y_edge", "r2y_edge_detail" };
+            bool on = true;
+            for (uint32_t i = 0; i < sizeof(proc) / sizeof(proc[0]); i++) on &= kern_patches_set_by_id(proc[i], 1U) == 0;
+            uint32_t most = 0;
+            for (uint32_t i = 0; i < kern_modes_count(); i++)
+                if (!(kern_modes_excl(i) & most)) { most |= 1U << i; on &= kern_patches_set_by_id(kern_modes_get(i)->id, 1U) == 0; }
+            for (uint32_t i = 0; i < sizeof(proc) / sizeof(proc[0]); i++)
+                on &= kern_patches_get((uint32_t)kern_patches_find_by_id(proc[i]))->cur_choice == 1U;
+            CHECK(on && kern_modes_mask() == most, "Clash: all processing patches stay on with every mode that fits");
+            for (uint32_t i = 0; i < kern_modes_count(); i++) (void)kern_patches_set_by_id(kern_modes_get(i)->id, 0U);
+            for (uint32_t i = 0; i < sizeof(proc) / sizeof(proc[0]); i++) (void)kern_patches_set_by_id(proc[i], 0U);
+        }
         CHECK(kern_patches_set_by_id("rec_time_limit", 1U) == 0 && kern_patches_host_read_code32(0x11CF7F9B4UL) == 0xD503201FU &&
               kern_patches_set_by_id("rec_time_limit", 0U) == 0 && kern_patches_host_read_code32(0x11CF7F9B4UL) == 0x1A801294U,
               "5.9K/6K time limit off and on");

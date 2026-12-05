@@ -6,6 +6,13 @@
 - 6K XPan 50/60p together with 3K Open Gate 50/60p kept recording after Stop. Both rebuild the 4K 59.94p/50p entries at different sizes. Studio and Lightbulb OS let both be on: XPan won the shared settings, but 3K Open Gate still set the 4K picture width to 2880 and the tile columns, while XPan's encoder settings expected 3840.
 - Such modes can no longer be on together, in Studio and in Lightbulb OS. Switching one on switches the other off and says so. Apply, Save to SD card and the camera refuse a set that has both, before anything is written.
 - 12 modes are affected, mostly the 4K-based ones (XPan 48p and 50/60p, 3K Open Gate 48p and 50/60p, full-frame 12-bit 48p) and the Full HD-based ones (2K Open Gate, 3K CinemaScope and UltraScope). Full height 48p, All-Intra and ProRes go with everything.
+- 6K XPan 48p and the Full HD-based modes (2K Open Gate, 3K CinemaScope, UltraScope) could be on together. They need different full-frame 16:9 sensor crops, and the one that lost recorded the other's crop. The sensor crop table no longer counts as a live view setting; only the live view cells do.
+- Patches too: a patch that changes the same camera settings as a mode, or as another patch, to other values can't be on with it. In Studio, picking one switches the other off and the list says so; in Lightbulb OS the menu shows which one went off. Affected: CinemaScope 4K 48/60p (2.37:1) with 3K Open Gate 48p, 3K Open Gate 50/60p and 6K XPan 50/60p; 6K CinemaScope with 6K XPan 24p; Open Gate Size with 3K Open Gate 24p; 6K CinemaScope FAST with Sensor Lab (except its first choice). Before, the mode won the shared settings and the patch still wrote the rest.
+- The processing patches (noise reduction and sharpening) share nothing with the modes or other patches. They change the code that sets the image pipe's registers, and each place exists once in the firmware, so they also act in the extra modes.
+
+**Recording modes tested on the camera, one at a time** ([B25](research/RESEARCH_LOG_B25.md))
+- 3K Open Gate 50/60p (2880×1920, 59.94p), 6K XPan 50/60p (3840×1600, 59.94p), Full height 48p (2560×1920), full-frame 12-bit 4K 48p and 2K Open Gate 120p (1920×1280, 119.88p) record and stop. Every frame decodes, no frame is missing.
+- Full height 48p still has an 8-pixel strip at x=1280 to 1287, in every clip since 2 December. It repeats the picture 32 pixels to its right, and the right half sits 8 pixels too far right. Its description said it was fixed; it now says it isn't.
 
 ## Studio 2.3.1, OS 1.5
 

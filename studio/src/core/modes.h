@@ -49,7 +49,7 @@ const ModeCatalog& builtin_modes();
 // `winner` keeps its value. hard: both need the same sensor, scaler, size code or menu entry with
 // different values. Such modes can't be on together: the loser still writes its other cells and
 // breaks the winner too (6K XPan 60p with 3K Open Gate 60p kept recording after Stop).
-// Otherwise only framing or preview may be off.
+// Otherwise only the live view may be off.
 struct ModeConflict { std::string winner, loser; bool hard; };
 
 struct ModeMerge {
@@ -67,5 +67,14 @@ std::string modes_conflict_error(const ModeCatalog& cat, const ModeSet& ids);
 
 // Do this patch choice and these modes write the same cells?
 bool patch_shares_cells(const ModeCatalog& cat, const ModeSet& ids, const Patch& p, int choice);
+
+// A patch choice can't be on together with a mode, or with another patch's choice, when both set the
+// same memory to different values: like two modes, the one that loses still writes the rest of its
+// cells (CinemaScope 4K 48/60p rebuilds the 4K entries that 3K Open Gate 50/60p uses).
+using PatchPicks = std::vector<std::pair<std::string, int>>;  // (patch id, choice), like Selections
+std::vector<std::string> patch_mode_conflicts(const ModeCatalog& cat, const Patch& p, int choice);
+bool patches_clash(const Patch& a, int choice_a, const Patch& b, int choice_b);
+// Why these patch choices and modes can't be on together; empty when they can. Covers modes too.
+std::string selection_conflict_error(const Catalog& pc, const ModeCatalog& mc, const PatchPicks& picks, const ModeSet& modes);
 
 }  // namespace lb

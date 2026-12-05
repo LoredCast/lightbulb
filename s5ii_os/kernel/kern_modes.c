@@ -54,6 +54,25 @@ const kmode_t *kern_modes_get(uint32_t i) { return i < N_MODES ? &k_modes[i] : N
 uint32_t       kern_modes_mask(void)      { return g_mask; }
 uint32_t       kern_modes_excl(uint32_t i) { return i < N_MODES ? k_mode_excl[i] : 0U; }
 
+uint32_t kern_modes_clashing(uintptr_t addr, uint32_t width, uint32_t bits, uint32_t val)
+{
+    uint32_t out = 0U;
+    for (uint32_t m = 0; m < N_MODES; m++)
+        for (uint32_t k = 0; k < k_modes[m].op_count && !(out & (1U << m)); k++) {
+            const kmode_op_t *op = &k_mode_ops[k_modes[m].op_start + k];
+            uintptr_t ca = HI + k_mode_cells[op->cell].addr_lo;
+            uint32_t cw = k_mode_cells[op->cell].kind == 0U ? 2U : 4U;
+            if (addr + width <= ca || ca + cw <= addr) continue;
+            for (uint32_t i = 0; i < width; i++) {
+                uintptr_t x = addr + i;
+                if (x < ca || x >= ca + cw) continue;
+                uint32_t s = 8U * i, sc = 8U * (uint32_t)(x - ca);
+                if ((((val >> s) ^ (op->val >> sc)) & (bits >> s) & 0xFFU) != 0U) { out |= 1U << m; break; }
+            }
+        }
+    return out;
+}
+
 void kern_modes_init(void)
 {
     g_mask = 0U;
