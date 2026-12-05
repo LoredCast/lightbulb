@@ -75,7 +75,7 @@ void App::tab_start() {
       TextDim("Up %s   heartbeat %u", uptime(cam_.uptime_ms).c_str(), cam_.heartbeat);
     } else {
       Hero("Ready to start");
-      TextWrappedDim("Lumix S5 II, firmware 3.7. Lightbulb OS v1.6 boots from the SD card.");
+      TextWrappedDim("Lumix S5 II, firmware 3.7. Lightbulb OS v1.6.1 boots from the SD card.");
       if (cam_.os_state == CameraStatus::OsState::Error)
         TextColored(col::Bad, "The last Lightbulb session stopped with an error (%u errors logged). See Diagnostics, Camera log.",
                     cam_.err_count);

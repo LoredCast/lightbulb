@@ -34,7 +34,7 @@ std::string Preconditions::explain() const {
   if (ok) return "Lumix S5 II on firmware 3.7, stock noise tables: ready.";
   std::string s;
   if (model != MODEL_EXPECTED) s += "This is not a Lumix S5 II (model " + hex(model, 4) + "). ";
-  if (fw16 != FW_LOW16_EXPECTED) s += "Firmware is not 3.7 (" + hex(fw16, 4) + "). Lightbulb OS v1.6 only supports FW 3.7. ";
+  if (fw16 != FW_LOW16_EXPECTED) s += "Firmware is not 3.7 (" + hex(fw16, 4) + "). Lightbulb OS v1.6.1 only supports FW 3.7. ";
   if (nr10 != TDNR_NR10_STOCK) s += "Noise tables are not stock (" + hex(nr10, 4) + "); power-cycle the camera. ";
   return s;
 }
