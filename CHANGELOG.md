@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## Studio 2.3.2, OS 1.6
 
 **Recording modes that can't be on together** (not tested on a camera yet)
 - 6K XPan 50/60p together with 3K Open Gate 50/60p kept recording after Stop. Both rebuild the 4K 59.94p/50p entries at different sizes. Studio and Lightbulb OS let both be on: XPan won the shared settings, but 3K Open Gate still set the 4K picture width to 2880 and the tile columns, while XPan's encoder settings expected 3840.
