@@ -1,5 +1,14 @@
 # Changelog
 
+## Studio 2.3.3, OS 1.6.1
+
+**6K XPan 50/60p moves to Experimental** ([B25](research/RESEARCH_LOG_B25.md))
+- At 59.94p a recording ran a few seconds, then the camera asked to be switched off and on. The earlier test clip had recorded and stopped cleanly.
+- Probably more than the image pipe can take: the mode reads 6064×2360 pixels at 59.94p, about 858 million a second, 17% more than stock 6K 30p. 50p (about 715 million) and 48p stay below that; neither is tested yet.
+- Its id, writes and place in the mode order stay the same, so saved choices and a camera set up by Studio 2.3.2 still match.
+
+**Website** at [loredcast.github.io/lightbulb](https://loredcast.github.io/lightbulb/): install guide, use, quirks and docs, built from `site/`. With a Liberapay donate button, also in the README and on GitHub's Sponsor button.
+
 ## Studio 2.3.2, OS 1.6
 
 **Recording modes that can't be on together** (not tested on a camera yet)
