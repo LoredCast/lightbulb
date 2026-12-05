@@ -1,6 +1,7 @@
 # Lightbulb
 
-<img src="https://img.shields.io/liberapay/patrons/lored.svg?logo=liberapay">
+<a href="https://liberapay.com/lored/donate"><img alt="Donate using Liberapay" src="https://liberapay.com/assets/widgets/donate.svg" height="24"></a>
+<a href="https://liberapay.com/lored/"><img alt="Liberapay patrons" src="https://img.shields.io/liberapay/patrons/lored.svg?logo=liberapay" height="24"></a>
 
 Software and research notes for the **Panasonic Lumix S5 II** (DC-S5M2), firmware **3.7** only.
 
@@ -29,11 +30,10 @@ Software and research notes for the **Panasonic Lumix S5 II** (DC-S5M2), firmwar
 |---|---|
 | Run own code on the camera, until the battery is pulled | Works |
 | Menu, buttons, sound and SD card access; Doom | Works |
-| ProRes 422 and 422 HQ, recorded in the camera | Works |
 | 400+ Mbps All-Intra recording | tested C4K 29.97p |
 | Turn noise reduction and sharpening off | Mostly, though you have to record in high bitrates to really see a difference |
-| Record from the full sensor: 6K XPan 60p, 3K Open Gate 60p, 2K Open Gate 120p and more | Works ([list](#extra-recording-modes)). The live view can be stretched still, files correct |
-| More All-Intra and ProRes sizes, higher bitrates, no 5.9K/6K time limit | Not thoroughly tested ([list](#all-patches)) |
+| Record from the full sensor: 3K Open Gate 60p, 2K Open Gate 120p and more | Works ([list](#extra-recording-modes)). The live view can be stretched still, files correct |
+| More All-Intra sizes, higher bitrates, no 5.9K/6K time limit | Not thoroughly tested ([list](#all-patches)) |
 | RAW video recorded in the camera | Soon |
 | Stays installed after a battery pull | Later |
 
@@ -103,7 +103,7 @@ settings copies the camera can save to flash ([B24](research/RESEARCH_LOG_B24.md
 ## Extra recording modes
 
 Turn them on in Studio, on the camera, or with `s5ii_os/tools/mode_lab.py`.
-They add up: each mode you pick is added to the MOV or ProRes list. Some modes need the same camera settings with different values and can't be on together, for example 6K XPan 50/60p and 3K Open Gate 50/60p. Switching one on switches the other off, in Studio and in Lightbulb OS. The same goes for three recording patches: CinemaScope 4K 48/60p (2.37:1) with 3K Open Gate 48p and 50/60p and 6K XPan 50/60p, 6K CinemaScope with 6K XPan 24p, and Open Gate Size with 3K Open Gate 24p. The processing patches (noise reduction and sharpening) go with every mode.
+They add up: each mode you pick is added to the MOV list. Some modes need the same camera settings with different values and can't be on together, for example 6K XPan 50/60p and 3K Open Gate 50/60p. Switching one on switches the other off, in Studio and in Lightbulb OS. The same goes for three recording patches: CinemaScope 4K 48/60p (2.37:1) with 3K Open Gate 48p and 50/60p and 6K XPan 50/60p, 6K CinemaScope with 6K XPan 24p, and Open Gate Size with 3K Open Gate 24p. The processing patches (noise reduction and sharpening) go with every mode.
 
 ### Full-sensor modes
 10-bit H.265 4:2:0. In these modes the live view was stretched, but the recordings weren't.
@@ -111,7 +111,7 @@ They add up: each mode you pick is added to the MOV or ProRes list. Some modes n
 | Mode | Size and speed | State |
 |---|---|---|
 | Full height 4:3 | 2560×1920, 48/50p | Records at 48p, but with an 8-pixel strip in the middle |
-| 6K XPan | 3840×1600, 50/60p | Tested at 60p |
+| 6K XPan | 3840×1600, 50/60p | 60p records a few seconds, then the camera asks to be switched off and on. 50p not tested |
 | 3K Open Gate | 2880×1920, 50/60p | Tested at 60p |
 | 3K Open Gate | 2880×1920, 48p | Tested |
 | Full-frame 12-bit 4K | 3840×2160, 48p | Tested |
@@ -134,17 +134,6 @@ They add up: each mode you pick is added to the MOV or ProRes list. Some modes n
 | 4K, C4K, 3.3K 4:3 | 23.98 to 29.97p | 400 |
 | 4K, C4K | 47.95 to 59.94p | 600 or 800 |
 | 3.3K 4:3 | 47.95 to 50p | 600 or 800 |
-
-### ProRes (not fully tested)
-Replaces MP4 Lite in *Rec File Format*. 10-bit 4:2:2.
-
-| Size | Type | Speeds | Mbps |
-|---|---|---|---|
-| Full HD | 422 and 422 HQ | 23.98 to 59.94p | 121 to 454 |
-| C4K | 422 | 23.98 to 29.97p | 519 to 648 |
-| 3.3K 4:3 | 422 | 23.98 to 29.97p | 487 to 609 |
-| C4K, 3.3K 4:3 | 422 HQ | 23.98, 24p | 730 to 779 |
-| C4K, 3.3K 4:3 | 422 HQ | 25, 29.97p | 811 to 972 |
 
 600 Mbps and up needs a V90 card. Above 720 Mbps is faster than V90 cards promise.
 More detail: [research log B23](research/RESEARCH_LOG_B23.md).
@@ -194,6 +183,10 @@ GitHub builds and tests everything for each change to `main` and each pull reque
 
 Panasonic's firmware, full memory dumps, disassembly listings, menu files and recordings. They are copyrighted, very large or private.
 Some older notes name these files, and some research scripts need a dump made from your own camera.
+
+## Support
+
+Lightbulb is free. If it's useful to you, you can support it on [Liberapay](https://liberapay.com/lored/donate).
 
 ## License
 
