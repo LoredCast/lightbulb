@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Lightbulb for the Lumix S5 II</title>
-<meta name="description" content="Lightbulb: open, experimental software for the Panasonic Lumix S5 II on firmware 3.7. Install, start and use it, known quirks and documentation.">
+<meta name="description" content="Lightbulb: extra recording modes, noise reduction off and ProRes for the Panasonic Lumix S5 II on firmware 3.7. Install guide, quirks and docs.">
 <meta name="theme-color" content="#000000">
 <meta property="og:title" content="Lightbulb for the Lumix S5 II">
-<meta property="og:description" content="Extra recording modes, noise reduction and sharpening off, ProRes and more, all in RAM. Firmware 3.7 only.">
+<meta property="og:description" content="Extra recording modes, noise reduction off and ProRes, all in RAM. Firmware 3.7 only.">
 <meta property="og:type" content="website">
 <link rel="icon" href="img/icon.svg" type="image/svg+xml">
-<link rel="preload" href="fonts/inter-500.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/serif-regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/inter-600.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -44,278 +44,190 @@
   <div class="hero">
     <div class="glow"><img src="img/icon.svg" alt="" width="112" height="112"></div>
     <h1>Lightbulb</h1>
-    <p class="lede">Open software for the <strong>Panasonic Lumix S5 II</strong>. Full-sensor recording modes, noise reduction and sharpening off, ProRes and higher bitrates. Everything runs in RAM and is gone when the battery comes out.</p>
+    <p class="lede">Full-sensor recording modes, noise reduction off and ProRes for the Lumix S5&nbsp;II. Runs in RAM: a battery pull undoes it.</p>
     <div class="actions">
       <a class="btn btn-primary" href="#install">Install</a>
       <a class="btn btn-secondary" href="https://github.com/LoredCast/lightbulb/releases/latest">Download <small data-v="studio">Studio</small></a>
     </div>
-    <div class="chips">
-      <span class="chip"><span class="dot"></span>Firmware <b>3.7</b> only</span>
-      <span class="chip">Studio <b data-v="studio-num">latest</b></span>
-      <span class="chip">Lightbulb OS <b data-v="os-num">latest</b></span>
-      <span class="chip">Linux · Windows · Android</span>
-    </div>
+    <p class="meta">Firmware 3.7 only <span>·</span> Studio <span data-v="studio-num">latest</span> <span>·</span> Lightbulb OS <span data-v="os-num">latest</span></p>
   </div>
 
   <div class="card warn">
     <p class="label">Experimental</p>
-    <p>Lightbulb only works on the <strong>S5 II (DC&#8209;S5M2) with firmware 3.7</strong>. Memory addresses are different on every other version and model, and Studio refuses to start on them.</p>
-    <p>All changes are made in the camera's RAM. They clear when the battery is out for <strong>at least 5 seconds</strong>. Switching the camera off is <strong>not</strong> enough: it keeps RAM.</p>
-    <p class="dim">A crash can ruin a recording. Test before you shoot anything that matters. No damage has been seen, but nobody can promise there never will be. If that worries you, wait for more testing.</p>
+    <p>Only for the S5&nbsp;II (DC&#8209;S5M2) on firmware 3.7. Changes clear when the battery is out for 5&nbsp;seconds; the power switch doesn't clear them. A crash can ruin a recording, so test before a real shoot.</p>
   </div>
 
   <div class="shots" aria-label="Lightbulb Studio on a phone">
-    <figure><img src="img/sd.webp" alt="Studio's SD card tab, offering to install Lightbulb" width="390" height="844" loading="lazy"><figcaption>SD card: install or update</figcaption></figure>
-    <figure><img src="img/camera.webp" alt="Studio's Camera tab with the Start Lightbulb button" width="390" height="844" loading="lazy"><figcaption>Camera: start Lightbulb</figcaption></figure>
-    <figure><img src="img/patches.webp" alt="Studio's Patches tab with Apply and Preview" width="390" height="844" loading="lazy"><figcaption>Patches: apply or save</figcaption></figure>
+    <figure><img src="img/sd.webp" alt="Studio's SD card tab, offering to install Lightbulb" width="390" height="844" loading="lazy"><figcaption>SD card</figcaption></figure>
+    <figure><img src="img/camera.webp" alt="Studio's Camera tab with the Start Lightbulb button" width="390" height="844" loading="lazy"><figcaption>Camera</figcaption></figure>
+    <figure><img src="img/patches.webp" alt="Studio's Patches tab with Apply and Preview" width="390" height="844" loading="lazy"><figcaption>Patches</figcaption></figure>
   </div>
-
-  <section>
-    <p class="label">What it is</p>
-    <h2>Two parts</h2>
-    <div class="grid two">
-      <div class="card">
-        <h3>Lightbulb OS</h3>
-        <p class="dim">A small program that runs on the camera, started from <code>BULB.TXT</code> on the SD card. A menu over the live view for patches, recording modes and settings. Also measuring tools and Doom.</p>
-      </div>
-      <div class="card">
-        <h3>Lightbulb Studio</h3>
-        <p class="dim">An app for Linux, Windows and Android. It installs Lightbulb on the card, starts it over USB, and changes patches and recording modes live or saves them to the card.</p>
-      </div>
-    </div>
-
-    <div class="table">
-      <table>
-        <thead><tr><th>Feature</th><th>State</th></tr></thead>
-        <tbody>
-          <tr><td>Full-sensor modes: 6K XPan 60p, 3K Open Gate 60p, 2K Open Gate 120p and more</td><td><span class="tag ok">Works</span></td></tr>
-          <tr><td>ProRes 422 and 422 HQ recorded in the camera</td><td><span class="tag ok">Works</span></td></tr>
-          <tr><td>Noise reduction and sharpening off</td><td><span class="tag ok">Mostly</span></td></tr>
-          <tr><td>400+ Mbps All-Intra</td><td><span class="tag part">C4K 29.97p tested</span></td></tr>
-          <tr><td>More sizes, higher bitrates, no 5.9K/6K time limit</td><td><span class="tag part">Partly tested</span></td></tr>
-          <tr><td>RAW video recorded in the camera</td><td><span class="tag no">Not yet</span></td></tr>
-          <tr><td>Stays installed after a battery pull</td><td><span class="tag no">Not yet</span></td></tr>
-        </tbody>
-      </table>
-    </div>
-  </section>
 
   <!-- ============================================================ -->
   <section id="install">
-    <p class="label">Install</p>
-    <h2>Get it on the SD card</h2>
-    <p class="intro">About ten minutes, once. You need the camera, its SD card, a USB-C cable that carries data, and a computer or an Android phone.</p>
-
+    <h2>Install</h2>
     <ol class="steps">
       <li>
         <h3>Check the firmware</h3>
-        <p>On the camera: <strong>Menu → Setup → Version Disp.</strong> It must say <strong>3.7</strong>. Don't update past 3.7 if you want to use Lightbulb: Panasonic blocks downgrades.</p>
+        <p><em>Menu → Setup → Version Disp.</em> must show 3.7. Don't update: Panasonic blocks downgrades.</p>
       </li>
       <li>
-        <h3>Download Lightbulb Studio</h3>
+        <h3>Get Lightbulb Studio</h3>
         <div class="downloads">
           <a class="dl" href="https://github.com/LoredCast/lightbulb/releases/latest/download/lightbulb-studio.exe">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v9.6l3.3-3.3 1.4 1.4-5.7 5.7-5.7-5.7 1.4-1.4 3.3 3.3V3ZM4 18h16v2H4z"/></svg>
-            <span><b>Windows</b><small>lightbulb-studio.exe · Windows 10/11</small></span>
+            <span><b>Windows</b><small>10, 11</small></span>
           </a>
           <a class="dl" href="https://github.com/LoredCast/lightbulb/releases/latest/download/lightbulb-studio-linux-x86_64.tar.gz">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v9.6l3.3-3.3 1.4 1.4-5.7 5.7-5.7-5.7 1.4-1.4 3.3 3.3V3ZM4 18h16v2H4z"/></svg>
-            <span><b>Linux</b><small>x86_64 · with the udev rule</small></span>
+            <span><b>Linux</b><small>x86_64</small></span>
           </a>
           <a class="dl" href="https://github.com/LoredCast/lightbulb/releases/latest/download/lightbulb-studio.apk">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v9.6l3.3-3.3 1.4 1.4-5.7 5.7-5.7-5.7 1.4-1.4 3.3 3.3V3ZM4 18h16v2H4z"/></svg>
-            <span><b>Android</b><small>lightbulb-studio.apk · Android 9+</small></span>
+            <span><b>Android</b><small>9 and up</small></span>
           </a>
           <a class="dl" href="https://github.com/LoredCast/lightbulb/blob/main/studio/README.md#macos-apple-silicon">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.7 6.3 3 12l5.7 5.7 1.4-1.4L5.8 12l4.3-4.3-1.4-1.4Zm6.6 0-1.4 1.4 4.3 4.3-4.3 4.3 1.4 1.4L21 12l-5.7-5.7Z"/></svg>
-            <span><b>macOS</b><small>Build it yourself, Apple Silicon</small></span>
+            <span><b>macOS</b><small>from source</small></span>
           </a>
         </div>
-        <p class="small dim">Each release lists SHA-256 sums. Studio checks GitHub for updates by itself, and every download must match its sum.</p>
       </li>
       <li>
-        <h3>Let Studio use USB</h3>
-        <ul class="clean">
-          <li><strong>Android:</strong> nothing to do. Allow access when Android asks.</li>
-          <li><strong>Windows:</strong> the camera needs the WinUSB driver, installed once with <a href="https://zadig.akeo.ie/">Zadig</a>. Start the camera in Service Mode (step 1 of <a href="#start">Start</a>) and connect it. In Zadig choose <em>Options → List All Devices</em>, pick the device with USB ID <code>04DA 2370</code>, choose <strong>WinUSB</strong> and press <em>Install Driver</em>.</li>
-          <li><strong>Linux:</strong> install <code>libusb</code> and the rule below so you don't need root, then unplug and plug in the camera. The rule file is also in the download.</li>
-          <li><strong>macOS:</strong> <code>brew install libusb</code>. No driver needed.</li>
-        </ul>
+        <h3>USB access</h3>
+        <p><b>Windows:</b> install the WinUSB driver once with <a href="https://zadig.akeo.ie/">Zadig</a>. With the camera in <a href="#start">Service Mode</a> and connected: <em>Options → List All Devices</em>, pick <code>04DA 2370</code>, WinUSB, <em>Install Driver</em>.</p>
+        <p><b>macOS:</b> <code>brew install libusb</code>.</p>
+        <p><b>Linux:</b> add this rule, then replug the camera.</p>
         <div class="code"><pre><code>echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="04da", ATTR{idProduct}=="2370", MODE="0660", TAG+="uaccess"' \
   | sudo tee /etc/udev/rules.d/70-lumix-s5ii.rules
 sudo udevadm control --reload</code></pre></div>
       </li>
       <li>
-        <h3>Install Lightbulb on the card</h3>
-        <p>Put the camera's SD card in the computer, or in a USB-C card reader on the phone. In Studio open the <strong>SD card</strong> tab, pick the card and press <strong>Install Lightbulb</strong>.</p>
-        <p class="dim">Studio downloads the newest Lightbulb OS (<code>BULB.TXT</code>) by itself, copies it to the root of the card, reads it back and checks it. An older <code>BULB.TXT</code> is kept as <code>BULB.BAK</code>. Then press <strong>Eject card</strong> and put the card back in the camera.</p>
-        <p class="small dim">Without Studio: download <a href="https://github.com/LoredCast/lightbulb/releases" data-v="bulb-link"><code>BULB.TXT</code></a> from the newest <em>Lightbulb OS</em> release and copy it to the root of the card.</p>
+        <h3>Install on the SD card</h3>
+        <p>Put the card in the computer or phone. <em>SD card</em> tab → pick the card → <em>Install Lightbulb</em> → <em>Eject card</em>.</p>
+        <p class="aside">Or copy <a href="https://github.com/LoredCast/lightbulb/releases" data-v="bulb-link"><code>BULB.TXT</code></a> to the card root yourself.</p>
       </li>
     </ol>
-    <p class="small dim">Try first without a camera: in Studio open <strong>Settings</strong> and turn on <strong>Demo mode</strong>. It pretends to be a camera and an SD card.</p>
+    <p class="aside">No camera? Turn on <em>Demo mode</em> in Studio's settings.</p>
   </section>
 
   <!-- ============================================================ -->
   <section id="start">
-    <p class="label">Start</p>
-    <h2>Start Lightbulb</h2>
-    <p class="intro">Do this each time the battery has been out. Until then, Lightbulb can come back with two buttons (see <a href="#use">Back to recording</a>).</p>
-
+    <h2>Start</h2>
+    <p class="intro">After every battery pull.</p>
     <ol class="steps">
-      <li>
-        <h3>Start the camera in Service Mode</h3>
-        <p>With the camera off, hold <kbd>PLAYBACK</kbd> and <kbd>AF ON</kbd> and switch it on. Keep holding until the message on the screen goes away.</p>
-      </li>
-      <li>
-        <h3>Connect USB</h3>
-        <p>Connect the camera's USB-C port to the computer or phone. Studio's <strong>Camera</strong> tab shows <em>Ready to start</em> with the model and firmware.</p>
-      </li>
-      <li>
-        <h3>Press Start Lightbulb</h3>
-        <p>Studio sends a small loader, and the camera starts Lightbulb OS from the card. Its menu appears on the camera screen over the live view.</p>
-        <p class="small dim"><strong>Warm start</strong> skips the loader when it is already in the camera. <strong>Check without starting</strong> runs every check and starts nothing.</p>
-      </li>
+      <li><p>Camera off. Hold <kbd>PLAYBACK</kbd> + <kbd>AF ON</kbd>, switch on, and hold until the message goes away. This is Service Mode.</p></li>
+      <li><p>Connect USB.</p></li>
+      <li><p><em>Camera</em> tab → <em>Start Lightbulb</em>. The menu appears over the live view.</p></li>
     </ol>
   </section>
 
   <!-- ============================================================ -->
   <section id="use">
-    <p class="label">Use it</p>
-    <h2>Patches and recording modes</h2>
-    <p class="intro">Choose them on the camera or in Studio. The first choice of every patch is always stock.</p>
+    <h2>Use it</h2>
 
     <h3>In Studio</h3>
-    <div class="card">
-      <p>Open the <strong>Patches</strong> tab and choose a setting for each patch, then pick where it goes:</p>
-      <ul class="clean">
-        <li><strong>Apply to camera now:</strong> written over USB, read back and checked. It lasts until the battery is out.</li>
-        <li><strong>Save to SD card:</strong> written to <code>DATA/BULBCFG.TXT</code>. Lightbulb applies it every time it starts.</li>
-      </ul>
-      <p class="dim"><strong>Set all processing to off</strong> turns off all noise reduction and sharpening in one go. <strong>Preview</strong> lists every memory write before it happens. <strong>Copy from camera</strong> takes over what the camera has now. Patches that haven't been tried on a camera are on the <strong>Experimental</strong> page.</p>
-    </div>
+    <p>In the <em>Patches</em> tab, pick a setting for each patch, then <em>Apply to camera now</em> (lasts until the battery is out) or <em>Save to SD card</em> (applied at every start). <em>Set all processing to off</em> turns off all noise reduction and sharpening.</p>
 
     <h3>On the camera</h3>
     <div class="card">
       <dl class="keys">
-        <dt><kbd>◀</kbd> <kbd>▶</kbd></dt><dd>Switch tab on the home screen</dd>
+        <dt><kbd>◀</kbd> <kbd>▶</kbd></dt><dd>Tab, or change a patch</dd>
         <dt><kbd>▲</kbd> <kbd>▼</kbd></dt><dd>Select</dd>
-        <dt><kbd>SET</kbd></dt><dd>Open. In Patches, <kbd>◀</kbd> <kbd>▶</kbd> or <kbd>SET</kbd> change the selected patch</dd>
-        <dt><kbd>DISP</kbd></dt><dd>In Patches, switch the category tab</dd>
-        <dt>Hold <kbd>AF ON</kbd></dt><dd>Hide or show the menu (half a second). You can change this in Settings</dd>
-        <dt><kbd>DISP</kbd>+<kbd>Q</kbd></dt><dd>Back to the home screen. Holding <kbd>Q</kbd> for about a second does the same</dd>
+        <dt><kbd>SET</kbd></dt><dd>Open, or change a patch</dd>
+        <dt><kbd>DISP</kbd></dt><dd>Next patch category</dd>
+        <dt>hold <kbd>AF ON</kbd></dt><dd>Hide or show the menu</dd>
+        <dt><kbd>DISP</kbd> + <kbd>Q</kbd></dt><dd>Home (or hold <kbd>Q</kbd>)</dd>
       </dl>
-      <p class="small dim" style="margin-top:14px">At the end of the Patches list: <strong>[SAVE] Save Patches to SD</strong>, <strong>[REC] Keep Patches &amp; Exit OS</strong> and <strong>[RESET] Restore All Stock</strong>.</p>
     </div>
 
-    <h3>Recording modes</h3>
-    <ol class="steps">
-      <li><p>Switch modes on in Studio (Patches tab, <em>Recording modes</em>) or on the camera, and apply them. They add up: each one is added to the MOV list.</p></li>
-      <li><p>On the camera, switch <strong>Rec File Format</strong> to MP4 and back to MOV once. The new entries then show up in <strong>Rec Quality</strong>.</p></li>
-      <li><p>Pick one and record. Some pairs can't be on together; switching one on switches the other off, in Studio and on the camera.</p></li>
-    </ol>
-
-    <h3>Noise reduction and sharpening</h3>
-    <div class="card">
-      <p class="dim">These patch the camera's program code. After applying them, switch the recording mode or Photo Style once so the camera picks them up. Saving them to the SD card is the most reliable way. The difference is easiest to see at high bitrates.</p>
-    </div>
-
-    <h3 id="back">Back to recording</h3>
-    <div class="card">
-      <p>Press <strong>Back to REC, keep patches</strong> in Studio, or <strong>[REC] Keep Patches &amp; Exit OS</strong> on the camera. Lightbulb unloads, the camera records normally, and your patches and modes stay on.</p>
-      <p class="dim">To bring Lightbulb back, press <kbd>AF ON</kbd>+<kbd>DISP</kbd>. It starts again from the card, until the battery is out.</p>
-    </div>
-
-    <h3>Back to stock</h3>
-    <div class="card">
-      <p>Take the battery out for <strong>at least 5 seconds</strong>. That clears everything.</p>
-      <p class="dim">Without a battery pull: <strong>Restore camera to stock</strong> in Studio or <strong>[RESET] Restore All Stock</strong> on the camera puts the saved stock values back and reads them again. Choices saved on the card come back the next time Lightbulb starts. To stop that, set them to stock and save to the card again.</p>
-    </div>
+    <h3>After applying</h3>
+    <dl class="facts">
+      <dt>Recording modes</dt><dd>Switch <em>Rec File Format</em> to MP4 and back to MOV. The modes then appear in <em>Rec Quality</em>.</dd>
+      <dt>Noise reduction</dt><dd>Change the recording mode or Photo Style once. Saving to the card is the most reliable.</dd>
+      <dt>Back to recording</dt><dd><em>Back to REC, keep patches</em> in Studio, or <em>[REC] Keep Patches &amp; Exit OS</em> on the camera. <kbd>AF ON</kbd> + <kbd>DISP</kbd> brings Lightbulb back.</dd>
+      <dt>Back to stock</dt><dd>Battery out for 5 seconds, or <em>Restore camera to stock</em>.</dd>
+    </dl>
   </section>
 
   <!-- ============================================================ -->
   <section id="modes">
-    <p class="label">Modes</p>
-    <h2>Extra recording modes</h2>
-    <p class="intro">10-bit H.265 4:2:0, read from the full sensor. The live view can look stretched in these modes; the files are right.</p>
+    <h2>Recording modes</h2>
+    <p class="intro">10-bit H.265 4:2:0 from the full sensor.</p>
     <div class="table">
       <table>
         <thead><tr><th>Mode</th><th>State</th></tr></thead>
         <tbody>
-          <tr><td>6K XPan<span class="sub">3840×1600 · 50/60p</span></td><td><span class="tag ok">Tested at 60p</span></td></tr>
-          <tr><td>3K Open Gate<span class="sub">2880×1920 · 50/60p</span></td><td><span class="tag ok">Tested at 60p</span></td></tr>
-          <tr><td>3K Open Gate<span class="sub">2880×1920 · 48p</span></td><td><span class="tag ok">Tested</span></td></tr>
-          <tr><td>Full-frame 12-bit 4K<span class="sub">3840×2160 · 48p</span></td><td><span class="tag ok">Tested</span></td></tr>
-          <tr><td>2K Open Gate<span class="sub">1920×1280 · 100/120p</span></td><td><span class="tag ok">Tested at 120p</span></td></tr>
-          <tr><td>Full height 4:3<span class="sub">2560×1920 · 48/50p</span></td><td><span class="tag part">8 px strip in the middle</span></td></tr>
-          <tr><td>6K XPan<span class="sub">3840×1600, 4096×1728 · 48p</span></td><td><span class="tag no">Not tested</span></td></tr>
-          <tr><td>6K XPan<span class="sub">5952×2304 · 24p</span></td><td><span class="tag no">Not tested</span></td></tr>
-          <tr><td>3K Open Gate<span class="sub">2880×1920 · 24p</span></td><td><span class="tag no">Not tested</span></td></tr>
-          <tr><td>3K CinemaScope<span class="sub">2880×1152 · 100/120p</span></td><td><span class="tag no">Not tested</span></td></tr>
-          <tr><td>3K UltraScope<span class="sub">2880×960 · 100/120p</span></td><td><span class="tag no">Not tested</span></td></tr>
-          <tr><td>2K Open Gate<span class="sub">1920×1280 · 50/60p</span></td><td><span class="tag no">Not tested</span></td></tr>
+          <tr><td>6K XPan<span class="sub">3840×1600 · 50/60p</span></td><td><span class="st ok">Tested at 60p</span></td></tr>
+          <tr><td>3K Open Gate<span class="sub">2880×1920 · 50/60p</span></td><td><span class="st ok">Tested at 60p</span></td></tr>
+          <tr><td>3K Open Gate<span class="sub">2880×1920 · 48p</span></td><td><span class="st ok">Tested</span></td></tr>
+          <tr><td>Full-frame 12-bit 4K<span class="sub">3840×2160 · 48p</span></td><td><span class="st ok">Tested</span></td></tr>
+          <tr><td>2K Open Gate<span class="sub">1920×1280 · 100/120p</span></td><td><span class="st ok">Tested at 120p</span></td></tr>
+          <tr><td>Full height 4:3<span class="sub">2560×1920 · 48/50p</span></td><td><span class="st part">8 px strip</span></td></tr>
+          <tr><td>6K XPan<span class="sub">3840×1600, 4096×1728 · 48p</span></td><td><span class="st no">Not tested</span></td></tr>
+          <tr><td>6K XPan<span class="sub">5952×2304 · 24p</span></td><td><span class="st no">Not tested</span></td></tr>
+          <tr><td>3K Open Gate<span class="sub">2880×1920 · 24p</span></td><td><span class="st no">Not tested</span></td></tr>
+          <tr><td>3K CinemaScope<span class="sub">2880×1152 · 100/120p</span></td><td><span class="st no">Not tested</span></td></tr>
+          <tr><td>3K UltraScope<span class="sub">2880×960 · 100/120p</span></td><td><span class="st no">Not tested</span></td></tr>
+          <tr><td>2K Open Gate<span class="sub">1920×1280 · 50/60p</span></td><td><span class="st no">Not tested</span></td></tr>
         </tbody>
       </table>
     </div>
 
     <details>
-      <summary>All-Intra <small>10-bit H.264 4:2:2, not fully tested</small></summary>
+      <summary>All-Intra <small>H.264 4:2:2, not fully tested</small></summary>
       <div class="body">
-        <p class="dim small">Every frame is stored whole.</p>
         <div class="table"><table>
           <thead><tr><th>Size</th><th>Speeds</th><th>Mbps</th></tr></thead>
           <tbody>
-            <tr><td>Full HD</td><td>23.98 to 59.94p</td><td>200</td></tr>
+            <tr><td>Full HD</td><td>23.98–59.94p</td><td>200</td></tr>
             <tr><td>Full HD</td><td>100, 119.88p</td><td>400</td></tr>
-            <tr><td>4K, C4K, 3.3K 4:3</td><td>23.98 to 29.97p</td><td>400</td></tr>
-            <tr><td>4K, C4K</td><td>47.95 to 59.94p</td><td>600 or 800</td></tr>
-            <tr><td>3.3K 4:3</td><td>47.95 to 50p</td><td>600 or 800</td></tr>
+            <tr><td>4K, C4K, 3.3K 4:3</td><td>23.98–29.97p</td><td>400</td></tr>
+            <tr><td>4K, C4K</td><td>47.95–59.94p</td><td>600, 800</td></tr>
+            <tr><td>3.3K 4:3</td><td>47.95–50p</td><td>600, 800</td></tr>
           </tbody>
         </table></div>
       </div>
     </details>
 
     <details>
-      <summary>ProRes <small>10-bit 4:2:2, not fully tested</small></summary>
+      <summary>ProRes <small>replaces MP4 Lite, not fully tested</small></summary>
       <div class="body">
-        <p class="dim small">Takes the place of MP4 Lite in Rec File Format. Go back to MOV before you switch ProRes off.</p>
         <div class="table"><table>
           <thead><tr><th>Size</th><th>Type</th><th>Speeds</th><th>Mbps</th></tr></thead>
           <tbody>
-            <tr><td>Full HD</td><td>422, 422 HQ</td><td>23.98 to 59.94p</td><td>121 to 454</td></tr>
-            <tr><td>C4K</td><td>422</td><td>23.98 to 29.97p</td><td>519 to 648</td></tr>
-            <tr><td>3.3K 4:3</td><td>422</td><td>23.98 to 29.97p</td><td>487 to 609</td></tr>
-            <tr><td>C4K, 3.3K 4:3</td><td>422 HQ</td><td>23.98, 24p</td><td>730 to 779</td></tr>
-            <tr><td>C4K, 3.3K 4:3</td><td>422 HQ</td><td>25, 29.97p</td><td>811 to 972</td></tr>
+            <tr><td>Full HD</td><td>422, HQ</td><td>23.98–59.94p</td><td>121–454</td></tr>
+            <tr><td>C4K</td><td>422</td><td>23.98–29.97p</td><td>519–648</td></tr>
+            <tr><td>3.3K 4:3</td><td>422</td><td>23.98–29.97p</td><td>487–609</td></tr>
+            <tr><td>C4K, 3.3K</td><td>HQ</td><td>23.98, 24p</td><td>730–779</td></tr>
+            <tr><td>C4K, 3.3K</td><td>HQ</td><td>25, 29.97p</td><td>811–972</td></tr>
           </tbody>
         </table></div>
-        <p class="dim small">600 Mbps and up needs a V90 card. Above 720 Mbps is faster than V90 cards promise.</p>
+        <p class="aside">Go back to MOV before switching ProRes off.</p>
       </div>
     </details>
   </section>
 
   <!-- ============================================================ -->
   <section id="patches">
-    <p class="label">Patches</p>
-    <h2>All patches</h2>
-    <p class="intro">Tested means tried on a camera. The rest are on the Experimental page, on the camera and in Studio.</p>
+    <h2>Patches</h2>
+    <p class="intro">Untested ones are on the Experimental page.</p>
 
     <details>
       <summary>Noise reduction and sharpening</summary>
       <div class="body">
-        <p class="dim small">One button in Studio, or <em>Master Preset</em> on the camera, turns all of these off. They change instructions in RAM and never the settings the camera can save to flash.</p>
         <div class="table"><table>
           <thead><tr><th>Patch</th><th>State</th></tr></thead>
           <tbody>
-            <tr><td>Temporal noise reduction, alpha<span class="sub">Current frame only</span></td><td><span class="tag ok">Tested</span></td></tr>
-            <tr><td>Brightness noise reduction<span class="sub">Off</span></td><td><span class="tag ok">Tested</span></td></tr>
-            <tr><td>Edge smoothing (EdgeNR)<span class="sub">Off</span></td><td><span class="tag ok">Tested</span></td></tr>
-            <tr><td>Chroma noise reduction, live and offline<span class="sub">Off</span></td><td><span class="tag ok">Tested</span></td></tr>
-            <tr><td>Sharpening (high, medium, low)<span class="sub">All off</span></td><td><span class="tag ok">Tested</span></td></tr>
-            <tr><td>Spatial noise reduction<span class="sub">Off</span></td><td><span class="tag no">Not tested</span></td></tr>
-            <tr><td>Color suppression in shadows and highlights<span class="sub">Off</span></td><td><span class="tag no">Not tested</span></td></tr>
-            <tr><td>Skin smoothing and R2Y color noise reduction<span class="sub">Off</span></td><td><span class="tag no">Not tested</span></td></tr>
-            <tr><td>Edge dot-noise filter, color-reference edge adjust<span class="sub">Off</span></td><td><span class="tag no">Not tested</span></td></tr>
-            <tr><td>Temporal noise reduction weight, in code<span class="sub">Maximum at every NR setting</span></td><td><span class="tag no">Not tested</span></td></tr>
+            <tr><td>Temporal noise reduction, alpha<span class="sub">Current frame only</span></td><td><span class="st ok">Tested</span></td></tr>
+            <tr><td>Brightness noise reduction<span class="sub">Off</span></td><td><span class="st ok">Tested</span></td></tr>
+            <tr><td>Edge smoothing (EdgeNR)<span class="sub">Off</span></td><td><span class="st ok">Tested</span></td></tr>
+            <tr><td>Chroma noise reduction<span class="sub">Off, live and offline</span></td><td><span class="st ok">Tested</span></td></tr>
+            <tr><td>Sharpening<span class="sub">High, medium and low off</span></td><td><span class="st ok">Tested</span></td></tr>
+            <tr><td>Spatial noise reduction<span class="sub">Off</span></td><td><span class="st no">Not tested</span></td></tr>
+            <tr><td>Shadow and highlight color suppression<span class="sub">Off</span></td><td><span class="st no">Not tested</span></td></tr>
+            <tr><td>Skin smoothing, R2Y color noise reduction<span class="sub">Off</span></td><td><span class="st no">Not tested</span></td></tr>
+            <tr><td>Edge dot-noise filter, color-reference edge adjust<span class="sub">Off</span></td><td><span class="st no">Not tested</span></td></tr>
+            <tr><td>Temporal noise reduction weight<span class="sub">Maximum at every NR setting</span></td><td><span class="st no">Not tested</span></td></tr>
           </tbody>
         </table></div>
       </div>
@@ -327,19 +239,19 @@ sudo udevadm control --reload</code></pre></div>
         <div class="table"><table>
           <thead><tr><th>Patch</th><th>Choices</th></tr></thead>
           <tbody>
-            <tr><td>6K CinemaScope, replaces 5.9K<span class="sub">Stock: 5888×3312</span></td><td>5952×2512 (2.37:1), or the same with a fast readout</td></tr>
-            <tr><td>CinemaScope 4K at 48/60p, full sensor width<span class="sub">Stock: APS-C 4K</span></td><td>4096×1728, 3840×1600</td></tr>
-            <tr><td>Open Gate size (3:2)<span class="sub">Stock: 5952×3968</span></td><td>5376×3584, 4608×3072, 4224×2816, 2880×1920</td></tr>
-            <tr><td>Extra MOV menu modes<span class="sub">Stock: None</span></td><td>True 24p, 48p, 3.3K 60p and Full HD 120p; or 4K 120p</td></tr>
+            <tr><td>6K CinemaScope, replaces 5.9K<span class="sub">Stock: 5888×3312</span></td><td>5952×2512, also with a fast readout</td></tr>
+            <tr><td>CinemaScope 4K 48/60p, full width<span class="sub">Stock: APS-C 4K</span></td><td>4096×1728, 3840×1600</td></tr>
+            <tr><td>Open Gate size<span class="sub">Stock: 5952×3968</span></td><td>5376×3584, 4608×3072, 4224×2816, 2880×1920</td></tr>
+            <tr><td>Extra MOV menu modes<span class="sub">Stock: none</span></td><td>True 24p, 48p, 3.3K 60p, Full HD 120p; or 4K 120p</td></tr>
             <tr><td>6K Open Gate bitrate<span class="sub">Stock: 200 Mbps</span></td><td>300, 150, 100</td></tr>
             <tr><td>3.84K Open Gate bitrate<span class="sub">Stock: 50 Mbps</span></td><td>200, 150, 100</td></tr>
-            <tr><td>5.9K and 6K CinemaScope bitrate<span class="sub">Stock: 200 Mbps</span></td><td>300, 100</td></tr>
+            <tr><td>5.9K, 6K CinemaScope bitrate<span class="sub">Stock: 200 Mbps</span></td><td>300, 100</td></tr>
             <tr><td>6K 17:9 bitrate<span class="sub">Stock: 200 Mbps</span></td><td>300, 100</td></tr>
-            <tr><td>4K and C4K bitrate, 24 to 30p<span class="sub">Stock: 150 Mbps</span></td><td>200, 300</td></tr>
-            <tr><td>4K and C4K bitrate, 48 to 60p<span class="sub">Stock: 200 Mbps</span></td><td>300</td></tr>
-            <tr><td>All 300 Mbps modes<span class="sub">Stock: 300 Mbps</span></td><td>400 (V90 card or USB drive)</td></tr>
-            <tr><td>5.9K and 6K time limit, 25/30p<span class="sub">Stock: 30 minutes</span></td><td>No limit. The camera can get hot</td></tr>
-            <tr><td>Sensor lab: other readouts instead of full-frame 6K<span class="sub">Stock: 6064×4040</span></td><td>2.57:1 6K, 4.52:1 6K, 3:2 3K, 2.63:1 120p, 3.18:1 3K, 3:2 APS-C 4.1K, 3:1 strip</td></tr>
+            <tr><td>4K, C4K bitrate, 24–30p<span class="sub">Stock: 150 Mbps</span></td><td>200, 300</td></tr>
+            <tr><td>4K, C4K bitrate, 48–60p<span class="sub">Stock: 200 Mbps</span></td><td>300</td></tr>
+            <tr><td>All 300 Mbps modes</td><td>400 (V90 card or USB drive)</td></tr>
+            <tr><td>5.9K, 6K time limit, 25/30p<span class="sub">Stock: 30 minutes</span></td><td>None</td></tr>
+            <tr><td>Sensor lab<span class="sub">Stock: 6064×4040</span></td><td>2.57:1 6K, 4.52:1 6K, 3:2 3K, 2.63:1 120p, 3.18:1 3K, 3:2 APS-C 4.1K, 3:1 strip</td></tr>
           </tbody>
         </table></div>
       </div>
@@ -348,122 +260,55 @@ sudo udevadm control --reload</code></pre></div>
 
   <!-- ============================================================ -->
   <section id="quirks">
-    <p class="label">Quirks</p>
-    <h2>Good to know</h2>
-    <div class="grid two">
-      <div class="card">
-        <h3>The power switch keeps everything</h3>
-        <p class="dim">Switching off keeps RAM, so patches and modes are still there afterwards. Only a battery pull of 5 seconds or more clears them.</p>
-      </div>
-      <div class="card">
-        <h3>New modes don't show up</h3>
-        <p class="dim">Switch Rec File Format to MP4 and back to MOV once after applying. The list is only rebuilt then.</p>
-      </div>
-      <div class="card">
-        <h3>A mode can break a stock size</h3>
-        <p class="dim">Each mode borrows the settings of a stock size. While it's on, normal recordings in that size may fail. Studio names the size next to each mode.</p>
-        <ul class="clean dim small">
-          <li>4K, C4K: 6K XPan 48p and 50/60p, 3K Open Gate 48p and 50/60p</li>
-          <li>Full HD: 2K Open Gate, 3K CinemaScope, 3K UltraScope</li>
-          <li>3.3K 4:3: Full height · 5.9K: 6K XPan 24p · 6K Open Gate: 3K Open Gate 24p</li>
-        </ul>
-      </div>
-      <div class="card">
-        <h3>Some things can't be on together</h3>
-        <p class="dim">For example 6K XPan 50/60p and 3K Open Gate 50/60p, or CinemaScope 4K 48/60p with those modes. Switching one on switches the other off and says so. The noise reduction and sharpening patches go with every mode.</p>
-      </div>
-      <div class="card">
-        <h3>The live view looks stretched</h3>
-        <p class="dim">In the full-sensor modes the screen can show the wrong shape. The recorded file has the right size and shape.</p>
-      </div>
-      <div class="card">
-        <h3>Full height 4:3 has a strip</h3>
-        <p class="dim">It records at 48p, but an 8-pixel column in the middle of the frame is repeated. The cause isn't known yet.</p>
-      </div>
-      <div class="card">
-        <h3>USB times out</h3>
-        <p class="dim">Applying over USB is slow and can freeze. Unplugging and connecting the camera again fixes most of it. Choosing patches on the camera is faster.</p>
-      </div>
-      <div class="card">
-        <h3>Cards and heat</h3>
-        <p class="dim">600 Mbps and up needs a V90 card, and above 720 Mbps is faster than V90 cards promise. With no 5.9K/6K time limit, the camera can get hot.</p>
-      </div>
-    </div>
+    <h2>Quirks</h2>
+    <dl class="facts">
+      <dt>Power switch</dt><dd>Doesn't clear anything. Only a battery pull does.</dd>
+      <dt>Stock sizes</dt><dd>Each mode borrows a stock size, which may fail to record while the mode is on: 4K/C4K (XPan and 3K Open Gate 48–60p), Full HD (2K Open Gate, 3K Scope modes), 3.3K (Full height), 5.9K (XPan 24p), 6K Open Gate (3K Open Gate 24p).</dd>
+      <dt>Exclusive pairs</dt><dd>Some modes and patches can't be on together. Switching one on switches the other off.</dd>
+      <dt>Live view</dt><dd>Can look stretched in full-sensor modes. The file is right.</dd>
+      <dt>Full height 4:3</dt><dd>An 8-pixel column in the middle is repeated.</dd>
+      <dt>USB</dt><dd>Slow and can time out. Reconnect the cable. Changing patches on the camera is faster.</dd>
+      <dt>Cards</dt><dd>600 Mbps and up needs V90.</dd>
+    </dl>
   </section>
 
   <!-- ============================================================ -->
   <section id="help">
-    <p class="label">Help</p>
-    <h2>When something goes wrong</h2>
-
-    <div class="card bad">
-      <p class="label">Camera hangs or acts strangely</p>
-      <p>Take the battery out for at least 5 seconds. That puts the camera back to stock. Settings saved in <code>DATA/BULBCFG.TXT</code> are applied again the next time you start Lightbulb.</p>
-    </div>
-
-    <details>
-      <summary>Studio doesn't see the camera</summary>
-      <div class="body">
-        <ul class="clean dim">
-          <li>The camera must be in Service Mode: <kbd>PLAYBACK</kbd>+<kbd>AF ON</kbd> at power-on.</li>
-          <li>Use a USB cable that carries data, not a charging-only cable.</li>
-          <li>Linux: is the udev rule installed? Unplug and plug the camera in after adding it.</li>
-          <li>Windows: the camera (<code>04DA 2370</code>) needs the WinUSB driver from Zadig.</li>
-          <li>Android: allow USB access when asked. If you said no, unplug and plug in again.</li>
-        </ul>
-      </div>
-    </details>
-
-    <details>
-      <summary>"Firmware is not 3.7"</summary>
-      <div class="body"><p class="dim">Lightbulb only knows the memory layout of firmware 3.7, so it won't start on any other version.</p></div>
-    </details>
-
-    <details>
-      <summary>Applying hangs or times out</summary>
-      <div class="body"><p class="dim">Unplug and connect again, then retry. If it keeps happening, choose the patches on the camera instead, or save them to the SD card and start Lightbulb again.</p></div>
-    </details>
-
-    <details>
-      <summary>A patch doesn't seem to do anything</summary>
-      <div class="body"><p class="dim">Processing patches change code: switch the recording mode or Photo Style once after applying. Saving to the SD card is the most reliable. Recording modes need the Rec File Format switch (MOV, MP4, MOV).</p></div>
-    </details>
-
-    <details>
-      <summary>Reporting a problem</summary>
-      <div class="body"><p class="dim">In Studio, open the <strong>Diagnostics</strong> tab (<strong>Debug</strong> on a phone) and press <strong>Export support bundle</strong>. It collects the camera log, the card logs and Studio's log in one file. Attach it to a <a href="https://github.com/LoredCast/lightbulb/issues/new">GitHub issue</a> with your Studio and Lightbulb OS versions and what you did.</p></div>
-    </details>
+    <h2>Help</h2>
+    <dl class="facts">
+      <dt>Camera hangs</dt><dd>Battery out for 5 seconds.</dd>
+      <dt>Camera not found</dt><dd>Check Service Mode, the cable, and the Linux rule or Windows driver.</dd>
+      <dt>Firmware is not 3.7</dt><dd>Lightbulb won't run on other versions.</dd>
+      <dt>Report a bug</dt><dd><em>Diagnostics</em> tab → <em>Export support bundle</em>, then attach it to a <a href="https://github.com/LoredCast/lightbulb/issues/new">GitHub issue</a>.</dd>
+    </dl>
   </section>
 
   <!-- ============================================================ -->
   <section id="docs">
-    <p class="label">Docs</p>
-    <h2>Documentation</h2>
+    <h2>Docs</h2>
     <div class="links">
-      <a href="https://github.com/LoredCast/lightbulb#readme">Overview<span>Features, every patch and mode, known problems</span></a>
-      <a href="https://github.com/LoredCast/lightbulb/blob/main/studio/README.md">Studio guide<span>Tabs, updates, USB per OS, building</span></a>
-      <a href="https://github.com/LoredCast/lightbulb/blob/main/s5ii_os/README.md">Lightbulb OS<span>The camera program, layout and reports</span></a>
-      <a href="https://github.com/LoredCast/lightbulb/blob/main/s5ii_os/docs/status/RECOVERY.md">Recovery<span>What a battery pull clears, and what it doesn't</span></a>
-      <a href="https://github.com/LoredCast/lightbulb/blob/main/docs/S5II_BOOT_AND_SERVICE_STUDY.md">Service Mode<span>How the camera boots, and how Lightbulb starts</span></a>
-      <a href="https://github.com/LoredCast/lightbulb/blob/main/research/README.md">Research notes<span>What has been found out, including what failed</span></a>
-      <a href="https://github.com/LoredCast/lightbulb/blob/main/CHANGELOG.md">Changelog<span>What changed in each release</span></a>
-      <a href="https://github.com/LoredCast/lightbulb/blob/main/CONTRIBUTING.md">Contributing<span>Building, tests and pull requests</span></a>
+      <a href="https://github.com/LoredCast/lightbulb#readme">Overview</a>
+      <a href="https://github.com/LoredCast/lightbulb/blob/main/studio/README.md">Studio</a>
+      <a href="https://github.com/LoredCast/lightbulb/blob/main/s5ii_os/README.md">Lightbulb OS</a>
+      <a href="https://github.com/LoredCast/lightbulb/blob/main/s5ii_os/docs/status/RECOVERY.md">Recovery</a>
+      <a href="https://github.com/LoredCast/lightbulb/blob/main/docs/S5II_BOOT_AND_SERVICE_STUDY.md">Service Mode</a>
+      <a href="https://github.com/LoredCast/lightbulb/blob/main/research/README.md">Research</a>
+      <a href="https://github.com/LoredCast/lightbulb/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/LoredCast/lightbulb/blob/main/CONTRIBUTING.md">Contributing</a>
     </div>
 
-    <h3>Build it yourself</h3>
+    <h3>Build</h3>
     <div class="code"><pre><code>git clone https://github.com/LoredCast/lightbulb && cd lightbulb
-scripts/get_freedoom.sh     <span class="c"># free game data, for the tests</span>
-make -C s5ii_os all         <span class="c"># s5ii_os/build/BULB.TXT and the safety checks</span>
-cd studio && cmake --preset release && cmake --build --preset release
-./build/release/lightbulb-studio --demo</code></pre></div>
+scripts/get_freedoom.sh
+make -C s5ii_os all
+cd studio && cmake --preset release && cmake --build --preset release</code></pre></div>
   </section>
 
 </main>
 
 <footer>
   <div class="wrap">
-    <p>Lightbulb is free software under the <a href="https://github.com/LoredCast/lightbulb/blob/main/LICENSE">GPL-2.0-or-later</a>. Parts by others: <a href="https://github.com/LoredCast/lightbulb/blob/main/THIRD_PARTY.md">third party</a>.</p>
-    <p>Not connected to or endorsed by Panasonic. Lumix is a trademark of Panasonic. For research; use at your own risk.</p>
+    <p><a href="https://github.com/LoredCast/lightbulb/blob/main/LICENSE">GPL-2.0-or-later</a> · <a href="https://github.com/LoredCast/lightbulb/blob/main/THIRD_PARTY.md">Third party</a> · Not connected to Panasonic.</p>
   </div>
 </footer>
 

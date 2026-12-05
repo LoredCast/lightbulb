@@ -5,8 +5,9 @@
 | [doomgeneric](https://github.com/ozkl/doomgeneric) (changed: no floating-point math) | `doom/generic/` | GPL-2.0 |
 | [Dear ImGui](https://github.com/ocornut/imgui) | `studio/third_party/imgui/` | MIT |
 | [nlohmann/json](https://github.com/nlohmann/json) | `studio/third_party/nlohmann/` | MIT |
-| [Inter](https://github.com/rsms/inter) | `studio/assets/fonts/` | OFL-1.1 |
-| [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | `studio/assets/fonts/` | Apache-2.0 / OFL-1.1, see the file there |
+| [Inter](https://github.com/rsms/inter) | `studio/assets/fonts/`, `site/fonts/` | OFL-1.1 |
+| [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | `studio/assets/fonts/`, `site/fonts/` | Apache-2.0 / OFL-1.1, see the file there |
+| [Source Serif 4](https://github.com/adobe-fonts/source-serif) (subset, renamed Lightbulb Serif) | `site/fonts/serif-*` | OFL-1.1 |
 
 Downloaded while building, not stored here:
 
