@@ -6,7 +6,8 @@ Regenerate assets/catalog/modes.json and s5ii_os/kernel/kern_modes_data.h from s
 
 The dump supplies the stock value of every cell, so Studio and Lightbulb OS can add modes
 together and take them away again. Move a mode to TESTED once it records cleanly.
-The order is also the priority: where two modes need the same cell, the earlier one wins.
+FIRST comes first, then the rest. The order is also the priority: where two modes need
+the same cell, the earlier one wins.
 """
 import json
 import re
@@ -19,7 +20,10 @@ import mode_lab as ml  # noqa: E402
 
 # No sensor timing exists for these (the camera falls back to 59.94p timing): not offered.
 BROKEN = ["3k_og_hfr"]
-TESTED = ["full_height_48p", "6k_xpan_60p", "3k_og_60p", "3k_og_48p", "ff_12bit_48p", "2k_og_120p"]
+# Listed first, in this order. Keep the order even when a mode leaves TESTED.
+FIRST = ["full_height_48p", "6k_xpan_60p", "3k_og_60p", "3k_og_48p", "ff_12bit_48p", "2k_og_120p"]
+# Recorded cleanly on the camera.
+TESTED = {"full_height_48p", "3k_og_60p", "3k_og_48p", "ff_12bit_48p", "2k_og_120p"}
 NAMES = {
     "full_height_48p": "Full height 4:3",
     "6k_xpan_60p": "6K XPan, 50/60p",
@@ -37,7 +41,7 @@ NAMES = {
 }
 NOTES = {
     "full_height_48p": "Tested at 48p: full sensor height 4:3. An 8-pixel strip in the middle is still there (x=1280 to 1287): it repeats the picture 32 pixels to its right, and the right half sits 8 pixels too far right.",
-    "6k_xpan_60p": "Tested at 59.94p: smooth, recordings unstretched. Live view looks stretched.",
+    "6k_xpan_60p": "At 59.94p it recorded a few seconds, then the camera asked to be switched off and on. Probably too many pixels per second: 6064x2360 at 59.94p is about 17% more than stock 6K 30p. 50p stays below that; not tested yet.",
     "3k_og_60p": "Tested at 59.94p: clean full-sensor 3:2. Live view looks stretched; the recording is not.",
     "3k_og_48p": "Tested at 48p: clean full-sensor 3:2. Live view looks stretched; the recording is not.",
     "ff_12bit_48p": "Tested at 48p (H.265 4:2:0).",
@@ -151,7 +155,7 @@ def main():
         t = re.search(r"drv=(0x\w+).*?~([\d.]+) ?ms", m["sensor"])
         if t:
             times[t[1]] = t[2]
-    for key in TESTED + [k for k in modes if k not in TESTED]:
+    for key in FIRST + [k for k in modes if k not in FIRST]:
         m = modes[key]
         ops = []
         for op in m["ops"]:
