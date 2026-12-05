@@ -178,6 +178,13 @@ uint32_t kern_patches_host_read_dram32(uintptr_t addr)
     }
     return 0U;
 }
+
+/* Stands in for the firmware changing a cell behind the patch engine's back. */
+void kern_patches_host_write_dram32(uintptr_t addr, uint32_t val)
+{
+    host_tdnr_ensure_init();
+    host_dram_seed(addr, val);
+}
 #endif
 
 /* ---------- Safety Guardrails & Preconditions ---------- */
@@ -433,11 +440,24 @@ static void save_cell_once(uint8_t kind, uintptr_t addr)
     }
 }
 
-static void restore_cell(uint8_t kind, uintptr_t addr)
+/* Puts back the bits in `mask` from the saved value. The firmware keeps changing the other bits of a
+ * read-modify-write cell (the R2Y edge shadow words hold flags and a strength besides the enable
+ * bit), so writing the whole saved word would put old values back. */
+static void restore_cell(uint8_t kind, uintptr_t addr, uint32_t mask)
 {
     saved_cell_t *sc = find_saved_cell(kind, addr);
     if (!sc || kern_modes_owns(kind, addr)) return; /* recording modes win */
-    cell_write(kind, addr, sc->orig_val);
+    uint32_t v = sc->orig_val;
+    if (mask != 0xFFFFFFFFU) v = (cell_read(kind, addr) & ~mask) | (v & mask);
+    cell_write(kind, addr, v);
+}
+
+/* The bits an op owns in its cell. Code words keep the stock instruction in clear_mask, and a
+ * 16-bit op owns its whole cell. */
+static uint32_t op_owned_bits(const lantern_patch_op_t *op)
+{
+    if (op->kind == LPATCH_OP_CODE32 || op->kind == LPATCH_OP_DRAM16) return 0xFFFFFFFFU;
+    return op->clear_mask | op->set_val;
 }
 
 /* What one apply did, so the menu and the log can say exactly what happened. */
@@ -537,7 +557,7 @@ static void restore_choice_ops(const lantern_patch_t *p, const lantern_patch_cho
         uint16_t stride = op->stride ? op->stride : ((op->kind == LPATCH_OP_DRAM16) ? 2U : 4U);
         for (int k = (int)cnt - 1; k >= 0; k--) {
             uintptr_t a = op->addr + (uintptr_t)k * (uintptr_t)stride;
-            restore_cell(op->kind, a);
+            restore_cell(op->kind, a, op_owned_bits(op));
         }
     }
     (void)p;

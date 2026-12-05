@@ -248,6 +248,7 @@ bool     home_ui_is_idle(void);
 uint16_t kern_patches_host_read_tdnr0(void);
 uint32_t kern_patches_host_read_code32(uintptr_t addr);
 uint32_t kern_patches_host_read_dram32(uintptr_t addr);
+void     kern_patches_host_write_dram32(uintptr_t addr, uint32_t val);
 lantern_cmd_page_t    *kern_host_cmd_page(void);
 lantern_status_page_t *kern_host_status_page(void);
 void     host_hal_init(const char *sd_root_dir);

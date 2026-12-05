@@ -247,7 +247,7 @@ static void test_boot_flow_and_logs() {
   auto st = cam.status();
   CHECK(st->os_running);
   auto logs = cam.read_logs();
-  CHECK(logs.ok() && logs->ram_log.find("Lightbulb OS v1.6.1") != std::string::npos);
+  CHECK(logs.ok() && logs->ram_log.find("Lightbulb OS v1.6.2") != std::string::npos);
   auto seq = cam.unload_to_rec();
   CHECK(seq.ok());
   st = cam.status();
@@ -1022,9 +1022,51 @@ class FaultLink : public MockLink {
   }
   Status run_op66() override {
     ++op66_calls;
-    return MockLink::run_op66();
+    auto st = MockLink::run_op66();
+    // The camera's own code changes other bits of a cell right after the commit.
+    if (st && fw_touch_va) (void)MockLink::write32(fw_touch_va, *MockLink::read32(fw_touch_va) ^ fw_touch_xor);
+    return st;
   }
+  uint64_t fw_touch_va = 0;
+  uint32_t fw_touch_xor = 0;
 };
+
+// R2Y edge shadow words: the camera rewrites their flags and strength with its settings, and only
+// bit 0 (the enable bit) is the patch's. Read-back and both restores look at that bit alone and
+// leave the camera's newer bits in place.
+static void test_rmw_owned_bits() {
+  TempDir td;
+  auto l = std::make_unique<FaultLink>();
+  (void)l->write32(0x117D1A518, 0x05110005);
+  (void)l->write32(0x117D1A520, 0x00110005);
+  (void)l->write32(0x117D1A528, 0x08110005);
+  l->clear_writes();
+  l->fw_touch_va = 0x117D1A520;
+  l->fw_touch_xor = 0x00440000;  // the setup path rewrites byte 2
+  FaultLink* r = l.get();
+  fs::path bk = td.p / "r2y.json";
+  Camera c(std::move(l), bk);
+  auto a = c.apply({{"r2y_edge", 1}}, false);
+  CHECK(a.ok() && a->verify_failed.empty());
+  CHECK(*r->read32(0x117D1A518) == 0x05110004 && *r->read32(0x117D1A520) == 0x00550004 &&
+        *r->read32(0x117D1A528) == 0x08110004);
+
+  // Back to stock for this patch: bit 0 returns, the camera's byte 2 stays.
+  r->fw_touch_xor = 0x00000006;  // the tuning path rewrites bits 1 and 2
+  auto b = c.apply({{"r2y_edge", 0}}, false);
+  CHECK(b.ok() && b->verify_failed.empty());
+  CHECK(*r->read32(0x117D1A520) == 0x00550003 && *r->read32(0x117D1A518) == 0x05110005);
+
+  // Restore stock from the backup: same, and every cell leaves the backup.
+  CHECK(c.apply({{"r2y_edge", 1}}, false).ok());
+  CHECK(*r->read32(0x117D1A520) == 0x00550004);
+  r->fw_touch_xor = 0x0F000000;  // byte 3, the strength
+  auto res = c.restore_all(false);
+  CHECK(res.ok());
+  CHECK(*r->read32(0x117D1A520) == 0x0F550005 && *r->read32(0x117D1A528) == 0x08110005);
+  BackupStore left(bk);
+  CHECK(left.load().ok() && left.cells().empty());
+}
 
 static void test_safety_hardening() {
   // 1 & 2: USB pacing defaults + late/stale reply queue drain + anchor check + whole-block redo.
@@ -1265,6 +1307,7 @@ int main() {
       {"apply parity with original bridge", test_apply_parity},
       {"status, stock restore, dry run", test_status_and_restore},
       {"safety hardening (all 7 fixes)", test_safety_hardening},
+      {"read-modify-write cells: only the patch's bits", test_rmw_owned_bits},
       {"boot flow and logs", test_boot_flow_and_logs},
       {"RIG! mailbox protocol (as rig.py)", test_rig_mailbox},
       {"status page layouts", test_status_layouts},

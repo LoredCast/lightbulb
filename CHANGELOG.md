@@ -1,5 +1,11 @@
 # Changelog
 
+## Studio 2.3.4, OS 1.6.2
+
+**Sharpening (R2Y edge) no longer fails its read-back** ([B25](research/RESEARCH_LOG_B25.md))
+- "ALL 3 OFF" clears bit 0 of three words the camera also uses for its own settings: flags, a strength and more. The camera rewrites those other bits whenever it sets up the image pipe, so Studio's whole-word read-back often failed even though the patch worked.
+- Studio and Lightbulb OS now check and restore only the bits a patch owns. Going back to stock puts back the enable bit and keeps the camera's current values for the rest, instead of values from when the backup was made.
+
 ## Studio 2.3.3, OS 1.6.1
 
 **6K XPan 50/60p moves to Experimental** ([B25](research/RESEARCH_LOG_B25.md))

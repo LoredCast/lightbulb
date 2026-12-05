@@ -148,3 +148,11 @@ Demosaic, defect-pixel correction and compression always stay on. RAW is the onl
 - 50p is about 715 million pixels per second and 48p about 687 million, both below stock 6K. `[UNKNOWN]` until tested.
 - The mode moves to Experimental in Studio and Lightbulb OS; its writes and its position in the mode order stay the same.
 - Next test on the camera: 6K XPan 50p for a minute, then 48p. Keep the card's `DATA` logs and the clip.
+
+## R2Y edge shadow words: the camera keeps rewriting them
+
+- Studio reported `r2y_edge` as "did not read back correctly" (2026-12-05). The three shadow words at `0x1_17D1_A518` (high), `…A520` (low) and `…A528` (medium) are not only the enable bit. `[PROVEN]`
+- Bit 0 is the enable. Only the two `bfxil` sites of each edge write it, the tuning path (`0x1_1DAB_F618` and its medium and low twins) and the setup path (`0x1_1DAB_F28C` and twins); `r2y_edge` patches all six. Found by following every load of a pointer to these words in `0x1_1DAB_2000`–`0x1_1DAC_8000`. `[PROVEN]`
+- The rest changes with the camera's settings: bits 1 and 2 and the strength in byte 3 (both paths), byte 2 (four 2-bit fields, setup path), bits 0 and 1 of byte 1 (small setters at `0x1_1DAB_3370` to `…3500`). The words read `0x05110004`, `0x00110004`, `0x08110005` in the 11-28 dump and `0x05110005`, `0x00550005`, `0x08550005` in a backup from 12-03. `[PROVEN]`
+- The other functions that load these pointers (`0x1_1DAC_23D4`, `0x1_1DAC_609C`, `0x1_1DAC_3E9C` and their twins) only read them. `[PROVEN]`
+- Studio compared and restored the whole word. Any change by the camera between the write and the read-back counted as a failure, and Restore put back old values for the camera's own fields. Studio and Lightbulb OS now compare and restore only the bits a read-modify-write patch owns (bit 0 here). `[PROVEN]` by tests, not yet on the camera.
