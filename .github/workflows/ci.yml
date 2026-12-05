@@ -6,6 +6,7 @@ on:
   workflow_call:
     inputs:
       release: { type: boolean, default: false }
+      nightly: { type: string, default: '' }
 permissions: { contents: read }
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -25,6 +26,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      - name: Nightly version
+        if: inputs.nightly != ''
+        run: scripts/nightly_version.sh "${{ inputs.nightly }}"
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld llvm make python3 python3-usb unzip
       - run: scripts/get_freedoom.sh
       - name: Build, safety audit and tests
@@ -42,12 +46,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - name: Nightly version
+        if: inputs.nightly != ''
+        run: scripts/nightly_version.sh "${{ inputs.nightly }}"
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build g++ git pkg-config libusb-1.0-0-dev libgl-dev libegl-dev \
             libwayland-dev libxkbcommon-dev wayland-protocols libdecor-0-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
             libxi-dev libxfixes-dev libxss-dev libxtst-dev
-      - run: cmake --preset release -DLB_SELF_UPDATE=${{ inputs.release && 'ON' || 'OFF' }} && cmake --build --preset release
+      - run: cmake --preset release -DLB_SELF_UPDATE=${{ inputs.release && 'ON' || 'OFF' }} -DLB_NIGHTLY=${{ inputs.nightly != '' && 'ON' || 'OFF' }} && cmake --build --preset release
         working-directory: studio
       - run: ./build/release/lb_core_tests
         working-directory: studio
@@ -69,6 +76,9 @@ jobs:
     env: { MINGW: llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64 }
     steps:
       - uses: actions/checkout@v7
+      - name: Nightly version
+        if: inputs.nightly != ''
+        run: scripts/nightly_version.sh "${{ inputs.nightly }}"
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build git xz-utils wine wine64
       - name: Get the Windows compiler
         run: |
@@ -77,7 +87,8 @@ jobs:
           tar xf mingw.tar.xz -C "$RUNNER_TEMP"
       - run: |
           cmake -S studio -B studio/build/win -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_TOOLCHAIN_FILE="$PWD/studio/cmake/mingw.cmake" -DLB_MINGW="$RUNNER_TEMP/$MINGW" -DLB_SELF_UPDATE=${{ inputs.release && 'ON' || 'OFF' }}
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/studio/cmake/mingw.cmake" -DLB_MINGW="$RUNNER_TEMP/$MINGW" \
+            -DLB_SELF_UPDATE=${{ inputs.release && 'ON' || 'OFF' }} -DLB_NIGHTLY=${{ inputs.nightly != '' && 'ON' || 'OFF' }}
           cmake --build studio/build/win
       - name: Tests (Wine)
         run: WINEDEBUG=-all wine studio/build/win/lb_core_tests.exe
@@ -91,6 +102,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - name: Nightly version
+        if: inputs.nightly != ''
+        run: scripts/nightly_version.sh "${{ inputs.nightly }}"
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: '21' }
       - run: |
@@ -108,7 +122,7 @@ jobs:
         env:
           LB_KEYSTORE_PASS: ${{ inputs.release && secrets.ANDROID_KEYSTORE_PASS || 'lightbulb' }}
         run: |
-          export LB_CMAKE_ARGS=-DLB_SELF_UPDATE=${{ inputs.release && 'ON' || 'OFF' }}
+          export LB_CMAKE_ARGS="-DLB_SELF_UPDATE=${{ inputs.release && 'ON' || 'OFF' }} -DLB_NIGHTLY=${{ inputs.nightly != '' && 'ON' || 'OFF' }}"
           export LB_KEYSTORE="${LB_KEYSTORE:-$RUNNER_TEMP/test.keystore}"
           export ANDROID_SDK="$ANDROID_HOME" ANDROID_NDK="$ANDROID_HOME/ndk/29.0.14206865"
           studio/packaging/android/build.sh

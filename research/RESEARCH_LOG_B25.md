@@ -156,3 +156,30 @@ Demosaic, defect-pixel correction and compression always stay on. RAW is the onl
 - The rest changes with the camera's settings: bits 1 and 2 and the strength in byte 3 (both paths), byte 2 (four 2-bit fields, setup path), bits 0 and 1 of byte 1 (small setters at `0x1_1DAB_3370` to `…3500`). The words read `0x05110004`, `0x00110004`, `0x08110005` in the 11-28 dump and `0x05110005`, `0x00550005`, `0x08550005` in a backup from 12-03. `[PROVEN]`
 - The other functions that load these pointers (`0x1_1DAC_23D4`, `0x1_1DAC_609C`, `0x1_1DAC_3E9C` and their twins) only read them. `[PROVEN]`
 - Studio compared and restored the whole word. Any change by the camera between the write and the read-back counted as a failure, and Restore put back old values for the camera's own fields. Studio and Lightbulb OS now compare and restore only the bits a read-modify-write patch owns (bit 0 here). `[PROVEN]` by tests, not yet on the camera.
+
+## 6K XPan files are stretched vertically
+
+- Measured on clips where the camera did not move between modes (books, 2026-12-03 20:01–20:11; stove, 12-05 00:03–00:06). A region of one clip is searched in the other over size and over the ratio of horizontal to vertical scale. Ratio 1.000 means the same shape. `[PROVEN]`
+
+| From | To | Match | Vertical scale | Horizontal / vertical |
+|---|---|---|---|---|
+| stock 4K 30p (9006) | stock 4K 30p (9007), control | 0.988 | 0.999 | 1.001 |
+| stock 4K 30p (9006) | stock 6K Open Gate (9004), control | 0.967 | 1.557 | 1.001 |
+| stock 4K 30p (9006) | 6K XPan 48p 3840×1600 (9009) | 0.990 | 1.133 | **0.889** |
+| stock 6K Open Gate (9004) | 6K XPan 48p 3840×1600 (9009) | 0.968 | 0.726 | **0.891** |
+| full-frame 12-bit 4K 48p (9024) | 6K XPan 60p 3840×1600 (9022) | 0.945 | 1.171 | **0.894** |
+| full-frame 12-bit 4K 48p (9024) | Full height 48p (9023) | 0.954 | 0.704 | 1.026 |
+| full-frame 12-bit 4K 48p (9024) | 2K Open Gate 120p (9025) | 0.931 | 0.439 | 0.988 |
+
+- The camera scales the mode's crop-table size to the file size, separately in each direction. XPan writes a 5952×2208 crop (2.70:1) and records 3840×1600 (2.40:1): horizontal 3840/5952 = 0.645, vertical 1600/2208 = 0.725, ratio 0.890. Against stock 6K Open Gate the measured scales are 0.647 and 0.726. `[PROVEN]`
+- So XPan files have the full sensor width, but the picture is 12% too tall. The 4096×1728 entry uses the same crop, ratio 0.879. `[INFERRED]` from the same rule; no clip with a still camera.
+- B23's "the recordings are not stretched" and the mode descriptions' "unstretched" are wrong for XPan 48p and 50/60p.
+- The other modes write a crop with the same shape as the file: 3K Open Gate and 2K Open Gate 5952×3968, Full height 5312×3984, full-frame 12-bit 4K 5952×3348, 3K CinemaScope 5760×2304, 3K UltraScope 5760×1920, XPan 24p 5952×2304 at 1:1. `[INFERRED]` correct; Full height and 2K Open Gate measured within 3% on the stove clips, CinemaScope and UltraScope not measured (no clips with a still camera).
+- Existing XPan files can be fixed without re-encoding by marking the pixels 155:138 wide (3840×1600) or 837:736 (4096×1728), which displays 2.70:1: `ffmpeg -i IN.MOV -map 0:v -map 0:a -c copy -bsf:v hevc_metadata=sample_aspect_ratio=155/138 -aspect 5952:2208 OUT.MOV`.
+
+## Experimental live-view aspect override (`lv_aspect`)
+
+- `s5unlockv2` (v2.3, original S5) unstretches live view without crashing by leaving the camera's multi-caller aspect enum untouched and overriding only the `(W, H)` display aspect ratio right before panel letterboxing. `[PROVEN]` from `s5unlockv2/docs/index.html` (`hook_lv`).
+- On the S5 II, `0x1_1D2A_E4A0` (`aspect_to_wh`) has only 3 callers (`0x1_1D2A_AA58`, `0x1_1D2A_E580`, `0x1_1D2F_9450`) and feeds the LCD/EVF/HDMI letterbox fitter `0x1_1D1F_DE30` (via `0x1_1D2A_AA10`) and viewport setup (`0x1_1D2F_9440`) with pure integer `(W, H)` ratio arithmetic (`mul`/`udiv`), without changing `get_movie_aspect` (`0x1_1D06_1EE0`, 19 callers). `[PROVEN]` from `rtdump.bin`.
+- Patching only `LV_ASPECT`/`LV_POOL` data tables had no visible effect because `0x1_1D2A_E4F0` (`mov w2, #9; mov w3, #16`), `0x1_1D2A_E518` (`mov w2, #135; mov w3, #256`), and `0x1_1D2A_AA2C` (`mov w1, #135; mov w0, #256`) load the 16:9 and 17:9 ratios as immediate instructions. `[PROVEN]`
+- Added an opt-in **Live View Aspect [EXP]** (`lv_aspect`) patch in the **Experimental** tab of Lightbulb OS and Studio (6 choices: 3:2 Open Gate, 2.40:1 XPan, 8:3 XPan Full Width, 5:2 CinemaScope, 3:1 UltraScope, 4:3 Full Height), patching only those 6 words with zero overlap against any recording mode. Not tested on a camera yet. `[UNKNOWN]`

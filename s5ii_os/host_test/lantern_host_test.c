@@ -1017,8 +1017,8 @@ int main(int argc, char **argv)
     printf("\n--- Step 1I: v1.3 Patch Registry, CinemaScope, [REC MODES] & Boot Hook ---\n");
     {
         uint32_t base_cnt = kern_patches_count();
-        CHECK(base_cnt == 23U + kern_modes_count() && base_cnt <= LANTERN_MAX_PATCHES,
-              "23 patches and every extra recording mode registered");
+        CHECK(base_cnt == 24U + kern_modes_count() && base_cnt <= LANTERN_MAX_PATCHES,
+              "24 patches and every extra recording mode registered");
 
         /* Verify hardcoded volatile-only address guardrails */
         CHECK(kern_patches_addr_allowed(LPATCH_OP_MMIO32, S5II_R2Y_YNR_CTL_MMIO, 4U),
@@ -1242,6 +1242,10 @@ int main(int argc, char **argv)
         CHECK(kern_patches_set_by_id("rec_time_limit", 1U) == 0 && kern_patches_host_read_code32(0x11CF7F9B4UL) == 0xD503201FU &&
               kern_patches_set_by_id("rec_time_limit", 0U) == 0 && kern_patches_host_read_code32(0x11CF7F9B4UL) == 0x1A801294U,
               "5.9K/6K time limit off and on");
+        CHECK(kern_patches_set_by_id("lv_aspect", 1U) == 0 && kern_patches_host_read_code32(0x11D2AE4F4UL) == 0x52800063U &&
+              kern_patches_set_by_id("lv_aspect", 3U) == 0 && kern_patches_host_read_code32(0x11D2AE4F4UL) == 0x52800103U &&
+              kern_patches_set_by_id("lv_aspect", 0U) == 0 && kern_patches_host_read_code32(0x11D2AE4F4UL) == 0x52800203U,
+              "Experimental Live View Aspect switches cleanly and restores to stock");
 
         /* Restore all REC MODES patches back to stock and verify exact values */
         CHECK(kern_patches_set_by_id("rec_6k_og_br", 0U) == 0 &&
