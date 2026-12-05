@@ -863,6 +863,37 @@ static void test_modes() {
     if (std::none_of(ex.begin(), ex.end(), [&](auto& id) { return every.count(id) != 0; })) every.insert(m.id);
   }
   CHECK(every.size() >= 20 && modes_conflict_error(c, every).empty());
+  // The sensor crop table is not soft: 6K XPan 48p and 2K Open Gate 120p need different full-frame 16:9 crops.
+  auto x48 = hard_conflicts(c, "6k_xpan_48p");
+  CHECK(std::find(x48.begin(), x48.end(), "2k_og_120p") != x48.end() && std::find(x48.begin(), x48.end(), "3k_ultra_hfr") != x48.end());
+  // Patches that rebuild the same entries as a mode, or set the same sensor mode as another patch.
+  {
+    auto& pc = builtin_catalog();
+    auto conf = [&](const char* id, int ch) { return patch_mode_conflicts(c, *pc.find(id), ch); };
+    auto has = [](const std::vector<std::string>& v, const char* id) { return std::find(v.begin(), v.end(), id) != v.end(); };
+    CHECK(has(conf("rec_cs4k_60p", 2), "3k_og_60p") && has(conf("rec_cs4k_60p", 2), "6k_xpan_60p") && conf("rec_cs4k_60p", 1).empty());
+    CHECK(conf("rec_cs6k", 1) == std::vector<std::string>{"6k_xpan_24p"} && conf("rec_og_size", 4) == std::vector<std::string>{"3k_og_24p"});
+    CHECK(patches_clash(*pc.find("rec_cs6k"), 2, *pc.find("rec_sensor_lab"), 2) && !patches_clash(*pc.find("rec_cs6k"), 2, *pc.find("rec_sensor_lab"), 1));
+    // Processing patches go with every mode and every other patch.
+    bool proc_free = true;
+    for (auto& p : pc.patches) {
+      if (p.group != "NR OFF" && p.group != "SHARP OFF") continue;
+      for (int ch = 1; ch < int(p.choices.size()); ++ch) {
+        proc_free &= patch_mode_conflicts(c, p, ch).empty();
+        for (auto& q : pc.patches)
+          for (int d = 1; d < int(q.choices.size()); ++d) proc_free &= !patches_clash(p, ch, q, d);
+      }
+    }
+    CHECK(proc_free);
+    PatchPicks all_proc;
+    for (auto& p : pc.patches)
+      if (p.group == "NR OFF" || p.group == "SHARP OFF") all_proc.push_back({p.id, 1});
+    CHECK(selection_conflict_error(pc, c, all_proc, every).empty());
+    auto e1 = selection_conflict_error(pc, c, {{"rec_cs4k_60p", 2}}, {"3k_og_60p"});
+    auto e2 = selection_conflict_error(pc, c, {{"rec_cs6k", 2}, {"rec_sensor_lab", 3}}, {});
+    CHECK(e1.find("can't be on together") != std::string::npos && e1.find("CinemaScope") != std::string::npos && e2.find("Sensor Lab") != std::string::npos);
+    CHECK(selection_conflict_error(pc, c, {{"rec_cs4k_60p", 1}, {"rec_cs6k", 0}}, {"6k_xpan_48p"}).empty());
+  }
 
   auto link = std::make_unique<MockLink>();
   auto* raw = link.get();
@@ -883,6 +914,7 @@ static void test_modes() {
   auto both = cam.set_modes({"6k_xpan_60p", "3k_og_60p"}, {}, false);
   CHECK(!both && both.error().find("can't be on together") != std::string::npos && raw->writes().size() == writes0);
   CHECK(!cam.set_modes({"6k_xpan_60p", "3k_og_60p"}, {}, true));
+  CHECK(!cam.set_modes({"3k_og_60p"}, {{"rec_cs4k_60p", 2}}, false) && raw->writes().size() == writes0);
   auto dry = cam.set_modes({"2k_og_120p"}, {}, true);
   CHECK(dry && *dry > 150 && !cam.status()->modes_active && raw->writes().empty());
   ModeSet one{"2k_og_120p"}, two{"2k_og_120p", "full_height_48p"};
@@ -928,10 +960,13 @@ static void test_modes() {
   bool stock = true;
   for (auto& x : c.cells) stock &= (is16(x.kind) ? *raw->read16(x.addr) : *raw->read32(x.addr)) == x.stock;
   CHECK(stock);
-  // A patch that stays on keeps its cells when a mode goes away.
-  CHECK(cam.apply({{"rec_og_size", 4}}, false));
-  CHECK(cam.set_modes({"3k_og_24p"}, {{"rec_og_size", 4}}, false) && cam.set_modes({}, {{"rec_og_size", 4}}, false));
-  CHECK(cam.status()->patch_states["rec_og_size"] == 4);
+  // A patch that stays on keeps its cells when a mode that shares them (same values) goes away.
+  CHECK(cam.apply({{"rec_cs4k_60p", 1}}, false));
+  CHECK(cam.set_modes({"6k_xpan_48p"}, {{"rec_cs4k_60p", 1}}, false) && cam.set_modes({}, {{"rec_cs4k_60p", 1}}, false));
+  CHECK(cam.status()->patch_states["rec_cs4k_60p"] == 1);
+  // A patch and a mode that need different values are refused.
+  CHECK(cam.apply({{"rec_cs4k_60p", 0}, {"rec_og_size", 4}}, false));
+  CHECK(!cam.set_modes({"3k_og_24p"}, {{"rec_og_size", 4}}, false) && cam.status()->patch_states["rec_og_size"] == 4);
   // Unknown code or a running Lightbulb: nothing is written.
   Camera cam2(std::make_unique<MockLink>(), {});
   (void)cam2.link().write32(0x11CE59E08, 0x12345678);

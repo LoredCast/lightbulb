@@ -2696,14 +2696,14 @@ static const uint32_t k_mode_excl[28] = {
     0x000000D2U, /* 3k_og_60p */
     0x000000D2U, /* 3k_og_48p */
     0x000000CEU, /* ff_12bit_48p */
-    0x00000C00U, /* 2k_og_120p */
+    0x00000C80U, /* 2k_og_120p */
     0x0000009CU, /* sensor_xpan_48p */
-    0x0000005CU, /* 6k_xpan_48p */
+    0x00001C7CU, /* 6k_xpan_48p */
     0x00000200U, /* 6k_xpan_24p */
     0x00000100U, /* 3k_og_24p */
-    0x00001820U, /* 3k_scope_hfr */
-    0x00001420U, /* 3k_ultra_hfr */
-    0x00000C00U, /* 2k_og_60p */
+    0x000018A0U, /* 3k_scope_hfr */
+    0x000014A0U, /* 3k_ultra_hfr */
+    0x00000C80U, /* 2k_og_60p */
     0x00000000U, /* alli_fhd_200 */
     0x00000000U, /* alli_fhd_hfr */
     0x00000000U, /* alli_4k_400 */

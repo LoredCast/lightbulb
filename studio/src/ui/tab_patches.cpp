@@ -40,6 +40,36 @@ static std::string clean_name(std::string n) {
 void App::tab_patches() {
   float sc = ImGui::GetStyle().FontScaleDpi;
   const auto& cat = builtin_catalog();
+  // Patch choices that can't be on together with a mode or with another patch's choice
+  // (the catalogs never change, so worked out once).
+  using Pick = std::pair<std::string, int>;
+  static const auto pexcl = [&] {
+    std::map<Pick, std::pair<std::vector<std::string>, std::vector<Pick>>> e;
+    for (auto& p : cat.patches)
+      for (int c = 1; c < int(p.choices.size()); ++c) {
+        auto& x = e[{p.id, c}];
+        x.first = patch_mode_conflicts(builtin_modes(), p, c);
+        for (auto& q : cat.patches)
+          for (int d = 1; d < int(q.choices.size()); ++d)
+            if (patches_clash(p, c, q, d)) x.second.push_back({q.id, d});
+      }
+    return e;
+  }();
+  static const std::pair<std::vector<std::string>, std::vector<Pick>> no_excl;
+  auto excl_of = [&](const std::string& id, int c) -> const auto& {
+    auto it = pexcl.find({id, c});
+    return it == pexcl.end() ? no_excl : it->second;
+  };
+  auto picked = [&](const std::string& id) { auto it = sel_.find(id); return it == sel_.end() ? 0 : it->second; };
+  // What switching this patch choice on would switch off: modes and other patches now picked.
+  auto switched_off = [&](const Patch& p, int c) {
+    std::vector<std::string> names;
+    for (auto& id : excl_of(p.id, c).first)
+      if (sel_modes_.count(id)) names.push_back(builtin_modes().find(id)->name);
+    for (auto& [q, d] : excl_of(p.id, c).second)
+      if (picked(q) == d) names.push_back(clean_name(cat.find(q)->name));
+    return names;
+  };
   bool b = busy();
   bool live = cam_connected_ && cam_.pre.ok;
   const SdCard* card = selected_card();
@@ -222,6 +252,14 @@ void App::tab_patches() {
         if (on) {
           for (auto& id : excl.at(m.id))
             if (sel_modes_.erase(id)) log_info("Switched off " + mc.find(id)->name + ": it can't be on together with " + m.name + ".");
+          for (auto& p : cat.patches)
+            if (int c = picked(p.id); c > 0)
+              for (auto& id : excl_of(p.id, c).first)
+                if (id == m.id) {
+                  sel_[p.id] = 0;
+                  log_info("Set " + clean_name(p.name) + " to " + p.choices[0].label + ": it can't be on together with " + m.name + ".");
+                  break;
+                }
           sel_modes_.insert(m.id);
         } else {
           sel_modes_.erase(m.id);
@@ -269,8 +307,15 @@ void App::tab_patches() {
         if (c.loser != m.id) continue;
         std::string w = mc.find(c.winner)->name;
         if (c.hard) small(col::Warn, "Can't be on together with \"" + w + "\": they need the same camera settings. Switch one off.");
-        else small(col::TextDim, "Shares framing with \"" + w + "\", which wins. The crop or preview may be off.");
+        else small(col::TextDim, "Shares live view settings with \"" + w + "\", which wins. The live view may look different.");
       }
+      for (auto& p : cat.patches)
+        if (int c = picked(p.id); c > 0)
+          for (auto& id : excl_of(p.id, c).first)
+            if (id == m.id) {
+              if (on) small(col::Warn, "Can't be on together with the patch \"" + clean_name(p.name) + "\": they need the same camera settings. Switch one off.");
+              else small(col::TextDim, "Switching this on sets the patch \"" + clean_name(p.name) + "\" to " + p.choices[0].label + ": they need the same camera settings.");
+            }
       if (!on)
         for (auto& id : excl.at(m.id))
           if (sel_modes_.count(id))
@@ -331,14 +376,28 @@ void App::tab_patches() {
         for (int i = 0; i < int(p.choices.size()); ++i) {
           bool is_live = stored(p) == i;
           std::string item = p.choices[i].label + (is_live ? (patch_target_ == 1 ? "   (on card)" : "   (on camera)") : "");
-          if (ImGui::Selectable(item.c_str(), cur == i)) { cur = i; save_settings(); }
+          if (i > 0 && i != cur)
+            if (auto off = switched_off(p, i); !off.empty()) item += "   (switches off " + off[0] + (off.size() > 1 ? " and more)" : ")");
+          if (ImGui::Selectable(item.c_str(), cur == i)) {
+            if (i > 0) {
+              for (auto& id : excl_of(p.id, i).first)
+                if (sel_modes_.erase(id)) log_info("Switched off " + builtin_modes().find(id)->name + ": it can't be on together with " + clean_name(p.name) + ".");
+              for (auto& [q, d] : excl_of(p.id, i).second)
+                if (picked(q) == d) {
+                  sel_[q] = 0;
+                  log_info("Set " + clean_name(cat.find(q)->name) + " to " + cat.find(q)->choices[0].label + ": it can't be on together with " + clean_name(p.name) + ".");
+                }
+            }
+            cur = i;
+            save_settings();
+          }
         }
         ImGui::EndCombo();
       }
       if (not_stock) ImGui::PopStyleColor();
-      if (cur > 0 && !sel_modes_.empty() && patch_shares_cells(builtin_modes(), sel_modes_, p, cur)) {
+      if (auto off = cur > 0 ? switched_off(p, cur) : std::vector<std::string>{}; !off.empty()) {
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + combo_w);
-        TextColored(col::Warn, "Overlaps a recording mode, which wins.");
+        TextColored(col::Warn, "Can't be on together with \"%s\": they need the same camera settings. Switch one off.", off[0].c_str());
         ImGui::PopTextWrapPos();
       }
       if (int st = stored(p); st >= 0 && st != cur) {

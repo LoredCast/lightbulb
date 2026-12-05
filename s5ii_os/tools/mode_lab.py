@@ -14,8 +14,8 @@ LIVE-SILICON VERIFIED BREAKTHROUGHS (v6.1 -> v7):
       * 3K OG 48p   4:2:0 HEVC:  2880x1920 (3:2 DAR),  zero seams, full sensor width + height!
       * FF 12-Bit 48p (422+420): 3840x2160 (16:9 DAR), full width 12-bit 2x2 readout!
   - v7 SURGICAL FIXES FROM SD-CARD FRAME ANALYSIS:
-      1. FIXES `full_height_48p` (2560x1920) center vertical seam at x=1280 by adding the missing
-         3.3K ISP scaler (0x11D2ACA28=3328 -> 2560, 0x11D2ACA30=2496 -> 1920), plus adds 50.00p!
+      1. `full_height_48p` (2560x1920): adds the 3.3K ISP scaler (0x11D2ACA28=3328 -> 2560,
+         0x11D2ACA30=2496 -> 1920) and 50.00p. Meant to remove the center seam at x=1280; it did not.
       2. FIXES `3k_scope_hfr` & `3k_og_hfr` green-garbage / 2s watchdog by moving ALL HFR modes
          off unwired wl=NONE 4K HFR QIDs (0x008E..90, 0x00B3..B4) onto STOCK-WIRED FHD HFR QIDs
          (0x016F 119.88p & 0x00FB 100.00p, wl=P001/P002) with full FHD scaler + 2-slice TILE scaling!
@@ -971,17 +971,17 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
         },
         "full_height_48p": {
             "id": "lab_full_height_48p",
-            "name": f"FIXED: Full Vertical Height 4:3 48p & 50p (2560x1920, ZERO STRIP!){br_tag}",
+            "name": f"Full Vertical Height 4:3 48p & 50p (2560x1920, 8px center strip){br_tag}",
             "group": "REC MODES",
             "sensor": "drv=0x07 (3032x2012 12-bit 2x2 — 100% FULL vertical sensor height!)",
             "target_slot": "Appended: 'FF-H 2560x1920 4:3 48' (0x00DB 48p) & 'FF-H 2560x1920 4:3 50' (0x00D9 50p)",
-            "desc": "v8 adds missing 3.3K ISP splitter (0x11D2AEE74/7C) & Venus 3.3K enum/W-H sites (0x11F560AA4/F7A338C/F8DCD5C) to remove the x=1280 center strip!",
+            "desc": "Center strip still there in every clip (x=1280..1287 repeats x=1312..1319; right half 8px late). The 5312 crop and the 0x11D2AEE74/7C, Venus 3.3K sites did not remove it.",
             "append_qids": [0x00DB, 0x00D9] + ([0x00E7] if with_422 else []),
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 38 * 4, "stock": 0x0C, "val": DRV_3K_OG_12B},
             "ops": _dedup_ops([
                 *_lut_ops(LUT_SLOTS_APSC_33K, DRV_3K_OG_12B),
-                # 5312x3984 (exact 4:3) -> 2656x1992 on 2x2 drv=0x07 -> per-pipe half-width 1328 (16px aligned!
-                # Stock 5328 -> 2664 -> half 1332 was only 4px aligned, causing an 8px dual-pipe seam at x=1280).
+                # 5312x3984 (exact 4:3) -> 2656x1992 on 2x2 drv=0x07 -> per-pipe half-width 1328. Meant to remove the
+                # 8px strip at x=1280 (stock 5328 -> half 1332); clips from 2026-12-02 to 12-05 still show it.
                 *_crop_pair(0x11EABF050, 5312, 3984),
                 *_crop_pair(0x11EABF0F8, 5312, 3984),
                 {"kind": "code32", "addr": 0x11CE59DDC, "stock": 0x5281A000, "val": _enc_movz_w0(2560)},
@@ -1118,7 +1118,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
 
     # Unified `all` pack combining 4 COMPLETELY DISJOINT proven families (6 clean HEVC entries!):
     #   1. 0x00B8 (4K 48p -> 4K TILEs):       6K XPan 3840x1600 48p (PROVEN razor sharp!)
-    #   2. 0x00DB/0x00D9 (3.3K -> 33K TILEs): Full-H 2560x1920 4:3 48p & 50p (seam FIXED!)
+    #   2. 0x00DB/0x00D9 (3.3K -> 33K TILEs): Full-H 2560x1920 4:3 48p & 50p (8px center strip still there)
     #   3. 0x013B (6K OG 24p -> 6KOG TILE):   3K OG 2880x1920 24p
     #   4. 0x016F/0x00FB (wired FHD HFR!):    3K Scope 2880x1152 120p & 100p (wired pipeline!)
     all_ops_map: Dict[Tuple[str, int], Dict[str, Any]] = {}

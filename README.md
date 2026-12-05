@@ -99,14 +99,14 @@ settings copies the camera can save to flash ([B24](research/RESEARCH_LOG_B24.md
 ## Extra recording modes
 
 Turn them on in Studio, on the camera, or with `s5ii_os/tools/mode_lab.py`.
-They add up: each mode you pick is added to the MOV or ProRes list. Some modes need the same camera settings with different values and can't be on together, for example 6K XPan 50/60p and 3K Open Gate 50/60p. Switching one on switches the other off, in Studio and in Lightbulb OS.
+They add up: each mode you pick is added to the MOV or ProRes list. Some modes need the same camera settings with different values and can't be on together, for example 6K XPan 50/60p and 3K Open Gate 50/60p. Switching one on switches the other off, in Studio and in Lightbulb OS. The same goes for three recording patches: CinemaScope 4K 48/60p (2.37:1) with 3K Open Gate 48p and 50/60p and 6K XPan 50/60p, 6K CinemaScope with 6K XPan 24p, and Open Gate Size with 3K Open Gate 24p. The processing patches (noise reduction and sharpening) go with every mode.
 
 ### Full-sensor modes
 10-bit H.265 4:2:0. In these modes the live view was stretched, but the recordings weren't.
 
 | Mode | Size and speed | State |
 |---|---|---|
-| Full height 4:3 | 2560×1920, 48/50p | Not tested. Recorded at 48p once, with a strip in the middle; changed since |
+| Full height 4:3 | 2560×1920, 48/50p | Records at 48p, but with an 8-pixel strip in the middle |
 | 6K XPan | 3840×1600, 50/60p | Tested at 60p |
 | 3K Open Gate | 2880×1920, 50/60p | Tested at 60p |
 | 3K Open Gate | 2880×1920, 48p | Tested |

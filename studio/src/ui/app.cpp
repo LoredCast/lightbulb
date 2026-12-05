@@ -1263,7 +1263,7 @@ void App::apply_patches(bool dry) {
   auto changes = pending_changes();
   bool with_modes = modes_to_write();
   if (changes.empty() && !with_modes) return;
-  if (auto e = with_modes ? modes_conflict_error(builtin_modes(), sel_modes_) : std::string(); !e.empty()) {
+  if (auto e = selection_conflict_error(builtin_catalog(), builtin_modes(), Selections(sel_.begin(), sel_.end()), sel_modes_); !e.empty()) {
     tool_out_ = ToolView{"Nothing applied", e, false, TabPatches};  // before any patch is written
     return;
   }
@@ -1364,7 +1364,7 @@ void App::restore_stock() {
 void App::save_patches_to_sd() {
   const SdCard* c = selected_card();
   if (!c) return;
-  if (auto e = modes_conflict_error(builtin_modes(), sel_modes_); !e.empty()) {
+  if (auto e = selection_conflict_error(builtin_catalog(), builtin_modes(), Selections(sel_.begin(), sel_.end()), sel_modes_); !e.empty()) {
     tool_out_ = ToolView{"Not saved", e, false, TabPatches};
     return;
   }
