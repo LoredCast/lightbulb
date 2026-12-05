@@ -1,6 +1,6 @@
 # Lightbulb Studio 2
 
-The computer and phone app for Lightbulb OS v1.6.1 on the Lumix S5 II (MC8223, firmware 3.7).
+The computer and phone app for Lightbulb OS v1.6.2 on the Lumix S5 II (MC8223, firmware 3.7).
 
 Written in C++20 with Dear ImGui, SDL3 and OpenGL. Linux (Wayland) comes first. Windows 11, macOS (Apple Silicon) and Android each need only their own platform file.
 

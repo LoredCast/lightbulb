@@ -30,11 +30,34 @@ static uint32_t le32(const std::vector<uint8_t>& b, size_t off) {
   return uint32_t(b[off]) | uint32_t(b[off + 1]) << 8 | uint32_t(b[off + 2]) << 16 | uint32_t(b[off + 3]) << 24;
 }
 
+// The bits a read-modify-write op owns in its cell: what it clears and what it sets. The firmware
+// keeps changing the rest (the R2Y edge shadow words also hold flags and a strength the camera
+// rewrites with its settings), so only these bits are restored and compared on read-back.
+static uint32_t op_owned_bits(const PatchOp& op) {
+  if (op.kind != OpKind::Dram32Rmw && op.kind != OpKind::Mmio32Rmw) return 0xFFFFFFFFu;
+  uint32_t m = op.clear_mask | op.val;
+  return m ? m : 0xFFFFFFFFu;
+}
+
+// The bits any read-modify-write op of `only` (or of the whole catalog) owns in one cell.
+static uint32_t cell_owned_bits(const Catalog& cat, OpKind kind, uint64_t addr, const Patch* only = nullptr) {
+  if (kind != OpKind::Dram32Rmw && kind != OpKind::Mmio32Rmw) return 0xFFFFFFFFu;
+  uint32_t m = 0;
+  for (auto& p : cat.patches) {
+    if (only && &p != only) continue;
+    for (size_t c = 1; c < p.choices.size(); ++c)
+      for (auto& op : p.choices[c].ops)
+        for (int k = 0; k < op.count; ++k)
+          if (op.kind == kind && op.addr + uint64_t(k) * op.effective_stride() == addr) m |= op_owned_bits(op);
+  }
+  return m ? m : 0xFFFFFFFFu;
+}
+
 std::string Preconditions::explain() const {
   if (ok) return "Lumix S5 II on firmware 3.7, stock noise tables: ready.";
   std::string s;
   if (model != MODEL_EXPECTED) s += "This is not a Lumix S5 II (model " + hex(model, 4) + "). ";
-  if (fw16 != FW_LOW16_EXPECTED) s += "Firmware is not 3.7 (" + hex(fw16, 4) + "). Lightbulb OS v1.6.1 only supports FW 3.7. ";
+  if (fw16 != FW_LOW16_EXPECTED) s += "Firmware is not 3.7 (" + hex(fw16, 4) + "). Lightbulb OS v1.6.2 only supports FW 3.7. ";
   if (nr10 != TDNR_NR10_STOCK) s += "Noise tables are not stock (" + hex(nr10, 4) + "); power-cycle the camera. ";
   return s;
 }
@@ -338,7 +361,7 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
   }
 
   std::vector<StubWrite> stub_writes;
-  struct VerifyItem { std::string pid; OpKind kind; uint64_t addr; };
+  struct VerifyItem { std::string pid; OpKind kind; uint64_t addr; uint32_t mask; };
   std::vector<VerifyItem> stub_verify;
   size_t done_cells = 0;
   const float work_lo = to_backup.empty() ? 0.05f : 0.22f;
@@ -372,17 +395,24 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
         if (!backup_.has(key)) continue;
         uint32_t orig = backup_.cells().at(key);
         if (kind == OpKind::Code32) rep.has_code_writes = true;
+        // A read-modify-write cell gets back only the bits this patch owns; the camera's own bits stay.
+        const uint32_t mask = cell_owned_bits(cat_, kind, addr, p);
+        uint32_t val = orig;
         if (!dry_run) {
+          if (mask != 0xFFFFFFFFu) {
+            LB_READ(now, read_cell(kind, addr));
+            val = (now & ~mask) | (orig & mask);
+          }
           if (can_stub_flush && (kind == OpKind::Code32 || is_bss_shadow(kind, addr))) {
-            stub_writes.push_back({addr, orig, false});
-            stub_verify.push_back({pid, kind, addr});
+            stub_writes.push_back({addr, val, false});
+            stub_verify.push_back({pid, kind, addr, mask});
           } else {
-            if (auto w = write_cell(kind, addr, orig); !w) return err("Restore failed at " + hex(addr, 9) + ": " + w.error());
+            if (auto w = write_cell(kind, addr, val); !w) return err("Restore failed at " + hex(addr, 9) + ": " + w.error());
             auto rb = read_cell(kind, addr);
-            if (!rb || *rb != orig) rep.verify_failed.push_back(pid + " @" + hex(addr, 9));
+            if (!rb || (*rb & mask) != (val & mask)) rep.verify_failed.push_back(pid + " @" + hex(addr, 9));
           }
         }
-        rep.ops.push_back({pid, "restore", kind, addr, 0, orig});
+        rep.ops.push_back({pid, "restore", kind, addr, 0, val});
       }
       continue;
     }
@@ -415,17 +445,18 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
         }
         uint32_t tgt = (op.kind == OpKind::Dram32Rmw || op.kind == OpKind::Mmio32Rmw) ? ((cur & ~op.clear_mask) | op.val) : op.val;
         if (op.kind == OpKind::Code32) rep.has_code_writes = true;
+        const uint32_t mask = op_owned_bits(op);
         if (!dry_run) {
           if (can_stub_flush && (op.kind == OpKind::Code32 || is_bss_shadow(op.kind, addr))) {
             stub_writes.push_back({addr, tgt, false});
-            stub_verify.push_back({pid, op.kind, addr});
+            stub_verify.push_back({pid, op.kind, addr, mask});
           } else {
             if (auto w = now ? write_cell_from(op.kind, addr, cur, tgt) : write_cell(op.kind, addr, tgt); !w)
               return err("Write failed at " + hex(addr, 9) + " (" + pid + "): " + w.error() +
                          ". Earlier writes are kept; use Restore stock to undo them.");
             if (known != just_read.end()) just_read.erase(known);  // changed now: read it again next time
             auto rb = read_cell(op.kind, addr);
-            if (!rb || *rb != tgt) rep.verify_failed.push_back(pid + " @" + hex(addr, 9));
+            if (!rb || (*rb & mask) != (tgt & mask)) rep.verify_failed.push_back(pid + " @" + hex(addr, 9));
           }
         }
         rep.ops.push_back({pid, "write", op.kind, addr, cur, tgt});
@@ -449,7 +480,7 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
         prog("Verifying writes (" + std::to_string(i + 1) + "/" + std::to_string(stub_writes.size()) + ")",
              0.90f + 0.09f * float(i + 1) / float(stub_writes.size()));
       auto rb = read_cell(v.kind, stub_writes[i].addr);
-      if (!rb || *rb != stub_writes[i].val)
+      if (!rb || (*rb & v.mask) != (stub_writes[i].val & v.mask))
         rep.verify_failed.push_back(v.pid + " @" + hex(stub_writes[i].addr, 9));
     }
   }
@@ -464,6 +495,7 @@ Result<int> Camera::restore_all(bool dry_run, const StepProgress& progress) {
     OpKind kind;
     uint64_t addr;
     uint32_t orig;
+    uint32_t mask;  // the bits to put back; a read-modify-write cell keeps the camera's own bits
   };
   std::vector<RestoreEntry> entries;
   for (auto& [key, orig] : backup_.cells()) {
@@ -473,7 +505,7 @@ Result<int> Camera::restore_all(bool dry_run, const StepProgress& progress) {
     uint64_t addr = std::stoull(key.substr(colon + 1), nullptr, 16);
     // Still allow restoring previously backed-up legacy cells (e.g. 0x10F88xxxx) even though new writes are blocked!
     if (!restore_addr_allowed(*kind, addr)) continue;
-    entries.push_back({key, *kind, addr, orig});
+    entries.push_back({key, *kind, addr, orig, cell_owned_bits(cat_, *kind, addr)});
   }
   if (dry_run) return int(entries.size());
 
@@ -488,14 +520,22 @@ Result<int> Camera::restore_all(bool dry_run, const StepProgress& progress) {
   const size_t total = entries.size();
   for (size_t i = 0; i < total; ++i) {
     auto& e = entries[i];
+    uint32_t val = e.orig;
+    if (e.mask != 0xFFFFFFFFu) {
+      auto now = read_cell(e.kind, e.addr);
+      if (!now)
+        return err("Restore stopped at " + hex(e.addr, 9) + ": " + now.error() + " (" + std::to_string(written) +
+                   " cells written so far; backup kept intact)");
+      val = (*now & ~e.mask) | (e.orig & e.mask);
+    }
     bool use_stub = can_stub_flush && (e.kind == OpKind::Code32 || is_bss_shadow(e.kind, e.addr));
     if (use_stub) {
-      stub_writes.push_back({e.addr, e.orig, false});
+      stub_writes.push_back({e.addr, val, false});
     } else {
       if (total > 0 && ((i & 3) == 0 || i + 1 == total))
         prog("Restoring cells (" + std::to_string(i + 1) + "/" + std::to_string(total) + ")",
              0.05f + 0.45f * float(i + 1) / float(total));
-      if (auto w = write_cell(e.kind, e.addr, e.orig); !w)
+      if (auto w = write_cell(e.kind, e.addr, val); !w)
         return err("Restore stopped at " + hex(e.addr, 9) + ": " + w.error() + " (" + std::to_string(written) +
                    " cells written so far; backup kept intact)");
     }
@@ -517,7 +557,7 @@ Result<int> Camera::restore_all(bool dry_run, const StepProgress& progress) {
       prog("Verifying restored cells (" + std::to_string(i + 1) + "/" + std::to_string(total) + ")",
            0.76f + 0.21f * float(i + 1) / float(total));
     auto rb = read_cell(e.kind, e.addr);
-    if (rb && *rb == e.orig) {
+    if (rb && (*rb & e.mask) == (e.orig & e.mask)) {
       verified_keys.push_back(e.key);
     } else {
       std::string detail = rb ? ("got " + hex(*rb) + ", exp " + hex(e.orig)) : rb.error();

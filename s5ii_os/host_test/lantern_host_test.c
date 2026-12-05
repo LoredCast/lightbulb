@@ -1095,6 +1095,20 @@ int main(int argc, char **argv)
               kern_patches_host_read_code32(S5II_SW_R2Y_CSY_CFG_VA) == S5II_SW_R2Y_CSY_CFG_STOCK,
               "B25: setting them back to stock restores the original instructions");
 
+        /* The camera rewrites the other bits of the R2Y edge shadow words with its settings: going
+         * back to stock puts back bit 0 alone and keeps the camera's newer bits. */
+        {
+            uint32_t lo0 = kern_patches_host_read_dram32(S5II_R2Y_LOWEDGE_SHDW_VA);
+            CHECK(kern_patches_set_by_id("r2y_edge", 1U) == 0 &&
+                  (kern_patches_host_read_dram32(S5II_R2Y_LOWEDGE_SHDW_VA) & 1U) == 0U,
+                  "r2y_edge clears the low-edge enable bit");
+            kern_patches_host_write_dram32(S5II_R2Y_LOWEDGE_SHDW_VA,
+                                           kern_patches_host_read_dram32(S5II_R2Y_LOWEDGE_SHDW_VA) ^ 0x0F440000U);
+            CHECK(kern_patches_set_by_id("r2y_edge", 0U) == 0 &&
+                  kern_patches_host_read_dram32(S5II_R2Y_LOWEDGE_SHDW_VA) == (lo0 ^ 0x0F440000U),
+                  "r2y_edge back to stock restores bit 0 and keeps the camera's other bits");
+        }
+
         /* Test [REC MODES] patches: 6K OG 300M (with GUI mbps), CS6K Fast 15ms, Sensor Lab, Extra Menu */
         CHECK(kern_patches_set_by_id("rec_6k_og_br", 1U) == 0 &&
               kern_patches_host_read_dram32(0x11DD087C0UL) == S5II_HEVC_BR_300M_LO32 &&
@@ -1403,7 +1417,7 @@ int main(int argc, char **argv)
     snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", sd_dir);
     (void)system(rm_cmd);
 
-    printf("\n=== Lightbulb OS v1.6.1 Release Test: %s (failures=%d) ===\n",
+    printf("\n=== Lightbulb OS v1.6.2 Release Test: %s (failures=%d) ===\n",
            g_failures == 0 ? "ALL GATES PASSED" : "FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;
 }
