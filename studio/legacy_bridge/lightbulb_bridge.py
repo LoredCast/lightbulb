@@ -712,6 +712,38 @@ def build_patch_catalog() -> List[Dict[str, Any]]:
                 {"label": "NO LIMIT (LIKE 4K)", "probe_val": 0xD503201F, "ops": [{"kind": "code32", "addr": 0x11CF7F9B4, "stock": 0x1A801294, "val": 0xD503201F}]},
             ],
         },
+        {
+            "id": "lv_aspect",
+            "name": "Live View Aspect [EXP]",
+            "group": "REC MODES",
+            "desc": "Unstretches LCD/EVF live view for Open Gate / XPan / Scope (leaves mode enum stock)",
+            "probe": {"kind": "code32", "addr": 0x11D2AE4F4},
+            "choices": [
+                {"label": "STOCK (16:9 / 17:9)", "probe_val": 0x52800203, "ops": []},
+                *[
+                    {
+                        "label": lbl,
+                        "probe_val": 0x52800003 | (w << 5),
+                        "ops": [
+                            {"kind": "code32", "addr": 0x11D2AE4F0, "stock": 0x52800122, "val": 0x52800002 | (h << 5)},
+                            {"kind": "code32", "addr": 0x11D2AE4F4, "stock": 0x52800203, "val": 0x52800003 | (w << 5)},
+                            {"kind": "code32", "addr": 0x11D2AE518, "stock": 0x528010E2, "val": 0x52800002 | (h << 5)},
+                            {"kind": "code32", "addr": 0x11D2AE51C, "stock": 0x52802003, "val": 0x52800003 | (w << 5)},
+                            {"kind": "code32", "addr": 0x11D2AAA2C, "stock": 0x528010E1, "val": 0x52800001 | (h << 5)},
+                            {"kind": "code32", "addr": 0x11D2AAA30, "stock": 0x52802000, "val": 0x52800000 | (w << 5)},
+                        ],
+                    }
+                    for lbl, w, h in (
+                        ("3:2 Open Gate", 3, 2),
+                        ("2.40:1 XPan (12:5)", 12, 5),
+                        ("8:3 XPan Full Width", 8, 3),
+                        ("5:2 CinemaScope", 5, 2),
+                        ("3:1 UltraScope", 9, 3),
+                        ("4:3 Full Height", 4, 3),
+                    )
+                ],
+            ],
+        },
         # --- SECTION 4: SENSOR LAB ---
         {
             "id": "rec_sensor_lab",
@@ -771,6 +803,9 @@ def _addr_allowed(kind: str, addr: int) -> bool:
             (0x11DAC4F44, 0x11DAC4F48),
             (0x11CE5A050, 0x11CE5A0C0),
             (0x11D153C90, 0x11D153CF0),
+            (0x11D2AAA2C, 0x11D2AAA34),
+            (0x11D2AE4F0, 0x11D2AE4F8),
+            (0x11D2AE518, 0x11D2AE520),
             (0x11D2AEA20, 0x11D2AEA50),
         ):
             if lo <= addr < hi:
@@ -849,6 +884,12 @@ class MockTransport:
             0x11DAC09B8: 0xB9310003,
             0x11DAC0ECC: 0xB9321402,
             0x11CF7F9B4: 0x1A801294,
+            0x11D2AE4F0: 0x52800122,
+            0x11D2AE4F4: 0x52800203,
+            0x11D2AE518: 0x528010E2,
+            0x11D2AE51C: 0x52802003,
+            0x11D2AAA2C: 0x528010E1,
+            0x11D2AAA30: 0x52802000,
             0x11CE5A05C: 0x5282E000,
             0x11CE5A064: 0x52819E00,
             0x11D153C98: 0x5282E000,

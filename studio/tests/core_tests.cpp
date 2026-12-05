@@ -65,8 +65,9 @@ static void test_sha256() {
 
 static void test_catalog() {
   auto& c = builtin_catalog();
-  CHECK(c.patches.size() == 23);
+  CHECK(c.patches.size() == 24);
   CHECK(c.find("tdnr_wght_max") && c.find("tdnr_wght_max")->choices.size() == 2);  // B25: code, not eep_fix
+  CHECK(c.find("lv_aspect") && c.find("lv_aspect")->choices.size() == 7);          // B25: pure-ratio live-view aspect [EXP]
   CHECK(!c.find("b2r_hpf"));     // MMIO @0x16220970 cannot be written over USB (already OFF in V-Log)
   CHECK(!c.find("tdnr_wght"));   // EEPROM mirror @0x10F883E7E removed
   CHECK(!c.find("tdnr_bldof"));  // EEPROM mirror @0x10F881BD8 removed
@@ -80,8 +81,8 @@ static void test_catalog() {
         ++ops;
         if (op.stock) ++with_stock;
       }
-  CHECK(ops == 712);
-  CHECK(with_stock == 709);
+  CHECK(ops == 748);
+  CHECK(with_stock == 745);
 }
 
 static void test_guardrails() {
@@ -99,10 +100,13 @@ static void test_guardrails() {
   CHECK(addr_allowed(OpKind::Dram16, 0x11F200680));
   CHECK(!addr_allowed(OpKind::Dram32, 0x11DD08856));  // misaligned
   // B25 code sites: exactly these words, not their neighbours.
-  for (uint64_t a : {0x11DABF28Cull, 0x11DABFA9Cull, 0x11DAC02B8ull, 0x11DAC148Cull, 0x11D217654ull})
+  for (uint64_t a : {0x11DABF28Cull, 0x11DABFA9Cull, 0x11DAC02B8ull, 0x11DAC148Cull, 0x11D217654ull,
+                     0x11D2AE4F0ull, 0x11D2AE4F4ull, 0x11D2AE518ull, 0x11D2AE51Cull, 0x11D2AAA2Cull, 0x11D2AAA30ull})
     CHECK(addr_allowed(OpKind::Code32, a));
   CHECK(!addr_allowed(OpKind::Code32, 0x11D217650) && !addr_allowed(OpKind::Code32, 0x11D217658));
   CHECK(!addr_allowed(OpKind::Code32, 0x11DAC1488) && !addr_allowed(OpKind::Code32, 0x11DAC1490));
+  CHECK(!addr_allowed(OpKind::Code32, 0x11D2AE4EC) && !addr_allowed(OpKind::Code32, 0x11D2AE4F8));
+  CHECK(!addr_allowed(OpKind::Code32, 0x11D2AAA28) && !addr_allowed(OpKind::Code32, 0x11D2AAA34));
   // B24: the RAM copies the camera can save to flash take no new write of any kind.
   int persistent_ok = 0;
   for (uint64_t a = 0x10F810000; a < 0x10F916400; a += 4)
@@ -163,7 +167,7 @@ static void test_apply_parity() {
       std::printf("  parity mismatch for %s\n", g["selections"].dump().c_str());
     }
   }
-  CHECK(cases == 43);
+  CHECK(cases == 49);
   CHECK(mismatched == 0);
 }
 
@@ -174,8 +178,16 @@ static void test_status_and_restore() {
   CHECK(st->pre.ok);
   CHECK(st->boot_hook_armed == false);  // sitea stock
   CHECK(!st->os_running);
-  CHECK(st->patch_states.size() == 23);
+  CHECK(st->patch_states.size() == 24);
   CHECK(st->patch_states["rec_cs6k"] == 0);
+
+  // Experimental lv_aspect: switch directly between non-stock choices, verify zero mode conflict, restore cleanly.
+  auto lv1 = cam.apply({{"lv_aspect", 1}}, false);
+  CHECK(lv1.ok() && lv1->caches_flushed && lv1->verify_failed.empty() && cam.status()->patch_states["lv_aspect"] == 1);
+  auto lv3 = cam.apply({{"lv_aspect", 3}}, false);  // 3:2 -> 8:3 directly without resetting to stock
+  CHECK(lv3.ok() && lv3->caches_flushed && lv3->skipped.empty() && cam.status()->patch_states["lv_aspect"] == 3);
+  CHECK(patch_mode_conflicts(builtin_modes(), *builtin_catalog().find("lv_aspect"), 3).empty());
+  CHECK(cam.apply({{"lv_aspect", 0}}, false).ok() && cam.status()->patch_states["lv_aspect"] == 0);
 
   auto rep = cam.apply({{"rec_cs6k", 1}, {"tdnr_alpha", 1}}, false);
   CHECK(rep.ok() && rep->has_code_writes && rep->caches_flushed);
@@ -782,6 +794,19 @@ static void test_updates() {
   list.push_back(7);
   auto r = parse_releases(list.dump(), "app");
   CHECK(r && r->os && r->os->version == "1.10" && r->studio && r->studio->version == "3.0.0");
+  // Nightly builds also take the OS from nightly prereleases (never the app); stable builds never do.
+  auto nl = list;
+  nl.push_back(rel("nightly-1.10.4", "BULB.TXT", base + "nightly-1.10.4/BULB.TXT", "sha256:" + sha, body.size(), "pre"));
+  nl.push_back(rel("nightly-3.0.0.9", "app", base + "nightly-3.0.0.9/app", "sha256:" + sha, body.size(), "pre"));
+  nl.push_back(rel("nightly-1.10.5", "BULB.TXT", base + "nightly-1.10.5/BULB.TXT", "sha256:" + sha, body.size(), "draft"));
+  auto st = parse_releases(nl.dump(), "app");
+  CHECK(st && st->os->version == "1.10" && st->studio->version == "3.0.0");
+  auto ng = parse_releases(nl.dump(), "app", true);
+  CHECK(ng && ng->os->version == "1.10.4" && ng->studio->version == "3.0.0");
+  // A stable release newer than the last nightly wins on the nightly channel too.
+  nl.push_back(rel("os-v1.11", "BULB.TXT", base + "os-v1.11/BULB.TXT", "sha256:" + sha, body.size()));
+  CHECK(parse_releases(nl.dump(), "app", true)->os->version == "1.11");
+  CHECK(version_newer("1.6.2.7", "1.6.2") && version_newer("1.6.3", "1.6.2.7"));
   CHECK(parse_releases("[]", "app") && !parse_releases("[]", "app")->os);
   CHECK(!parse_releases("{\"message\":\"Not Found\"}", "app") && !parse_releases("<html>", "app"));
   CHECK(parse_releases(R"([{"tag_name":null,"assets":3},{"tag_name":"os-v1","assets":[{"name":5}]}])", "app"));
@@ -802,7 +827,7 @@ static void test_updates() {
 // The numbers below come from running mode_lab.py (see the conflict table in its data).
 static void test_modes() {
   auto& c = builtin_modes();
-  CHECK(c.modes.size() == 28 && c.cells.size() == 824 && c.stub.size() == 496);
+  CHECK(c.modes.size() == 32 && c.cells.size() == 824 && c.stub.size() == 496);
   // The display aspect code (get_movie_aspect and its caller) stays stock: changing it to 3:2
   // made 3K Open Gate 50/60p crash the camera in live view.
   bool display_code = false;
@@ -871,7 +896,15 @@ static void test_modes() {
     auto& pc = builtin_catalog();
     auto conf = [&](const char* id, int ch) { return patch_mode_conflicts(c, *pc.find(id), ch); };
     auto has = [](const std::vector<std::string>& v, const char* id) { return std::find(v.begin(), v.end(), id) != v.end(); };
-    CHECK(has(conf("rec_cs4k_60p", 2), "3k_og_60p") && has(conf("rec_cs4k_60p", 2), "6k_xpan_60p") && conf("rec_cs4k_60p", 1).empty());
+    CHECK(has(conf("rec_cs4k_60p", 2), "3k_og_60p") && has(conf("rec_cs4k_60p", 2), "6k_xpan_60p"));
+    // CinemaScope 4K 4096x1728 goes with every mode that keeps C4K at 1728 lines; 8:3 XPan records 1536.
+    CHECK(conf("rec_cs4k_60p", 1) == std::vector<std::string>{"6k_xpan83_48p"});
+    // The three XPan variants change the same cells to other sizes: one variant at a time. Within a
+    // variant, 48p and 50/60p agree on every shared cell and go together.
+    auto family = [](const std::string& id) { return id.substr(0, id.rfind('_')); };
+    for (const char* a : {"6k_xpan_48p", "6k_xpan240_48p", "6k_xpan83_48p", "6k_xpan_60p", "6k_xpan240_60p", "6k_xpan83_60p"})
+      for (const char* b : {"6k_xpan_48p", "6k_xpan240_48p", "6k_xpan83_48p", "6k_xpan_60p", "6k_xpan240_60p", "6k_xpan83_60p"})
+        if (std::string(a) != b) CHECK(has(hard_conflicts(c, a), b) == (family(a) != family(b)));
     CHECK(conf("rec_cs6k", 1) == std::vector<std::string>{"6k_xpan_24p"} && conf("rec_og_size", 4) == std::vector<std::string>{"3k_og_24p"});
     CHECK(patches_clash(*pc.find("rec_cs6k"), 2, *pc.find("rec_sensor_lab"), 2) && !patches_clash(*pc.find("rec_cs6k"), 2, *pc.find("rec_sensor_lab"), 1));
     // Processing patches go with every mode and every other patch.

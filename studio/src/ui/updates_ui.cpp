@@ -154,7 +154,9 @@ void App::draw_update_settings() {
     save_settings();
   }
   TextSmallWrappedDim("Downloads new Lightbulb OS versions by itself. App updates and SD cards wait for you.");
-  TextSmallWrappedDim("Lightbulb Studio %s%s%s", LB_VERSION, os_version_.empty() ? "" : ", Lightbulb OS ", os_version_.c_str());
+  TextSmallWrappedDim("Lightbulb Studio %s%s%s%s", LB_VERSION, nightly_build() ? " (nightly)" : "",
+                      os_version_.empty() ? "" : ", Lightbulb OS ", os_version_.c_str());
+  if (nightly_build()) TextSmallWrappedDim("Nightly build: Lightbulb OS also comes from nightly builds. Not for recordings that matter.");
   if (checking_updates_) TextSmallDim("Checking");
   else if (!update_error_.empty()) TextSmallWrappedDim("%s", update_error_.c_str());
   else if (app_update_ == AppUpdate::Available) TextSmallDim("A new version is available.");

@@ -440,8 +440,14 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
         }
         const uint32_t cur = now.value_or(0);
         if (op.kind == OpKind::Code32 && op.stock && cur != *op.stock && cur != op.val) {
-          rep.skipped.push_back("CODE32 mismatch @" + hex(addr, 9) + " cur=" + hex(cur) + " exp=" + hex(*op.stock));
-          continue;
+          bool other_choice = false;
+          for (size_t c = 1; c < p->choices.size() && !other_choice; ++c)
+            for (auto& cop : p->choices[c].ops)
+              if (cop.kind == OpKind::Code32 && cop.addr == addr && cop.val == cur) other_choice = true;
+          if (!other_choice) {
+            rep.skipped.push_back("CODE32 mismatch @" + hex(addr, 9) + " cur=" + hex(cur) + " exp=" + hex(*op.stock));
+            continue;
+          }
         }
         uint32_t tgt = (op.kind == OpKind::Dram32Rmw || op.kind == OpKind::Mmio32Rmw) ? ((cur & ~op.clear_mask) | op.val) : op.val;
         if (op.kind == OpKind::Code32) rep.has_code_writes = true;

@@ -713,6 +713,76 @@ def _dedup_ops(ops: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return list(seen.values())
 
 
+def _xpan48_ops(
+    br: Optional[int], crop_uhd: Tuple[int, int], crop_c4k: Tuple[int, int], h_uhd: int, h_c4k: int,
+    lv_h: int, asp_uhd: Tuple[int, int], asp_c4k: Tuple[int, int], tag: str = "XPAN",
+) -> List[Dict[str, Any]]:
+    """6K XPan 48p: the 6064x2360 readout recorded as 3840 x h_uhd and 4096 x h_c4k.
+
+    The camera scales the crop-table size to the file size in each direction (B25), so a crop
+    with the file's shape keeps the picture's proportions."""
+    w4k, wc4k = 3840, 4096
+    return _dedup_ops([
+        *_lut_ops(LUT_SLOTS_APSC_4K60, DRV_6K_SCOPE_11B),
+        *[op for va in ISP_CROP_XPAN_16_9_VAS for op in _crop_pair(va, *crop_uhd)],
+        *[op for va in ISP_CROP_XPAN_C4K_VAS for op in _crop_pair(va, *crop_c4k)],
+        *[op for va in ISP_CROP_FF_16_9_VAS for op in _crop_pair(va, *crop_uhd)],
+        *_lv_aspect_ops(asp_uhd[0], asp_uhd[1], c4k_w=asp_c4k[0], c4k_h=asp_c4k[1], route_xpan=True),
+        {"kind": "code32", "addr": 0x11CE59EC0, "stock": 0x52810E00, "val": _enc_movz_w0(h_c4k)},
+        {"kind": "code32", "addr": 0x11CE59E58, "stock": 0x52810E00, "val": _enc_movz_w0(h_uhd)},
+        {"kind": "code32", "addr": 0x11D153D44, "stock": 0x52810E00, "val": _enc_movz_w0(h_c4k)},
+        {"kind": "code32", "addr": 0x11D153D54, "stock": 0x52807E80, "val": _enc_movz_w0(lv_h)},
+        {"kind": "code32", "addr": 0x11D153D9C, "stock": 0x52810E00, "val": _enc_movz_w0(h_uhd)},
+        {"kind": "code32", "addr": 0x11D153DAC, "stock": 0x52808700, "val": _enc_movz_w0(lv_h)},
+        {"kind": "code32", "addr": 0x11D2ACAEC, "stock": 0x52810E17, "val": _enc_movz(23, h_c4k)},
+        {"kind": "code32", "addr": 0x11D2ACC3C, "stock": 0x52810E00, "val": _enc_movz_w0(h_uhd)},
+        {"kind": "code32", "addr": 0x11D2AEA20, "stock": 0x52810E00, "val": _enc_movz_w0(h_uhd)},
+        {"kind": "code32", "addr": 0x11D157B34, "stock": 0x52810E00, "val": _enc_movz_w0(h_uhd)},
+        {"kind": "code32", "addr": 0x11D15AF50, "stock": 0x52810E00, "val": _enc_movz_w0(h_uhd)},
+        {"kind": "code32", "addr": VCL_2160_A_VA, "stock": 0x52810E05, "val": _enc_movz(5, h_uhd)},
+        {"kind": "code32", "addr": VCL_2160_B_VA, "stock": 0x52810E05, "val": _enc_movz(5, h_uhd)},
+        *[op for d, sl, hs, co in C4K_48P_DESCS for op in _desc_dim_ops(d, wc4k, h_c4k, sl, hs, co, br)],
+        *[op for d, sl, hs, co in UHD4K_48P_DESCS for op in _desc_dim_ops(d, w4k, h_uhd, sl, hs, co, br)],
+        *_tile2_full_ops(TILE_C4K_ENTRY, TILE_C4K_RECTS, TILE_C4K_WH, wc4k, h_c4k, 2048, 2048, rom_rows4_va=ROM_SLOT_C4K_ROWS4),
+        *_tile1_2sl_ops(TILE_C4K_1T_8R_ENTRY, TILE_C4K_1T_8R_RECTS, TILE_C4K_1T_WH, wc4k, h_c4k, ROM_SLOT_C4K_ROWS8),
+        *_tile1_1sl_ops(TILE_C4K_1T_8RB_ENTRY, TILE_C4K_1T_8RB_RECTS, TILE_C4K_1T_WH, wc4k, h_c4k, 8, ROM_SLOT_C4K_ROWS8),
+        *_tile2_full_ops(TILE_4K_ENTRY, TILE_4K_RECTS, TILE_4K_WH, w4k, h_uhd, 1920, 1920, rom_rows4_va=ROM_SLOT_4K_ROWS4),
+        *_tile1_2sl_ops(TILE_4K_1T_8R_ENTRY, TILE_4K_1T_8R_RECTS, TILE_4K_1T_WH, w4k, h_uhd, ROM_SLOT_4K_ROWS8),
+        *_tile1_1sl_ops(TILE_4K_1T_4R_ENTRY, TILE_4K_1T_4R_RECTS, TILE_4K_1T_WH, w4k, h_uhd, 4, ROM_SLOT_4K_ROWS4),
+        _full_badge_op(),
+        *_utf16_diff(0x11F2007A0, "4096x2160(17:9),48.00p", f"FF 4096x{h_c4k} {tag} 48p"),
+        *_utf16_diff(0x11F200830, "3840x2160(16:9),48.00p", f"FF 3840x{h_uhd} {tag} 48p"),
+    ])
+
+
+def _xpan60_ops(
+    br: Optional[int], crop: Tuple[int, int], h: int, lv_h: int, asp: Tuple[int, int], tag: str = "XPAN",
+) -> List[Dict[str, Any]]:
+    """6K XPan 59.94p and 50p: the 6064x2360 readout recorded as 3840 x h."""
+    return _dedup_ops([
+        *_lut_ops(LUT_SLOTS_APSC_4K60, DRV_6K_SCOPE_11B),
+        *[op for va in ISP_CROP_XPAN_16_9_VAS for op in _crop_pair(va, *crop)],
+        *_lv_aspect_ops(asp[0], asp[1], route_xpan=True),
+        {"kind": "code32", "addr": 0x11CE59E58, "stock": 0x52810E00, "val": _enc_movz_w0(h)},
+        {"kind": "code32", "addr": 0x11D153D9C, "stock": 0x52810E00, "val": _enc_movz_w0(h)},
+        {"kind": "code32", "addr": 0x11D153DAC, "stock": 0x52808700, "val": _enc_movz_w0(lv_h)},
+        {"kind": "code32", "addr": 0x11D2ACC3C, "stock": 0x52810E00, "val": _enc_movz_w0(h)},
+        {"kind": "code32", "addr": 0x11D2AEA20, "stock": 0x52810E00, "val": _enc_movz_w0(h)},
+        {"kind": "code32", "addr": 0x11D157B34, "stock": 0x52810E00, "val": _enc_movz_w0(h)},
+        {"kind": "code32", "addr": 0x11D15AF50, "stock": 0x52810E00, "val": _enc_movz_w0(h)},
+        {"kind": "code32", "addr": VCL_2160_A_VA, "stock": 0x52810E05, "val": _enc_movz(5, h)},
+        {"kind": "code32", "addr": VCL_2160_B_VA, "stock": 0x52810E05, "val": _enc_movz(5, h)},
+        *[op for d, sl, hs, co in UHD4K_50_60P_DESCS for op in _desc_dim_ops(d, 3840, h, sl, hs, co, br)],
+        *_tile2_full_ops(TILE_4K_ENTRY, TILE_4K_RECTS, TILE_4K_WH, 3840, h, 1920, 1920, rom_rows4_va=ROM_SLOT_4K_ROWS4),
+        *_tile1_2sl_ops(TILE_4K_1T_8R_ENTRY, TILE_4K_1T_8R_RECTS, TILE_4K_1T_WH, 3840, h, ROM_SLOT_4K_ROWS8),
+        *_tile1_3sl_ops(TILE_4K_1T_6R_ENTRY, TILE_4K_1T_6R_RECTS, TILE_4K_1T_WH, 3840, h, ROM_SLOT_4K_ROWS6),
+        *_tile1_1sl_ops(TILE_4K_1T_4R_ENTRY, TILE_4K_1T_4R_RECTS, TILE_4K_1T_WH, 3840, h, 4, ROM_SLOT_4K_ROWS4),
+        _full_badge_op(),
+        *_utf16_diff(0x11F2004A0, "3840x2160(16:9),59.94p", f"FF 3840x{h} {tag} 60p"),
+        *_utf16_diff(0x11F200560, "3840x2160(16:9),50.00p", f"FF 3840x{h} {tag} 50p"),
+    ])
+
+
 def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dict[str, Any]]:
     """
     Full-Width / Full-Height S5 II experimental modes (zero crop modes!).
@@ -774,35 +844,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
             "desc": "v8 fixes 16:9->12:5 squish on 0x00B8 (adds FF 16:9 crop grp=0/3/4/7) & removes asp=0 clash with full_height_48p!",
             "append_qids": [0x00B8, 0x0094] + ([0x00CD, 0x00A6] if with_422 else []),
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 30 * 4, "stock": 0x0D, "val": DRV_6K_SCOPE_11B},
-            "ops": _dedup_ops([
-                *_lut_ops(LUT_SLOTS_APSC_4K60, DRV_6K_SCOPE_11B),
-                *[op for va in (ISP_CROP_XPAN_16_9_VAS + ISP_CROP_XPAN_C4K_VAS + ISP_CROP_FF_16_9_VAS) for op in _crop_pair(va, 5952, 2208)],
-                *_lv_aspect_ops(12, 5, c4k_w=64, c4k_h=27, route_xpan=True),
-                {"kind": "code32", "addr": 0x11CE59EC0, "stock": 0x52810E00, "val": _enc_movz_w0(1728)},
-                {"kind": "code32", "addr": 0x11CE59E58, "stock": 0x52810E00, "val": _enc_movz_w0(1600)},
-                {"kind": "code32", "addr": 0x11D153D44, "stock": 0x52810E00, "val": _enc_movz_w0(1728)},
-                {"kind": "code32", "addr": 0x11D153D54, "stock": 0x52807E80, "val": _enc_movz_w0(800)},
-                {"kind": "code32", "addr": 0x11D153D9C, "stock": 0x52810E00, "val": _enc_movz_w0(1600)},
-                {"kind": "code32", "addr": 0x11D153DAC, "stock": 0x52808700, "val": _enc_movz_w0(800)},
-                {"kind": "code32", "addr": 0x11D2ACAEC, "stock": 0x52810E17, "val": _enc_movz(23, 1728)},
-                {"kind": "code32", "addr": 0x11D2ACC3C, "stock": 0x52810E00, "val": _enc_movz_w0(1600)},
-                {"kind": "code32", "addr": 0x11D2AEA20, "stock": 0x52810E00, "val": _enc_movz_w0(1600)},
-                {"kind": "code32", "addr": 0x11D157B34, "stock": 0x52810E00, "val": _enc_movz_w0(1600)},
-                {"kind": "code32", "addr": 0x11D15AF50, "stock": 0x52810E00, "val": _enc_movz_w0(1600)},
-                {"kind": "code32", "addr": VCL_2160_A_VA, "stock": 0x52810E05, "val": _enc_movz(5, 1600)},
-                {"kind": "code32", "addr": VCL_2160_B_VA, "stock": 0x52810E05, "val": _enc_movz(5, 1600)},
-                *[op for d, sl, hs, co in C4K_48P_DESCS for op in _desc_dim_ops(d, 4096, 1728, sl, hs, co, br)],
-                *[op for d, sl, hs, co in UHD4K_48P_DESCS for op in _desc_dim_ops(d, 3840, 1600, sl, hs, co, br)],
-                *_tile2_full_ops(TILE_C4K_ENTRY, TILE_C4K_RECTS, TILE_C4K_WH, 4096, 1728, 2048, 2048, rom_rows4_va=ROM_SLOT_C4K_ROWS4),
-                *_tile1_2sl_ops(TILE_C4K_1T_8R_ENTRY, TILE_C4K_1T_8R_RECTS, TILE_C4K_1T_WH, 4096, 1728, ROM_SLOT_C4K_ROWS8),
-                *_tile1_1sl_ops(TILE_C4K_1T_8RB_ENTRY, TILE_C4K_1T_8RB_RECTS, TILE_C4K_1T_WH, 4096, 1728, 8, ROM_SLOT_C4K_ROWS8),
-                *_tile2_full_ops(TILE_4K_ENTRY, TILE_4K_RECTS, TILE_4K_WH, 3840, 1600, 1920, 1920, rom_rows4_va=ROM_SLOT_4K_ROWS4),
-                *_tile1_2sl_ops(TILE_4K_1T_8R_ENTRY, TILE_4K_1T_8R_RECTS, TILE_4K_1T_WH, 3840, 1600, ROM_SLOT_4K_ROWS8),
-                *_tile1_1sl_ops(TILE_4K_1T_4R_ENTRY, TILE_4K_1T_4R_RECTS, TILE_4K_1T_WH, 3840, 1600, 4, ROM_SLOT_4K_ROWS4),
-                _full_badge_op(),
-                *_utf16_diff(0x11F2007A0, "4096x2160(17:9),48.00p", "FF 4096x1728 XPAN 48p"),
-                *_utf16_diff(0x11F200830, "3840x2160(16:9),48.00p", "FF 3840x1600 XPAN 48p"),
-            ]),
+            "ops": _xpan48_ops(br, (5952, 2208), (5952, 2208), 1600, 1728, 800, (12, 5), (64, 27)),
         },
         "6k_xpan_60p": {
             "id": "lab_6k_xpan_60p",
@@ -813,28 +855,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
             "desc": "Unstretched 3840x1600 59.94p/50p HEVC. 59.94p recorded a few seconds, then the camera asked to be switched off and on (B25); 50p not tested.",
             "append_qids": [0x00B5, 0x00B6],
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 30 * 4, "stock": 0x0D, "val": DRV_6K_SCOPE_11B},
-            "ops": _dedup_ops([
-                *_lut_ops(LUT_SLOTS_APSC_4K60, DRV_6K_SCOPE_11B),
-                *[op for va in ISP_CROP_XPAN_16_9_VAS for op in _crop_pair(va, 5952, 2208)],
-                *_lv_aspect_ops(12, 5, route_xpan=True),
-                {"kind": "code32", "addr": 0x11CE59E58, "stock": 0x52810E00, "val": _enc_movz_w0(1600)},
-                {"kind": "code32", "addr": 0x11D153D9C, "stock": 0x52810E00, "val": _enc_movz_w0(1600)},
-                {"kind": "code32", "addr": 0x11D153DAC, "stock": 0x52808700, "val": _enc_movz_w0(800)},
-                {"kind": "code32", "addr": 0x11D2ACC3C, "stock": 0x52810E00, "val": _enc_movz_w0(1600)},
-                {"kind": "code32", "addr": 0x11D2AEA20, "stock": 0x52810E00, "val": _enc_movz_w0(1600)},
-                {"kind": "code32", "addr": 0x11D157B34, "stock": 0x52810E00, "val": _enc_movz_w0(1600)},
-                {"kind": "code32", "addr": 0x11D15AF50, "stock": 0x52810E00, "val": _enc_movz_w0(1600)},
-                {"kind": "code32", "addr": VCL_2160_A_VA, "stock": 0x52810E05, "val": _enc_movz(5, 1600)},
-                {"kind": "code32", "addr": VCL_2160_B_VA, "stock": 0x52810E05, "val": _enc_movz(5, 1600)},
-                *[op for d, sl, hs, co in UHD4K_50_60P_DESCS for op in _desc_dim_ops(d, 3840, 1600, sl, hs, co, br)],
-                *_tile2_full_ops(TILE_4K_ENTRY, TILE_4K_RECTS, TILE_4K_WH, 3840, 1600, 1920, 1920, rom_rows4_va=ROM_SLOT_4K_ROWS4),
-                *_tile1_2sl_ops(TILE_4K_1T_8R_ENTRY, TILE_4K_1T_8R_RECTS, TILE_4K_1T_WH, 3840, 1600, ROM_SLOT_4K_ROWS8),
-                *_tile1_3sl_ops(TILE_4K_1T_6R_ENTRY, TILE_4K_1T_6R_RECTS, TILE_4K_1T_WH, 3840, 1600, ROM_SLOT_4K_ROWS6),
-                *_tile1_1sl_ops(TILE_4K_1T_4R_ENTRY, TILE_4K_1T_4R_RECTS, TILE_4K_1T_WH, 3840, 1600, 4, ROM_SLOT_4K_ROWS4),
-                _full_badge_op(),
-                *_utf16_diff(0x11F2004A0, "3840x2160(16:9),59.94p", "FF 3840x1600 XPAN 60p"),
-                *_utf16_diff(0x11F200560, "3840x2160(16:9),50.00p", "FF 3840x1600 XPAN 50p"),
-            ]),
+            "ops": _xpan60_ops(br, (5952, 2208), 1600, 800, (12, 5)),
         },
         "6k_xpan_24p": {
             "id": "lab_6k_xpan_24p",
@@ -1135,6 +1156,56 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
             key = (op["kind"], op["addr"])
             if key not in all_ops_map:
                 all_ops_map[key] = op
+
+    modes.update({
+        # B25: the camera scales the crop-table size to the file size in each direction. The XPan
+        # crop above is 5952x2208 (2.70:1) in a 2.40:1 file, so those files are 12% too tall.
+        # Two fixes to compare: a 2.40:1 crop (narrower), or the full width in an 8:3 file.
+        "6k_xpan240_48p": {
+            "id": "lab_6k_xpan240_48p",
+            "name": f"6K XPan 2.40:1 crop 48p (3840x1600 & 4096x1728, true proportions){br_tag}",
+            "group": "REC MODES",
+            "sensor": "drv=0x0B (6064x2360 11-bit 1x1, ~11.3ms)",
+            "target_slot": "Appended: 'FF 3840x1600 X2.40 48p' (0x00B8) & 'FF 4096x1728 X2.40 48p' (0x0094)",
+            "desc": "Crop 5536x2304 (4096: 5456x2304), the same shape as the file",
+            "append_qids": [0x00B8, 0x0094],
+            "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 30 * 4, "stock": 0x0D, "val": DRV_6K_SCOPE_11B},
+            "ops": _xpan48_ops(br, (5536, 2304), (5456, 2304), 1600, 1728, 800, (12, 5), (64, 27), tag="X2.40"),
+        },
+        "6k_xpan240_60p": {
+            "id": "lab_6k_xpan240_60p",
+            "name": f"6K XPan 2.40:1 crop 59.94p & 50p (3840x1600, true proportions){br_tag}",
+            "group": "REC MODES",
+            "sensor": "drv=0x0B (6064x2360 11-bit 1x1, ~11.3ms)",
+            "target_slot": "Appended: 'FF 3840x1600 X2.40 60p' (0x00B5) & 'FF 3840x1600 X2.40 50p' (0x00B6)",
+            "desc": "Crop 5536x2304, the same shape as the file",
+            "append_qids": [0x00B5, 0x00B6],
+            "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 30 * 4, "stock": 0x0D, "val": DRV_6K_SCOPE_11B},
+            "ops": _xpan60_ops(br, (5536, 2304), 1600, 800, (12, 5), tag="X2.40"),
+        },
+        "6k_xpan83_48p": {
+            "id": "lab_6k_xpan83_48p",
+            "name": f"6K XPan full width 8:3 48p (3840x1440 & 4096x1536, true proportions){br_tag}",
+            "group": "REC MODES",
+            "sensor": "drv=0x0B (6064x2360 11-bit 1x1, ~11.3ms)",
+            "target_slot": "Appended: 'FF 3840x1440 XPAN 48p' (0x00B8) & 'FF 4096x1536 XPAN 48p' (0x0094)",
+            "desc": "Crop 5952x2232, the same shape as the file (8:3)",
+            "append_qids": [0x00B8, 0x0094],
+            "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 30 * 4, "stock": 0x0D, "val": DRV_6K_SCOPE_11B},
+            "ops": _xpan48_ops(br, (5952, 2232), (5952, 2232), 1440, 1536, 720, (8, 3), (8, 3)),
+        },
+        "6k_xpan83_60p": {
+            "id": "lab_6k_xpan83_60p",
+            "name": f"6K XPan full width 8:3 59.94p & 50p (3840x1440, true proportions){br_tag}",
+            "group": "REC MODES",
+            "sensor": "drv=0x0B (6064x2360 11-bit 1x1, ~11.3ms)",
+            "target_slot": "Appended: 'FF 3840x1440 XPAN 60p' (0x00B5) & 'FF 3840x1440 XPAN 50p' (0x00B6)",
+            "desc": "Crop 5952x2232, the same shape as the file (8:3)",
+            "append_qids": [0x00B5, 0x00B6],
+            "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 30 * 4, "stock": 0x0D, "val": DRV_6K_SCOPE_11B},
+            "ops": _xpan60_ops(br, (5952, 2232), 1440, 720, (8, 3)),
+        },
+    })
 
     modes["all"] = {
         "id": "lab_all_pack",
