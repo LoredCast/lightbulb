@@ -142,6 +142,8 @@ Demosaic, defect-pixel correction and compression always stay on. RAW is the onl
 ## 6K XPan 50/60p stops after a few seconds
 
 - At 59.94p the recording ran for a few seconds, then the camera showed its message to switch it off and on. Reported from the camera on 2026-12-05; no clip or log from this test has been read yet. The earlier clip from 12-04/05 recorded and stopped cleanly. `[PROVEN]` that it happens, `[UNKNOWN]` how long a recording lasts and whether 50p does the same.
+- It is the camera's own message, not a crash: the camera keeps running and records again after the power switch. So the firmware caught an error in the recording chain and stopped the recording itself. `[PROVEN]` from the camera.
+- Probably not the card: the earlier XPan clip had 203 Mbps, the same as 3K Open Gate 60p on the same card (201 Mbps), and a card that is too slow gets the camera's card-speed message instead. `[INFERRED]`
 - The mode reads the sensor at 6064×2360, no binning (sensor mode `0x0B`). At 59.94p that is about 858 million pixels per second. Stock 6K 29.97p reads 6064×4040, about 734 million; 3K Open Gate 60p bins 2×2 before the image pipe. So XPan 60p asks about 17% more of the image pipe than any stock mode. A pipe that falls behind slowly and fills its buffers would stop after seconds, not at once. `[INFERRED]`
 - 50p is about 715 million pixels per second and 48p about 687 million, both below stock 6K. `[UNKNOWN]` until tested.
 - The mode moves to Experimental in Studio and Lightbulb OS; its writes and its position in the mode order stay the same.
