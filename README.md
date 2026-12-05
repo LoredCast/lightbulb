@@ -2,6 +2,8 @@
 
 Software and research notes for the **Panasonic Lumix S5 II** (DC-S5M2), firmware **3.7** only.
 
+**Install guide, how to use it and known quirks: [loredcast.github.io/lightbulb](https://loredcast.github.io/lightbulb/)** (source in [`site/`](site/)).
+
 ![Lightbulb Studio](studio/docs/screenshots/patches.png)
 
 | Part | What it is |
