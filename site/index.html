@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Lightbulb for the Lumix S5 II</title>
-<meta name="description" content="Lightbulb: extra recording modes, noise reduction off and ProRes for the Panasonic Lumix S5 II on firmware 3.7. Install guide, quirks and docs.">
+<meta name="description" content="Lightbulb: extra recording modes, noise reduction off and higher bitrates for the Panasonic Lumix S5 II on firmware 3.7. Install guide, quirks and docs.">
 <meta name="theme-color" content="#000000">
 <meta property="og:title" content="Lightbulb for the Lumix S5 II">
-<meta property="og:description" content="Extra recording modes, noise reduction off and ProRes, all in RAM. Firmware 3.7 only.">
+<meta property="og:description" content="Extra recording modes, noise reduction off and higher bitrates, all in RAM. Firmware 3.7 only.">
 <meta property="og:type" content="website">
 <link rel="icon" href="img/icon.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/serif-regular.woff2" as="font" type="font/woff2" crossorigin>
@@ -44,7 +44,7 @@
   <div class="hero">
     <div class="glow"><img src="img/icon.svg" alt="" width="112" height="112"></div>
     <h1>Lightbulb</h1>
-    <p class="lede">Full-sensor recording modes, noise reduction off and ProRes for the Lumix S5&nbsp;II. Runs in RAM: a battery pull undoes it.</p>
+    <p class="lede">Full-sensor recording modes, noise reduction off and higher bitrates for the Lumix S5&nbsp;II. Runs in RAM: a battery pull undoes it.</p>
     <div class="actions">
       <a class="btn btn-primary" href="#install">Install</a>
       <a class="btn btn-secondary" href="https://github.com/LoredCast/lightbulb/releases/latest">Download <small data-v="studio">Studio</small></a>
@@ -159,7 +159,7 @@ sudo udevadm control --reload</code></pre></div>
       <table>
         <thead><tr><th>Mode</th><th>State</th></tr></thead>
         <tbody>
-          <tr><td>6K XPan<span class="sub">3840×1600 · 50/60p</span></td><td><span class="st ok">Tested at 60p</span></td></tr>
+          <tr><td>6K XPan<span class="sub">3840×1600 · 50/60p</span></td><td><span class="st part">60p stops after seconds</span></td></tr>
           <tr><td>3K Open Gate<span class="sub">2880×1920 · 50/60p</span></td><td><span class="st ok">Tested at 60p</span></td></tr>
           <tr><td>3K Open Gate<span class="sub">2880×1920 · 48p</span></td><td><span class="st ok">Tested</span></td></tr>
           <tr><td>Full-frame 12-bit 4K<span class="sub">3840×2160 · 48p</span></td><td><span class="st ok">Tested</span></td></tr>
@@ -191,22 +191,6 @@ sudo udevadm control --reload</code></pre></div>
       </div>
     </details>
 
-    <details>
-      <summary>ProRes <small>replaces MP4 Lite, not fully tested</small></summary>
-      <div class="body">
-        <div class="table"><table>
-          <thead><tr><th>Size</th><th>Type</th><th>Speeds</th><th>Mbps</th></tr></thead>
-          <tbody>
-            <tr><td>Full HD</td><td>422, HQ</td><td>23.98–59.94p</td><td>121–454</td></tr>
-            <tr><td>C4K</td><td>422</td><td>23.98–29.97p</td><td>519–648</td></tr>
-            <tr><td>3.3K 4:3</td><td>422</td><td>23.98–29.97p</td><td>487–609</td></tr>
-            <tr><td>C4K, 3.3K</td><td>HQ</td><td>23.98, 24p</td><td>730–779</td></tr>
-            <tr><td>C4K, 3.3K</td><td>HQ</td><td>25, 29.97p</td><td>811–972</td></tr>
-          </tbody>
-        </table></div>
-        <p class="aside">Go back to MOV before switching ProRes off.</p>
-      </div>
-    </details>
   </section>
 
   <!-- ============================================================ -->
@@ -306,11 +290,22 @@ make -C s5ii_os all
 cd studio && cmake --preset release && cmake --build --preset release</code></pre></div>
   </section>
 
+  <section id="support" class="support">
+    <div>
+      <h2>Support</h2>
+      <p>Lightbulb is free. If it's useful to you, you can support it.</p>
+    </div>
+    <a class="btn btn-primary" href="https://liberapay.com/lored/donate"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.35 10.55 20C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35Z"/></svg>Donate on Liberapay</a>
+  </section>
+
 </main>
 
 <footer>
   <div class="wrap">
-    <p><a href="https://github.com/LoredCast/lightbulb/blob/main/LICENSE">GPL-2.0-or-later</a>  <a href="https://github.com/LoredCast/lightbulb/blob/main/THIRD_PARTY.md">Third party</a>  Not connected to Panasonic.</p><p><script src="https://liberapay.com/lored/widgets/button.js"></script></p>
+    <a href="https://github.com/LoredCast/lightbulb/blob/main/LICENSE">GPL-2.0-or-later</a>
+    <a href="https://github.com/LoredCast/lightbulb/blob/main/THIRD_PARTY.md">Third party</a>
+    <span>Not connected to Panasonic</span>
+    <a class="donate" href="https://liberapay.com/lored/donate"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.35 10.55 20C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35Z"/></svg>Donate</a>
   </div>
 </footer>
 
