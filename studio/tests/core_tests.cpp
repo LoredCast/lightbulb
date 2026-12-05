@@ -247,7 +247,7 @@ static void test_boot_flow_and_logs() {
   auto st = cam.status();
   CHECK(st->os_running);
   auto logs = cam.read_logs();
-  CHECK(logs.ok() && logs->ram_log.find("Lightbulb OS v1.6") != std::string::npos);
+  CHECK(logs.ok() && logs->ram_log.find("Lightbulb OS v1.6.1") != std::string::npos);
   auto seq = cam.unload_to_rec();
   CHECK(seq.ok());
   st = cam.status();
@@ -826,7 +826,7 @@ static void test_modes() {
   int tested = 0, blocked = 0;
   for (auto& m : c.modes) tested += m.tested;
   for (auto& x : c.cells) blocked += !addr_allowed(x.kind, x.addr);
-  CHECK(tested == 6 && blocked == 0);
+  CHECK(tested == 5 && blocked == 0);
   auto conflict = [&](const char* a, const char* b) {
     auto m = merge_modes(c, {a, b});
     return m.conflicts.empty() ? 0 : m.conflicts[0].hard ? 2 : 1;

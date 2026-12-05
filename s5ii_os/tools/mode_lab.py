@@ -806,11 +806,11 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
         },
         "6k_xpan_60p": {
             "id": "lab_6k_xpan_60p",
-            "name": f"PROVEN: 6K XPan 59.94p & 50p (3840x1600 Full-Width HEVC!){br_tag}",
+            "name": f"6K XPan 59.94p & 50p (3840x1600 full-width HEVC; 59.94p fails after seconds){br_tag}",
             "group": "REC MODES",
-            "sensor": "drv=0x0B (6064x2360 11-bit 1x1, ~11.3ms = 88fps max — SILICON-PROVEN SMOOTH 60p!)",
+            "sensor": "drv=0x0B (6064x2360 11-bit 1x1, ~11.3ms = 88fps max; ~858 Mpx/s at 59.94p, stock 6K 30p is ~734)",
             "target_slot": "Appended: 'FF 3840x1600 XPAN 60p' (0x00B5) & 'FF 3840x1600 XPAN 50p' (0x00B6)",
-            "desc": "SILICON-PROVEN unstretched 3840x1600 59.94p/50p HEVC! Zero clash with full_height_48p or 6K 17:9!",
+            "desc": "Unstretched 3840x1600 59.94p/50p HEVC. 59.94p recorded a few seconds, then the camera asked to be switched off and on (B25); 50p not tested.",
             "append_qids": [0x00B5, 0x00B6],
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 30 * 4, "stock": 0x0D, "val": DRV_6K_SCOPE_11B},
             "ops": _dedup_ops([
