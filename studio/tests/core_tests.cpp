@@ -100,7 +100,7 @@ static void test_guardrails() {
   CHECK(!addr_allowed(OpKind::Dram32, 0x11DD08856));  // misaligned
   // B25 code sites: exactly these words, not their neighbours.
   for (uint64_t a : {0x11DABF28Cull, 0x11DABFA9Cull, 0x11DAC02B8ull, 0x11DAC148Cull, 0x11D217654ull,
-                     0x11D2AC41Cull, 0x11D2AC424ull})
+                     0x11D2AC41Cull, 0x11D2AC424ull, 0x11D325444ull, 0x11D363BB4ull})
     CHECK(addr_allowed(OpKind::Code32, a));
   CHECK(!addr_allowed(OpKind::Code32, 0x11D217650) && !addr_allowed(OpKind::Code32, 0x11D217658));
   CHECK(!addr_allowed(OpKind::Code32, 0x11DAC1488) && !addr_allowed(OpKind::Code32, 0x11DAC1490));
@@ -817,7 +817,7 @@ static void test_updates() {
 // The numbers below come from running mode_lab.py (see the conflict table in its data).
 static void test_modes() {
   auto& c = builtin_modes();
-  CHECK(c.modes.size() == 30 && c.cells.size() == 826 && c.stub.size() == 496);
+  CHECK(c.modes.size() == 30 && c.cells.size() == 843 && c.stub.size() == 496);
   // The display aspect code (get_movie_aspect and its caller) stays stock: changing it to 3:2
   // made 3K Open Gate 50/60p crash the camera in live view.
   bool display_code = false;

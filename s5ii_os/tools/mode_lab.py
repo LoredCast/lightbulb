@@ -394,6 +394,11 @@ def _enc_movz_w0(imm16: int) -> int:
     return _enc_movz(0, imm16)
 
 
+def _enc_movk64_32(rd: int, imm16: int) -> int:
+    """Encode ARM64 `movk x<rd>, #imm16, lsl #32`."""
+    return 0xF2C00000 | ((imm16 & 0xFFFF) << 5) | (rd & 31)
+
+
 def _utf16_diff(va: int, stock_str: str, new_str: str) -> List[Dict[str, Any]]:
     if len(new_str) > len(stock_str):
         raise ValueError(f"Label too long: {new_str!r} ({len(new_str)}) > {stock_str!r} ({len(stock_str)})")
@@ -597,6 +602,34 @@ def _lv_aspect_ops(
     for pva in LV_POOL_17_9_VAS:
         ops.append({"kind": "code32", "addr": pva, "stock": 256, "val": cw})
         ops.append({"kind": "code32", "addr": pva + 4, "stock": 135, "val": ch})
+    # Candidate 1 (B25 nightly): 0x11D363B20 maps movie aspect enum -> (w, h) for img_ctrl_mon IPC
+    # (only 2 callers: 0x11D2553E0/524 -> 0x11D2507A0 -> 0x11D148720 -> 0x11D3254E0 -> 0x11D325440 -> 0x11D325370).
+    # Never touches get_movie_aspect (0x11D061F10), so it cannot crash 3K OG 60p.
+    ops.extend([
+        {"kind": "code32", "addr": 0x11D363B5C, "stock": 0x52802000, "val": _enc_movz_w0(cw)},
+        {"kind": "code32", "addr": 0x11D363B64, "stock": 0x528010E0, "val": _enc_movz_w0(ch)},
+        {"kind": "code32", "addr": 0x11D363BB4, "stock": 0x52800200, "val": _enc_movz_w0(asp_w)},
+        {"kind": "code32", "addr": 0x11D363BBC, "stock": 0x52800120, "val": _enc_movz_w0(asp_h)},
+    ])
+    # Candidate 2 (B25 nightly, s5unlockv2-style in-place hook): 0x11D325440 (disp_letterbox_wrapper)
+    # sits in front of 0x11D325370 (calc_letterbox_rect) for all 10 LCD/EVF/HDMI live-view callers.
+    # Its stock 0x11D325444..0x11D3254B0 compares against static {0,0} at 0x11EAC9A30 (always branches to
+    # 0x11D3254B4). Replace 13 instructions in-place to remap incoming 16:9 / 256:135 x2=(h<<32)|w -> mode aspect.
+    ops.extend([
+        {"kind": "code32", "addr": 0x11D325444, "stock": 0x90000004, "val": _enc_movz(4, 16)},
+        {"kind": "code32", "addr": 0x11D325448, "stock": 0xF9426486, "val": _enc_movk64_32(4, 9)},
+        {"kind": "code32", "addr": 0x11D32544C, "stock": 0x90000004, "val": 0xEB04005F},  # cmp x2, x4
+        {"kind": "code32", "addr": 0x11D325450, "stock": 0xF9426884, "val": 0x54000061},  # b.ne +12 (0x11D32545C)
+        {"kind": "code32", "addr": 0x11D325454, "stock": 0xB9400485, "val": _enc_movz(2, asp_w)},
+        {"kind": "code32", "addr": 0x11D325458, "stock": 0xB9400084, "val": _enc_movk64_32(2, asp_h)},
+        {"kind": "code32", "addr": 0x11D32545C, "stock": 0xA90107E2, "val": _enc_movz(4, 256)},
+        {"kind": "code32", "addr": 0x11D325460, "stock": 0xB94000C8, "val": _enc_movk64_32(4, 135)},
+        {"kind": "code32", "addr": 0x11D325464, "stock": 0x1B087CA5, "val": 0xEB04005F},  # cmp x2, x4
+        {"kind": "code32", "addr": 0x11D325468, "stock": 0xF94000C7, "val": 0x54000061},  # b.ne +12 (0x11D325474)
+        {"kind": "code32", "addr": 0x11D32546C, "stock": 0xB94004C6, "val": _enc_movz(2, cw)},
+        {"kind": "code32", "addr": 0x11D325470, "stock": 0x1B067C84, "val": _enc_movk64_32(2, ch)},
+        {"kind": "code32", "addr": 0x11D325474, "stock": 0x6B0400BF, "val": 0x14000010},  # b +64 (0x11D3254B4)
+    ])
     # The display aspect code is left stock. v9 also changed get_movie_aspect (0x1_1D06_1F10,
     # 0x1_1D06_1F64) and its caller (0x1_1CF7_8234, 0x1_1CF7_82A4, 0x1_1CF7_81C0) to report 3:2
     # (0x200) or XPan (0x900) for every 16:9/17:9 quality, to fix the stretched live view. That
@@ -1248,7 +1281,9 @@ def _addr_allowed(kind: str, addr: int) -> bool:
             (0x11D2AEA10, 0x11D2AEA50),
             (0x11D2AEE70, 0x11D2AEE90),
             (0x11D2F5750, 0x11D2F5780),
+            (0x11D325440, 0x11D325480),
             (0x11D3287E0, 0x11D328820),
+            (0x11D363B50, 0x11D363BC4),
             (0x11DA61530, 0x11DA61590),
             (0x11DA698C0, 0x11DA69D00),
             (0x11DABEEB0, 0x11DAC0700),
@@ -1364,6 +1399,13 @@ class _MockBus:
             0x11D2AEA18: 0x5281E000, 0x11D2AEA20: 0x52810E00,
             0x11D2AEA2C: 0x5282E000, 0x11D2AEA34: 0x52819E00,
             0x11D2AEE74: 0x5281BA00, 0x11D2AEE7C: 0x5281A000,
+            0x11D325444: 0x90000004, 0x11D325448: 0xF9426486, 0x11D32544C: 0x90000004,
+            0x11D325450: 0xF9426884, 0x11D325454: 0xB9400485, 0x11D325458: 0xB9400084,
+            0x11D32545C: 0xA90107E2, 0x11D325460: 0xB94000C8, 0x11D325464: 0x1B087CA5,
+            0x11D325468: 0xF94000C7, 0x11D32546C: 0xB94004C6, 0x11D325470: 0x1B067C84,
+            0x11D325474: 0x6B0400BF,
+            0x11D363B5C: 0x52802000, 0x11D363B64: 0x528010E0,
+            0x11D363BB4: 0x52800200, 0x11D363BBC: 0x52800120,
             VCL_2160_A_VA: 0x52810E05, VCL_3840_B_VA: 0x5281E006,
             VCL_2160_B_VA: 0x52810E05, VCL_4096_B_VA: 0x52820006,
             VCL_3328_VA: 0x5281A006, VCL_2496_VA: 0x52813805,
