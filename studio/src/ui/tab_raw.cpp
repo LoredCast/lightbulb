@@ -1142,7 +1142,17 @@ void App::tab_raw() {
       }
 
       VSpace(6);
-      if (PrimaryButton("Export CinemaDNG Sequence...", {ImGui::GetContentRegionAvail().x, 0}, !busy())) {
+      auto jv = jobs_.view();
+      bool exporting_raw = jv.busy && jv.title.rfind("Exporting CinemaDNG", 0) == 0;
+      if (exporting_raw) {
+        std::string st = jv.stage.empty() ? "Decoding Bayer frames..." : jv.stage;
+        if (jv.fraction >= 0.0f) st += "  (" + std::to_string(int(jv.fraction * 100.0f)) + "%)";
+        TextSmallDim("%s", st.c_str());
+        VSpace(3);
+        Progress(jv.fraction, {ImGui::GetContentRegionAvail().x, 8 * sc});
+        VSpace(4);
+        if (SecondaryButton("Cancel Export", {0, 0})) jobs_.cancel();
+      } else if (PrimaryButton("Export CinemaDNG Sequence...", {ImGui::GetContentRegionAvail().x, 0}, !busy())) {
         RawExportOptions opt;
         auto [fn, fd] = export_fps_preset(raw_export_fps_idx_);
         opt.fps_num = fn;

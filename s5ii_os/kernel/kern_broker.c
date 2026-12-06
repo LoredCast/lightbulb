@@ -253,7 +253,7 @@ void kern_broker_osal_enforce_gr1_fast(void)
     if (!__atomic_load_n(&g_gr1_hidden, __ATOMIC_ACQUIRE))
         return;
     uint64_t now = lantern_cntvct();
-    if (now < g_last_gr1_check_t + 50ULL * S5II_TICKS_PER_MS)
+    if (now < g_last_gr1_check_t + 16ULL * S5II_TICKS_PER_MS)
         return;
     g_last_gr1_check_t = now;
 
@@ -1080,9 +1080,16 @@ int kern_broker_file_write_fd_async_wait(size_t *out_written)
     tk_slp_tsk_fn slp = (tk_slp_tsk_fn)S5II_TK_SLP_TSK_VA;
     uint64_t start_t    = lantern_cntvct();
     uint64_t stall_dl   = start_t + 20000UL * S5II_TICKS_PER_MS;
+    uint64_t last_hud_t = start_t;
     size_t   last_bytes = 0;
     while (__atomic_load_n(&g_brok_req.pending, __ATOMIC_ACQUIRE) != 0U) {
         uint64_t now = lantern_cntvct();
+        if (now >= last_hud_t + 4ULL * S5II_TICKS_PER_MS) {
+            last_hud_t = now;
+            if (kern_os_is_visible() && !kern_disp_is_game_owner()) {
+                kern_disp_anti_clear_rec_hud();
+            }
+        }
         size_t cur = g_brok_req.out_len;
         if (cur != last_bytes) {
             last_bytes = cur;

@@ -417,10 +417,10 @@ void kern_disp_anti_clear_tick(void)
     fast_grid_repair_buf(b_n1,  false);
     fast_grid_repair_buf(b_n2,  false);
 
-    /* 2) 120-row batched pixel-accurate sweep across ALL 3 Port-2 buffers ->
+    /* 2) 160-row batched pixel-accurate sweep across ALL 3 Port-2 buffers ->
      *    wipes thin AF boxes / histograms even in inactive buffers BEFORE V-blank swap! */
     int y0 = g_sweep_y;
-    int y1 = y0 + 120;
+    int y1 = y0 + 160;
     if (y1 > S5II_PORT2_WIN_H) y1 = S5II_PORT2_WIN_H;
     g_sweep_y = (y1 >= S5II_PORT2_WIN_H) ? 0 : y1;
     scrub_hist_band_batched(b_act, y0, y1);
@@ -438,8 +438,8 @@ void kern_disp_anti_clear_rec_hud(void)
     if (!g_backbuf || !g_prev_valid) return;
     /* 1) Repair top (0..36) & bottom (444..480) HUD strips on ALL 3 Port-2 buffers
      *    so the ~2 Hz stock clearer can NEVER make the REC HUD flicker!
-     * 2) Rolling 140-row scrub of center live-view (36..444) across ALL 3 buffers
-     *    so stock yellow AF boxes drawn onto Port-2 GR0 are wiped within ~12 ms! */
+     * 2) Fast 2-pass (204-row) scrub of center live-view (36..444) across ALL 3 buffers
+     *    so stock yellow AF boxes drawn onto Port-2 GR0 are wiped within ~8 ms! */
     int active = get_active_port2_buf();
     uint8_t *b_act = (uint8_t *)(S5II_PORT2_BASE_A + (uintptr_t)active * S5II_PORT2_BUF_STRIDE);
     uint8_t *b_n1  = (uint8_t *)(S5II_PORT2_BASE_A + (uintptr_t)((active + 1) % 3) * S5II_PORT2_BUF_STRIDE);
@@ -453,7 +453,7 @@ void kern_disp_anti_clear_rec_hud(void)
     scrub_hist_band_batched(b_n2,  444, S5II_PORT2_WIN_H);
 
     int y0 = g_rec_sweep_y;
-    int y1 = y0 + 140;
+    int y1 = y0 + 204;
     if (y1 > 444) y1 = 444;
     g_rec_sweep_y = (y1 >= 444) ? 36 : y1;
     scrub_hist_band_batched(b_act, y0, y1);
