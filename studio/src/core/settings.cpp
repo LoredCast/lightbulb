@@ -49,7 +49,7 @@ Settings Settings::load() {
     s.patch_selection = j.value("patch_selection", std::map<std::string, int>{});
     s.auto_update = j.value("auto_update", true);
     s.ui_scale = j.value("ui_scale", 0.f);
-    s.accent_kelvin = j.value("accent_kelvin", 2400.f);
+    s.accent_kelvin = j.value("accent_kelvin", 6500.f);
   } catch (const std::exception& e) {
     log_warn(std::string("Settings file was unreadable and has been reset: ") + e.what());
   }

@@ -319,6 +319,7 @@ void App::frame() {
   draw_settings();
   draw_preview_popup();
   draw_confirm();
+  if (raw_fullscreen_) draw_raw_fullscreen();
   back_pressed_ = false;
   ImGui::End();
 }
@@ -328,25 +329,25 @@ void App::draw_header() {
   auto* dl = ImGui::GetWindowDrawList();
   ImVec2 p = ImGui::GetCursorScreenPos();
   float W = ImGui::GetContentRegionAvail().x;
-  float h = 40 * sc;
-  std::vector<const char*> tabs{"SD card", "Camera", "Patches", compact_ ? "RAW" : "RAW Video", compact_ ? "Debug" : "Diagnostics"};
+  float h = (compact_ ? 44 : 40) * sc;
+  std::vector<const char*> tabs{"SD card", "Camera", "Patches", "RAW", "Diagnostics"};
 
-  // Measure everything first, then pick a layout that fits:
-  //   wide   : [bulb Lightbulb] [tabs] .......... [dot status] [Settings]
-  //   medium : same, status shrinks to a dot (text in tooltip)
-  //   narrow : [bulb Lightbulb] ...... [dot] [Settings]   /   [tabs] on a second row
+  // Measure everything first, then pick a layout that fits WITHOUT leaving an unlabeled orphan dot:
+  //   wide   : [bulb Lightbulb] [tabs] .......... [dot status] [Settings]   [x]
+  //   medium/narrow : [bulb Lightbulb] ...... [dot status] [Settings]   /   [tabs] on row 2
   ImGui::PushFont(fonts().bold, size::Title);
   float th = ImGui::GetTextLineHeight();
   float wordmark_w = 34 * sc + ImGui::CalcTextSize("Lightbulb").x;
   ImGui::PopFont();
+  float tab_gap = compact_ ? 16 * sc : 26 * sc;
   float tabs_w = 0;
-  for (size_t i = 0; i < tabs.size(); ++i) tabs_w += TextWidth(tabs[i], size::Body + 1) + (i ? 28 * sc : 0);
+  for (size_t i = 0; i < tabs.size(); ++i) tabs_w += TextWidth(tabs[i], size::Body + 1) + (i ? tab_gap : 0);
 
   std::string pill;
   ImU32 pill_col;
   if (!cam_checked_) { pill = "Checking camera"; pill_col = col::TextDim; }
   else if (!cam_connected_) { pill = "No camera"; pill_col = col::TextFaint; }
-  else if (!cam_.pre.ok) { pill = "Camera not supported"; pill_col = col::Bad; }
+  else if (!cam_.pre.ok) { pill = "Unsupported"; pill_col = col::Bad; }
   else if (cam_.os_running) { pill = "Lightbulb running"; pill_col = col::Ok; }
   else { pill = "Camera ready"; pill_col = col::Ok; }
   const char* settings_label = "Settings";
@@ -354,15 +355,14 @@ void App::draw_header() {
   float dot_w = 9 * sc;
   float pill_text_w = 8 * sc + ImGui::CalcTextSize(pill.c_str()).x;
 
-  // Systems that draw no title bar (tiling Wayland desktops) need a close button here.
+  // Systems that draw no title bar (tiling Wayland desktops) need a close button here, separated clearly from Settings.
   float close_w = 0;
 #if defined(__linux__) && !defined(__ANDROID__)
-  close_w = ImGui::GetFrameHeight() + 8 * sc;
+  close_w = ImGui::GetFrameHeight() + 20 * sc;
 #endif
-  float gap = 40 * sc;
-  bool show_pill_text = wordmark_w + gap + tabs_w + gap + dot_w + pill_text_w + 20 * sc + btn_w + close_w <= W;
-  bool one_row = wordmark_w + gap + tabs_w + gap + dot_w + 20 * sc + btn_w + close_w <= W;
-  if (!one_row) show_pill_text = wordmark_w + gap + dot_w + pill_text_w + 20 * sc + btn_w + close_w <= W;
+  float gap = 32 * sc;
+  bool one_row = wordmark_w + gap + tabs_w + gap + dot_w + pill_text_w + 18 * sc + btn_w + close_w <= W;
+  bool show_pill_text = one_row || (wordmark_w + 16 * sc + dot_w + pill_text_w + 16 * sc + btn_w + close_w <= W);
 
   // Wordmark
   ImVec2 c{p.x + 11 * sc, p.y + h * 0.5f};
@@ -377,7 +377,7 @@ void App::draw_header() {
   float right = p.x + W - close_w;
   float y = p.y + (h - fh) * 0.5f;
   float status_w = dot_w + (show_pill_text ? pill_text_w : 0);
-  ImGui::SetCursorScreenPos({right - btn_w - 20 * sc - status_w, y});
+  ImGui::SetCursorScreenPos({right - btn_w - 18 * sc - status_w, y});
   Dot(pill_col, 4.5f);
   if (ImGui::IsItemClicked()) go_to_tab(TabStart);
   if (ImGui::IsItemHovered()) Tooltip("%s%s%s", pill.c_str(), cam_error_.empty() ? "" : "\n", cam_error_.c_str());
@@ -397,15 +397,15 @@ void App::draw_header() {
     ImGui::SetCursorScreenPos(cp);
     if (ImGui::InvisibleButton("##close", {fh, fh})) close_clicked_ = true;
     bool hov = ImGui::IsItemHovered();
-    if (hov || ImGui::IsItemFocused()) dl->AddRectFilled(cp, {cp.x + fh, cp.y + fh}, hov ? IM_COL32(190, 45, 45, 255) : col::SurfaceHi, 10 * sc);
+    if (hov || ImGui::IsItemFocused()) dl->AddRectFilled(cp, {cp.x + fh, cp.y + fh}, hov ? IM_COL32(190, 45, 45, 255) : col::SurfaceHi, 8 * sc);
     ImVec2 m{cp.x + fh * 0.5f, cp.y + fh * 0.5f};
     float r = 5.5f * sc;
     dl->AddLine({m.x - r, m.y - r}, {m.x + r, m.y + r}, hov ? IM_COL32_WHITE : col::TextDim, 1.8f * sc);
     dl->AddLine({m.x - r, m.y + r}, {m.x + r, m.y - r}, hov ? IM_COL32_WHITE : col::TextDim, 1.8f * sc);
-    if (hov) Tooltip("Close (Ctrl+Q)");
+    if (hov) Tooltip("Close window (Ctrl+Q)");
   }
 
-  // Tabs: inline when they fit, otherwise on their own row
+  // Tabs: inline when they fit with full status label, otherwise on their own row
   float row2 = one_row ? 0 : h + 6 * sc;
   ImGui::SetCursorScreenPos({one_row ? p.x + wordmark_w + gap : p.x, p.y + row2});
   int t = tab_;
@@ -413,11 +413,11 @@ void App::draw_header() {
     go_to_tab(t);
   }
 
-  ImGui::SetCursorScreenPos({p.x, p.y + row2 + h + 12 * sc});
+  ImGui::SetCursorScreenPos({p.x, p.y + row2 + h + 10 * sc});
   float ly = ImGui::GetCursorScreenPos().y;
   ImVec2 wp = ImGui::GetWindowPos();
   dl->AddLine({wp.x, ly}, {wp.x + ImGui::GetWindowWidth(), ly}, col::Line);
-  VSpace(narrow_ ? 12 : 18);
+  VSpace(narrow_ ? 12 : 16);
 }
 
 void App::draw_demo_banner() {
@@ -470,7 +470,7 @@ void App::draw_footer() {
   if (oc && oc->seq != outcome_seen_seq_) { outcome_seen_seq_ = oc->seq; outcome_seen_ = Clock::now(); }
 
   // Right side first (measured), so the status text on the left can be clipped to what's left.
-  const char* lbl = show_activity_ ? (compact_ ? "Hide log" : "Hide activity") : (compact_ ? "Log" : "Activity");
+  const char* lbl = show_activity_ ? "Hide activity" : "Activity";
   float act_w = ButtonWidth(lbl);
   std::string quick;
   if (tab_ == TabPatches && !busy() && !top_action_visible_) {  // only once the big button scrolled away
@@ -547,7 +547,11 @@ void App::draw_footer() {
       if (LinkButton("Dismiss")) dismissed_outcome_ = oc->seq;
     }
   } else {
-    Dot(col::TextFaint, 4);
+    // Subtle hollow ring so "Ready" never looks like the disconnected "No camera" dot
+    ImVec2 rp = ImGui::GetCursorScreenPos();
+    float rr = 4.0f * sc;
+    ImGui::GetWindowDrawList()->AddCircle({rp.x + rr, rp.y + fh * 0.5f}, rr, col::Ok, 16, 1.4f * sc);
+    ImGui::Dummy({rr * 2, fh});
     ImGui::SameLine(0, 10 * sc);
     clipped_text("Ready", col::TextDim);
   }
@@ -634,13 +638,35 @@ void App::draw_settings() {
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 18 * sc);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.f);
   if (ImGui::BeginPopupModal("Settings", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollbar)) {
+    // Header row with top-right dismiss button
+    float title_y = ImGui::GetCursorPosY();
     Title("Settings");
+    {
+      float fh = ImGui::GetFrameHeight();
+      ImGui::SameLine();
+      ImGui::SetCursorPosY(title_y);
+      RightAlign(fh);
+      ImVec2 cp = ImGui::GetCursorScreenPos();
+      if (ImGui::InvisibleButton("##settings_close", {fh, fh})) {
+        commit_settings_fields();
+        show_settings_ = false;
+        ImGui::CloseCurrentPopup();
+      }
+      bool hov = ImGui::IsItemHovered();
+      auto* sdl = ImGui::GetWindowDrawList();
+      if (hov) sdl->AddRectFilled(cp, {cp.x + fh, cp.y + fh}, col::SurfaceHi, 8 * sc);
+      ImVec2 m{cp.x + fh * 0.5f, cp.y + fh * 0.5f};
+      float r = 5.0f * sc;
+      sdl->AddLine({m.x - r, m.y - r}, {m.x + r, m.y + r}, hov ? col::Text : col::TextDim, 1.8f * sc);
+      sdl->AddLine({m.x - r, m.y + r}, {m.x + r, m.y - r}, hov ? col::Text : col::TextDim, 1.8f * sc);
+      if (hov) Tooltip("Close Settings (Esc)");
+    }
     VSpace(8);
-    // Form scrolls inside a child so Close/Save stay pinned on short windows.
+    // Form scrolls inside a child so Close/Done stay pinned even when Developer expands.
     const ImGuiStyle& st = ImGui::GetStyle();
     float footer_h = ImGui::GetFrameHeight() + (tight ? 10 : 18) * sc + st.ItemSpacing.y;
-    float max_form = vps.y - 24 * sc - st.WindowPadding.y * 2 - ImGui::GetCursorPosY() - footer_h;
-    float form_h = settings_form_h_ > 0 ? std::min(settings_form_h_, std::max(120 * sc, max_form)) : std::max(120 * sc, max_form);
+    float max_form = std::max(160 * sc, vps.y - 48 * sc - st.WindowPadding.y * 2 - ImGui::GetCursorPosY() - footer_h);
+    float form_h = settings_form_h_ > 0 ? std::min(settings_form_h_ + 12 * sc, max_form) : max_form;
     ImGui::BeginChild("##settings_form", {0, form_h}, ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
 
     SectionLabel("CAMERA AND BUILD");
@@ -650,7 +676,7 @@ void App::draw_settings() {
     VSpace(8);
 #ifndef __ANDROID__
     ImGui::TextUnformatted("Lightbulb folder");
-    TextSmallWrappedDim("Your checkout containing s5ii_os/. Optional: needed to build BULB.TXT and to use your own rig.py.");
+    TextSmallWrappedDim("Your checkout containing s5ii_os/. Optional: needed to build BULB.TXT or run your local rig.py script.");
     float bw = 110 * sc;
     bool stack = ImGui::GetContentRegionAvail().x < 380 * sc;
     ImGui::SetNextItemWidth(stack ? -1 : -bw - ImGui::GetStyle().ItemSpacing.x);
@@ -680,12 +706,14 @@ void App::draw_settings() {
 
     SectionLabel("APPEARANCE");
     char kb[48];
-    std::snprintf(kb, sizeof kb, "Accent color   %.0f K", settings_.accent_kelvin);
+    std::snprintf(kb, sizeof kb, "Accent color   %.0f K%s", settings_.accent_kelvin,
+                  std::fabs(settings_.accent_kelvin - 6500.f) < 60.f ? " (Monochrome)" : "");
     ImGui::TextUnformatted(kb);
     if (std::fabs(settings_.accent_kelvin - kKelvinDefault) > 1.f) {
       ImGui::SameLine();
-      RightAlign(ImGui::CalcTextSize("Reset").x);
-      if (LinkButton("Reset")) {
+      float rw = ButtonWidth("Reset");
+      RightAlign(rw);
+      if (SecondaryButton("Reset", {rw, 0})) {
         settings_.accent_kelvin = kKelvinDefault;
         set_accent_kelvin(kKelvinDefault);
         save_settings();

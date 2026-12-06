@@ -114,8 +114,15 @@ void App::tab_patches() {
       save_settings();
     }
     if (live && !b && ImGui::IsItemHovered()) Tooltip("Set every choice below to what the camera has now");
-    if (why && !b) TextSmallWrappedDim("%s", why);
-    else if (live) TextSmallWrappedDim("Values are read back and verified. Stock values are backed up before the first write.");
+    if (why && !b) {
+      if (!cam_connected_ && n_changes > 0)
+        TextSmallWrappedDim("Connect the camera over USB to apply the %d queued patch selection%s below.",
+                            n_changes, n_changes == 1 ? "" : "s");
+      else
+        TextSmallWrappedDim("%s", why);
+    } else if (live) {
+      TextSmallWrappedDim("Values are read back and verified. Stock values are backed up before the first write.");
+    }
     if (code && live && !cam_.sitea_stock)
       TextColored(col::Warn, "Lightbulb OS is already running, so code changes won't flush the CPU caches over USB. "
                              "Restart the camera (or save to the SD card) to apply code patches immediately.");
@@ -171,13 +178,15 @@ void App::tab_patches() {
       TextSmallWrappedDim("Not confirmed on a camera yet. They may record wrong or crash the camera.");
     VSpace(4);
   }
-  const char* changed_label = "Only changed";
-  float cb_w = CheckWidth(changed_label);
+  char changed_buf[40];
+  if (n_changes > 0) std::snprintf(changed_buf, sizeof changed_buf, "Only changed (%d)", n_changes);
+  else std::snprintf(changed_buf, sizeof changed_buf, "Only changed");
+  float cb_w = CheckWidth(changed_buf);
   float row_w = ImGui::GetContentRegionAvail().x;
   ImGui::SetNextItemWidth(compact_ ? row_w : row_w - cb_w - ImGui::GetStyle().ItemSpacing.x);
   ImGui::InputTextWithHint("##filter", "Search patches", patch_filter_, sizeof patch_filter_, ImGuiInputTextFlags_EscapeClearsAll);
   Flow(cb_w);
-  Check(changed_label, &changed_only_);
+  Check(changed_buf, &changed_only_);
   auto contains = [](const std::string& h, const std::string& n) {
     auto eq = [](char x, char y) { return std::tolower((unsigned char)x) == std::tolower((unsigned char)y); };
     return std::search(h.begin(), h.end(), n.begin(), n.end(), eq) != h.end();
@@ -200,12 +209,17 @@ void App::tab_patches() {
   if (!changed_only_ && std::any_of(cat.patches.begin(), cat.patches.end(), [&](const Patch& p) { return is_processing(p) && shown(p); })) {
     bool all_off = std::all_of(cat.patches.begin(), cat.patches.end(), [&](const Patch& p) { return !is_processing(p) || sel_[p.id] == off_choice(p); });
     VSpace(4);
-    if (SecondaryButton(all_off ? "All processing is set to off" : "Set all processing to off", {compact_ ? ImGui::GetContentRegionAvail().x : 0, 0}, !all_off, "Already set")) {
+    const char* btn_lbl = all_off ? "All processing is set to off" : "Set all processing to off";
+    if (SecondaryButton(btn_lbl, {compact_ ? ImGui::GetContentRegionAvail().x : 0, 0}, !all_off, "Already set")) {
       for (auto& p : cat.patches)
         if (is_processing(p)) sel_[p.id] = off_choice(p);
       save_settings();
     }
-    TextSmallWrappedDim("Noise reduction and sharpening, on both pages. Closest to RAW.");
+    if (!compact_) {
+      ImGui::SameLine(0, 12 * sc);
+      ImGui::AlignTextToFramePadding();
+    }
+    TextSmallWrappedDim("Turns off NR & sharpening across Tested and Experimental (undo anytime with Restore stock).");
   }
   if (!any_mode && std::none_of(cat.patches.begin(), cat.patches.end(), shown)) {
     TextWrappedDim(changed_only_ && !patch_filter_[0] ? "Nothing is changed." : "No patch matches.");
@@ -293,12 +307,13 @@ void App::tab_patches() {
           ImGui::PopFont();
         }
       }
-      small(col::TextDim, "Sensor: " + m.sensor);
       std::string names;
       for (auto& e : m.entries)
         if (!e.label.empty() && names.find("\"" + e.label + "\"") == std::string::npos) names += (names.empty() ? "\"" : ", \"") + e.label + "\"";
-      if (m.entries[0].label.empty()) names = prores ? "" : "at the bottom";
-      if (!names.empty()) small(col::TextDim, "In the MOV list: " + names);
+      if (m.entries[0].label.empty()) names = prores ? "" : "at the bottom of MOV";
+      std::string meta = "Sensor: " + m.sensor;
+      if (!names.empty()) meta += "  ·  MOV: " + names;
+      small(col::TextDim, meta);
       if (!m.desc.empty()) small(col::TextDim, m.desc);
       if (!m.stock_impact.empty()) small(col::Warn, m.stock_impact);
       if (live && cam_.modes_known && cam_.modes.count(m.id) != sel_modes_.count(m.id))

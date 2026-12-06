@@ -32,7 +32,6 @@ static size_t   g_raw_pool_cap = 0;
 static char    *g_raw_txt      = NULL;
 static size_t   g_raw_txt_cap  = 0;
 static uint64_t g_last_keepalive_tick = 0;
-static uint64_t g_last_gr1_check_tick = 0;
 
 void kern_raw_keepalive_tick(void)
 {
@@ -41,12 +40,8 @@ void kern_raw_keepalive_tick(void)
     uint64_t now = lantern_cntvct();
     if (now >= g_last_keepalive_tick + 4ULL * S5II_TICKS_PER_MS) {
         g_last_keepalive_tick = now;
-        kern_disp_anti_clear_tick();
-    }
-    /* Keep stock GR1/GR2 (AF boxes, peaking, camera OSD) suppressed during REC */
-    if (now >= g_last_gr1_check_tick + 32ULL * S5II_TICKS_PER_MS) {
-        g_last_gr1_check_tick = now;
         kern_broker_disp_keep_gr1_hidden();
+        kern_disp_anti_clear_tick();
     }
 #endif
 }

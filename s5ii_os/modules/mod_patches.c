@@ -146,6 +146,12 @@ static void apply_master_preset(int preset)
 
 static void rebuild_rows(void)
 {
+    const lantern_settings_t *s = kern_get_settings();
+    bool allow_exp = (s && s->show_experimental != 0U);
+    if (!allow_exp && g_group == LPATCH_GRP_EXPERIMENTAL) {
+        g_group = LPATCH_GRP_ALL;
+    }
+
     g_row_count = 0;
     if (g_group == LPATCH_GRP_ALL || g_group == LPATCH_GRP_ISP_NR) {
         g_rows[g_row_count++] = (patch_row_t){ RK_MASTER_PRESET, 0U };
@@ -156,6 +162,7 @@ static void rebuild_rows(void)
     for (uint32_t i = 0; i < np && g_row_count < (int)PATCH_MAX_ROWS - 4; i++) {
         const lantern_patch_t *p = kern_patches_get(i);
         if (!p) continue;
+        if (!allow_exp && p->group == LPATCH_GRP_EXPERIMENTAL) continue;
         if (g_group == LPATCH_GRP_ALL || p->group == g_group) {
             g_rows[g_row_count++] = (patch_row_t){ RK_PATCH, i };
             matched++;
@@ -286,11 +293,12 @@ static void render_patches(void)
         kern_disp_draw_text_ex(564, 14, badge, isp.active_patches ? th->warn : th->ok, LCOL_TRANSP, 2, 2);
     }
 
-    /* Clean Single-Line Category Tabs (y=54..90) */
+    /* Clean Single-Line Category Tabs (y=54..90; EXP hidden unless unlocked in Settings!) */
     static const char *const k_grp_short[LPATCH_GRP_COUNT] = { "ALL", "NR", "SHARP", "MODES", "EXP" };
     static const int k_tab_w[LPATCH_GRP_COUNT] = { 96, 92, 134, 134, 108 };
+    uint8_t vis_grps = s->show_experimental ? LPATCH_GRP_COUNT : (LPATCH_GRP_COUNT - 1U);
     int tx = 18;
-    for (uint8_t g = 0; g < LPATCH_GRP_COUNT; g++) {
+    for (uint8_t g = 0; g < vis_grps; g++) {
         bool act = (g == g_group);
         uint8_t tbg = act ? th->sel_bg : th->panel_bg;
         uint8_t tfg = act ? th->sel_fg : th->fg_dim;
@@ -576,16 +584,19 @@ static bool patches_tick(void)
             case LBTN_SET:
                 adjust_selected_row(+1);
                 break;
-            case LBTN_DISP:
-                g_group = (uint8_t)((g_group + 1U) % LPATCH_GRP_COUNT);
+            case LBTN_DISP: {
+                const lantern_settings_t *s = kern_get_settings();
+                uint8_t max_g = (s && s->show_experimental) ? LPATCH_GRP_COUNT : (LPATCH_GRP_COUNT - 1U);
+                g_group = (uint8_t)((g_group + 1U) % max_g);
                 g_sel = 0;
                 g_scroll = 0;
                 rebuild_rows();
-                snprintf(g_banner, sizeof(g_banner), "Tab: %s (%d items) - live readback refreshed",
+                snprintf(g_banner, sizeof(g_banner), "Tab: %s (%d items)",
                          kern_patches_group_label(g_group), g_row_count);
                 g_banner_col = LCOL_CYAN;
                 g_dirty = true;
                 break;
+            }
             case LBTN_Q:
                 g_status = MOD_IDLE;
                 return false;

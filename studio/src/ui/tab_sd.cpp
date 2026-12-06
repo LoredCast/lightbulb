@@ -61,8 +61,9 @@ void App::draw_card_row(const SdCard& c) {
   ImGui::PushFont(fonts().body, size::Small);
   bool saf = c.vol.mount.generic_string().rfind("/saf/", 0) == 0;
   std::string sub = c.total_bytes ? human_bytes(c.free_bytes) + " free of " + human_bytes(c.total_bytes) : "";
-  if (!c.vol.fs_type.empty()) sub += "   " + c.vol.fs_type;
-  if (!compact_ && !saf) sub = c.vol.mount.string() + "   " + sub;
+  if (!c.vol.fs_type.empty() && c.vol.fs_type != "fuseblk" && c.vol.fs_type != "ntfs3")
+    sub += "  ·  " + c.vol.fs_type;
+  if (!compact_ && !saf) sub = c.vol.mount.string() + (sub.empty() ? "" : "  ·  " + sub);
   dl->AddText({x, p.y + 38 * sc}, col::TextDim, sub.c_str());
   ImGui::PopFont();
   dl->PopClipRect();
@@ -70,7 +71,7 @@ void App::draw_card_row(const SdCard& c) {
   ImGui::PushFont(fonts().bold, size::Small);
   float bx = badge_below ? x + 10 * sc : p.x + w - bts.x - 34 * sc;
   float by = badge_below ? p.y + 64 * sc : p.y + (h - bts.y) * 0.5f;
-  dl->AddRectFilled({bx - 10 * sc, by - 5 * sc}, {bx + bts.x + 10 * sc, by + bts.y + 5 * sc}, (bc & 0x00FFFFFF) | (34u << 24), 100);
+  dl->AddRectFilled({bx - 10 * sc, by - 5 * sc}, {bx + bts.x + 10 * sc, by + bts.y + 5 * sc}, (bc & 0x00FFFFFF) | (34u << 24), 6 * sc);
   dl->AddText({bx, by}, bc, badge);
   ImGui::PopFont();
   ImGui::PopID();
@@ -87,28 +88,29 @@ void App::eject_button(float w) {
 
 void App::tab_sd() {
   float sc = ImGui::GetStyle().FontScaleDpi;
-  Hero("SD card");
-#ifdef __ANDROID__
-  TextWrappedDim("Connect the camera's SD card (a USB-C card reader works), choose it, then install or update Lightbulb.");
-#else
-  TextWrappedDim("Put the camera's SD card in this computer, pick it, then install or update Lightbulb.");
-#endif
-  VSpace(10);
-
-  // ---------------------------------------------------------------- card list
 #ifdef __ANDROID__
   constexpr bool phone = true;
 #else
   constexpr bool phone = false;
 #endif
+  Hero("SD card");
+  if (phone || compact_) {
+    TextWrappedDim("Connect the camera's SD card, choose it, then install or update Lightbulb.");
+  } else {
+    TextWrappedDim("Insert the camera's SD card, choose it below, then install or update Lightbulb.");
+  }
+  VSpace(10);
+
+  // ---------------------------------------------------------------- card list
   SectionLabel("CARD");
   ImGui::SameLine();
   const char* choose = phone ? "Choose card" : compact_ ? "Folder" : "Choose folder";
-  float lw = ImGui::CalcTextSize("Rescan").x + ImGui::CalcTextSize(choose).x + 24 * sc;
-  RightAlign(lw);
-  if (LinkButton("Rescan")) scan_cards(false);
-  ImGui::SameLine(0, 24 * sc);
-  if (LinkButton(choose)) add_folder_dialog();
+  float rescan_w = ButtonWidth("Rescan");
+  float choose_w = ButtonWidth(choose);
+  RightAlign(rescan_w + choose_w + 8 * sc);
+  if (SecondaryButton("Rescan", {rescan_w, 0})) scan_cards(false);
+  ImGui::SameLine(0, 8 * sc);
+  if (SecondaryButton(choose, {choose_w, 0})) add_folder_dialog();
 
   if (!cards_scanned_) {
     Spinner();
@@ -135,8 +137,30 @@ void App::tab_sd() {
     }
     EndCard();
   } else {
-    for (auto& c : cards_) {
-      draw_card_row(c);
+    // Prioritize camera/SD cards; tuck non-camera OS partitions (fuseblk/ntfs3/system mounts) into a disclosure.
+    std::vector<const SdCard*> cam_cards, other_cards;
+    for (const auto& card : cards_) {
+      bool os_part = (!card.looks_like_camera_card && !card.has_bulb &&
+                      (card.vol.fs_type == "fuseblk" || card.vol.fs_type == "ntfs3" ||
+                       card.vol.fs_type == "ext4" || card.vol.fs_type == "btrfs" ||
+                       card.vol.fs_type == "xfs"));
+      if (os_part && card.vol.mount.string() != sel_card_) other_cards.push_back(&card);
+      else cam_cards.push_back(&card);
+    }
+    if (cam_cards.empty()) {
+      for (const auto* oc : other_cards) draw_card_row(*oc);
+    } else {
+      for (const auto* cc : cam_cards) draw_card_row(*cc);
+      if (!other_cards.empty()) {
+        VSpace(2);
+        char lbl[48];
+        std::snprintf(lbl, sizeof lbl, "%s (%zu)", show_other_drives_ ? "Hide other drives" : "Show other drives", other_cards.size());
+        if (LinkButton(lbl)) show_other_drives_ = !show_other_drives_;
+        if (show_other_drives_) {
+          VSpace(4);
+          for (const auto* oc : other_cards) draw_card_row(*oc);
+        }
+      }
     }
   }
   VSpace(8);
@@ -194,21 +218,29 @@ void App::tab_sd() {
     else if (c->free_bytes && c->free_bytes < build_.size + 1024 * 1024) why = "Not enough free space on the card";
     bool primary = !up_to_date;
     float avail = ImGui::GetContentRegionAvail().x;
-    float bw = std::min((primary ? 240 : 200) * sc, avail);
-    bool clicked = primary ? PrimaryButton(action, {bw, 48 * sc}, !why, why)
-                           : SecondaryButton(action, {bw, 48 * sc}, !why, why);
-    if (clicked) deploy();
-    if (!build_.exists) {
-      Flow(ButtonWidth("Choose BULB.TXT"));
-      if (SecondaryButton("Choose BULB.TXT", {0, 48 * sc})) pick_build();
-      if (!phone) {
-        Flow(ButtonWidth("Open Settings"));
-        if (SecondaryButton("Open Settings", {0, 48 * sc})) open_settings();
+    float gap_x = ImGui::GetStyle().ItemSpacing.x;
+    if (up_to_date && !narrow_) {
+      float half = (avail - gap_x) * 0.5f;
+      if (SecondaryButton(action, {half, 48 * sc}, !why, why)) deploy();
+      ImGui::SameLine();
+      eject_button(half);
+    } else {
+      float bw = narrow_ ? avail : std::min((primary ? 260 : 220) * sc, avail);
+      bool clicked = primary ? PrimaryButton(action, {bw, 48 * sc}, !why, why)
+                             : SecondaryButton(action, {bw, 48 * sc}, !why, why);
+      if (clicked) deploy();
+      if (!build_.exists) {
+        Flow(ButtonWidth("Choose BULB.TXT"));
+        if (SecondaryButton("Choose BULB.TXT", {0, 48 * sc})) pick_build();
+        if (!phone) {
+          Flow(ButtonWidth("Open Settings"));
+          if (SecondaryButton("Open Settings", {0, 48 * sc})) open_settings();
+        }
       }
-    }
-    if (up_to_date) {
-      Flow(std::min(200 * sc, avail));
-      eject_button(std::min(200 * sc, avail));
+      if (up_to_date) {
+        VSpace(4);
+        eject_button(avail);
+      }
     }
     if (why) TextSmallWrappedDim("%s", why);
   }
@@ -217,141 +249,131 @@ void App::tab_sd() {
   VSpace(8);
 
   // ---------------------------------------------------------------- build
-  SectionLabel(phone ? "LIGHTBULB BUILD ON THIS PHONE" : "LIGHTBULB BUILD ON THIS COMPUTER");
+  SectionLabel((phone || compact_) ? "LIGHTBULB BUILD" : "LIGHTBULB BUILD ON THIS COMPUTER");
   BeginCard("##build");
   if (build_.exists) {
     ImGui::PushFont(fonts().bold, 0);
     ImGui::TextUnformatted("BULB.TXT");
     ImGui::PopFont();
-    std::string meta = human_bytes(build_.size) + "   built " + build_.mtime.substr(0, 10);
+    std::string meta = human_bytes(build_.size) + "  ·  built " + build_.mtime.substr(0, 10);
     Flow(ImGui::CalcTextSize(meta.c_str()).x);
     TextDim("%s", meta.c_str());
     if (!os_version_.empty() && build_.path == downloaded_os_file()) TextSmallWrappedDim("Lightbulb OS %s, downloaded from GitHub", os_version_.c_str());
     else TextSmallWrappedDim("%s", build_.path.string().c_str());
-    TextSmallWrappedDim("sha256 %s", build_.sha256.c_str());
+    // Clean short SHA-256 with Copy button (no awkward wrapping on mobile!)
+    ImGui::PushFont(fonts().mono, size::Small);
+    TextSmallDim("sha256 %.16s...", build_.sha256.c_str());
+    ImGui::PopFont();
+    ImGui::SameLine(0, 10 * sc);
+    bool sha_copied = Clock::now() - copied_at_ < std::chrono::seconds(2) && copied_what_ == "sha256";
+    if (LinkButton(sha_copied ? "Copied" : "Copy full hash")) copy_text(build_.sha256, "sha256");
   } else if (build_.path.empty()) {
     TextColored(col::Warn, "No build selected");
     if (os_busy_) TextWrappedDim("Downloading it from GitHub");
-    else if (phone) TextWrappedDim("Download it from GitHub, or choose a BULB.TXT on this phone.");
+    else if (phone) TextWrappedDim("Download it from GitHub, or choose a BULB.TXT on this device.");
     else TextWrappedDim("Download it from GitHub, choose a BULB.TXT, or set your Lightbulb folder in Settings.");
   } else {
     TextColored(col::Warn, "BULB.TXT not found");
     TextSmallWrappedDim("%s", build_.path.string().c_str());
   }
   if (!settings_.demo_mode) {
-    VSpace(2);
+    VSpace(4);
     if (os_busy_) {
       Spinner();
       ImGui::SameLine();
       TextDim("Downloading Lightbulb OS");
-    } else if (build_.path != downloaded_os_file() || !build_.exists) {
-      if (SecondaryButton("Use newest from GitHub")) use_downloaded_os();
-      if (!update_error_.empty()) TextSmallWrappedDim("%s", update_error_.c_str());
+    } else {
+      bool need_gh = (build_.path != downloaded_os_file() || !build_.exists);
+      if (need_gh) {
+        if (SecondaryButton("Use newest from GitHub")) use_downloaded_os();
+        if (!update_error_.empty()) TextSmallWrappedDim("%s", update_error_.c_str());
+        Flow(ButtonWidth(build_.exists ? "Choose another BULB.TXT" : "Choose BULB.TXT"));
+      }
+      if (SecondaryButton(build_.exists ? "Choose another BULB.TXT" : "Choose BULB.TXT", {0, 0}, !busy(), "Busy")) pick_build();
+      if (!phone && !settings_.repo_root.empty()) {
+        Flow(ButtonWidth("Rebuild from source"));
+        if (SecondaryButton("Rebuild from source", {0, 0}, !busy(), "Busy")) rebuild();
+      }
     }
-    if (SecondaryButton(build_.exists ? "Choose another BULB.TXT" : "Choose BULB.TXT", {0, 0}, !busy(), "Busy")) pick_build();
-  }
-  if (!phone && !settings_.demo_mode && !settings_.repo_root.empty()) {
-    Flow(ButtonWidth("Rebuild from source"));
-    if (SecondaryButton("Rebuild from source", {0, 0}, !busy(), "Busy")) rebuild();
   }
   EndCard();
 
-  // ---------------------------------------------------------------- RAW clips (compact scrollable table)
+  // ---------------------------------------------------------------- Compact RAW & Speed Summary (no duplication!)
   if (c) {
     auto clip_it = card_raw_clips_.find(c->vol.mount.string());
-    bool exporting_raw = v.busy && v.title.rfind("Exporting CinemaDNG", 0) == 0;
-    if (exporting_raw || last_raw_export_ || (clip_it != card_raw_clips_.end() && !clip_it->second.empty())) {
-      VSpace(8);
-      SectionLabel("RAW CLIPS ON THIS CARD");
-      BeginCard("##rawclips");
-      if (exporting_raw) {
-        Title(v.title.c_str());
-        TextDim("%s", v.stage.empty() ? "Decoding Bayer frames..." : v.stage.c_str());
-        VSpace(4);
-        Progress(v.fraction, {0, 8 * sc});
-        VSpace(6);
-        if (SecondaryButton("Cancel")) jobs_.cancel();
-      } else if (last_raw_export_) {
-        TextColored(col::Ok, "Exported %u CinemaDNG frames (%ux%u, %d/%d fps, %s)",
-                    last_raw_export_->frames_exported, last_raw_export_->width, last_raw_export_->height,
-                    last_raw_export_->fps_num, last_raw_export_->fps_den,
-                    human_bytes(last_raw_export_->bytes_written).c_str());
-        TextSmallWrappedDim("%s", last_raw_export_->out_dir.string().c_str());
-        VSpace(4);
-        if (SecondaryButton("Copy folder path")) copy_text(last_raw_export_->out_dir.string(), "folder path");
-        Flow(ButtonWidth("Dismiss"));
-        if (SecondaryButton("Dismiss")) last_raw_export_.reset();
-      }
-      if (clip_it != card_raw_clips_.end() && !clip_it->second.empty()) {
-        if (exporting_raw || last_raw_export_) VSpace(6);
-        const auto& clips = clip_it->second;
-        TextSmallDim("%zu clip%s on SD card — click a row to inspect, play, or export in RAW Video.",
-                     clips.size(), clips.size() == 1 ? "" : "s");
-        VSpace(4);
-        float tbl_h = std::min(138 * sc, (static_cast<float>(clips.size()) + 1.4f) * 24 * sc);
-        ImGuiTableFlags tflags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
-                                 ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp;
-        if (ImGui::BeginTable("##sd_raw_tbl", 5, tflags, {0, tbl_h})) {
-          ImGui::TableSetupScrollFreeze(0, 1);
-          ImGui::TableSetupColumn("Clip",   ImGuiTableColumnFlags_WidthFixed,   96 * sc);
-          ImGui::TableSetupColumn("Raster", ImGuiTableColumnFlags_WidthStretch, 1.3f);
-          ImGui::TableSetupColumn("Codec",  ImGuiTableColumnFlags_WidthStretch, 1.4f);
-          ImGui::TableSetupColumn("FPS",    ImGuiTableColumnFlags_WidthFixed,   58 * sc);
-          ImGui::TableSetupColumn("Size",   ImGuiTableColumnFlags_WidthFixed,   72 * sc);
-          ImGui::TableHeadersRow();
-
-          ImGui::PushFont(fonts().mono, size::Small);
-          for (size_t i = 0; i < clips.size(); ++i) {
-            const auto& cl = clips[i];
-            bool cur = (raw_clip_ && raw_clip_->info.path == cl.path);
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            char sel_lbl[64];
-            std::snprintf(sel_lbl, sizeof sel_lbl, "%s%s##sdclip%zu",
-                          cl.name.c_str(), cl.truncated ? "*" : "", i);
-            if (ImGui::Selectable(sel_lbl, cur, ImGuiSelectableFlags_SpanAllColumns)) {
-              open_raw_clip(cl.path);
-              go_to_tab(TabRaw);
-            }
-            ImGui::TableSetColumnIndex(1);
-            ImGui::Text("%ux%u (%uf)", cl.width, cl.height, cl.frame_count);
-            ImGui::TableSetColumnIndex(2);
-            ImGui::TextUnformatted(cl.codec_name.c_str());
-            ImGui::TableSetColumnIndex(3);
-            double fps = cl.fps_measured > 0.1 ? cl.fps_measured : static_cast<double>(cl.fps_num) / cl.fps_den;
-            ImGui::Text("%.1f", fps);
-            ImGui::TableSetColumnIndex(4);
-            ImGui::TextUnformatted(human_bytes(cl.file_bytes).c_str());
-          }
-          ImGui::PopFont();
-          ImGui::EndTable();
-        }
-        VSpace(4);
-        if (SecondaryButton("Open RAW Video Tab", {0, 0}, !busy())) go_to_tab(TabRaw);
-      }
-      EndCard();
-    }
-
-    // ---------------------------------------------------------------- SD card speed test report (compact 2-column)
     auto bench_it = card_sdbench_.find(c->vol.mount.string());
-    VSpace(8);
-    if (bench_it != card_sdbench_.end() && bench_it->second.exists) {
-      draw_compact_sd_panel(bench_it->second, sc, narrow_, "##sd_bench_compact");
-    } else {
-      SectionLabel("SD CARD SPEED & 64M ENDURANCE");
-      BeginCard("##sdbench_empty");
-      TextSmallWrappedDim("No speed test found on this card yet. On camera, open Lightbulb OS -> RAW VIDEO -> SD Card Speed Test (64M), then click Rescan.");
-      EndCard();
-    }
+    bool has_clips = (clip_it != card_raw_clips_.end() && !clip_it->second.empty());
+    bool has_bench = (bench_it != card_sdbench_.end() && bench_it->second.exists);
+    bool exporting_raw = v.busy && v.title.rfind("Exporting CinemaDNG", 0) == 0;
 
-    // ---------------------------------------------------------------- config on card
+    VSpace(8);
+    SectionLabel("RAW VIDEO & CARD READINESS");
+    BeginCard("##raw_summary");
+    if (exporting_raw) {
+      Title(v.title.c_str());
+      TextDim("%s", v.stage.empty() ? "Decoding Bayer frames..." : v.stage.c_str());
+      VSpace(4);
+      Progress(v.fraction, {0, 8 * sc});
+      VSpace(6);
+      if (SecondaryButton("Cancel")) jobs_.cancel();
+    } else {
+      if (has_clips) {
+        uint64_t total_b = 0;
+        for (const auto& cl : clip_it->second) total_b += cl.file_bytes;
+        const auto& newest = clip_it->second.back();
+        ImGui::PushFont(fonts().bold, size::Body);
+        ImGui::Text("%zu RAW clip%s (%s)", clip_it->second.size(),
+                    clip_it->second.size() == 1 ? "" : "s", human_bytes(total_b).c_str());
+        ImGui::PopFont();
+        TextSmallWrappedDim("Latest: %s · %ux%u (%uf) · %s · %.1f fps",
+                            newest.name.c_str(), newest.width, newest.height,
+                            static_cast<unsigned>(newest.frame_count), newest.codec_name.c_str(),
+                            newest.fps_measured);
+      } else {
+        TextDim("No Direct RAW clips on this card yet.");
+      }
+
+      VSpace(4);
+      if (has_bench) {
+        const auto& sb = bench_it->second;
+        ImU32 gcol = (sb.grade == SdCardGrade::ExcellentV90 || sb.grade == SdCardGrade::GreatV60 ||
+                      sb.grade == SdCardGrade::GoodV30) ? col::Ok
+                   : (sb.grade == SdCardGrade::FairBasic ? col::Warn : col::Bad);
+        TextColored(gcol, "SD Speed (64 MiB): %s — %.1f MB/s sustained",
+                    sb.grade_badge.c_str(), sb.best_mbps);
+      } else {
+        TextSmallWrappedDim("No 64 MiB speed test on this card yet. Run SD Speed Test on camera in Lightbulb OS -> RAW VIDEO.");
+      }
+
+      VSpace(6);
+      if (SecondaryButton("Open RAW", {0, 0}, !busy())) go_to_tab(TabRaw);
+    }
+    EndCard();
+
+    // ---------------------------------------------------------------- config on card (full-width key table!)
     auto it = card_cfg_.find(c->vol.mount.string());
     if (it != card_cfg_.end() && it->second.exists) {
       VSpace(8);
       if (ImGui::CollapsingHeader("Settings stored on this card (DATA/BULBCFG.TXT)")) {
-        ImGui::PushFont(fonts().mono, size::Small);
-        for (auto& [k, val] : it->second.values) ImGui::Text(compact_ ? "%s = %lld" : "%-28s %lld", k.c_str(), val);
-        ImGui::PopFont();
+        if (ImGui::BeginTable("##cfg_tbl", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+          ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_WidthStretch, 3.0f);
+          ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed, 90 * sc);
+          ImGui::PushFont(fonts().mono, size::Small);
+          for (auto& [k, val] : it->second.values) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(k.c_str());
+            ImGui::TableNextColumn();
+            char vbuf[32];
+            std::snprintf(vbuf, sizeof vbuf, "%lld", val);
+            float vw = ImGui::CalcTextSize(vbuf).x;
+            float av = ImGui::GetContentRegionAvail().x;
+            if (av > vw + 2.0f) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + av - vw);
+            ImGui::TextUnformatted(vbuf);
+          }
+          ImGui::PopFont();
+          ImGui::EndTable();
+        }
         TextSmallDim("Edit patch choices in the Patches tab with 'Save to SD card'.");
       }
     }

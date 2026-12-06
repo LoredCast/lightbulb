@@ -417,13 +417,15 @@ void kern_disp_anti_clear_tick(void)
     fast_grid_repair_buf(b_n1,  false);
     fast_grid_repair_buf(b_n2,  false);
 
-    /* 2) 40-row batched pixel-accurate sweep (1 dsb sy!) across active buffer ->
-     *    full-screen 100% pixel-exact histogram scrub every ~24 ms. */
+    /* 2) 120-row batched pixel-accurate sweep across ALL 3 Port-2 buffers ->
+     *    wipes thin AF boxes / histograms even in inactive buffers BEFORE V-blank swap! */
     int y0 = g_sweep_y;
-    int y1 = y0 + 40;
+    int y1 = y0 + 120;
     if (y1 > S5II_PORT2_WIN_H) y1 = S5II_PORT2_WIN_H;
     g_sweep_y = (y1 >= S5II_PORT2_WIN_H) ? 0 : y1;
     scrub_hist_band_batched(b_act, y0, y1);
+    scrub_hist_band_batched(b_n1,  y0, y1);
+    scrub_hist_band_batched(b_n2,  y0, y1);
 #endif
 }
 

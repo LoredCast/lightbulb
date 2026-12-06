@@ -354,48 +354,47 @@ static void wb_render(void)
     g_svc->disp_fill_rect(0, 46, 720, 2, th->accent);
     g_svc->disp_draw_text_ex(16, 8, "WORKBENCH : PWCH & RAW LAB", th->fg, LCOL_TRANSP, 2, 2);
 
-    /* Tab bar (4 tabs across 720 px) */
-    const char *tabs[4] = { "1:WORKFLOW", "2:REGDIFF", "3:DATASETS", "4:RAW LAB" };
+    /* Tab bar (4 tabs across 720 px, bold 16x16) */
+    const char *tabs[4] = { "1:FLOW", "2:DIFF", "3:DATA", "4:RAW" };
     for (int i = 0; i < 4; i++) {
         bool act = ((int)g_tab == i);
         int tx = 16 + i * 174;
-        g_svc->disp_fill_rect(tx, 54, 166, 30, act ? th->sel_bg : th->card_bg);
-        g_svc->disp_draw_rect(tx, 54, 166, 30, act ? th->sel_border : th->border);
-        g_svc->disp_draw_text_ex(tx + 12, 61, tabs[i],
-                                 act ? th->sel_fg : th->fg, LCOL_TRANSP, 1, 2);
+        g_svc->disp_fill_rect(tx, 54, 166, 36, act ? th->sel_bg : th->card_bg);
+        g_svc->disp_draw_rect(tx, 54, 166, 36, act ? th->sel_border : th->border);
+        g_svc->disp_draw_text_ex(tx + 18, 64, tabs[i],
+                                 act ? th->sel_fg : th->fg, LCOL_TRANSP, 2, 2);
     }
 
     /* Status message bar */
-    g_svc->disp_fill_rect(16, 90, 688, 30, th->panel_bg);
-    g_svc->disp_draw_rect(16, 90, 688, 30, g_msg_col);
-    g_svc->disp_draw_text_ex(26, 97, g_msg[0] ? g_msg : "Select an action below",
+    g_svc->disp_fill_rect(16, 96, 688, 30, th->panel_bg);
+    g_svc->disp_draw_rect(16, 96, 688, 30, g_msg_col);
+    g_svc->disp_draw_text_ex(26, 103, g_msg[0] ? g_msg : "Select an action below",
                              g_msg_col, LCOL_TRANSP, 1, 2);
 
     if (g_tab == WB_TAB_WORKFLOW) {
         const char *items[5] = {
-            "1. Capture Baseline RegSnap",
-            "2. Capture Follow-up RegSnap",
-            "3. Inspect Register Diff",
-            "4. Export Diff to SD (PWCHnn.TXT)",
-            "5. Return to Home",
+            "1. BASELINE REGSNAP",
+            "2. FOLLOW-UP REGSNAP",
+            "3. INSPECT DIFF",
+            "4. EXPORT DIFF TO SD",
+            "5. BACK TO HOME",
         };
         for (int i = 0; i < 5; i++) {
             bool sel = (g_menu_sel == i);
-            int y = 130 + i * 44;
-            g_svc->disp_fill_rect(20, y, 680, 38, sel ? th->sel_bg : th->card_bg);
-            g_svc->disp_draw_rect(20, y, 680, 38, sel ? th->sel_border : th->border);
-            g_svc->disp_draw_text_ex(34, y + 11, items[i],
-                                     sel ? th->sel_fg : th->fg, LCOL_TRANSP, 1, 2);
+            int y = 134 + i * 48;
+            g_svc->disp_fill_rect(20, y, 680, 42, sel ? th->sel_bg : th->card_bg);
+            g_svc->disp_draw_rect(20, y, 680, 42, sel ? th->sel_border : th->border);
+            g_svc->disp_draw_text_ex(34, y + 13, items[i],
+                                     sel ? th->sel_fg : th->fg, LCOL_TRANSP, 2, 2);
         }
 
-        char s1[96];
-        snprintf(s1, sizeof(s1), "Base:#%u  Follow:#%u  Stored:%u  Export:%s",
+        char s1[64];
+        snprintf(s1, sizeof(s1), "BASE:#%u  FOLL:#%u  DS:%u",
                  (unsigned)g_base_snap_id, (unsigned)g_foll_snap_id,
-                 g_svc->dataset_count ? (unsigned)g_svc->dataset_count() : 0U,
-                 g_last_export_path[0] ? g_last_export_path : "(none)");
-        g_svc->disp_fill_rect(20, 362, 680, 56, th->panel_bg);
-        g_svc->disp_draw_rect(20, 362, 680, 56, th->border);
-        g_svc->disp_draw_text_ex(30, 380, s1, th->accent, LCOL_TRANSP, 1, 2);
+                 g_svc->dataset_count ? (unsigned)g_svc->dataset_count() : 0U);
+        g_svc->disp_fill_rect(20, 380, 680, 44, th->panel_bg);
+        g_svc->disp_draw_rect(20, 380, 680, 44, th->border);
+        g_svc->disp_draw_text_ex(32, 394, s1, th->accent, LCOL_TRANSP, 2, 2);
 
     } else if (g_tab == WB_TAB_DIFF) {
         size_t nregs = 0;
