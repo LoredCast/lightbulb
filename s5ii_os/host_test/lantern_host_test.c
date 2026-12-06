@@ -41,6 +41,7 @@ extern const lantern_regdiff_t *mod_workbench_last_diff(void);
 extern const char *mod_workbench_last_export_path(void);
 extern const lantern_raw_probe_summary_t *mod_workbench_last_raw_probe(void);
 extern const lantern_sd_bench_result_t *mod_workbench_last_sd_bench(void);
+extern const lantern_raw_tap_result_t *mod_workbench_last_raw_tap(void);
 extern uint32_t mod_inspector_samples(void);
 extern bool     mod_inspector_has_diff(void);
 extern uint32_t mod_doom_last_frames(void);
@@ -141,6 +142,15 @@ uint32_t lantern_mmio_read32(uintptr_t addr)
         if (g_mmio[i].addr == (uint64_t)addr) return g_mmio[i].val;
     }
     return 0;
+}
+
+void lantern_mmio_write32(uintptr_t addr, uint32_t val)
+{
+    host_hal_set_mmio((uint64_t)addr, val);
+    /* Simulate hardware PWF completion when SRO0_PWCH0 TRG is armed to 1 */
+    if ((uint64_t)addr == (S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL) && val == 1U) {
+        host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x20UL, 1U);
+    }
 }
 
 int host_hal_crus_read(uint32_t reg, uint32_t *val_out)
@@ -551,12 +561,27 @@ int main(int argc, char **argv)
               strstr(rbuf, "TOP B2B0_TOP") != NULL && strstr(rbuf, "PWCH SRO0_PWCH0") != NULL,
               "RAW LAB: RAWPROBE.TXT contains SENTOP, SRO0_TOP, B2B0_TOP, and SRO0_PWCH0");
     }
-    tap_btn(LBTN_DOWN); /* Action 1: SD Sustained Write Benchmark */
+    tap_btn(LBTN_DOWN); /* Action 1: SD Multi-Chunk Write Benchmark */
     tap_btn(LBTN_SET);
     const lantern_sd_bench_result_t *sb = mod_workbench_last_sd_bench();
-    CHECK(sb != NULL && sb->chunks_written == 4U && sb->total_bytes == 4U * 65536U &&
+    CHECK(sb != NULL && sb->total_bytes == 4U * 65536U && sb->best_chunk_kib >= 64U &&
           strstr(sb->out_path, "SDBENCH.TXT") != NULL,
-          "RAW LAB: Gate G3 SD Sustained Write Bench exported \\DATA\\SDBENCH.TXT");
+          "RAW LAB: Gate G3 Multi-Chunk SD Write Bench exported \\DATA\\SDBENCH.TXT");
+
+    /* Set SRO0_PWCH0 idle (trg=2, paen=0) and run Action 2: Gate G2 1-Frame Parallel Bayer Tap */
+    host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL, 2U);
+    host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x04UL, 0U);
+    host_hal_set_mmio(S5II_IMPRO_B2B0_P2M0_BASE  + 0x58UL, 672U);
+    host_hal_set_mmio(S5II_IMPRO_B2B0_P2M0_BASE  + 0x5CUL, 2008U);
+    host_hal_set_mmio(S5II_IMPRO_B2B0_PWCH0_BASE + 0x80UL, 9216U);
+    tap_btn(LBTN_DOWN); /* Action 2: 1-Frame Parallel Bayer Tap */
+    tap_btn(LBTN_SET);
+    const lantern_raw_tap_result_t *rt = mod_workbench_last_raw_tap();
+    CHECK(rt != NULL && rt->captured == 1U && rt->source == 1U && rt->non_sentinel_bytes > 0U &&
+          lantern_mmio_read32(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL) == 2U &&
+          lantern_mmio_read32(S5II_IMPRO_SRO0_PWCH0_BASE + 0x04UL) == 0U &&
+          strstr(rt->out_path, "RAWTEST.BIN") != NULL,
+          "RAW LAB: Gate G2 1-Frame Parallel Bayer Tap captured & restored SRO0_PWCH0 cleanly");
     tap_btn(LBTN_RIGHT); /* restore Workbench to Tab 0 */
 
     kern_input_inject(LBTN_HOME_CHORD, true);

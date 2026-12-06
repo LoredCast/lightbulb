@@ -353,13 +353,32 @@ typedef struct {
     uint32_t chunk_bytes;
     uint32_t chunks_written;
     uint32_t total_ms;
-    uint32_t mbps_x10;      /* Integer tenths of MB/s (no FP/NEON in kernel!) */
+    uint32_t mbps_x10;           /* Best decimal MB/s * 10 (no FP/NEON in kernel!) */
+    uint32_t best_chunk_kib;     /* Winning dfs_write chunk size in KiB (64/256/1024/4096) */
+    uint32_t sweep_mbps_x10[4];  /* Per-size MB/s * 10 for [64K, 256K, 1M, 4M] */
     uint32_t min_chunk_ms;
     uint32_t avg_chunk_ms;
     uint32_t max_chunk_ms;
     char     out_path[64];
     char     detail[64];
 } lantern_sd_bench_result_t;
+
+typedef struct {
+    uint32_t width_px;
+    uint32_t height_lines;
+    uint32_t stride_bytes;
+    uint32_t frame_bytes;
+    uint32_t non_sentinel_bytes;
+    uint32_t elapsed_ms;
+    uint32_t sro_intflg;
+    uint32_t sen_intflg;
+    uint32_t crc32;
+    uint8_t  captured;           /* 1 if real non-sentinel pixels written to FRAME_POOL */
+    uint8_t  source;             /* 0=none, 1=SRO0, 2=SEN */
+    uint8_t  _pad[2];
+    char     out_path[64];
+    char     detail[64];
+} lantern_raw_tap_result_t;
 
 typedef enum {
     LANTERN_JOB_QUEUED    = 0,
@@ -377,6 +396,7 @@ typedef enum {
     LANTERN_JOB_KIND_RECIPE    = 5,
     LANTERN_JOB_KIND_RAW_PROBE = 6,
     LANTERN_JOB_KIND_SD_BENCH  = 7,
+    LANTERN_JOB_KIND_RAW_TAP   = 8,
 } lantern_job_kind_t;
 
 /* B8: First-class result vocabulary (unknown is NEVER zero!) */
@@ -494,6 +514,7 @@ typedef struct lantern_svc_table {
     int      (*capture_frame_probe)(lantern_frame_probe_t *out);
     int      (*capture_raw_probe_export)(lantern_raw_probe_summary_t *out);
     int      (*capture_sd_bench)(uint32_t total_mib, lantern_sd_bench_result_t *out);
+    int      (*capture_raw_tap_1frame)(lantern_raw_tap_result_t *out);
 
     /* LANTERN_SVC_DATASET */
     uint32_t (*dataset_count)(void);
