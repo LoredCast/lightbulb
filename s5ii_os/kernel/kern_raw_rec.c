@@ -552,8 +552,24 @@ static bool poll_user_stop_btn(void)
 }
 
 #ifdef LANTERN_HOST_TEST
-static void synth_host_bayer(uint8_t *buf, uint32_t w, uint32_t h, uint32_t row_stride, uint32_t seq)
+static void synth_host_bayer(uint8_t *buf, uint32_t w, uint32_t h, uint32_t row_stride, uint32_t seq, bool hw12p)
 {
+    if (hw12p) {
+        size_t rb = (size_t)(w * 3U) / 2U;
+        for (uint32_t y = 0; y < h; y++) {
+            uint8_t *dst = buf + (size_t)y * row_stride;
+            for (uint32_t x = 0; x < w; x += 2U) {
+                uint32_t a = 32U + ((x * 3U + y * 2U + seq * 12U) & 0x3FFU);
+                uint32_t c = 32U + (((x + 1U) * 3U + y * 2U + seq * 12U) & 0x3FFU);
+                dst[0] = (uint8_t)(a & 0xFFU);
+                dst[1] = (uint8_t)(((a >> 8) & 0x0FU) | ((c & 0x0FU) << 4));
+                dst[2] = (uint8_t)((c >> 4) & 0xFFU);
+                dst += 3U;
+            }
+            (void)rb;
+        }
+        return;
+    }
     for (uint32_t y = 0; y < h; y++) {
         uint16_t *row = (uint16_t *)(buf + (size_t)y * row_stride);
         for (uint32_t x = 0; x < w; x++) {
@@ -599,12 +615,23 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     read_live_b2b0_geom(&g);
     apply_crop_to_geom(&g, (s5rv_crop_t)cfg->crop_id);
 
+    /* Hardware 12-bit packed mode (proven in RAWFMT.TXT: P2MCTL=0x200, PBSFT=4, PWDW=0):
+     * cuts DDR footprint & bandwidth by 25% with ZERO CPU packing! */
+    if (cfg->codec_id == S5RV_CODEC_HW12P) {
+        g.p2m_ctl    = 0x00000200U;
+        g.p2m_bsft   = 4U;
+        g.pw_dw      = 0U;
+        g.row_stride = align_up_u32((g.w_px * 3U) / 2U, 64U);
+        g.pair_lsize = g.row_stride * 2U;
+    }
+
 #ifdef LANTERN_HOST_TEST
     /* On host tests, scale dimensions down if g_host_frame_pool is small */
     if (g_raw_pool_cap < 8U * 1048576U) {
         g.w_px       = 128U;
         g.h_half     = 32U;
-        g.row_stride = align_up_u32(g.w_px * 2U, 64U);
+        uint32_t rb  = (cfg->codec_id == S5RV_CODEC_HW12P) ? ((g.w_px * 3U) / 2U) : (g.w_px * 2U);
+        g.row_stride = align_up_u32(rb, 64U);
         g.pair_lsize = g.row_stride * 2U;
     }
 #endif
@@ -672,7 +699,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     fhdr.header_bytes = (uint16_t)sizeof(s5rv_file_hdr_t);
     fhdr.width        = g.w_px;
     fhdr.height       = height;
-    fhdr.bits_in      = 16U;
+    fhdr.bits_in      = (cfg->codec_id == S5RV_CODEC_HW12P) ? 12U : 16U;
     fhdr.black_level  = (uint16_t)(g.p2m_ofs & 0x7FFFU);
     fhdr.cfa_phase    = 0U; /* RGGB proven in Gate G2 */
     fhdr.codec_id     = cfg->codec_id;
@@ -734,7 +761,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 break;
             }
 #ifdef LANTERN_HOST_TEST
-            synth_host_bayer(bptr, g.w_px, height, g.row_stride, i);
+            synth_host_bayer(bptr, g.w_px, height, g.row_stride, i, cfg->codec_id == S5RV_CODEC_HW12P);
 #endif
             bank_ticks[frames] = t_done;
             if (frames == 0U) first_frame_ticks = t_done;
@@ -834,7 +861,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
 #ifndef LANTERN_HOST_TEST
             lantern_dc_ivac_range((uintptr_t)banks[cur], bank_bytes);
 #else
-            synth_host_bayer(banks[cur], g.w_px, height, g.row_stride, frames);
+            synth_host_bayer(banks[cur], g.w_px, height, g.row_stride, frames, cfg->codec_id == S5RV_CODEC_HW12P);
 #endif
             uint64_t e0 = lantern_cntvct();
             size_t plen = s5rv_codec_encode((s5rv_codec_t)cfg->codec_id,

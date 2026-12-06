@@ -25,12 +25,15 @@ class TestRawLab(unittest.TestCase):
             magic, ver, ifd_off = struct.unpack_from("<2sHI", blob, 0)
             self.assertEqual((magic, ver, ifd_off), (b"II", 42, 8))
             n_tags = struct.unpack_from("<H", blob, ifd_off)[0]
-            self.assertEqual(n_tags, 19)
+            self.assertEqual(n_tags, 34)
             tags = [struct.unpack_from("<HHII", blob, ifd_off + 2 + i * 12) for i in range(n_tags)]
             tag_ids = [t[0] for t in tags]
             self.assertEqual(tag_ids, sorted(tag_ids))  # Strictly ascending per TIFF/DNG spec!
             self.assertIn(33422, tag_ids)  # CFAPattern
             self.assertIn(50706, tag_ids)  # DNGVersion
+            self.assertIn(50722, tag_ids)  # ColorMatrix2 (D65)
+            self.assertIn(50829, tag_ids)  # ActiveArea
+            self.assertIn(51044, tag_ids)  # CinemaDNG FrameRate (DaVinci Resolve!)
             # Verify exact pixel payload length (64 * 16 * 2 = 2048 bytes)
             strip_off = dict((t[0], t[3]) for t in tags)[273]
             strip_len = dict((t[0], t[3]) for t in tags)[279]
@@ -163,8 +166,8 @@ class TestRawLab(unittest.TestCase):
             out_dir = Path(td) / "dng_seq"
             rc = rl.cmd_unpack_clip(Namespace(file=str(clip_file), out_dir=str(out_dir), max_frames=0))
             self.assertEqual(rc, 0)
-            self.assertTrue((out_dir / "frame_000000.dng").is_file())
-            self.assertTrue((out_dir / "frame_000001.dng").is_file())
+            self.assertTrue((out_dir / "RAW000_000000.dng").is_file())
+            self.assertTrue((out_dir / "RAW000_000001.dng").is_file())
             manifest = json.loads((out_dir / "manifest.json").read_text())
             self.assertEqual(manifest["frame_count"], 2)
             self.assertAlmostEqual(manifest["fps_measured"], 24.0, delta=0.1)

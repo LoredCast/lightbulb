@@ -256,8 +256,112 @@ void App::tab_sd() {
   }
   EndCard();
 
-  // ---------------------------------------------------------------- config on card
+  // ---------------------------------------------------------------- RAW clips (DaVinci Resolve)
   if (c) {
+    auto clip_it = card_raw_clips_.find(c->vol.mount.string());
+    bool exporting_raw = v.busy && v.title.rfind("Exporting CinemaDNG", 0) == 0;
+    if (exporting_raw || last_raw_export_ || (clip_it != card_raw_clips_.end() && !clip_it->second.empty())) {
+      VSpace(8);
+      SectionLabel("DIRECT RAW VIDEO CLIPS (DAVINCI RESOLVE)");
+      BeginCard("##rawclips");
+      if (exporting_raw) {
+        Title(v.title.c_str());
+        TextDim("%s", v.stage.empty() ? "Decoding Bayer frames..." : v.stage.c_str());
+        VSpace(4);
+        Progress(v.fraction, {0, 8 * sc});
+        VSpace(6);
+        if (SecondaryButton("Cancel")) jobs_.cancel();
+      } else if (last_raw_export_) {
+        Hero("Ready for DaVinci Resolve", col::Ok);
+        TextWrappedDim("%u CinemaDNG 1.4 frames (%ux%u, %d/%d fps, %s, %s) exported.",
+                       last_raw_export_->frames_exported, last_raw_export_->width, last_raw_export_->height,
+                       last_raw_export_->fps_num, last_raw_export_->fps_den,
+                       last_raw_export_->codec_name.c_str(), human_bytes(last_raw_export_->bytes_written).c_str());
+        TextSmallWrappedDim("Folder: %s", last_raw_export_->out_dir.string().c_str());
+        TextSmallWrappedDim("Drag this folder into DaVinci Resolve's Media Pool to edit as native Panasonic DC-S5M2 CinemaDNG.");
+        VSpace(4);
+        if (SecondaryButton("Copy folder path")) copy_text(last_raw_export_->out_dir.string(), "folder path");
+        Flow(ButtonWidth("Dismiss"));
+        if (SecondaryButton("Dismiss")) last_raw_export_.reset();
+      }
+      if (clip_it != card_raw_clips_.end() && !clip_it->second.empty()) {
+        if (exporting_raw || last_raw_export_) VSpace(6);
+        for (size_t i = 0; i < clip_it->second.size(); ++i) {
+          const auto& cl = clip_it->second[i];
+          ImGui::PushID(static_cast<int>(i));
+          ImGui::PushFont(fonts().bold, 0);
+          ImGui::TextUnformatted(cl.name.c_str());
+          ImGui::PopFont();
+          char meta[192];
+          std::snprintf(meta, sizeof(meta), "%ux%u  •  %u frames  •  %.1f fps  •  %s (%s)  •  %s",
+                        cl.width, cl.height, cl.frame_count,
+                        cl.fps_measured > 0.1 ? cl.fps_measured : static_cast<double>(cl.fps_num) / cl.fps_den,
+                        cl.codec_name.c_str(), cl.mode_name.c_str(), human_bytes(cl.file_bytes).c_str());
+          TextSmallWrappedDim("%s", meta);
+          if (cl.truncated) TextColored(col::Warn, "Clip ended without footer (all complete frames can still be recovered).");
+          if (PrimaryButton("Export to DaVinci CinemaDNG", {0, 0}, !busy(), "Busy")) {
+            export_raw_clip(cl);
+          }
+          if (i + 1 < clip_it->second.size()) {
+            VSpace(6);
+            ImGui::Separator();
+            VSpace(6);
+          }
+          ImGui::PopID();
+        }
+      }
+      EndCard();
+    }
+
+    // ---------------------------------------------------------------- SD card speed test report
+    auto bench_it = card_sdbench_.find(c->vol.mount.string());
+    VSpace(8);
+    SectionLabel("SD CARD SPEED TEST (RAW VIDEO READINESS)");
+    BeginCard("##sdbench");
+    if (bench_it != card_sdbench_.end() && bench_it->second.exists) {
+      const auto& b = bench_it->second;
+      ImU32 gcol = (b.grade == SdCardGrade::ExcellentV90 || b.grade == SdCardGrade::GreatV60 || b.grade == SdCardGrade::GoodV30)
+                       ? col::Ok
+                       : (b.grade == SdCardGrade::FairBasic ? col::Warn : col::Bad);
+      ImGui::PushFont(fonts().bold, size::Title);
+      TextColored(gcol, "%s  —  %.1f MB/s", b.grade_badge.c_str(), b.best_mbps);
+      ImGui::PopFont();
+      Title(b.headline.c_str());
+      TextSmallWrappedDim("%s", b.advice.c_str());
+      if (b.max_stall_ms > 0) {
+        TextSmallWrappedDim("%s (worst chunk write: %u ms at %u KiB chunks).",
+                            b.stalls_ok ? "Write latency looks stable with no stalls" : "Warning: write stalls detected",
+                            b.max_stall_ms, b.best_chunk_kib);
+      }
+
+      if (!b.sweeps.empty()) {
+        VSpace(6);
+        TextSmallDim("Measured write throughput by chunk size:");
+        for (const auto& sw : b.sweeps) {
+          float frac = static_cast<float>(std::min(1.0, sw.mbps / 100.0));
+          char lbl[64];
+          std::snprintf(lbl, sizeof(lbl), "%-4s  %5.1f MB/s  (max %ums)", sw.label.c_str(), sw.mbps, sw.max_ms);
+          ImGui::PushFont(fonts().mono, size::Small);
+          ImGui::TextUnformatted(lbl);
+          ImGui::PopFont();
+          Progress(frac, {0, 6 * sc});
+        }
+      }
+
+      if (!b.modes.empty()) {
+        VSpace(6);
+        TextSmallDim("What this card can record:");
+        for (const auto& m : b.modes) {
+          ImU32 mc = m.continuous_ok ? col::Ok : col::TextDim;
+          TextColored(mc, "%s  %s", m.continuous_ok ? "[OK]" : "[Burst]", m.label.c_str());
+        }
+      }
+    } else {
+      TextWrappedDim("No speed test found on this card yet. On camera, open Lightbulb OS -> Workbench -> 4:RAW LAB -> SD Write Bench, then click Rescan to see whether your card is fast enough for continuous RAW video.");
+    }
+    EndCard();
+
+    // ---------------------------------------------------------------- config on card
     auto it = card_cfg_.find(c->vol.mount.string());
     if (it != card_cfg_.end() && it->second.exists) {
       VSpace(8);

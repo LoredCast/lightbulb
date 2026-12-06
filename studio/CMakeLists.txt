@@ -99,6 +99,7 @@ add_library(lb_core STATIC
   src/core/native_boot.cpp
   src/core/camera.cpp
   src/core/sd_card.cpp
+  src/core/raw_dng.cpp
   src/core/bulbcfg.cpp
   src/core/sha256.cpp
   src/core/support_bundle.cpp

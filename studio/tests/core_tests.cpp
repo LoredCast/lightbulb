@@ -20,6 +20,7 @@
 #include "core/mock_transport.h"
 #include "core/native_boot.h"
 #include "core/native_usb_link.h"
+#include "core/raw_dng.h"
 #include "core/shutdown.h"
 #include "core/s5_protocol.h"
 #include "fake_s5_camera.h"
@@ -1319,6 +1320,249 @@ static void test_log_and_jobs() {
   CHECK(!ec && !fs::exists(dir));
 }
 
+static uint32_t test_crc32(const uint8_t* p, size_t n) {
+  uint32_t c = 0xFFFFFFFFU;
+  for (size_t i = 0; i < n; ++i) {
+    c ^= p[i];
+    for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320U & (0U - (c & 1U)));
+  }
+  return c ^ 0xFFFFFFFFU;
+}
+
+static void push_u16(std::vector<uint8_t>& b, uint16_t v) {
+  b.push_back(static_cast<uint8_t>(v & 0xFF));
+  b.push_back(static_cast<uint8_t>(v >> 8));
+}
+
+static void push_u32(std::vector<uint8_t>& b, uint32_t v) {
+  for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFF));
+}
+
+static void push_u64(std::vector<uint8_t>& b, uint64_t v) {
+  for (int i = 0; i < 8; ++i) b.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFF));
+}
+
+static void test_raw_dng() {
+  // 1) User-friendly SD speed benchmark parsing & card grading (all 5 tiers + stall check)
+  const std::string v30_txt =
+      "# LIGHTBULB SDBENCH\n"
+      "SCHEMA=SDBENCH_V1\n"
+      "SWEEP 64K 65536 33554432 2380 14.1 1 4 19 0\n"
+      "SWEEP 256K 262144 33554432 1320 25.4 5 10 38 0\n"
+      "SWEEP 1M 1048576 33554432 970 34.6 24 30 62 0\n"
+      "SWEEP 4M 4194304 33554432 848 39.6 92 106 144 0\n"
+      "SUSTAINED_MBPS=39.6\n"
+      "BEST_CHUNK_KIB=4096\n"
+      "MAX_CHUNK_MS=144\n"
+      "# END_SDBENCH\n";
+  auto rep = parse_sdbench_text(v30_txt);
+  CHECK(rep.exists);
+  CHECK(rep.sweeps.size() == 4);
+  CHECK(rep.best_mbps > 39.5 && rep.best_mbps < 39.7);
+  CHECK(rep.best_chunk_kib == 4096);
+  CHECK(rep.max_stall_ms == 144);
+  CHECK(rep.stalls_ok);
+  CHECK(rep.grade == SdCardGrade::GoodV30);
+  CHECK(rep.modes.size() == 6);
+  CHECK(rep.modes[0].continuous_ok);   // 2K 2.39:1 LOG8 (21 MB/s)
+  CHECK(rep.modes[1].continuous_ok);   // 2K 2.39:1 Lossless (30.5 MB/s)
+  CHECK(rep.modes[2].continuous_ok);   // 2K OG LOG8 (33 MB/s)
+  CHECK(!rep.modes[3].continuous_ok);  // 2K OG Lossless (49 MB/s)
+  CHECK(!rep.modes[4].continuous_ok);  // 3K OG LOG8 (73 MB/s)
+  CHECK(!rep.modes[5].continuous_ok);  // 3K OG Lossless (105 MB/s)
+
+  CHECK(parse_sdbench_text("SUSTAINED_MBPS=14.2\nMAX_CHUNK_MS=500\n").grade == SdCardGrade::TooSlow);
+  CHECK(!parse_sdbench_text("SUSTAINED_MBPS=14.2\nMAX_CHUNK_MS=500\n").stalls_ok);
+  CHECK(parse_sdbench_text("SUSTAINED_MBPS=24.0\n").grade == SdCardGrade::FairBasic);
+  CHECK(parse_sdbench_text("SUSTAINED_MBPS=62.5\n").grade == SdCardGrade::GreatV60);
+  CHECK(parse_sdbench_text("SUSTAINED_MBPS=125.0\n").grade == SdCardGrade::ExcellentV90);
+  CHECK(!parse_sdbench_text("# empty\n").exists);
+
+  TempDir sd;
+  fs::create_directories(sd.p / "DATA");
+  write_file(sd.p / "DATA" / "SDBENCH.TXT", v30_txt);
+  auto from_sd = read_sd_bench(sd.p);
+  CHECK(from_sd.has_value());
+  CHECK(from_sd->grade == SdCardGrade::GoodV30);
+
+  // 2) Cinema frame rate snapping
+  CHECK(snap_cinema_fps(23.976) == std::make_pair(24000, 1001));
+  CHECK(snap_cinema_fps(24.10)  == std::make_pair(24, 1));
+  CHECK(snap_cinema_fps(25.02)  == std::make_pair(25, 1));
+  CHECK(snap_cinema_fps(29.97)  == std::make_pair(30000, 1001));
+  CHECK(snap_cinema_fps(59.94)  == std::make_pair(60000, 1001));
+
+  // 3) Codec decoders: RAW16, HW12P/RAW12P, LOG8_RAW + malformed rejection
+  const uint32_t W = 16, H = 4, N = W * H;
+  std::vector<uint8_t> raw16_bytes(N * 2);
+  for (uint32_t i = 0; i < N; ++i) {
+    uint16_t v = static_cast<uint16_t>(512 + i * 256);
+    raw16_bytes[i * 2]     = static_cast<uint8_t>(v & 0xFF);
+    raw16_bytes[i * 2 + 1] = static_cast<uint8_t>(v >> 8);
+  }
+  auto d16 = decode_s5rv_payload(0, raw16_bytes.data(), raw16_bytes.size(), W, H);
+  CHECK(d16.ok() && d16->size() == N);
+  CHECK((*d16)[0] == 512 && (*d16)[10] == static_cast<uint16_t>(512 + 10 * 256));
+
+  std::vector<uint8_t> hw12p_bytes((N * 3) / 2);
+  for (uint32_t i = 0; i < N; i += 2) {
+    uint32_t a = (32U + i * 17U) & 0xFFFU;
+    uint32_t b = (32U + (i + 1U) * 17U) & 0xFFFU;
+    size_t o = (i / 2) * 3;
+    hw12p_bytes[o]     = static_cast<uint8_t>(a & 0xFFU);
+    hw12p_bytes[o + 1] = static_cast<uint8_t>(((a >> 8) & 0x0FU) | ((b & 0x0FU) << 4));
+    hw12p_bytes[o + 2] = static_cast<uint8_t>((b >> 4) & 0xFFU);
+  }
+  auto d12 = decode_s5rv_payload(6, hw12p_bytes.data(), hw12p_bytes.size(), W, H);
+  CHECK(d12.ok() && d12->size() == N);
+  CHECK((*d12)[0] == (32U << 4) && (*d12)[1] == ((32U + 17U) << 4));
+  CHECK((*d12)[N - 1] == (((32U + (N - 1U) * 17U) & 0xFFFU) << 4));
+
+  std::vector<uint8_t> log8_bytes(N);
+  for (uint32_t i = 0; i < N; ++i) log8_bytes[i] = static_cast<uint8_t>(i * 4);
+  auto dlog = decode_s5rv_payload(5, log8_bytes.data(), log8_bytes.size(), W, H);
+  CHECK(dlog.ok() && dlog->size() == N);
+  CHECK((*dlog)[0] == 16);  // midpoint of [0, 1] in 12-bit << 4
+  CHECK((*dlog)[N - 1] > (*dlog)[N / 2] && (*dlog)[N / 2] > (*dlog)[1]);
+
+  CHECK(!decode_s5rv_payload(6, hw12p_bytes.data(), hw12p_bytes.size() - 3, W, H).ok());
+  CHECK(!decode_s5rv_payload(99, hw12p_bytes.data(), hw12p_bytes.size(), W, H).ok());
+
+  // LOG8_DPCM (codec 3): row 0 h=0 (constant), row 1 h=2 (zigzag +1/-1 with 4 pad bits)
+  std::vector<uint8_t> dpcm;
+  // Row 0: hdr=0x00, v0=10, v1=20 -> 16 pixels alternating 10, 20
+  dpcm.push_back(0x00);
+  dpcm.push_back(10);
+  dpcm.push_back(20);
+  // Row 1: hdr=0x02, v0=10, v1=20, then 14 2-bit residuals: zigzag 2 (+1) for even, 1 (-1) for odd
+  dpcm.push_back(0x02);
+  dpcm.push_back(10);
+  dpcm.push_back(20);
+  uint64_t rbits = 0;
+  for (int i = 0; i < 14; ++i) rbits |= static_cast<uint64_t>((i & 1) ? 1U : 2U) << (i * 2);
+  for (int b = 0; b < 4; ++b) dpcm.push_back(static_cast<uint8_t>((rbits >> (b * 8)) & 0xFFU));
+  auto ddpcm = decode_s5rv_payload(3, dpcm.data(), dpcm.size(), 16, 2);
+  CHECK(ddpcm.ok() && ddpcm->size() == 32);
+  if (ddpcm.ok()) {
+    CHECK((*ddpcm)[0] == (*ddpcm)[14]);   // row 0 even pixels equal
+    CHECK((*ddpcm)[1] == (*ddpcm)[15]);   // row 0 odd pixels equal
+    CHECK((*ddpcm)[16 + 14] > (*ddpcm)[16 + 0]);  // row 1 even increased by +7
+    CHECK((*ddpcm)[16 + 15] < (*ddpcm)[16 + 1]);  // row 1 odd decreased by -7
+  }
+
+  // 4) Synthetic 2-frame S5RV v1 HW12P clip -> scan_sd_raw_clips -> inspect -> DaVinci CinemaDNG export
+  std::vector<uint8_t> clip;
+  // 64-byte S5RV file header
+  push_u32(clip, 0x56523553U);  // "S5RV"
+  push_u16(clip, 1);            // version
+  push_u16(clip, 64);           // header_bytes
+  push_u32(clip, W);
+  push_u32(clip, H);
+  push_u16(clip, 16);           // bits_in
+  push_u16(clip, 512);          // black_level
+  clip.push_back(0);            // cfa_phase RGGB
+  clip.push_back(6);            // codec_id HW12P
+  clip.push_back(1);            // rec_mode BURST
+  clip.push_back(0);            // crop_id 0
+  push_u32(clip, 24000000U);    // cntvct_hz
+  push_u32(clip, 0);            // start_cntvct_lo
+  push_u32(clip, 0);            // start_cntvct_hi
+  push_u32(clip, 0);            // sensor_stride_bytes
+  for (int i = 0; i < 20; ++i) clip.push_back(0);
+  uint32_t hcrc = test_crc32(clip.data(), 60);
+  push_u32(clip, hcrc);
+  CHECK(clip.size() == 64);
+
+  // Two frames spaced 41.67 ms apart (1,000,000 ticks @ 24 MHz = 24.0 fps)
+  for (uint32_t fi = 0; fi < 2; ++fi) {
+    std::vector<uint8_t> fhdr;
+    push_u32(fhdr, 0x52463553U);  // "S5FR"
+    push_u32(fhdr, fi);
+    push_u64(fhdr, static_cast<uint64_t>(fi) * 1000000ULL);
+    push_u32(fhdr, static_cast<uint32_t>(hw12p_bytes.size()));
+    push_u32(fhdr, test_crc32(hw12p_bytes.data(), hw12p_bytes.size()));
+    push_u16(fhdr, 0);
+    push_u16(fhdr, 1);  // bit 0 = payload_crc_valid
+    push_u32(fhdr, test_crc32(fhdr.data(), 28));
+    CHECK(fhdr.size() == 32);
+    clip.insert(clip.end(), fhdr.begin(), fhdr.end());
+    clip.insert(clip.end(), hw12p_bytes.begin(), hw12p_bytes.end());
+  }
+  // 32-byte footer (s5rv_end_hdr_t)
+  std::vector<uint8_t> ftr;
+  push_u32(ftr, 0x4E453553U);  // "S5EN"
+  push_u32(ftr, 2);            // frame_count
+  push_u64(ftr, clip.size());  // total_bytes prior to footer
+  push_u64(ftr, 2000000ULL);   // end_ticks
+  push_u32(ftr, 0);            // dropped
+  push_u32(ftr, test_crc32(ftr.data(), 28));
+  CHECK(ftr.size() == 32);
+  clip.insert(clip.end(), ftr.begin(), ftr.end());
+
+  fs::path clip_path = sd.p / "DATA" / "RAW007.BIN";
+  {
+    std::ofstream f(clip_path, std::ios::binary);
+    f.write(reinterpret_cast<const char*>(clip.data()), static_cast<std::streamsize>(clip.size()));
+  }
+
+  auto clips = scan_sd_raw_clips(sd.p);
+  CHECK(clips.size() == 1);
+  if (clips.empty()) return;
+  CHECK(clips[0].name == "RAW007.BIN");
+  CHECK(clips[0].width == W && clips[0].height == H);
+  CHECK(clips[0].codec_id == 6 && clips[0].codec_name == "HW12P");
+  CHECK(clips[0].frame_count == 2 && clips[0].has_footer && !clips[0].truncated);
+  CHECK(clips[0].fps_num == 24 && clips[0].fps_den == 1);
+
+  int prog_calls = 0;
+  auto exp = export_s5rv_to_cinemadng(clip_path, sd.p / "exports", [&](const std::string&, float) {
+    ++prog_calls;
+    return true;
+  });
+  CHECK(exp.ok());
+  CHECK(exp->frames_exported == 2);
+  CHECK(exp->fps_num == 24 && exp->fps_den == 1);
+  CHECK(prog_calls >= 2);
+  CHECK(fs::is_regular_file(exp->out_dir / "RAW007_000000.dng"));
+  CHECK(fs::is_regular_file(exp->out_dir / "RAW007_000001.dng"));
+  CHECK(fs::is_regular_file(exp->out_dir / "manifest.json"));
+
+  // Verify CinemaDNG 1.4 TIFF structure (34 strictly ascending tags incl. FrameRate 51044)
+  std::string dng = read_file(exp->out_dir / "RAW007_000000.dng");
+  CHECK(dng.size() > N * 2 + 400);
+  CHECK(dng[0] == 'I' && dng[1] == 'I' && static_cast<uint8_t>(dng[2]) == 42);
+  auto u16at = [&](size_t o) -> uint16_t {
+    return static_cast<uint16_t>(static_cast<uint8_t>(dng[o]) | (static_cast<uint8_t>(dng[o + 1]) << 8));
+  };
+  auto u32at = [&](size_t o) -> uint32_t {
+    return static_cast<uint32_t>(static_cast<uint8_t>(dng[o])) |
+           (static_cast<uint32_t>(static_cast<uint8_t>(dng[o + 1])) << 8) |
+           (static_cast<uint32_t>(static_cast<uint8_t>(dng[o + 2])) << 16) |
+           (static_cast<uint32_t>(static_cast<uint8_t>(dng[o + 3])) << 24);
+  };
+  uint32_t ifd_off = u32at(4);
+  uint16_t ntags = u16at(ifd_off);
+  CHECK(ntags == 34);
+  uint16_t prev_tag = 0;
+  bool has_framerate = false, has_cm1 = false, has_cm2 = false, has_active_area = false;
+  for (uint16_t t = 0; t < ntags; ++t) {
+    uint16_t tag = u16at(ifd_off + 2 + t * 12);
+    CHECK(tag > prev_tag);
+    prev_tag = tag;
+    if (tag == 51044) {
+      has_framerate = true;
+      uint32_t voff = u32at(ifd_off + 2 + t * 12 + 8);
+      CHECK(u32at(voff) == 24 && u32at(voff + 4) == 1);
+    }
+    if (tag == 50721) has_cm1 = true;
+    if (tag == 50722) has_cm2 = true;
+    if (tag == 50829) has_active_area = true;
+  }
+  CHECK(has_framerate && has_cm1 && has_cm2 && has_active_area);
+  CHECK(dng.find("Panasonic") != std::string::npos);
+  CHECK(dng.find("DC-S5M2") != std::string::npos);
+}
+
 int main() {
   struct { const char* name; void (*fn)(); } tests[] = {
       {"activity log file and job details", test_log_and_jobs},
@@ -1348,6 +1592,7 @@ int main() {
       {"native USB: op 0x75 only when op 0x48 reads are off", test_native_link_no48},
       {"native USB: a lost reply does not restart a block write", test_write_block_resumes},
       {"commit program read back once per USB session", test_commit_program_once_per_session},
+      {"direct RAW CinemaDNG 1.4 & SD speed benchmark", test_raw_dng},
   };
   for (auto& t : tests) {
     int before = g_fail;

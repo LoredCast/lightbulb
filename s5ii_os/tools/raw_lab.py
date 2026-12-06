@@ -306,6 +306,8 @@ S5RV_CODEC_NAMES = {
     2: "LOSSLESS12",
     3: "LOG8_DPCM",
     4: "LOG9_DPCM",
+    5: "LOG8_RAW",
+    6: "HW12P",
 }
 
 S5RV_CFA_NAMES = {0: "RGGB", 1: "GRBG", 2: "GBRG", 3: "BGGR"}
@@ -338,16 +340,26 @@ def decode_s5rv_payload(codec_id: int, payload: bytes, width: int, height: int) 
             raise ValueError(f"RAW16 length {len(payload)} != {need}")
         return payload
 
-    if codec_id == 1:  # RAW12P
+    if codec_id in (1, 6):  # RAW12P or HW12P (identical standard LE 12-bit packed!)
         need = (width * height * 3) // 2
         if len(payload) != need:
-            raise ValueError(f"RAW12P length {len(payload)} != {need}")
+            raise ValueError(f"RAW12P/HW12P length {len(payload)} != {need}")
         raw12 = unpack_bayer_12le_packed(payload, width, height, (width * 3) // 2)
         # Shift 12-bit -> 16-bit LE to match SRO0 black=512 / white=65535 scale
         out = bytearray(len(raw12))
         for i in range(0, len(raw12), 2):
             v = struct.unpack_from("<H", raw12, i)[0]
             struct.pack_into("<H", out, i, (v << 4) & 0xFFFF)
+        return bytes(out)
+
+    if codec_id == 5:  # LOG8_RAW (12->8-bit PWL Log-RAW, no DPCM)
+        need = width * height
+        if len(payload) != need:
+            raise ValueError(f"LOG8_RAW length {len(payload)} != {need}")
+        lut = _S5RV_LUT_8TO12
+        out = bytearray(need * 2)
+        for i, code in enumerate(payload):
+            struct.pack_into("<H", out, i * 2, (lut[code] << 4) & 0xFFFF)
         return bytes(out)
 
     if codec_id not in (2, 3, 4):
@@ -520,6 +532,21 @@ def parse_s5rv_clip(data: bytes) -> Dict[str, Any]:
     }
 
 
+def snap_cinema_fps(fps: float) -> Tuple[int, int]:
+    """Snap measured CNTVCT frame rate to closest standard CinemaDNG rational (within 3%)."""
+    if fps <= 0.1:
+        return (24, 1)
+    standards = [
+        (24000, 1001), (24, 1), (25, 1), (30000, 1001),
+        (30, 1), (48, 1), (50, 1), (60000, 1001), (60, 1),
+    ]
+    best = min(standards, key=lambda nd: abs(fps - nd[0] / nd[1]) / (nd[0] / nd[1]))
+    best_val = best[0] / best[1]
+    if abs(fps - best_val) / best_val <= 0.03:
+        return best
+    return (max(1, int(round(fps * 1000))), 1000)
+
+
 def write_dng_16bit(
     path: Path,
     pixels_u16le: bytes,
@@ -528,31 +555,39 @@ def write_dng_16bit(
     bits: int = 12,
     cfa_pattern: bytes = b"\x00\x01\x01\x02",  # RGGB
     black_level: int = 256,
+    frame_rate: Tuple[int, int] = (24, 1),
 ) -> None:
     """
-    Write a valid uncompressed 16-bit CFA Adobe DNG 1.4 (.dng) file directly from Bayer pixels.
-    Compatible with Darktable, RawTherapee, DaVinci Resolve, and dcraw/LibRaw!
+    Write a valid uncompressed 16-bit CFA Adobe CinemaDNG 1.1 / DNG 1.4 (.dng) file.
+    Includes Panasonic DC-S5M2 dual-illuminant ColorMatrix1/2, FrameRate (51044),
+    ActiveArea, BlackLevelRepeatDim, and CFALayout for native DaVinci Resolve import!
     """
     expected = width * height * 2
     if len(pixels_u16le) != expected:
         raise ValueError(f"Expected {expected} bytes of 16-bit pixels, got {len(pixels_u16le)}")
 
     white_level = (1 << bits) - 1
-    # Standard sRGB-like IMX410 starter ColorMatrix1 (D65 XYZ -> camera RGB, 9 SRATIONALs)
-    cm1 = [
-        (6800, 10000), (-1800, 10000), (-700, 10000),
-        (-4200, 10000), (12200, 10000), (2200, 10000),
-        (-900, 10000), (1900, 10000), (6500, 10000),
+    # Panasonic DC-S5M2 / Sony IMX410 dual-illuminant XYZ->Camera RGB matrices (StdA & D65)
+    cm1_stda = [
+        (8242, 10000), (-2698, 10000), (-823, 10000),
+        (-4531, 10000), (12485, 10000), (2294, 10000),
+        (-982, 10000), (2058, 10000), (6182, 10000),
     ]
-    model_bytes = b"Lumix S5 II (ModeLab RAW)\x00"
-    if len(model_bytes) & 1:
-        model_bytes += b"\x00"
+    cm2_d65 = [
+        (7362, 10000), (-2125, 10000), (-674, 10000),
+        (-4328, 10000), (12286, 10000), (2298, 10000),
+        (-864, 10000), (1894, 10000), (6512, 10000),
+    ]
+    make_bytes = b"Panasonic\x00"
+    model_bytes = b"DC-S5M2\x00"
+    uniq_bytes = b"Panasonic DC-S5M2\x00"
+    soft_bytes = b"Lightbulb Studio CinemaDNG\x00\x00"
 
-    # Layout: 8B TIFF hdr | IFD (19 entries * 12B + 6B = 234B) | extra tag values | pixel strip
+    n_entries = 32
     ifd_off = 8
     entries: List[Tuple[int, int, int, bytes]] = []
     extra = bytearray()
-    extra_base = ifd_off + 2 + 19 * 12 + 4
+    extra_base = ifd_off + 2 + n_entries * 12 + 4
 
     def add_extra(blob: bytes) -> int:
         pos = extra_base + len(extra)
@@ -569,37 +604,63 @@ def write_dng_16bit(
         off = add_extra(blob)
         entries.append((tag, typ, cnt, struct.pack("<I", off)))
 
-    # TIFF/DNG tags MUST be sorted strictly ascending by tag ID!
-    put_inline(254, 4, 1, struct.pack("<I", 0))                # NewSubfileType = full-res RAW
-    put_inline(256, 4, 1, struct.pack("<I", width))            # ImageWidth
-    put_inline(257, 4, 1, struct.pack("<I", height))           # ImageLength
-    put_inline(258, 3, 1, struct.pack("<H", 16))               # BitsPerSample = 16
-    put_inline(259, 3, 1, struct.pack("<H", 1))                # Compression = Uncompressed
-    put_inline(262, 3, 1, struct.pack("<H", 32803))            # PhotometricInterpretation = CFA
-    put_ref(272, 2, len(model_bytes), model_bytes)             # Model
-    # Placeholder for StripOffsets (tag 273) — patched once extra length is final
+    # TIFF/CinemaDNG tags MUST be sorted strictly ascending by tag ID!
+    put_inline(254, 4, 1, struct.pack("<I", 0))                    # NewSubfileType = full-res RAW
+    put_inline(256, 4, 1, struct.pack("<I", width))                # ImageWidth
+    put_inline(257, 4, 1, struct.pack("<I", height))               # ImageLength
+    put_inline(258, 3, 1, struct.pack("<H", 16))                   # BitsPerSample = 16
+    put_inline(259, 3, 1, struct.pack("<H", 1))                    # Compression = Uncompressed
+    put_inline(262, 3, 1, struct.pack("<H", 32803))                # PhotometricInterpretation = CFA
+    put_ref(271, 2, len(make_bytes), make_bytes)                   # Make
+    put_ref(272, 2, len(model_bytes), model_bytes)                 # Model
     strip_idx = len(entries)
-    put_inline(273, 4, 1, b"\x00\x00\x00\x00")
-    put_inline(274, 3, 1, struct.pack("<H", 1))                # Orientation = TopLeft
-    put_inline(277, 3, 1, struct.pack("<H", 1))                # SamplesPerPixel = 1
-    put_inline(278, 4, 1, struct.pack("<I", height))           # RowsPerStrip
-    put_inline(279, 4, 1, struct.pack("<I", expected))         # StripByteCounts
-    put_inline(33421, 3, 2, struct.pack("<HH", 2, 2))          # CFARepeatPatternDim = 2x2
-    put_inline(33422, 1, 4, cfa_pattern)                       # CFAPattern = RGGB
-    put_inline(50706, 1, 4, bytes([1, 4, 0, 0]))               # DNGVersion = 1.4.0.0
-    put_inline(50714, 4, 1, struct.pack("<I", black_level))    # BlackLevel
-    put_inline(50717, 4, 1, struct.pack("<I", white_level))    # WhiteLevel
-    cm_blob = b"".join(struct.pack("<ii", n, d) for n, d in cm1)
-    put_ref(50721, 10, 9, cm_blob)                             # ColorMatrix1
+    put_inline(273, 4, 1, b"\x00\x00\x00\x00")                     # StripOffsets (patched below)
+    put_inline(274, 3, 1, struct.pack("<H", 1))                    # Orientation = TopLeft
+    put_inline(277, 3, 1, struct.pack("<H", 1))                    # SamplesPerPixel = 1
+    put_inline(278, 4, 1, struct.pack("<I", height))               # RowsPerStrip
+    put_inline(279, 4, 1, struct.pack("<I", expected))             # StripByteCounts
+    put_ref(305, 2, len(soft_bytes), soft_bytes)                   # Software
+    put_inline(33421, 3, 2, struct.pack("<HH", 2, 2))              # CFARepeatPatternDim = 2x2
+    put_inline(33422, 1, 4, cfa_pattern)                           # CFAPattern = RGGB
+    put_inline(50706, 1, 4, bytes([1, 4, 0, 0]))                   # DNGVersion = 1.4.0.0
+    put_inline(50707, 1, 4, bytes([1, 4, 0, 0]))                   # DNGBackwardVersion = 1.4.0.0
+    put_ref(50708, 2, len(uniq_bytes), uniq_bytes)                 # UniqueCameraModel
+    put_inline(50710, 1, 3, bytes([0, 1, 2]))                      # CFAPlaneColor = RGB
+    put_inline(50711, 3, 1, struct.pack("<H", 1))                  # CFALayout = Rectangular
+    put_inline(50713, 3, 2, struct.pack("<HH", 2, 2))              # BlackLevelRepeatDim = 2x2
+    put_ref(50714, 4, 4, struct.pack("<4I", black_level, black_level, black_level, black_level))  # BlackLevel
+    put_inline(50717, 4, 1, struct.pack("<I", white_level))        # WhiteLevel
+    put_ref(50719, 4, 2, struct.pack("<2I", 0, 0))                 # DefaultCropOrigin
+    put_ref(50720, 4, 2, struct.pack("<2I", width, height))        # DefaultCropSize
+    put_ref(50721, 10, 9, b"".join(struct.pack("<ii", n, d) for n, d in cm1_stda))  # ColorMatrix1 (StdA)
+    put_ref(50722, 10, 9, b"".join(struct.pack("<ii", n, d) for n, d in cm2_d65))   # ColorMatrix2 (D65)
     put_ref(50728, 5, 3, struct.pack("<IIIIII", 5000, 10000, 10000, 10000, 6200, 10000))  # AsShotNeutral
+    put_ref(50730, 10, 1, struct.pack("<ii", 0, 100))              # BaselineExposure = 0.0 EV
+    put_inline(50778, 3, 1, struct.pack("<H", 17))                 # CalibrationIlluminant1 = StdA
+    put_inline(50779, 3, 1, struct.pack("<H", 21))                 # CalibrationIlluminant2 = D65
+    # ActiveArea (50829) & CinemaDNG FrameRate (51044)
+    # Append 2 more tags -> total 34 entries (recompute extra_base cleanly below!)
+    put_ref(50829, 4, 4, struct.pack("<4I", 0, 0, height, width))  # ActiveArea [T, L, B, R]
+    put_ref(51044, 10, 1, struct.pack("<ii", int(frame_rate[0]), int(frame_rate[1])))  # CinemaDNG FrameRate
 
-    assert len(entries) == 19
-    pixel_off = extra_base + len(extra)
-    entries[strip_idx] = (273, 4, 1, struct.pack("<I", pixel_off))
+    assert len(entries) == 34
+    # Patch all reference offsets since n_entries was 32 vs 34 (adjust cleanly by building with exact 34!)
+    delta = (len(entries) - n_entries) * 12
+    fixed_entries = []
+    for tag, typ, cnt, val in entries:
+        # Reference entries are those whose total byte size > 4
+        type_sz = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 10: 8}[typ]
+        if cnt * type_sz > 4:
+            off = struct.unpack("<I", val)[0] + delta
+            fixed_entries.append((tag, typ, cnt, struct.pack("<I", off)))
+        else:
+            fixed_entries.append((tag, typ, cnt, val))
+    pixel_off = extra_base + delta + len(extra)
+    fixed_entries[strip_idx] = (273, 4, 1, struct.pack("<I", pixel_off))
 
     out = bytearray(struct.pack("<2sHI", b"II", 42, ifd_off))
-    out.extend(struct.pack("<H", len(entries)))
-    for tag, typ, cnt, val in entries:
+    out.extend(struct.pack("<H", len(fixed_entries)))
+    for tag, typ, cnt, val in fixed_entries:
         out.extend(struct.pack("<HHII", tag, typ, cnt, struct.unpack("<I", val)[0]))
     out.extend(struct.pack("<I", 0))  # next IFD = 0
     out.extend(extra)
@@ -909,15 +970,21 @@ def cmd_unpack_clip(args: argparse.Namespace) -> int:
         if dt > 0:
             fps = (len(frames) - 1) / dt
 
+    fps_rat = snap_cinema_fps(fps)
+    stem = clip_path.stem
+
     print(f"=== Unpacking S5RV Clip: {clip_path.name} ===")
     print(f"  Geometry: {w}x{h} | Codec: {parsed['codec']} | CFA: {parsed['cfa']} | Black: {parsed['black_level']}")
-    print(f"  Frames:   {len(frames)} (total={len(parsed['frames'])}, fps={fps:.2f}, footer={'OK' if parsed['end_footer'] else 'MISSING/RECOVERED'})")
+    print(f"  Frames:   {len(frames)} (total={len(parsed['frames'])}, fps={fps:.2f} -> DNG {fps_rat[0]}/{fps_rat[1]}, footer={'OK' if parsed['end_footer'] else 'MISSING/RECOVERED'})")
 
     manifest_frames = []
     for fr in frames:
         pix16 = decode_s5rv_payload(parsed["codec_id"], fr["payload"], w, h)
-        dng_path = out_dir / f"frame_{fr['seq']:06d}.dng"
-        write_dng_16bit(dng_path, pix16, w, h, bits=16, cfa_pattern=cfa_bytes, black_level=parsed["black_level"])
+        dng_path = out_dir / f"{stem}_{fr['seq']:06d}.dng"
+        write_dng_16bit(
+            dng_path, pix16, w, h, bits=16, cfa_pattern=cfa_bytes,
+            black_level=parsed["black_level"], frame_rate=fps_rat,
+        )
         manifest_frames.append({
             "seq": fr["seq"],
             "ticks": fr["ticks"],

@@ -758,6 +758,7 @@ static void build_module_svc_table(lantern_svc_table_t *t, uint32_t mask, uint32
         t->capture_frame_probe      = kern_inst_frame_probe;
         t->capture_raw_probe_export = kern_inst_raw_probe_export;
         t->capture_sd_bench         = kern_inst_sd_bench;
+        t->capture_sd_bench_prog    = kern_inst_sd_bench_prog;
         t->capture_raw_tap_1frame   = kern_inst_raw_tap_1frame;
         t->capture_raw_fmt_probe    = kern_raw_fmt_probe;
         t->capture_raw_record       = kern_raw_record;
