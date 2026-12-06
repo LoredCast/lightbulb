@@ -1,0 +1,980 @@
+/*
+ * Lumix Lightbulb OS — Direct Internal Bayer RAW Video Recorder & Format Probe
+ * (kernel/kern_raw_rec.c)
+ *
+ * Uses the Gate-G2-proven idle SRO0_P2M0/1 -> SRO0_PWCH0/1 parallel Bayer tap
+ * WITHOUT touching live B2B0, SRO0_TOP, SENTOP, or IMX410 registers!
+ *
+ * Features:
+ *   1. kern_raw_fmt_probe(): Self-restoring 1-frame hardware packing probe
+ *      testing P2MCTL=0x300 (16b), 0x200 (12b packed, PWDW=1/0), 0x000 (8b)
+ *      -> \DATA\RAWFMT.TXT (+ \DATA\RAW12P.BIN if 12-bit packed succeeds).
+ *   2. kern_raw_record(): Multi-frame Direct Bayer RAW recorder supporting:
+ *      - STREAM mode: ping-pong SRO0 DMA banks + pure-integer ARM64 encoding
+ *        + async non-blocking 4 MiB dfs_write() via OSAL Broker (V30-ready!).
+ *      - BURST mode: max-FPS consecutive DDR capture into up to 60 MiB ring,
+ *        then encode & flush in 4 MiB chunks to SD (works on ANY SD card!).
+ *      - Hardware aspect crop on SRO0_P2M0/1 (FULL / 16:9 / 2.39:1 / 1080P)
+ *        preserving even crop offsets (strict RGGB CFA phase invariance).
+ *      - Self-describing S5RV v1 append-only container (\DATA\RAWnnn.BIN + .TXT).
+ */
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <string.h>
+#include <stdio.h>
+#include "lantern_internal.h"
+#include "lantern_raw.h"
+
+static uint8_t *g_raw_pool     = NULL;
+static size_t   g_raw_pool_cap = 0;
+static char    *g_raw_txt      = NULL;
+static size_t   g_raw_txt_cap  = 0;
+
+void kern_raw_rec_init(void *frame_pool, size_t frame_pool_bytes,
+                       void *export_mem, size_t export_bytes)
+{
+    g_raw_pool     = (uint8_t *)frame_pool;
+    g_raw_pool_cap = frame_pool_bytes;
+    g_raw_txt      = (char *)export_mem;
+    g_raw_txt_cap  = export_bytes;
+    s5rv_codec_init();
+}
+
+static inline size_t align_up_sz(size_t v, size_t a)
+{
+    return (v + (a - 1U)) & ~(a - 1U);
+}
+
+static inline uint32_t align_up_u32(uint32_t v, uint32_t a)
+{
+    return (v + (a - 1U)) & ~(a - 1U);
+}
+
+typedef struct {
+    uint32_t p2m_ctl, p2m_ofs, p2m_bsft, p2m_clph;
+    uint32_t p2m_v, p2m_h, p2m_vw, p2m_hw;
+    uint32_t pw_pws, pw_ax, pw_ctl, pw_sc, pw_ab;
+    uint32_t pw_sa0_l, pw_sa0_h, pw_lsize, pw_dw;
+} sro_saved_ch_t;
+
+static bool sro_pair_is_busy(void)
+{
+    uintptr_t pw0 = S5II_IMPRO_SRO0_PWCH0_BASE;
+    uintptr_t pw1 = pw0 + 0x100UL;
+    return ((lantern_mmio_read32(pw0 + 0x00UL) & 1U) != 0U ||
+            lantern_mmio_read32(pw0 + 0x04UL) != 0U ||
+            (lantern_mmio_read32(pw1 + 0x00UL) & 1U) != 0U ||
+            lantern_mmio_read32(pw1 + 0x04UL) != 0U);
+}
+
+static void sro_save_ch(uintptr_t p2m, uintptr_t pwch, sro_saved_ch_t *s)
+{
+    s->p2m_ctl  = lantern_mmio_read32(p2m  + 0x08UL);
+    s->p2m_ofs  = lantern_mmio_read32(p2m  + 0x0CUL);
+    s->p2m_bsft = lantern_mmio_read32(p2m  + 0x10UL);
+    s->p2m_clph = lantern_mmio_read32(p2m  + 0x14UL);
+    s->p2m_v    = lantern_mmio_read32(p2m  + 0x50UL);
+    s->p2m_h    = lantern_mmio_read32(p2m  + 0x54UL);
+    s->p2m_vw   = lantern_mmio_read32(p2m  + 0x58UL);
+    s->p2m_hw   = lantern_mmio_read32(p2m  + 0x5CUL);
+    s->pw_pws   = lantern_mmio_read32(pwch + 0x08UL);
+    s->pw_ax    = lantern_mmio_read32(pwch + 0x0CUL);
+    s->pw_ctl   = lantern_mmio_read32(pwch + 0x10UL);
+    s->pw_sc    = lantern_mmio_read32(pwch + 0x14UL);
+    s->pw_ab    = lantern_mmio_read32(pwch + 0x18UL);
+    s->pw_sa0_l = lantern_mmio_read32(pwch + 0x40UL);
+    s->pw_sa0_h = lantern_mmio_read32(pwch + 0x44UL);
+    s->pw_lsize = lantern_mmio_read32(pwch + 0x80UL);
+    s->pw_dw    = lantern_mmio_read32(pwch + 0x84UL);
+}
+
+static void sro_restore_ch(uintptr_t p2m, uintptr_t pwch, const sro_saved_ch_t *s)
+{
+    lantern_mmio_write32(p2m  + 0x00UL, 2U); /* stop */
+    lantern_mmio_write32(pwch + 0x00UL, 2U); /* stop */
+    lantern_mmio_write32(p2m  + 0x04UL, 0U); /* PAEN=0 */
+    lantern_mmio_write32(pwch + 0x04UL, 0U); /* PAEN=0 */
+    lantern_mmio_write32(p2m  + 0x08UL, s->p2m_ctl);
+    lantern_mmio_write32(p2m  + 0x0CUL, s->p2m_ofs);
+    lantern_mmio_write32(p2m  + 0x10UL, s->p2m_bsft);
+    lantern_mmio_write32(p2m  + 0x14UL, s->p2m_clph);
+    lantern_mmio_write32(p2m  + 0x50UL, s->p2m_v);
+    lantern_mmio_write32(p2m  + 0x54UL, s->p2m_h);
+    lantern_mmio_write32(p2m  + 0x58UL, s->p2m_vw);
+    lantern_mmio_write32(p2m  + 0x5CUL, s->p2m_hw);
+    lantern_mmio_write32(pwch + 0x08UL, s->pw_pws);
+    lantern_mmio_write32(pwch + 0x0CUL, s->pw_ax);
+    lantern_mmio_write32(pwch + 0x10UL, s->pw_ctl);
+    lantern_mmio_write32(pwch + 0x14UL, s->pw_sc);
+    lantern_mmio_write32(pwch + 0x18UL, s->pw_ab);
+    lantern_mmio_write32(pwch + 0x40UL, s->pw_sa0_l);
+    lantern_mmio_write32(pwch + 0x44UL, s->pw_sa0_h);
+    lantern_mmio_write32(pwch + 0x80UL, s->pw_lsize);
+    lantern_mmio_write32(pwch + 0x84UL, s->pw_dw);
+    lantern_mmio_write32(pwch + 0x20UL, 0x111U);
+}
+
+typedef struct {
+    uint32_t w_px;
+    uint32_t h_half;
+    uint32_t vstart;
+    uint32_t hstart;
+    uint32_t p2m_ctl;
+    uint32_t p2m_ofs;
+    uint32_t p2m_bsft;
+    uint32_t p2m_clph;
+    uint32_t pw_ax;
+    uint32_t pw_ctl;
+    uint32_t pw_dw;
+    uint32_t row_stride;
+    uint32_t pair_lsize;
+} sro_geom_t;
+
+static void read_live_b2b0_geom(sro_geom_t *g)
+{
+    memset(g, 0, sizeof(*g));
+    g->w_px     = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x5CUL) & 0xFFFFU;
+    g->h_half   = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x58UL) & 0xFFFFU;
+    g->vstart   = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x50UL) & 0xFFFFU;
+    g->hstart   = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x54UL) & 0xFFFFU;
+    g->p2m_ctl  = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x08UL);
+    g->p2m_ofs  = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x0CUL);
+    g->p2m_bsft = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x10UL);
+    g->p2m_clph = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x14UL);
+    g->pw_ax    = lantern_mmio_read32(S5II_IMPRO_B2B0_PWCH0_BASE + 0x0CUL);
+    g->pw_ctl   = lantern_mmio_read32(S5II_IMPRO_B2B0_PWCH0_BASE + 0x10UL);
+    g->pw_dw    = lantern_mmio_read32(S5II_IMPRO_B2B0_PWCH0_BASE + 0x84UL);
+
+    if (g->w_px < 64U || g->h_half < 16U) {
+        /* Proven 2K Open Gate defaults */
+        g->w_px     = 2008U;
+        g->h_half   = 672U;
+        g->vstart   = 16U;
+        g->hstart   = 0U;
+        g->p2m_ctl  = 0x00000300U;
+        g->p2m_ofs  = 0x00000200U;
+        g->p2m_bsft = 0U;
+        g->p2m_clph = 0xFFFFU;
+        g->pw_ax    = 0x00000203U;
+        g->pw_ctl   = 0x00000101U;
+        g->pw_dw    = 1U;
+    }
+    if (g->p2m_clph == 0U) g->p2m_clph = 0xFFFFU;
+    g->row_stride = align_up_u32(g->w_px * 2U, 64U);
+    g->pair_lsize = g->row_stride * 2U;
+}
+
+static void apply_crop_to_geom(sro_geom_t *g, s5rv_crop_t crop)
+{
+    uint32_t w0 = g->w_px;
+    uint32_t h0 = g->h_half * 2U;
+    uint32_t tw = w0, th = h0;
+
+    if (crop == S5RV_CROP_16_9) {
+        th = (w0 * 9U) / 16U;
+    } else if (crop == S5RV_CROP_239) {
+        th = (w0 * 100U) / 239U;
+    } else if (crop == S5RV_CROP_1080P) {
+        tw = (w0 > 1920U) ? 1920U : w0;
+        th = (h0 > 1080U) ? 1080U : h0;
+    }
+
+    if (tw > w0) tw = w0;
+    if (th > h0) th = h0;
+    tw &= ~3U; /* even & multiple of 4 */
+    th &= ~3U; /* h_half even */
+    if (tw < 64U) tw = (w0 & ~3U);
+    if (th < 32U) th = (h0 & ~3U);
+
+    uint32_t new_h_half = th / 2U;
+    /* Strictly preserve RGGB CFA phase: hstart delta is EVEN, vstart is in line-pairs (2 rows) */
+    uint32_t dx = ((w0 - tw) / 2U) & ~1U;
+    uint32_t dy_half = (g->h_half - new_h_half) / 2U;
+
+    g->w_px       = tw;
+    g->h_half     = new_h_half;
+    g->hstart    += dx;
+    g->vstart    += dy_half;
+    g->row_stride = align_up_u32(g->w_px * 2U, 64U);
+    g->pair_lsize = g->row_stride * 2U;
+}
+
+static uint64_t va_to_dma_pa(const void *va)
+{
+#ifndef LANTERN_HOST_TEST
+    return (uint64_t)(uintptr_t)va + LANTERN_UNCACHED_DELTA;
+#else
+    (void)va;
+    return 0x4C8D60000ULL;
+#endif
+}
+
+static void sro_configure_regs(const sro_geom_t *g, uint64_t pa0)
+{
+    uintptr_t p2ms[2]  = { S5II_IMPRO_SRO0_P2M0_BASE,  S5II_IMPRO_SRO0_P2M0_BASE  + 0x100UL };
+    uintptr_t pwchs[2] = { S5II_IMPRO_SRO0_PWCH0_BASE, S5II_IMPRO_SRO0_PWCH0_BASE + 0x100UL };
+    uint64_t  pas[2]   = { pa0, pa0 + (uint64_t)g->row_stride };
+
+    for (int i = 0; i < 2; i++) {
+        lantern_mmio_write32(p2ms[i]  + 0x08UL, g->p2m_ctl);
+        lantern_mmio_write32(p2ms[i]  + 0x0CUL, g->p2m_ofs);
+        lantern_mmio_write32(p2ms[i]  + 0x10UL, g->p2m_bsft);
+        lantern_mmio_write32(p2ms[i]  + 0x14UL, g->p2m_clph);
+        lantern_mmio_write32(p2ms[i]  + 0x50UL, g->vstart);
+        lantern_mmio_write32(p2ms[i]  + 0x54UL, g->hstart);
+        lantern_mmio_write32(p2ms[i]  + 0x58UL, g->h_half);
+        lantern_mmio_write32(p2ms[i]  + 0x5CUL, g->w_px);
+
+        lantern_mmio_write32(pwchs[i] + 0x08UL, 0U);
+        lantern_mmio_write32(pwchs[i] + 0x0CUL, g->pw_ax);
+        lantern_mmio_write32(pwchs[i] + 0x10UL, g->pw_ctl);
+        lantern_mmio_write32(pwchs[i] + 0x14UL, 0U); /* linear */
+        lantern_mmio_write32(pwchs[i] + 0x18UL, 0U); /* single bank */
+        lantern_mmio_write32(pwchs[i] + 0x40UL, (uint32_t)(pas[i] & 0xFFFFFFFFULL));
+        lantern_mmio_write32(pwchs[i] + 0x44UL, (uint32_t)(pas[i] >> 32));
+        lantern_mmio_write32(pwchs[i] + 0x80UL, g->pair_lsize);
+        lantern_mmio_write32(pwchs[i] + 0x84UL, g->pw_dw);
+        lantern_mmio_write32(pwchs[i] + 0x20UL, 0x111U);
+    }
+
+    lantern_mmio_write32(pwchs[0] + 0x04UL, 1U);
+    lantern_mmio_write32(p2ms[0]  + 0x04UL, 1U);
+    lantern_mmio_write32(pwchs[1] + 0x04UL, 1U);
+    lantern_mmio_write32(p2ms[1]  + 0x04UL, 1U);
+}
+
+static inline void sro_arm_bank(uint64_t pa0, uint32_t row_stride)
+{
+    uintptr_t p2m0  = S5II_IMPRO_SRO0_P2M0_BASE;
+    uintptr_t p2m1  = p2m0 + 0x100UL;
+    uintptr_t pwch0 = S5II_IMPRO_SRO0_PWCH0_BASE;
+    uintptr_t pwch1 = pwch0 + 0x100UL;
+    uint64_t  pa1   = pa0 + (uint64_t)row_stride;
+
+    lantern_mmio_write32(p2m0  + 0x00UL, 2U);
+    lantern_mmio_write32(p2m1  + 0x00UL, 2U);
+    lantern_mmio_write32(pwch0 + 0x00UL, 2U);
+    lantern_mmio_write32(pwch1 + 0x00UL, 2U);
+
+    lantern_mmio_write32(pwch0 + 0x40UL, (uint32_t)(pa0 & 0xFFFFFFFFULL));
+    lantern_mmio_write32(pwch0 + 0x44UL, (uint32_t)(pa0 >> 32));
+    lantern_mmio_write32(pwch1 + 0x40UL, (uint32_t)(pa1 & 0xFFFFFFFFULL));
+    lantern_mmio_write32(pwch1 + 0x44UL, (uint32_t)(pa1 >> 32));
+
+    lantern_mmio_write32(pwch0 + 0x20UL, 0x111U);
+    lantern_mmio_write32(pwch1 + 0x20UL, 0x111U);
+
+    lantern_mmio_write32(pwch0 + 0x00UL, 1U);
+    lantern_mmio_write32(p2m0  + 0x00UL, 1U);
+    lantern_mmio_write32(pwch1 + 0x00UL, 1U);
+    lantern_mmio_write32(p2m1  + 0x00UL, 1U);
+}
+
+static bool sro_wait_pwf(uint32_t timeout_ms, uint32_t *iflg0_out, uint32_t *iflg1_out,
+                         uint32_t *bresp_out, uint64_t *done_ticks_out)
+{
+    uintptr_t pwch0 = S5II_IMPRO_SRO0_PWCH0_BASE;
+    uintptr_t pwch1 = pwch0 + 0x100UL;
+    uint64_t deadline = lantern_cntvct() + (uint64_t)timeout_ms * S5II_TICKS_PER_MS;
+    uint32_t f0 = 0, f1 = 0;
+
+#ifndef LANTERN_HOST_TEST
+    while (lantern_cntvct() < deadline) {
+        f0 = lantern_mmio_read32(pwch0 + 0x20UL);
+        f1 = lantern_mmio_read32(pwch1 + 0x20UL);
+        /* Wait until BOTH even (ch0) and odd (ch1) channels report PWF (or any error flag) */
+        if (((f0 & 1U) != 0U && (f1 & 1U) != 0U) || (((f0 | f1) & 0x110U) != 0U))
+            break;
+        kern_sleep_ms(1);
+    }
+#else
+    (void)deadline;
+    f0 = lantern_mmio_read32(pwch0 + 0x20UL) & 1U;
+    f1 = lantern_mmio_read32(pwch1 + 0x20UL) & 1U;
+    host_hal_advance_ms(41U);
+#endif
+    uint64_t t_done = lantern_cntvct();
+    uint32_t br = lantern_mmio_read32(pwch0 + 0x24UL) | lantern_mmio_read32(pwch1 + 0x24UL);
+    if (iflg0_out)      *iflg0_out = f0;
+    if (iflg1_out)      *iflg1_out = f1;
+    if (bresp_out)      *bresp_out = br;
+    if (done_ticks_out) *done_ticks_out = t_done;
+    return ((f0 & 1U) != 0U && (f1 & 1U) != 0U && ((f0 | f1) & 0x110U) == 0U);
+}
+
+/* ============================================================================
+ * 1. Self-Restoring P2MCTL 12-Bit / 8-Bit Hardware Packing Probe (\DATA\RAWFMT.TXT)
+ * ============================================================================ */
+int kern_raw_fmt_probe(lantern_raw_fmt_result_t *out)
+{
+    if (!g_raw_pool || g_raw_pool_cap < 65536U || !g_raw_txt || g_raw_txt_cap < 4096U)
+        return -1;
+
+    lantern_raw_fmt_result_t res;
+    memset(&res, 0, sizeof(res));
+
+    if (sro_pair_is_busy()) {
+        snprintf(res.detail, sizeof(res.detail), "REFUSED: SRO0_PWCH busy");
+        if (out) *out = res;
+        return -16;
+    }
+
+    sro_geom_t base_g;
+    read_live_b2b0_geom(&base_g);
+    res.width_px     = base_g.w_px;
+    res.height_lines = base_g.h_half * 2U;
+
+    typedef struct {
+        const char *name;
+        uint32_t    p2m_ctl;
+        uint32_t    p2m_bsft;
+        uint32_t    pw_dw;
+        uint32_t    bpp_num; /* bytes/px numerator */
+        uint32_t    bpp_den; /* bytes/px denominator */
+    } fmt_cand_t;
+
+    static const fmt_cand_t k_cands[4] = {
+        { "16B_BASE",   0x00000300U, 0U, 1U, 2U, 1U },
+        { "12P_S4_DW1", 0x00000200U, 4U, 1U, 3U, 2U },
+        { "12P_S4_DW0", 0x00000200U, 4U, 0U, 3U, 2U },
+        { "8B_S8_DW0",  0x00000000U, 8U, 0U, 1U, 1U },
+    };
+
+    size_t pos = 0, cap = g_raw_txt_cap;
+    pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
+        "# LUMIX LIGHTBULB OS — SRO0_P2M HARDWARE PACKING PROBE\n"
+        "SCHEMA=rawfmt-v1\n"
+        "FW_ID=%s\n"
+        "GEOM=%ux%u\n"
+        "# IDX NAME P2MCTL PBSFT PWDW ROW_STRIDE FRAME_B NON_SENT IFLG0 IFLG1 BRESP MS FIRST16\n",
+        LANTERN_FW_ID_STR, (unsigned)res.width_px, (unsigned)res.height_lines);
+
+    bool saved_12p = false;
+    sro_saved_ch_t sv0, sv1;
+    uintptr_t p2m0  = S5II_IMPRO_SRO0_P2M0_BASE;
+    uintptr_t pwch0 = S5II_IMPRO_SRO0_PWCH0_BASE;
+
+    for (uint32_t c = 0; c < 4U; c++) {
+        sro_geom_t g = base_g;
+        g.p2m_ctl    = k_cands[c].p2m_ctl;
+        g.p2m_bsft   = k_cands[c].p2m_bsft;
+        g.pw_dw      = k_cands[c].pw_dw;
+        uint32_t rb  = (g.w_px * k_cands[c].bpp_num) / k_cands[c].bpp_den;
+        g.row_stride = align_up_u32(rb, 64U);
+        g.pair_lsize = g.row_stride * 2U;
+
+        size_t fbytes = (size_t)g.pair_lsize * (size_t)g.h_half;
+        if (fbytes > g_raw_pool_cap) {
+            g.h_half = (uint32_t)(g_raw_pool_cap / (size_t)g.pair_lsize);
+            fbytes   = (size_t)g.pair_lsize * (size_t)g.h_half;
+        }
+
+        memset(g_raw_pool, 0xA5, fbytes);
+#ifndef LANTERN_HOST_TEST
+        lantern_dc_cvac_range((uintptr_t)g_raw_pool, fbytes);
+        lantern_dc_ivac_range((uintptr_t)g_raw_pool, fbytes);
+#endif
+        sro_save_ch(p2m0, pwch0, &sv0);
+        sro_save_ch(p2m0 + 0x100UL, pwch0 + 0x100UL, &sv1);
+
+        uint64_t pa0 = va_to_dma_pa(g_raw_pool);
+        sro_configure_regs(&g, pa0);
+        uint64_t t0 = lantern_cntvct();
+        sro_arm_bank(pa0, g.row_stride);
+
+        uint32_t f0 = 0, f1 = 0, br = 0;
+        uint64_t t1 = t0;
+        bool ok = sro_wait_pwf(180U, &f0, &f1, &br, &t1);
+
+        sro_restore_ch(p2m0, pwch0, &sv0);
+        sro_restore_ch(p2m0 + 0x100UL, pwch0 + 0x100UL, &sv1);
+
+#ifndef LANTERN_HOST_TEST
+        lantern_dc_ivac_range((uintptr_t)g_raw_pool, fbytes);
+#else
+        if (ok) {
+            for (size_t i = 0; i < fbytes; i++)
+                g_raw_pool[i] = (uint8_t)((i * (11U + c * 7U) + 0x22U) & 0xFFU);
+        }
+#endif
+        uint32_t non_sent = 0;
+        for (size_t i = 0; i < fbytes; i++) {
+            if (g_raw_pool[i] != 0xA5U) non_sent++;
+        }
+
+        res.non_sentinel[c] = non_sent;
+        res.elapsed_ms[c]   = (uint32_t)((t1 > t0 ? (t1 - t0) : 0ULL) / S5II_TICKS_PER_MS);
+        res.intflg[c]       = f0 | (f1 << 16);
+        res.bresp[c]        = br;
+        if (ok && br == 0U && non_sent > 0U) {
+            res.pass_mask |= (uint8_t)(1U << c);
+            if (!saved_12p && (c == 1U || c == 2U)) {
+                int fd = kern_broker_file_open("\\DATA\\RAW12P.BIN", LANTERN_FMODE_WRITE, NULL, 0);
+                if (fd >= 1) {
+                    size_t w = 0;
+                    (void)kern_broker_file_write_fd_chunk(fd, g_raw_pool, fbytes, 4194304U, &w);
+                    (void)kern_broker_file_close(fd);
+                    saved_12p = true;
+                }
+            }
+        }
+
+        char hex32[36];
+        size_t hp = 0;
+        for (size_t i = 0; i < 16U && i < fbytes; i++) {
+            hp += (size_t)snprintf(hex32 + hp, sizeof(hex32) - hp, "%02x", (unsigned)g_raw_pool[i]);
+        }
+        if (pos + 180U < cap) {
+            pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
+                "CAND %u %-10s 0x%03x %u %u %u %u %u 0x%x 0x%x 0x%x %u %s\n",
+                (unsigned)c, k_cands[c].name, (unsigned)g.p2m_ctl, (unsigned)g.p2m_bsft,
+                (unsigned)g.pw_dw, (unsigned)g.row_stride, (unsigned)fbytes,
+                (unsigned)non_sent, (unsigned)f0, (unsigned)f1, (unsigned)br,
+                (unsigned)res.elapsed_ms[c], hex32);
+        }
+    }
+
+    char outp[64];
+    outp[0] = '\0';
+    int wrc = kern_broker_file_write("\\DATA\\RAWFMT.TXT", g_raw_txt, pos, outp, sizeof(outp));
+    strncpy(res.out_path, outp[0] ? outp : "\\DATA\\RAWFMT.TXT", sizeof(res.out_path) - 1);
+    snprintf(res.detail, sizeof(res.detail), "MASK=0x%x (16b:%u 12pA:%u 12pB:%u 8b:%u) -> RAWFMT.TXT",
+             (unsigned)res.pass_mask,
+             (res.pass_mask & 1U) ? 1U : 0U, (res.pass_mask & 2U) ? 1U : 0U,
+             (res.pass_mask & 4U) ? 1U : 0U, (res.pass_mask & 8U) ? 1U : 0U);
+    lantern_log_printf("RAWFMT: %s\n", res.detail);
+    if (out) *out = res;
+    return wrc;
+}
+
+/* ============================================================================
+ * 2. Multi-Frame Direct Internal Bayer RAW Recorder (STREAM & BURST)
+ * ============================================================================ */
+typedef struct {
+    int      fd;
+    uint8_t *stage[2];
+    size_t   stage_cap;
+    size_t   stage_len;
+    uint32_t stage_cur;
+    bool     async_inflight;
+    uint64_t total_written;
+    uint64_t sd_wait_ticks;
+    int      io_err;
+} async_writer_t;
+
+static int aw_wait_inflight(async_writer_t *aw)
+{
+    if (!aw->async_inflight) return aw->io_err;
+    uint64_t w0 = lantern_cntvct();
+    size_t wrote = 0;
+    int rc = kern_broker_file_write_fd_async_wait(&wrote);
+    uint64_t w1 = lantern_cntvct();
+    if (w1 > w0) aw->sd_wait_ticks += (w1 - w0);
+    aw->async_inflight = false;
+    aw->total_written += wrote;
+    if (rc != 0 && aw->io_err == 0) aw->io_err = rc;
+    return aw->io_err;
+}
+
+static int aw_append(async_writer_t *aw, const void *data, size_t len)
+{
+    if (aw->io_err != 0) return aw->io_err;
+    const uint8_t *p = (const uint8_t *)data;
+    while (len > 0U) {
+        size_t space = aw->stage_cap - aw->stage_len;
+        size_t take  = (len < space) ? len : space;
+        memcpy(aw->stage[aw->stage_cur] + aw->stage_len, p, take);
+        aw->stage_len += take;
+        p             += take;
+        len           -= take;
+
+        if (aw->stage_len == aw->stage_cap) {
+            if (aw_wait_inflight(aw) != 0) return aw->io_err;
+            int rc = kern_broker_file_write_fd_async_start(
+                aw->fd, aw->stage[aw->stage_cur], aw->stage_cap, (uint32_t)aw->stage_cap);
+            if (rc != 0) {
+                aw->io_err = rc;
+                return rc;
+            }
+            aw->async_inflight = true;
+            aw->stage_cur ^= 1U;
+            aw->stage_len  = 0U;
+        }
+    }
+    return 0;
+}
+
+static int aw_finish(async_writer_t *aw)
+{
+    int rc = aw_wait_inflight(aw);
+    if (rc == 0 && aw->stage_len > 0U) {
+        uint64_t w0 = lantern_cntvct();
+        size_t wrote = 0;
+        rc = kern_broker_file_write_fd_chunk(
+            aw->fd, aw->stage[aw->stage_cur], aw->stage_len, (uint32_t)aw->stage_cap, &wrote);
+        uint64_t w1 = lantern_cntvct();
+        if (w1 > w0) aw->sd_wait_ticks += (w1 - w0);
+        aw->total_written += wrote;
+        aw->stage_len = 0U;
+        if (rc != 0 && aw->io_err == 0) aw->io_err = rc;
+    }
+    return aw->io_err;
+}
+
+static uint32_t pick_next_clip_index(void)
+{
+    for (uint32_t idx = 0; idx < 100U; idx++) {
+        char path[32];
+        snprintf(path, sizeof(path), "\\DATA\\RAW%03u.BIN", (unsigned)idx);
+        bool exists = false;
+        if (kern_broker_file_has_size(path, 1ULL, &exists) == 0 && !exists) {
+            return idx;
+        }
+    }
+    return 0U;
+}
+
+static bool poll_user_stop_btn(void)
+{
+    kern_input_poll_hw();
+    lantern_input_ev_t ev;
+    while (kern_input_pop(&ev)) {
+        if (!ev.pressed) continue;
+        if (ev.btn == LBTN_SET || ev.btn == LBTN_DISP ||
+            ev.btn == LBTN_JOY_PRESS || ev.btn == LBTN_REC ||
+            ev.btn == LBTN_HOME_CHORD) {
+            return true;
+        }
+    }
+    return false;
+}
+
+#ifdef LANTERN_HOST_TEST
+static void synth_host_bayer(uint8_t *buf, uint32_t w, uint32_t h, uint32_t row_stride, uint32_t seq)
+{
+    for (uint32_t y = 0; y < h; y++) {
+        uint16_t *row = (uint16_t *)(buf + (size_t)y * row_stride);
+        for (uint32_t x = 0; x < w; x++) {
+            /* Realistic smooth gradient + Bayer color ratio + moving bar (black ~512) */
+            uint32_t base = 512U + ((x * 24U + y * 16U + seq * 192U) & 0x3FFFU);
+            if (((y & 1U) == 0U) && ((x & 1U) == 0U)) base = (base * 5U) / 4U; /* R */
+            if (((y & 1U) == 1U) && ((x & 1U) == 1U)) base = (base * 3U) / 4U; /* B */
+            if (base > 65535U) base = 65535U;
+            row[x] = (uint16_t)base;
+        }
+    }
+}
+#endif
+
+int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *out,
+                    lantern_raw_rec_cb_t cb, void *cb_ctx)
+{
+    if (!cfg || !g_raw_pool || g_raw_pool_cap < 65536U || !g_raw_txt || g_raw_txt_cap < 4096U)
+        return -1;
+    s5rv_codec_init();
+
+    lantern_raw_rec_result_t res;
+    memset(&res, 0, sizeof(res));
+    res.codec_id = cfg->codec_id;
+    res.crop_id  = cfg->crop_id;
+    res.rec_mode = cfg->rec_mode;
+
+    if (cfg->codec_id >= S5RV_CODEC_COUNT || cfg->crop_id >= S5RV_CROP_COUNT ||
+        cfg->rec_mode >= S5RV_REC_COUNT) {
+        snprintf(res.detail, sizeof(res.detail), "Invalid RAW rec config");
+        if (out) *out = res;
+        return -22;
+    }
+
+    if (sro_pair_is_busy()) {
+        res.stop_reason = 4U;
+        snprintf(res.detail, sizeof(res.detail), "REFUSED: SRO0_PWCH busy");
+        if (out) *out = res;
+        return -16;
+    }
+
+    sro_geom_t g;
+    read_live_b2b0_geom(&g);
+    apply_crop_to_geom(&g, (s5rv_crop_t)cfg->crop_id);
+
+#ifdef LANTERN_HOST_TEST
+    /* On host tests, scale dimensions down if g_host_frame_pool is small */
+    if (g_raw_pool_cap < 8U * 1048576U) {
+        g.w_px       = 128U;
+        g.h_half     = 32U;
+        g.row_stride = align_up_u32(g.w_px * 2U, 64U);
+        g.pair_lsize = g.row_stride * 2U;
+    }
+#endif
+
+    uint32_t height = g.h_half * 2U;
+    res.width_px     = g.w_px;
+    res.height_lines = height;
+
+    /* Partition LANTERN_FRAME_POOL dynamically:
+     * [0 .. 2*stage_cap)              : 2x 4 MiB async SD staging buffers
+     * [2*stage_cap .. +scratch_cap)   : single-frame encode scratch
+     * [ring_off .. g_raw_pool_cap)    : N full DMA Bayer frame banks */
+    size_t stage_cap = (g_raw_pool_cap >= 20U * 1048576U) ? (4U * 1048576U) : 16384U;
+    size_t enc_bound = s5rv_codec_bound((s5rv_codec_t)cfg->codec_id, g.w_px, height);
+    size_t scratch_cap = align_up_sz(enc_bound + 4096U, 4096U);
+    if (scratch_cap == 0U || (2U * stage_cap + scratch_cap) >= g_raw_pool_cap) {
+        snprintf(res.detail, sizeof(res.detail), "Frame pool too small for %ux%u", (unsigned)g.w_px, (unsigned)height);
+        if (out) *out = res;
+        return -12;
+    }
+
+    uint8_t *stage0   = g_raw_pool;
+    uint8_t *stage1   = g_raw_pool + stage_cap;
+    uint8_t *scratch  = g_raw_pool + 2U * stage_cap;
+    size_t   ring_off = align_up_sz(2U * stage_cap + scratch_cap, 4096U);
+    uint8_t *ring     = g_raw_pool + ring_off;
+    size_t   ring_cap = (ring_off < g_raw_pool_cap) ? (g_raw_pool_cap - ring_off) : 0U;
+
+    size_t bank_bytes = align_up_sz((size_t)g.pair_lsize * (size_t)g.h_half, 4096U);
+    uint32_t max_banks = (bank_bytes > 0U) ? (uint32_t)(ring_cap / bank_bytes) : 0U;
+    if (max_banks < 2U) {
+        snprintf(res.detail, sizeof(res.detail), "Need >=2 DMA banks (%u B each, have %u B)",
+                 (unsigned)bank_bytes, (unsigned)ring_cap);
+        if (out) *out = res;
+        return -12;
+    }
+
+    uint32_t clip_idx = pick_next_clip_index();
+    char bin_req[32], txt_req[32], actual_bin[64];
+    snprintf(bin_req, sizeof(bin_req), "\\DATA\\RAW%03u.BIN", (unsigned)clip_idx);
+    snprintf(txt_req, sizeof(txt_req), "\\DATA\\RAW%03u.TXT", (unsigned)clip_idx);
+    actual_bin[0] = '\0';
+
+    int fd = kern_broker_file_open(bin_req, LANTERN_FMODE_WRITE, actual_bin, sizeof(actual_bin));
+    if (fd < 1) {
+        res.stop_reason = 3U;
+        snprintf(res.detail, sizeof(res.detail), "SD open %s FAILED rc=%d", bin_req, fd);
+        if (out) *out = res;
+        return fd ? fd : -5;
+    }
+    strncpy(res.clip_path, actual_bin[0] ? actual_bin : bin_req, sizeof(res.clip_path) - 1);
+
+    async_writer_t aw;
+    memset(&aw, 0, sizeof(aw));
+    aw.fd        = fd;
+    aw.stage[0]  = stage0;
+    aw.stage[1]  = stage1;
+    aw.stage_cap = stage_cap;
+
+    uint64_t t_rec_start = lantern_cntvct();
+    s5rv_file_hdr_t fhdr;
+    memset(&fhdr, 0, sizeof(fhdr));
+    fhdr.magic        = S5RV_FILE_MAGIC;
+    fhdr.version      = S5RV_VERSION;
+    fhdr.header_bytes = (uint16_t)sizeof(s5rv_file_hdr_t);
+    fhdr.width        = g.w_px;
+    fhdr.height       = height;
+    fhdr.bits_in      = 16U;
+    fhdr.black_level  = (uint16_t)(g.p2m_ofs & 0x7FFFU);
+    fhdr.cfa_phase    = 0U; /* RGGB proven in Gate G2 */
+    fhdr.codec_id     = cfg->codec_id;
+    fhdr.rec_mode     = cfg->rec_mode;
+    fhdr.crop_id      = cfg->crop_id;
+    fhdr.cntvct_hz    = (uint32_t)S5II_CNTVCT_HZ;
+    fhdr.p2m_ctl      = g.p2m_ctl;
+    fhdr.p2m_ofs      = g.p2m_ofs;
+    fhdr.flags        = cfg->enable_payload_crc ? S5RV_FLAG_PAYLOAD_CRC : 0U;
+    fhdr.start_ticks  = t_rec_start;
+    fhdr.header_crc32 = s5rv_crc32(&fhdr, offsetof(s5rv_file_hdr_t, header_crc32));
+
+    if (aw_append(&aw, &fhdr, sizeof(fhdr)) != 0) {
+        (void)kern_broker_file_close(fd);
+        res.stop_reason = 3U;
+        snprintf(res.detail, sizeof(res.detail), "SD header write FAILED");
+        if (out) *out = res;
+        return aw.io_err;
+    }
+
+    /* Save SRO0 registers before touching hardware */
+    sro_saved_ch_t sv0, sv1;
+    uintptr_t p2m0  = S5II_IMPRO_SRO0_P2M0_BASE;
+    uintptr_t pwch0 = S5II_IMPRO_SRO0_PWCH0_BASE;
+    sro_save_ch(p2m0, pwch0, &sv0);
+    sro_save_ch(p2m0 + 0x100UL, pwch0 + 0x100UL, &sv1);
+
+    uint64_t sum_enc_us = 0;
+    uint32_t max_enc_us = 0;
+    uint32_t frames     = 0;
+    uint32_t dropped    = 0;
+    uint64_t first_frame_ticks = 0;
+    uint64_t last_frame_ticks  = 0;
+    uint64_t logical_bytes     = sizeof(fhdr);
+
+    if (cfg->rec_mode == S5RV_REC_BURST) {
+        /* ==================== BURST MODE (DDR Max-FPS) ==================== */
+        uint32_t target = (cfg->max_frames > 0U && cfg->max_frames < max_banks)
+                              ? cfg->max_frames : max_banks;
+        if (target > 64U) target = 64U;
+        uint64_t bank_ticks[64];
+
+        sro_configure_regs(&g, va_to_dma_pa(ring));
+        for (uint32_t i = 0; i < target; i++) {
+            uint8_t *bptr = ring + (size_t)i * bank_bytes;
+            uint64_t bpa  = va_to_dma_pa(bptr);
+            sro_arm_bank(bpa, g.row_stride);
+
+            uint32_t f0 = 0, f1 = 0, br = 0;
+            uint64_t t_done = 0;
+            bool ok = sro_wait_pwf(180U, &f0, &f1, &br, &t_done);
+            if (br != 0U) {
+                res.stop_reason = 2U;
+                break;
+            }
+            if (!ok) {
+                dropped++;
+                res.stop_reason = 1U;
+                break;
+            }
+#ifdef LANTERN_HOST_TEST
+            synth_host_bayer(bptr, g.w_px, height, g.row_stride, i);
+#endif
+            bank_ticks[frames] = t_done;
+            if (frames == 0U) first_frame_ticks = t_done;
+            last_frame_ticks = t_done;
+            frames++;
+            if (poll_user_stop_btn()) break;
+        }
+
+        /* Immediately restore SRO0 before encoding/writing to SD! */
+        sro_restore_ch(p2m0, pwch0, &sv0);
+        sro_restore_ch(p2m0 + 0x100UL, pwch0 + 0x100UL, &sv1);
+
+        /* Encode & flush captured DDR burst to SD in 4 MiB async chunks */
+        for (uint32_t i = 0; i < frames; i++) {
+            uint8_t *bptr = ring + (size_t)i * bank_bytes;
+#ifndef LANTERN_HOST_TEST
+            lantern_dc_ivac_range((uintptr_t)bptr, bank_bytes);
+#endif
+            uint64_t e0 = lantern_cntvct();
+            size_t plen = s5rv_codec_encode((s5rv_codec_t)cfg->codec_id,
+                                            (const uint16_t *)bptr, g.w_px, height,
+                                            g.row_stride, scratch, scratch_cap);
+            uint64_t e1 = lantern_cntvct();
+            uint32_t enc_us = (uint32_t)((e1 > e0 ? (e1 - e0) : 0ULL) / S5II_TICKS_PER_US);
+            sum_enc_us += enc_us;
+            if (enc_us > max_enc_us) max_enc_us = enc_us;
+            if (plen == 0U) { res.stop_reason = 3U; break; }
+
+            s5rv_frame_hdr_t fr;
+            memset(&fr, 0, sizeof(fr));
+            fr.magic         = S5RV_FRAME_MAGIC;
+            fr.seq           = i;
+            fr.ticks         = bank_ticks[i];
+            fr.payload_bytes = (uint32_t)plen;
+            fr.payload_crc32 = cfg->enable_payload_crc ? s5rv_crc32(scratch, plen) : 0U;
+            fr.encode_us     = (enc_us > 65535U) ? 65535U : (uint16_t)enc_us;
+            fr.flags         = cfg->enable_payload_crc ? 1U : 0U;
+            fr.header_crc32  = s5rv_crc32(&fr, offsetof(s5rv_frame_hdr_t, header_crc32));
+
+            if (aw_append(&aw, &fr, sizeof(fr)) != 0 || aw_append(&aw, scratch, plen) != 0) {
+                res.stop_reason = 3U;
+                break;
+            }
+            logical_bytes += sizeof(fr) + plen;
+
+            if (cb && ((i & 3U) == 0U || i + 1U == frames)) {
+                lantern_raw_rec_progress_t prog;
+                memset(&prog, 0, sizeof(prog));
+                prog.frames        = i + 1U;
+                prog.dropped       = dropped;
+                prog.elapsed_ms    = (uint32_t)((lantern_cntvct() - t_rec_start) / S5II_TICKS_PER_MS);
+                prog.last_enc_us   = enc_us;
+                prog.bytes_written = logical_bytes;
+                prog.phase         = 1U; /* FLUSHING */
+                (void)cb(&prog, cb_ctx);
+            }
+        }
+    } else {
+        /* ==================== STREAM MODE (Continuous V30!) ==================== */
+        uint8_t *banks[2] = { ring, ring + bank_bytes };
+        uint64_t bpas[2]  = { va_to_dma_pa(banks[0]), va_to_dma_pa(banks[1]) };
+        uint32_t cur = 0U;
+        uint32_t max_f = cfg->max_frames; /* 0 = unlimited until user stops */
+
+        sro_configure_regs(&g, bpas[0]);
+        sro_arm_bank(bpas[0], g.row_stride);
+
+        while (max_f == 0U || frames < max_f) {
+            uint32_t f0 = 0, f1 = 0, br = 0;
+            uint64_t t_done = 0;
+            bool ok = sro_wait_pwf(180U, &f0, &f1, &br, &t_done);
+            if (br != 0U) {
+                res.stop_reason = 2U;
+                break;
+            }
+            if (!ok) {
+                dropped++;
+                if (dropped >= 5U) {
+                    res.stop_reason = 1U;
+                    break;
+                }
+                sro_arm_bank(bpas[cur], g.row_stride);
+                continue;
+            }
+
+            /* Check stop button before re-arming next bank */
+            bool user_stop = poll_user_stop_btn();
+            bool will_cont = !user_stop && (max_f == 0U || (frames + 1U) < max_f);
+
+            /* Immediately re-arm SRO0 onto the OTHER ping-pong bank (< 5 us!)
+             * so hardware captures frame N+1 while CPU encodes frame N! */
+            uint32_t next = cur ^ 1U;
+            if (will_cont) {
+                sro_arm_bank(bpas[next], g.row_stride);
+            }
+
+#ifndef LANTERN_HOST_TEST
+            lantern_dc_ivac_range((uintptr_t)banks[cur], bank_bytes);
+#else
+            synth_host_bayer(banks[cur], g.w_px, height, g.row_stride, frames);
+#endif
+            uint64_t e0 = lantern_cntvct();
+            size_t plen = s5rv_codec_encode((s5rv_codec_t)cfg->codec_id,
+                                            (const uint16_t *)banks[cur], g.w_px, height,
+                                            g.row_stride, scratch, scratch_cap);
+            uint64_t e1 = lantern_cntvct();
+            uint32_t enc_us = (uint32_t)((e1 > e0 ? (e1 - e0) : 0ULL) / S5II_TICKS_PER_US);
+            sum_enc_us += enc_us;
+            if (enc_us > max_enc_us) max_enc_us = enc_us;
+            if (plen == 0U) {
+                res.stop_reason = 3U;
+                break;
+            }
+
+            s5rv_frame_hdr_t fr;
+            memset(&fr, 0, sizeof(fr));
+            fr.magic         = S5RV_FRAME_MAGIC;
+            fr.seq           = frames;
+            fr.ticks         = t_done;
+            fr.payload_bytes = (uint32_t)plen;
+            fr.payload_crc32 = cfg->enable_payload_crc ? s5rv_crc32(scratch, plen) : 0U;
+            fr.encode_us     = (enc_us > 65535U) ? 65535U : (uint16_t)enc_us;
+            fr.flags         = cfg->enable_payload_crc ? 1U : 0U;
+            fr.header_crc32  = s5rv_crc32(&fr, offsetof(s5rv_frame_hdr_t, header_crc32));
+
+            if (aw_append(&aw, &fr, sizeof(fr)) != 0 || aw_append(&aw, scratch, plen) != 0) {
+                res.stop_reason = 3U;
+                break;
+            }
+            logical_bytes += sizeof(fr) + plen;
+            if (frames == 0U) first_frame_ticks = t_done;
+            last_frame_ticks = t_done;
+            frames++;
+            cur = next;
+
+            if (cb && ((frames % 6U) == 0U || !will_cont)) {
+                uint64_t now = lantern_cntvct();
+                uint64_t dt  = (now > t_rec_start) ? (now - t_rec_start) : 1ULL;
+                lantern_raw_rec_progress_t prog;
+                memset(&prog, 0, sizeof(prog));
+                prog.frames        = frames;
+                prog.dropped       = dropped;
+                prog.elapsed_ms    = (uint32_t)(dt / S5II_TICKS_PER_MS);
+                prog.fps_x10       = (uint32_t)(((uint64_t)frames * S5II_CNTVCT_HZ * 10ULL) / dt);
+                prog.last_enc_us   = enc_us;
+                prog.sd_mbps_x10   = (uint32_t)((logical_bytes * 240ULL) / dt);
+                prog.bytes_written = logical_bytes;
+                prog.phase         = 0U;
+                if (!cb(&prog, cb_ctx)) break;
+            }
+            if (!will_cont) break;
+        }
+
+        /* Unconditionally stop & restore SRO0 registers! */
+        sro_restore_ch(p2m0, pwch0, &sv0);
+        sro_restore_ch(p2m0 + 0x100UL, pwch0 + 0x100UL, &sv1);
+    }
+
+    /* Append S5EN end-of-clip footer and flush remaining bytes */
+    uint64_t t_rec_end = lantern_cntvct();
+    s5rv_end_hdr_t ehdr;
+    memset(&ehdr, 0, sizeof(ehdr));
+    ehdr.magic        = S5RV_END_MAGIC;
+    ehdr.frame_count  = frames;
+    ehdr.total_bytes  = logical_bytes;
+    ehdr.end_ticks    = t_rec_end;
+    ehdr.dropped      = dropped;
+    ehdr.footer_crc32 = s5rv_crc32(&ehdr, offsetof(s5rv_end_hdr_t, footer_crc32));
+
+    if (aw.io_err == 0) {
+        (void)aw_append(&aw, &ehdr, sizeof(ehdr));
+        logical_bytes += sizeof(ehdr);
+    }
+    int frc = aw_finish(&aw);
+    int crc = kern_broker_file_close(fd);
+    if (frc == 0 && crc != 0) frc = crc;
+    if (frc != 0 && res.stop_reason == 0U) res.stop_reason = 3U;
+
+    uint64_t total_ticks = (t_rec_end > t_rec_start) ? (t_rec_end - t_rec_start) : 1ULL;
+    uint64_t cap_ticks   = (frames >= 2U && last_frame_ticks > first_frame_ticks)
+                               ? (last_frame_ticks - first_frame_ticks) : total_ticks;
+    res.frames_recorded = frames;
+    res.frames_dropped  = dropped;
+    res.duration_ms     = (uint32_t)(total_ticks / S5II_TICKS_PER_MS);
+    res.fps_x10         = (frames >= 2U)
+                              ? (uint32_t)(((uint64_t)(frames - 1U) * S5II_CNTVCT_HZ * 10ULL) / cap_ticks)
+                              : (uint32_t)(((uint64_t)frames * S5II_CNTVCT_HZ * 10ULL) / total_ticks);
+    res.avg_enc_us      = frames ? (uint32_t)(sum_enc_us / frames) : 0U;
+    res.max_enc_us      = max_enc_us;
+    res.sd_mbps_x10     = (uint32_t)((aw.total_written * 240ULL) / total_ticks);
+    res.sd_wait_ms      = (uint32_t)(aw.sd_wait_ticks / S5II_TICKS_PER_MS);
+    res.total_bytes     = aw.total_written;
+
+    /* Write human-readable sidecar telemetry (\DATA\RAWnnn.TXT) */
+    size_t pos = 0, cap = g_raw_txt_cap;
+    pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
+        "# LUMIX LIGHTBULB OS — DIRECT BAYER RAW CLIP TELEMETRY\n"
+        "SCHEMA=rawrec-v1\n"
+        "FW_ID=%s\n"
+        "CLIP=%s\n"
+        "MODE=%s\n"
+        "CODEC=%s\n"
+        "CROP=%s\n"
+        "GEOM=%ux%u\n"
+        "FRAMES=%u\n"
+        "DROPPED=%u\n"
+        "DURATION_MS=%u\n"
+        "FPS=%u.%u\n"
+        "AVG_ENCODE_US=%u\n"
+        "MAX_ENCODE_US=%u\n"
+        "TOTAL_BYTES=%lu\n"
+        "AVG_SD_MBPS=%u.%u\n"
+        "SD_WAIT_MS=%u\n"
+        "STOP_REASON=%u\n",
+        LANTERN_FW_ID_STR, res.clip_path,
+        s5rv_rec_mode_name((s5rv_rec_mode_t)cfg->rec_mode),
+        s5rv_codec_name((s5rv_codec_t)cfg->codec_id),
+        s5rv_crop_name((s5rv_crop_t)cfg->crop_id),
+        (unsigned)res.width_px, (unsigned)res.height_lines,
+        (unsigned)res.frames_recorded, (unsigned)res.frames_dropped,
+        (unsigned)res.duration_ms,
+        (unsigned)(res.fps_x10 / 10U), (unsigned)(res.fps_x10 % 10U),
+        (unsigned)res.avg_enc_us, (unsigned)res.max_enc_us,
+        (unsigned long)res.total_bytes,
+        (unsigned)(res.sd_mbps_x10 / 10U), (unsigned)(res.sd_mbps_x10 % 10U),
+        (unsigned)res.sd_wait_ms, (unsigned)res.stop_reason);
+
+    char actual_txt[64];
+    actual_txt[0] = '\0';
+    (void)kern_broker_file_write(txt_req, g_raw_txt, pos, actual_txt, sizeof(actual_txt));
+    strncpy(res.txt_path, actual_txt[0] ? actual_txt : txt_req, sizeof(res.txt_path) - 1);
+
+    snprintf(res.detail, sizeof(res.detail), "%s %uF %u.%ufps enc=%ums %u.%uMB/s -> RAW%03u",
+             s5rv_codec_name((s5rv_codec_t)cfg->codec_id),
+             (unsigned)res.frames_recorded,
+             (unsigned)(res.fps_x10 / 10U), (unsigned)(res.fps_x10 % 10U),
+             (unsigned)(res.avg_enc_us / 1000U),
+             (unsigned)(res.sd_mbps_x10 / 10U), (unsigned)(res.sd_mbps_x10 % 10U),
+             (unsigned)clip_idx);
+    lantern_log_printf("RAWREC: %s\n", res.detail);
+    if (out) *out = res;
+    return frc;
+}

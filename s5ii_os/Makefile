@@ -52,6 +52,8 @@ KERN_SRCS := \
     kernel/kern_input.c \
     kernel/kern_broker.c \
     kernel/kern_instruments.c \
+    kernel/kern_raw_codec.c \
+    kernel/kern_raw_rec.c \
     kernel/kern_recipe.c \
     kernel/kern_scan.c \
     kernel/kern_patches.c \
@@ -142,6 +144,12 @@ $(BUILD)/a64/kern_broker.o: kernel/kern_broker.c include/*.h | $(BUILD)/a64
 $(BUILD)/a64/kern_instruments.o: kernel/kern_instruments.c include/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
 
+$(BUILD)/a64/kern_raw_codec.o: kernel/kern_raw_codec.c include/*.h | $(BUILD)/a64
+	$(CLANG) $(A64_KERN_CFLAGS) -O2 -c $< -o $@
+
+$(BUILD)/a64/kern_raw_rec.o: kernel/kern_raw_rec.c include/*.h | $(BUILD)/a64
+	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
+
 $(BUILD)/a64/kern_recipe.o: kernel/kern_recipe.c include/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
 
@@ -215,6 +223,12 @@ $(BUILD)/host/kern_broker.o: kernel/kern_broker.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
 $(BUILD)/host/kern_instruments.o: kernel/kern_instruments.c include/*.h | $(BUILD)/host
+	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
+
+$(BUILD)/host/kern_raw_codec.o: kernel/kern_raw_codec.c include/*.h | $(BUILD)/host
+	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
+
+$(BUILD)/host/kern_raw_rec.o: kernel/kern_raw_rec.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
 $(BUILD)/host/kern_recipe.o: kernel/kern_recipe.c include/*.h | $(BUILD)/host

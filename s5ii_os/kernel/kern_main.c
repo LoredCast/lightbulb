@@ -759,6 +759,8 @@ static void build_module_svc_table(lantern_svc_table_t *t, uint32_t mask, uint32
         t->capture_raw_probe_export = kern_inst_raw_probe_export;
         t->capture_sd_bench         = kern_inst_sd_bench;
         t->capture_raw_tap_1frame   = kern_inst_raw_tap_1frame;
+        t->capture_raw_fmt_probe    = kern_raw_fmt_probe;
+        t->capture_raw_record       = kern_raw_record;
     }
     if (mask & LANTERN_SVC_DATASET) {
         t->dataset_count       = kern_inst_dataset_count;
@@ -1337,6 +1339,8 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     kern_inst_init((void *)LANTERN_DATASET_BASE, LANTERN_DATASET_SIZE,
                    (void *)LANTERN_EXPORT_BASE, LANTERN_EXPORT_SIZE,
                    (void *)LANTERN_FRAME_POOL_BASE, LANTERN_FRAME_POOL_SIZE);
+    kern_raw_rec_init((void *)LANTERN_FRAME_POOL_BASE, LANTERN_FRAME_POOL_SIZE,
+                      (void *)LANTERN_EXPORT_BASE, LANTERN_EXPORT_SIZE);
 #else
     lantern_libc_init(0, LANTERN_KHEAP_SIZE, 0, LANTERN_DOOM_ARENA_SIZE, 0, LANTERN_LOG_SIZE);
     g_status = &g_host_status;
@@ -1345,6 +1349,8 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     kern_inst_init(g_host_dataset_mem, sizeof(g_host_dataset_mem),
                    g_host_export_mem, sizeof(g_host_export_mem),
                    g_host_frame_pool, sizeof(g_host_frame_pool));
+    kern_raw_rec_init(g_host_frame_pool, sizeof(g_host_frame_pool),
+                      g_host_export_mem, sizeof(g_host_export_mem));
 #endif
 
     memset(g_status, 0, sizeof(*g_status));

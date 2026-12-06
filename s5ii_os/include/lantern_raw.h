@@ -1,0 +1,120 @@
+#ifndef LANTERN_RAW_H
+#define LANTERN_RAW_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+
+/* ============================================================================
+ * Lumix Lightbulb OS — Direct Internal Bayer RAW Video Container (S5RV v1)
+ * & Pure-Integer ARM64 Codec (0 FP/NEON, 0 LSE)
+ *
+ * Append-only, self-describing, crash-recoverable container saved as .BIN
+ * (guaranteed Panasonic DFS visibility). Every file/frame/end header carries
+ * a CRC-32/ISO-HDLC checksum so truncated or overwritten files parse cleanly.
+ * ============================================================================ */
+
+#define S5RV_FILE_MAGIC   0x56523553U  /* "S5RV" */
+#define S5RV_FRAME_MAGIC  0x52463553U  /* "S5FR" */
+#define S5RV_END_MAGIC    0x4E453553U  /* "S5EN" */
+#define S5RV_VERSION      1U
+
+typedef enum {
+    S5RV_CODEC_RAW16      = 0,  /* Uncompressed 16-bit LE (exact SRO0 output, stride-stripped) */
+    S5RV_CODEC_RAW12P     = 1,  /* Uncompressed 12-bit packed (px >> 4, 2 px / 3 B) */
+    S5RV_CODEC_LOSSLESS12 = 2,  /* Bit-exact 12-bit linear (px >> 4) + Block-16 same-color DPCM */
+    S5RV_CODEC_LOG8_DPCM  = 3,  /* 12->8-bit PWL shot-noise Log-RAW + Block-16 DPCM (V30 24p!) */
+    S5RV_CODEC_LOG9_DPCM  = 4,  /* 12->9-bit PWL shot-noise Log-RAW + Block-16 DPCM (1:1 shadows) */
+    S5RV_CODEC_COUNT      = 5,
+} s5rv_codec_t;
+
+typedef enum {
+    S5RV_CROP_FULL  = 0,  /* Native live-view sensor size (e.g. 2008x1344 or 2984x1992) */
+    S5RV_CROP_16_9  = 1,  /* Centered 16:9 hardware crop on SRO0_P2M */
+    S5RV_CROP_239   = 2,  /* Centered 2.39:1 CinemaScope hardware crop on SRO0_P2M */
+    S5RV_CROP_1080P = 3,  /* Centered 1920x1080 (clamped to active sensor) */
+    S5RV_CROP_COUNT = 4,
+} s5rv_crop_t;
+
+typedef enum {
+    S5RV_REC_STREAM = 0,  /* Continuous ping-pong DMA + async 4 MiB SD streaming (V30!) */
+    S5RV_REC_BURST  = 1,  /* Max-FPS DDR burst into 64 MiB ring, then encode + flush to SD */
+    S5RV_REC_COUNT  = 2,
+} s5rv_rec_mode_t;
+
+#define S5RV_FLAG_PAYLOAD_CRC  (1U << 0)
+
+typedef struct {
+    uint32_t magic;         /* +0x00: S5RV_FILE_MAGIC */
+    uint16_t version;       /* +0x04: 1 */
+    uint16_t header_bytes;  /* +0x06: 64 */
+    uint32_t width;         /* +0x08: active Bayer width (even) */
+    uint32_t height;        /* +0x0C: active Bayer height (even) */
+    uint16_t bits_in;       /* +0x10: source bits (16 for SRO0 P2MCTL=0x300) */
+    uint16_t black_level;   /* +0x12: black level in source units (512 for SRO0 16-bit) */
+    uint8_t  cfa_phase;     /* +0x14: 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR */
+    uint8_t  codec_id;      /* +0x15: s5rv_codec_t */
+    uint8_t  rec_mode;      /* +0x16: s5rv_rec_mode_t */
+    uint8_t  crop_id;       /* +0x17: s5rv_crop_t */
+    uint32_t cntvct_hz;     /* +0x18: 24000000 */
+    uint32_t p2m_ctl;       /* +0x1C: SRO0 P2MCTL */
+    uint32_t p2m_ofs;       /* +0x20: SRO0 P2MOFS */
+    uint32_t flags;         /* +0x24: S5RV_FLAG_* */
+    uint64_t start_ticks;   /* +0x28: CNTVCT at recording start */
+    uint32_t reserved[3];   /* +0x30..+0x3B */
+    uint32_t header_crc32;  /* +0x3C: CRC-32/ISO-HDLC over bytes 0..59 */
+} s5rv_file_hdr_t;
+
+typedef struct {
+    uint32_t magic;         /* +0x00: S5RV_FRAME_MAGIC */
+    uint32_t seq;           /* +0x04: 0-based frame sequence */
+    uint64_t ticks;         /* +0x08: 24 MHz CNTVCT at PWF completion */
+    uint32_t payload_bytes; /* +0x10: compressed payload byte length */
+    uint32_t payload_crc32; /* +0x14: CRC32 of payload (0 if S5RV_FLAG_PAYLOAD_CRC unset) */
+    uint16_t encode_us;     /* +0x18: CPU encode duration in us (clamped to 65535) */
+    uint16_t flags;         /* +0x1A: bit 0 = payload_crc_valid */
+    uint32_t header_crc32;  /* +0x1C: CRC-32/ISO-HDLC over bytes 0..27 */
+} s5rv_frame_hdr_t;
+
+typedef struct {
+    uint32_t magic;         /* +0x00: S5RV_END_MAGIC */
+    uint32_t frame_count;   /* +0x04: total frames written */
+    uint64_t total_bytes;   /* +0x08: file bytes prior to footer */
+    uint64_t end_ticks;     /* +0x10: 24 MHz CNTVCT at stop */
+    uint32_t dropped;       /* +0x18: dropped / timeout frames */
+    uint32_t footer_crc32;  /* +0x1C: CRC-32/ISO-HDLC over bytes 0..27 */
+} s5rv_end_hdr_t;
+
+_Static_assert(sizeof(s5rv_file_hdr_t)  == 64, "s5rv_file_hdr_t must be 64 B");
+_Static_assert(sizeof(s5rv_frame_hdr_t) == 32, "s5rv_frame_hdr_t must be 32 B");
+_Static_assert(sizeof(s5rv_end_hdr_t)   == 32, "s5rv_end_hdr_t must be 32 B");
+
+/* Pure-integer CRC-32/ISO-HDLC (zlib polynomial 0xEDB88320) */
+uint32_t s5rv_crc32(const void *data, size_t len);
+
+/* Initialize static 12->8 and 12->9 PWL lookup tables (idempotent, ~0.05 ms) */
+void     s5rv_codec_init(void);
+
+/* Worst-case encoded byte bound for a single frame (returns 0 if invalid args) */
+size_t   s5rv_codec_bound(s5rv_codec_t codec, uint32_t width, uint32_t height);
+
+/* Encode a 16-bit LE Bayer frame (row_stride_bytes >= width*2) into out[0..cap).
+ * Returns encoded byte length (>0) on success, 0 on error/overflow. */
+size_t   s5rv_codec_encode(s5rv_codec_t codec,
+                           const uint16_t *src_u16, uint32_t width, uint32_t height,
+                           uint32_t row_stride_bytes,
+                           uint8_t *out, size_t out_cap);
+
+/* Decode a compressed payload back to 16-bit LE Bayer pixels (tightly packed width*height u16).
+ * For 12-bit / Log8 / Log9 codecs, output is reconstructed to 12-bit (0..4095) shifted << 4
+ * into 16-bit LE so all codecs share the exact same 16-bit linear black=512 / white=65535 scale!
+ * Returns 0 on success, <0 on malformed input. */
+int      s5rv_codec_decode(s5rv_codec_t codec,
+                           const uint8_t *in, size_t in_len,
+                           uint16_t *dst_u16, uint32_t width, uint32_t height);
+
+const char *s5rv_codec_name(s5rv_codec_t codec);
+const char *s5rv_crop_name(s5rv_crop_t crop);
+const char *s5rv_rec_mode_name(s5rv_rec_mode_t mode);
+
+#endif /* LANTERN_RAW_H */

@@ -75,8 +75,8 @@
 #define LANTERN_DISP_BACKBUF_BASE    0x1C8C50000UL  /* 1 MiB offscreen CLUT8 shadow + prev_fb */
 #define LANTERN_DISP_BACKBUF_SIZE    0x00100000UL   /* ends 0x1_C8D5_0000 (+64 KiB guard) */
 
-#define LANTERN_FRAME_POOL_BASE      0x1C8D60000UL  /* 36 MiB bounded passive Frame Probe pool */
-#define LANTERN_FRAME_POOL_SIZE      0x02400000UL   /* ends 0x1_CB16_0000 (well inside 0x1_CDBE_0000) */
+#define LANTERN_FRAME_POOL_BASE      0x1C8D60000UL  /* 76 MiB DMA-safe RAW capture ring + 4 MiB async SD staging */
+#define LANTERN_FRAME_POOL_SIZE      0x04C00000UL   /* ends 0x1_CD96_0000 (2.5 MiB margin inside 0x1_CDBE_0000) */
 
 /* Compile-time layout disjointness and bounds assertions */
 _Static_assert(LANTERN_WAD_BASE >= LANTERN_RING_START, "WAD below video ring");

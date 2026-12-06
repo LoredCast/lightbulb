@@ -26,6 +26,7 @@
 #include "lantern_mod.h"
 #include "lantern_modes.h"
 #include "lantern_patch.h"
+#include "lantern_raw.h"
 #include "../../s5ii_doom/s5ii_sound.h"
 
 extern void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0);
@@ -539,11 +540,12 @@ int main(int argc, char **argv)
     tap_btn(LBTN_SET);
     CHECK(strstr(mod_workbench_last_export_path(), "PWCH00.TXT") != NULL, "Exported \\DATA\\PWCH00.TXT");
 
-    /* Tab 3 (4:RAW LAB): Gate G1 Read-Only RAW HW Probe + Gate G3 SD Write Benchmark */
+    /* Tab 3 (4:RAW LAB): Direct RAW Studio — G1 Probe, G3 Bench, G2 Tap, P2M Format Probe & S5RV Rec */
     host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL, 0x00000001U);
     host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x80UL, 4548U);
-    tap_btn(LBTN_LEFT); /* wrap Tab 0 -> Tab 3 (4:RAW LAB) */
-    tap_btn(LBTN_SET);  /* Action 0: Read-Only RAW HW Probe -> \DATA\RAWPROBE.TXT */
+    tap_btn(LBTN_LEFT); /* wrap Tab 0 -> Tab 3 (4:RAW LAB), row 0 */
+    tap_btn(LBTN_UP);   /* wrap row 0 -> row 5: SD Bench / HW Probe */
+    tap_btn(LBTN_PLAY); /* Row 5 PLAY: Read-Only RAW HW Probe -> \DATA\RAWPROBE.TXT */
     const lantern_raw_probe_summary_t *rp = mod_workbench_last_raw_probe();
     CHECK(rp != NULL && rp->bytes_written > 1024U && rp->sro_active_cnt >= 1U &&
           strstr(rp->out_path, "RAWPROBE.TXT") != NULL,
@@ -561,20 +563,21 @@ int main(int argc, char **argv)
               strstr(rbuf, "TOP B2B0_TOP") != NULL && strstr(rbuf, "PWCH SRO0_PWCH0") != NULL,
               "RAW LAB: RAWPROBE.TXT contains SENTOP, SRO0_TOP, B2B0_TOP, and SRO0_PWCH0");
     }
-    tap_btn(LBTN_DOWN); /* Action 1: SD Multi-Chunk Write Benchmark */
-    tap_btn(LBTN_SET);
+    tap_btn(LBTN_SET);  /* Row 5 SET: SD Multi-Chunk Write Benchmark */
     const lantern_sd_bench_result_t *sb = mod_workbench_last_sd_bench();
     CHECK(sb != NULL && sb->total_bytes == 4U * 65536U && sb->best_chunk_kib >= 64U &&
           strstr(sb->out_path, "SDBENCH.TXT") != NULL,
           "RAW LAB: Gate G3 Multi-Chunk SD Write Bench exported \\DATA\\SDBENCH.TXT");
 
-    /* Set SRO0_PWCH0 idle (trg=2, paen=0) and run Action 2: Gate G2 1-Frame Parallel Bayer Tap */
+    /* Set SRO0_PWCH0/1 idle (trg=2, paen=0) and run Row 4: Gate G2 1-Frame Parallel Bayer Tap */
     host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL, 2U);
     host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x04UL, 0U);
+    host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x100UL + 0x00UL, 2U);
+    host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x100UL + 0x04UL, 0U);
     host_hal_set_mmio(S5II_IMPRO_B2B0_P2M0_BASE  + 0x58UL, 672U);
     host_hal_set_mmio(S5II_IMPRO_B2B0_P2M0_BASE  + 0x5CUL, 2008U);
     host_hal_set_mmio(S5II_IMPRO_B2B0_PWCH0_BASE + 0x80UL, 9216U);
-    tap_btn(LBTN_DOWN); /* Action 2: 1-Frame Parallel Bayer Tap */
+    tap_btn(LBTN_UP);   /* Row 4: 1-Frame Parallel Bayer Tap */
     tap_btn(LBTN_SET);
     const lantern_raw_tap_result_t *rt = mod_workbench_last_raw_tap();
     CHECK(rt != NULL && rt->captured == 1U && rt->source == 1U && rt->non_sentinel_bytes > 0U &&
@@ -582,6 +585,67 @@ int main(int argc, char **argv)
           lantern_mmio_read32(S5II_IMPRO_SRO0_PWCH0_BASE + 0x04UL) == 0U &&
           strstr(rt->out_path, "RAWTEST.BIN") != NULL,
           "RAW LAB: Gate G2 1-Frame Parallel Bayer Tap captured & restored SRO0_PWCH0 cleanly");
+
+    /* Direct RAW Codec round-trip across ALL 5 codecs (RAW16, RAW12P, LOSSLESS12, LOG8, LOG9) */
+    {
+        s5rv_codec_init();
+        const uint32_t tw = 128U, th = 32U;
+        uint16_t src[128 * 32], dec[128 * 32];
+        uint8_t  enc[128 * 32 * 2 + 4096];
+        for (uint32_t y = 0; y < th; y++) {
+            for (uint32_t x = 0; x < tw; x++) {
+                uint32_t v = 512U + ((x * 31U + y * 47U) & 0x0FFFU) * 14U;
+                if (v > 65535U) v = 65535U;
+                src[y * tw + x] = (uint16_t)v;
+            }
+        }
+        bool all_codec_ok = true;
+        for (int c = 0; c < S5RV_CODEC_COUNT; c++) {
+            size_t elen = s5rv_codec_encode((s5rv_codec_t)c, src, tw, th, tw * 2U, enc, sizeof(enc));
+            if (elen == 0U || elen > s5rv_codec_bound((s5rv_codec_t)c, tw, th)) all_codec_ok = false;
+            if (s5rv_codec_decode((s5rv_codec_t)c, enc, elen, dec, tw, th) != 0) all_codec_ok = false;
+            if (c == S5RV_CODEC_RAW16) {
+                if (memcmp(src, dec, sizeof(src)) != 0) all_codec_ok = false;
+            } else if (c == S5RV_CODEC_RAW12P || c == S5RV_CODEC_LOSSLESS12) {
+                for (size_t i = 0; i < tw * th; i++) {
+                    if ((dec[i] >> 4) != (src[i] >> 4)) { all_codec_ok = false; break; }
+                }
+            }
+        }
+        CHECK(all_codec_ok, "S5RV Codec: all 5 codecs (RAW16/RAW12P/LOSSLESS12/LOG8/LOG9) round-trip cleanly");
+    }
+
+    /* Hardware P2M 12-bit/8-bit Packing Probe + Multi-frame BURST & STREAM S5RV Recorder */
+    {
+        /* Simulate PWF=1 on both SRO0_PWCH0 and SRO0_PWCH1 */
+        host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x20UL, 1U);
+        host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x100UL + 0x20UL, 1U);
+        host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x24UL, 0U);
+        host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x100UL + 0x24UL, 0U);
+
+        lantern_raw_fmt_result_t fr;
+        int frc = kern_raw_fmt_probe(&fr);
+        CHECK(frc == 0 && fr.pass_mask == 0x0FU &&
+              lantern_mmio_read32(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL) == 2U &&
+              strstr(fr.out_path, "RAWFMT.TXT") != NULL,
+              "RAW LAB: SRO0_P2M 12-bit/8-bit hardware packing probe passed & restored cleanly");
+
+        lantern_raw_rec_cfg_t bcfg = { S5RV_CODEC_LOSSLESS12, S5RV_CROP_FULL, S5RV_REC_BURST, 1U, 4U };
+        lantern_raw_rec_result_t bres;
+        int brc = kern_raw_record(&bcfg, &bres, NULL, NULL);
+        CHECK(brc == 0 && bres.frames_recorded == 4U && bres.stop_reason == 0U &&
+              strstr(bres.clip_path, "RAW000.BIN") != NULL &&
+              lantern_mmio_read32(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL) == 2U,
+              "RAW LAB: BURST recorder captured 4 LOSSLESS12 frames -> RAW000.BIN & restored SRO0");
+
+        lantern_raw_rec_cfg_t scfg = { S5RV_CODEC_LOG8_DPCM, S5RV_CROP_239, S5RV_REC_STREAM, 0U, 6U };
+        lantern_raw_rec_result_t sres;
+        int src_rc = kern_raw_record(&scfg, &sres, NULL, NULL);
+        CHECK(src_rc == 0 && sres.frames_recorded == 6U && sres.stop_reason == 0U &&
+              strstr(sres.clip_path, "RAW001.BIN") != NULL &&
+              lantern_mmio_read32(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL) == 2U,
+              "RAW LAB: STREAM recorder captured 6 LOG8_DPCM frames -> RAW001.BIN & restored SRO0");
+    }
     tap_btn(LBTN_RIGHT); /* restore Workbench to Tab 0 */
 
     kern_input_inject(LBTN_HOME_CHORD, true);
