@@ -1,5 +1,11 @@
 # Changelog
 
+## Studio 2.4.1, OS 1.7.1
+
+**True Live View aspect ratio for non-16:9 recording modes** ([B25](research/RESEARCH_LOG_B25.md))
+- Fixed stretched live view across all custom off-aspect modes (Open Gate 3:2, Full Height 4:3, 6K XPan 2.40:1 & 8:3, CinemaScope 2.37:1, UltraScope 2.67:1) in both Lightbulb Studio and Lightbulb OS.
+- Bundled two live-view display-aspect hooks directly with each non-16:9 mode (`0x1_1D36_3B20` aspect-entry override and in-place `0x1_1D32_5444..5474` `disp_letterbox_wrapper` remap), verified on camera in nightly `2.4.0.5` alongside unstretched off-aspect recordings.
+
 ## Studio 2.4.0, OS 1.7
 
 **True-proportion 6K XPan 48p modes promoted to Tested** ([B25](research/RESEARCH_LOG_B25.md))

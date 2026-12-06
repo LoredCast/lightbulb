@@ -2,7 +2,7 @@
 
 The program that runs on the camera, the USB tools, and the research reports for the Panasonic DC-S5M2 (`MC8223`, firmware 3.7).
 
-Current stage: B25, Lightbulb OS v1.7. It has 23 patches and 30 extra recording modes, and blocks writes to the settings the camera can save permanently. Internal RAW video doesn't work yet: no RAW clip has been recorded.
+Current stage: B25, Lightbulb OS v1.7.1. It has 23 patches and 30 extra recording modes, and blocks writes to the settings the camera can save permanently. Internal RAW video doesn't work yet: no RAW clip has been recorded.
 
 For the overall status, start with the [main README](../README.md). The research logs B1 to B24 are listed in [research](../research/README.md).
 
