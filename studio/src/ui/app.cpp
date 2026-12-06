@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -270,7 +271,7 @@ void App::frame() {
   }
   ImGui::SetNextWindowPos(vp->WorkPos);
   ImGui::SetNextWindowSize(vp->WorkSize);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {margin, 16 * s0});
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {margin, narrow_ ? 8 * s0 : 14 * s0});
   ImGui::Begin("##root", nullptr,
                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                    ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar);
@@ -329,7 +330,7 @@ void App::draw_header() {
   auto* dl = ImGui::GetWindowDrawList();
   ImVec2 p = ImGui::GetCursorScreenPos();
   float W = ImGui::GetContentRegionAvail().x;
-  float h = (compact_ ? 44 : 40) * sc;
+  float h = narrow_ ? 34 * sc : 40 * sc;
   std::vector<const char*> tabs{"SD card", "Camera", "Patches", "RAW", "Diagnostics"};
 
   // Measure everything first, then pick a layout that fits WITHOUT leaving an unlabeled orphan dot:
@@ -405,19 +406,20 @@ void App::draw_header() {
     if (hov) Tooltip("Close window (Ctrl+Q)");
   }
 
-  // Tabs: inline when they fit with full status label, otherwise on their own row
-  float row2 = one_row ? 0 : h + 6 * sc;
+  // Tabs: inline when they fit with full status label, otherwise compact second row
+  float row2_h = one_row ? h : (narrow_ ? 30 * sc : 36 * sc);
+  float row2 = one_row ? 0 : h + 2 * sc;
   ImGui::SetCursorScreenPos({one_row ? p.x + wordmark_w + gap : p.x, p.y + row2});
   int t = tab_;
-  if (SegmentedTabs("tabs", tabs, &t, h)) {
+  if (SegmentedTabs("tabs", tabs, &t, row2_h)) {
     go_to_tab(t);
   }
 
-  ImGui::SetCursorScreenPos({p.x, p.y + row2 + h + 10 * sc});
+  ImGui::SetCursorScreenPos({p.x, p.y + row2 + row2_h + (narrow_ ? 4 * sc : 8 * sc)});
   float ly = ImGui::GetCursorScreenPos().y;
   ImVec2 wp = ImGui::GetWindowPos();
   dl->AddLine({wp.x, ly}, {wp.x + ImGui::GetWindowWidth(), ly}, col::Line);
-  VSpace(narrow_ ? 12 : 16);
+  VSpace(narrow_ ? 4 : 12);
 }
 
 void App::draw_demo_banner() {
@@ -1015,6 +1017,10 @@ std::string tail(const std::string& s, size_t n) { return s.size() > n ? "..." +
 void App::scan_cards(bool quiet) {
   scanning_ = true;
   last_scan_ = Clock::now();
+  if (!quiet) {
+    ejected_device_.clear();
+    ejected_label_.clear();
+  }
   std::vector<fs::path> manual;
   std::string demo_root = (platform::data_dir() / "demo").string();
   for (auto& m : settings_.manual_sd_paths) {
@@ -1024,9 +1030,13 @@ void App::scan_cards(bool quiet) {
   }
   fs::path bulb = bulb_path();
   bool demo = settings_.demo_mode;
+  std::string skip_dev = quiet ? ejected_device_ : std::string{};
   jobs_.submit(
       "Looking for SD cards",
-      [this, manual, bulb, demo, quiet](JobContext& ctx) -> Status {
+      [this, manual, bulb, demo, quiet, skip_dev](JobContext& ctx) -> Status {
+        // On Linux, auto-mount any newly inserted unmounted FAT/exFAT SD card
+        // (skips the device just ejected by the user during background polls).
+        if (!demo) platform::try_mount_unmounted_cards(skip_dev);
         // The Rescan button (not quiet) always reads the files again.
         auto cards = ::lb::scan_cards(manual, quiet);
         if (demo) {
@@ -1045,10 +1055,21 @@ void App::scan_cards(bool quiet) {
           if (!rc.empty()) clips[key] = std::move(rc);
         }
         ctx.post([this, cards, build, cfgs, benches, clips] {
+          std::set<std::string> prev_mounts;
+          for (const auto& oc : cards_) prev_mounts.insert(oc.vol.mount.string());
+
           bool changed = cards.size() != cards_.size();
           if (!changed) {
             for (size_t i = 0; i < cards.size(); ++i)
               if (cards[i].vol.mount != cards_[i].vol.mount) { changed = true; break; }
+          }
+          std::string newly_inserted_cam;
+          for (const auto& nc : cards) {
+            std::string m = nc.vol.mount.string();
+            if (nc.looks_like_camera_card && !prev_mounts.count(m)) {
+              newly_inserted_cam = m;
+              break;
+            }
           }
           if (changed && !cards.empty()) ejected_label_.clear();
           cards_ = cards;
@@ -1058,7 +1079,11 @@ void App::scan_cards(bool quiet) {
           card_raw_clips_ = clips;
           cards_scanned_ = true;
           scanning_ = false;
-          if (!selected_card()) {
+          const SdCard* cur = selected_card();
+          if (!newly_inserted_cam.empty() && (!cur || !cur->looks_like_camera_card)) {
+            // Auto-select newly inserted camera SD card even if a non-camera OS drive was selected
+            sel_card_ = newly_inserted_cam;
+          } else if (!cur) {
             sel_card_.clear();
             for (auto& c : cards_)
               if (c.vol.mount.string() == settings_.last_sd) sel_card_ = settings_.last_sd;
@@ -1123,8 +1148,9 @@ void App::eject() {
   jobs_.submit("Ejecting " + vol.label, [this, vol, demo](JobContext& ctx) -> Status {
     if (!demo) LB_TRY(platform::eject_volume(vol));
     forget_hashes();
-    ctx.post([this, label = vol.label] {
+    ctx.post([this, label = vol.label, dev = vol.device] {
       ejected_label_ = label;
+      ejected_device_ = dev;
       last_deploy_.reset();
       scan_cards(true);
     });

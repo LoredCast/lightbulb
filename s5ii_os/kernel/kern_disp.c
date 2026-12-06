@@ -429,6 +429,21 @@ void kern_disp_anti_clear_tick(void)
 #endif
 }
 
+void kern_disp_anti_clear_rec_hud(void)
+{
+    if (g_game_owner) return;
+#ifndef LANTERN_HOST_TEST
+    if (!g_backbuf || !g_prev_valid) return;
+    /* Ultra-lightweight REC-mode HUD guard: ONLY inspect/repair the 36 top and
+     * 36 bottom HUD rows on the active Port-2 buffer (< 0.15 ms!) instead of
+     * running a 360-row 3-buffer bus sweep during real-time RAW encoding! */
+    int active = get_active_port2_buf();
+    uint8_t *b_act = (uint8_t *)(S5II_PORT2_BASE_A + (uintptr_t)active * S5II_PORT2_BUF_STRIDE);
+    scrub_hist_band_batched(b_act, 0, 36);
+    scrub_hist_band_batched(b_act, 444, S5II_PORT2_WIN_H);
+#endif
+}
+
 void kern_disp_clear_port2_transparent(void)
 {
     kern_disp_clear(LCOL_TRANSP);

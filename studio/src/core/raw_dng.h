@@ -87,9 +87,12 @@ struct RawClipInfo {
   uint32_t frame_count = 0;
   uint32_t dropped = 0;
   double fps_measured = 0.0;
+  double sensor_hz = 0.0;
   int32_t fps_num = 24, fps_den = 1;
+  uint8_t segment_idx = 0;
   bool has_footer = false;
   bool truncated = false;
+  std::filesystem::path audio_wav_path;  // matching RAWnnn.WAV sidecar if present
   std::string codec_name;
   std::string cfa_name;
   std::string mode_name;
@@ -128,6 +131,7 @@ struct RawExportOptions {
   int32_t fps_den = 1;
   uint32_t start_frame = 0;     // inclusive
   uint32_t end_frame = 0;       // 0 = export through last frame (exclusive if > 0)
+  std::filesystem::path audio_wav_path;  // optional explicit WAV override
 };
 
 struct RawExportReport {
@@ -136,6 +140,7 @@ struct RawExportReport {
   uint64_t bytes_written = 0;
   uint32_t width = 0, height = 0;
   int32_t fps_num = 24, fps_den = 1;
+  bool audio_copied = false;
   std::string codec_name;
 };
 

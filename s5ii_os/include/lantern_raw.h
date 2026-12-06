@@ -46,7 +46,9 @@ typedef enum {
     S5RV_REC_COUNT  = 2,
 } s5rv_rec_mode_t;
 
-#define S5RV_FLAG_PAYLOAD_CRC  (1U << 0)
+#define S5RV_FLAG_PAYLOAD_CRC     (1U << 0)
+#define S5RV_FLAG_SPLIT_CONT      (1U << 1)
+#define S5RV_DEFAULT_SPLIT_BYTES  3758096384ULL /* 3.5 GiB safe FAT32 rollover threshold */
 
 typedef struct {
     uint32_t magic;         /* +0x00: S5RV_FILE_MAGIC */
@@ -65,9 +67,19 @@ typedef struct {
     uint32_t p2m_ofs;       /* +0x20: SRO0 P2MOFS */
     uint32_t flags;         /* +0x24: S5RV_FLAG_* */
     uint64_t start_ticks;   /* +0x28: CNTVCT at recording start */
-    uint32_t reserved[3];   /* +0x30..+0x3B */
+    uint32_t fps_num;       /* +0x30: detected sensor rational FPS num (0=legacy) */
+    uint32_t fps_den;       /* +0x34: detected sensor rational FPS den (0=legacy) */
+    uint32_t sensor_meta;   /* +0x38: [23:0]=sensor_hz*100, [31:24]=split segment idx */
     uint32_t header_crc32;  /* +0x3C: CRC-32/ISO-HDLC over bytes 0..59 */
 } s5rv_file_hdr_t;
+
+typedef struct {
+    uint32_t hist16[16];     /* 16-bin true-RAW monochrome histogram (0..4095) */
+    uint32_t sample_count;   /* total sampled Bayer pixels */
+    uint32_t clipped_count;  /* sampled pixels with 12-bit >= 4048 */
+    uint16_t clip_pct_x10;   /* 0..1000 = 0.0% .. 100.0% highlight clip */
+    uint16_t peak_12b;       /* peak 12-bit sensor value observed */
+} s5rv_exposure_stats_t;
 
 typedef struct {
     uint32_t magic;         /* +0x00: S5RV_FRAME_MAGIC */
@@ -102,8 +114,15 @@ void     s5rv_codec_init(void);
 /* Worst-case encoded byte bound for a single frame (returns 0 if invalid args) */
 size_t   s5rv_codec_bound(s5rv_codec_t codec, uint32_t width, uint32_t height);
 
-/* Encode a 16-bit LE Bayer frame (row_stride_bytes >= width*2) into out[0..cap).
+/* Encode a 16-bit LE Bayer frame (row_stride_bytes >= width*2) into out[0..cap),
+ * optionally computing true-RAW 16-bin histogram & highlight clip % in the same pass!
  * Returns encoded byte length (>0) on success, 0 on error/overflow. */
+size_t   s5rv_codec_encode_ex(s5rv_codec_t codec,
+                              const uint16_t *src_u16, uint32_t width, uint32_t height,
+                              uint32_t row_stride_bytes,
+                              uint8_t *out, size_t out_cap,
+                              s5rv_exposure_stats_t *stats_out);
+
 size_t   s5rv_codec_encode(s5rv_codec_t codec,
                            const uint16_t *src_u16, uint32_t width, uint32_t height,
                            uint32_t row_stride_bytes,

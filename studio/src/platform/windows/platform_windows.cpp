@@ -354,5 +354,6 @@ void clean_old_update() {
 }
 
 std::string default_python() { return "py"; }
+void try_mount_unmounted_cards(const std::string&) {}
 
 }  // namespace lb::platform

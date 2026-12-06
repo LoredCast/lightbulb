@@ -402,11 +402,12 @@ typedef struct {
 } lantern_raw_fmt_result_t;
 
 typedef struct {
-    uint8_t  codec_id;           /* s5rv_codec_t (0..4) */
+    uint8_t  codec_id;           /* s5rv_codec_t (0..8) */
     uint8_t  crop_id;            /* s5rv_crop_t  (0..3) */
     uint8_t  rec_mode;           /* s5rv_rec_mode_t (0=STREAM, 1=BURST) */
     uint8_t  enable_payload_crc; /* 1=CRC32 each frame payload (BURST default), 0=skip for speed */
     uint32_t max_frames;         /* 0 = unlimited in STREAM (until SET/DISP), or max banks in BURST */
+    uint64_t split_bytes;        /* 0 = default 3.5 GiB automatic FAT32 segment split */
 } lantern_raw_rec_cfg_t;
 
 typedef struct {
@@ -417,8 +418,13 @@ typedef struct {
     uint32_t last_enc_us;
     uint32_t sd_mbps_x10;
     uint64_t bytes_written;
+    uint32_t sensor_hz_x100;     /* measured V-blank rate * 100 (e.g. 2398, 2997, 5994) */
+    uint16_t clip_pct_x10;       /* true-RAW highlight clip % * 10 (0..1000) */
+    uint16_t rem_sec;            /* estimated remaining seconds before 3.5 GiB segment split */
     uint8_t  phase;              /* 0=CAPTURING, 1=FLUSHING */
-    uint8_t  _pad[3];
+    uint8_t  segment_idx;        /* 0-based seamless auto-split segment index */
+    uint8_t  hist16[16];         /* normalized 0..24 bar heights for 16-bin RAW histogram */
+    uint8_t  _pad[2];
 } lantern_raw_rec_progress_t;
 
 typedef bool (*lantern_raw_rec_cb_t)(const lantern_raw_rec_progress_t *prog, void *ctx);
@@ -435,10 +441,16 @@ typedef struct {
     uint32_t sd_mbps_x10;
     uint32_t sd_wait_ms;
     uint64_t total_bytes;
+    uint32_t sensor_hz_x100;
+    uint32_t fps_num;
+    uint32_t fps_den;
+    uint16_t clip_pct_x10;
+    uint8_t  segments_written;
     uint8_t  codec_id;
     uint8_t  crop_id;
     uint8_t  rec_mode;
     uint8_t  stop_reason;        /* 0=user/max_frames, 1=timeout, 2=bresp, 3=io_err, 4=busy */
+    uint8_t  _pad_r;
     char     clip_path[64];
     char     txt_path[64];
     char     detail[64];
@@ -586,6 +598,7 @@ typedef struct lantern_svc_table {
     int      (*capture_raw_fmt_probe)(lantern_raw_fmt_result_t *out);
     int      (*capture_raw_record)(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *out,
                                    lantern_raw_rec_cb_t cb, void *cb_ctx);
+    int      (*capture_audio_in_probe)(char *detail_out, size_t detail_cap);
 
     /* LANTERN_SVC_DATASET */
     uint32_t (*dataset_count)(void);

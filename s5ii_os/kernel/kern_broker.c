@@ -205,29 +205,62 @@ static void lantern_audio_dma_cb(void *arg)
     lantern_dc_cvac_range(blk_va, bytes);
 }
 
-static int osal_do_hide_gr1(void)
+static int osal_do_hide_gr1_impl(bool quiet)
 {
     volatile uint32_t *req_masks = (volatile uint32_t *)S5II_DISP_REQ_MASKS_VA;
+    volatile uint32_t *eff_masks = (volatile uint32_t *)S5II_DISP_EFF_MASKS_VA;
     disp_set_mask_fn set_mask = (disp_set_mask_fn)S5II_DISP_SET_MASK_VA;
     int any_err = 0;
 
-    /* Hide GR1 + GR2 (0x30: AF boxes, peaking, 32-bit ARGB HUD) on all 4 DISP pipes */
+    /* Hide GR1 + GR2 (0x30: AF boxes, peaking, 32-bit ARGB HUD) on all 4 DISP pipes.
+     * Check BOTH req_masks AND eff_masks so even if stock re-asserts hardware GR1
+     * without changing req_masks, we immediately re-issue set_mask()! */
     for (uint32_t pipe = 0; pipe < 4U; pipe++) {
         uint32_t orig = req_masks[pipe];
-        if ((orig & S5II_DISP_MASK_HUD_OVERLAY) == 0U || (orig & 0x0CU) == 0x0CU)
+        uint32_t eff  = eff_masks[pipe];
+        if ((orig & 0x0CU) == 0x0CU)
             continue;
-        if (!g_gr1_saved_valid[pipe]) {
+        if (((orig | eff) & S5II_DISP_MASK_HUD_OVERLAY) == 0U)
+            continue;
+        if (!g_gr1_saved_valid[pipe] && (orig & S5II_DISP_MASK_HUD_OVERLAY) != 0U) {
             g_gr1_saved_mask[pipe]  = orig;
             g_gr1_saved_valid[pipe] = 1U;
         }
         uint32_t new_mask = orig & ~S5II_DISP_MASK_HUD_OVERLAY;
         uint32_t rc = set_mask(pipe, new_mask, NULL, NULL);
         if (rc != 0U) any_err = -1;
-        lantern_log_printf("DISP: hide HUD pipe%u 0x%x -> 0x%x rc=%u\n",
-                           (unsigned)pipe, (unsigned)orig, (unsigned)new_mask, (unsigned)rc);
+        if (!quiet) {
+            lantern_log_printf("DISP: hide HUD pipe%u req=0x%x eff=0x%x -> 0x%x rc=%u\n",
+                               (unsigned)pipe, (unsigned)orig, (unsigned)eff,
+                               (unsigned)new_mask, (unsigned)rc);
+        }
     }
     __atomic_store_n(&g_gr1_hidden, 1U, __ATOMIC_RELEASE);
     return any_err;
+}
+
+static int osal_do_hide_gr1(void)
+{
+    return osal_do_hide_gr1_impl(false);
+}
+
+/* Direct lock-free OSAL-context enforcement (called at 60 Hz+ inside TSK4302):
+ * NEVER touches g_brok_req so it cannot race with async 4 MiB SD writes and
+ * catches Panasonic AF-box re-enables on the exact OSAL tick (< 1 us)! */
+void kern_broker_osal_enforce_gr1_fast(void)
+{
+    if (!__atomic_load_n(&g_gr1_hidden, __ATOMIC_ACQUIRE))
+        return;
+    volatile uint32_t *req_masks = (volatile uint32_t *)S5II_DISP_REQ_MASKS_VA;
+    volatile uint32_t *eff_masks = (volatile uint32_t *)S5II_DISP_EFF_MASKS_VA;
+    for (uint32_t pipe = 0; pipe < 4U; pipe++) {
+        uint32_t orig = req_masks[pipe];
+        if ((orig & 0x0CU) == 0x0CU) continue;
+        if (((orig | eff_masks[pipe]) & S5II_DISP_MASK_HUD_OVERLAY) != 0U) {
+            (void)osal_do_hide_gr1_impl(true);
+            return;
+        }
+    }
 }
 
 static int osal_do_restore_gr1(void)
@@ -719,6 +752,9 @@ static void osal_do_audio_stop(void)
 
 void kern_broker_osal_poll_once(void)
 {
+    /* Fast direct AF-box/GR1 enforcement before checking g_brok_req */
+    kern_broker_osal_enforce_gr1_fast();
+
     /* SMP-safe atomic claim (1 -> 2 -> 0) so TSK4302 (BG-OSAL) and op 0x66
      * can NEVER execute the same broker request concurrently. */
     uint32_t exp = 1U;
@@ -788,11 +824,21 @@ static int submit_broker_req_prog(broker_op_t op, lantern_progress_cb_t prog_cb,
         if (prog_cb) prog_cb(g_brok_req.out_len, g_brok_req.len, prog_ctx);
         return g_brok_req.rc;
     }
+    /* Never clobber an in-flight async/sync broker request: wait cleanly first! */
+    tk_slp_tsk_fn slp = (tk_slp_tsk_fn)S5II_TK_SLP_TSK_VA;
+    uint64_t wait_dl = lantern_cntvct() + 20000UL * S5II_TICKS_PER_MS;
+    while (__atomic_load_n(&g_brok_req.pending, __ATOMIC_ACQUIRE) != 0U) {
+        if (lantern_cntvct() >= wait_dl) {
+            lantern_log_printf("BROKER: busy timeout before op=%u\n", (unsigned)op);
+            return -16;
+        }
+        slp(1);
+    }
+
     g_brok_req.op = (uint32_t)op;
     g_brok_req.rc = -1;
     __atomic_store_n(&g_brok_req.pending, 1U, __ATOMIC_RELEASE);
 
-    tk_slp_tsk_fn slp = (tk_slp_tsk_fn)S5II_TK_SLP_TSK_VA;
     uint64_t start_t    = lantern_cntvct();
     uint64_t stall_dl   = start_t + 20000UL * S5II_TICKS_PER_MS;  /* 20 s without progress */
     uint64_t hard_dl    = start_t + 120000UL * S5II_TICKS_PER_MS; /* 120 s max */
@@ -860,6 +906,11 @@ int kern_broker_disp_restore_gr1(void) { return submit_broker_req(BROK_OP_RESTOR
 void kern_broker_disp_keep_gr1_hidden(void)
 {
     if (!__atomic_load_n(&g_gr1_hidden, __ATOMIC_ACQUIRE))
+        return;
+    /* Never contend with an in-flight async SD write or active broker op:
+     * TSK4302's 60 Hz kern_broker_osal_enforce_gr1_fast() handles it directly on Core 2! */
+    if (__atomic_load_n(&g_async_write_active, __ATOMIC_ACQUIRE) == 1U ||
+        __atomic_load_n(&g_brok_req.pending, __ATOMIC_ACQUIRE) != 0U)
         return;
     volatile uint32_t *req_masks = (volatile uint32_t *)S5II_DISP_REQ_MASKS_VA;
     volatile uint32_t *eff_masks = (volatile uint32_t *)S5II_DISP_EFF_MASKS_VA;
@@ -1121,6 +1172,7 @@ void kern_broker_init(bool bg_mode, bool audio_allowed)
 }
 
 void kern_broker_osal_poll_once(void) {}
+void kern_broker_osal_enforce_gr1_fast(void) {}
 int  kern_broker_disp_hide_gr1(void)    { g_host_gr1_hidden = true;  return 0; }
 int  kern_broker_disp_restore_gr1(void) { g_host_gr1_hidden = false; return 0; }
 void kern_broker_disp_keep_gr1_hidden(void) {}

@@ -62,8 +62,8 @@ void App::draw_card_row(const SdCard& c) {
   bool saf = c.vol.mount.generic_string().rfind("/saf/", 0) == 0;
   std::string sub = c.total_bytes ? human_bytes(c.free_bytes) + " free of " + human_bytes(c.total_bytes) : "";
   if (!c.vol.fs_type.empty() && c.vol.fs_type != "fuseblk" && c.vol.fs_type != "ntfs3")
-    sub += "  ·  " + c.vol.fs_type;
-  if (!compact_ && !saf) sub = c.vol.mount.string() + (sub.empty() ? "" : "  ·  " + sub);
+    sub += "   " + c.vol.fs_type;
+  if (!compact_ && !saf) sub = c.vol.mount.string() + (sub.empty() ? "" : "   " + sub);
   dl->AddText({x, p.y + 38 * sc}, col::TextDim, sub.c_str());
   ImGui::PopFont();
   dl->PopClipRect();
@@ -255,7 +255,7 @@ void App::tab_sd() {
     ImGui::PushFont(fonts().bold, 0);
     ImGui::TextUnformatted("BULB.TXT");
     ImGui::PopFont();
-    std::string meta = human_bytes(build_.size) + "  ·  built " + build_.mtime.substr(0, 10);
+    std::string meta = human_bytes(build_.size) + "   built " + build_.mtime.substr(0, 10);
     Flow(ImGui::CalcTextSize(meta.c_str()).x);
     TextDim("%s", meta.c_str());
     if (!os_version_.empty() && build_.path == downloaded_os_file()) TextSmallWrappedDim("Lightbulb OS %s, downloaded from GitHub", os_version_.c_str());
@@ -325,7 +325,7 @@ void App::tab_sd() {
         ImGui::Text("%zu RAW clip%s (%s)", clip_it->second.size(),
                     clip_it->second.size() == 1 ? "" : "s", human_bytes(total_b).c_str());
         ImGui::PopFont();
-        TextSmallWrappedDim("Latest: %s · %ux%u (%uf) · %s · %.1f fps",
+        TextSmallWrappedDim("Latest: %s   %ux%u (%uf)   %s   %.1f fps",
                             newest.name.c_str(), newest.width, newest.height,
                             static_cast<unsigned>(newest.frame_count), newest.codec_name.c_str(),
                             newest.fps_measured);

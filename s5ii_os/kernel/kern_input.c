@@ -137,6 +137,12 @@ static uint32_t lantern_tsk4302_hook(const uint32_t *msg)
     tsk4302_prefilter_fn orig = (tsk4302_prefilter_fn)S5II_TSK4302_ORIG_IN_VA;
     uint32_t rc = orig(msg);
 
+    if (g_hook_active) {
+        /* Re-enforce GR1/GR2 suppression immediately after stock event dispatch
+         * so AF/focus-box events cannot flash yellow AF boxes onto the display! */
+        kern_broker_osal_enforce_gr1_fast();
+    }
+
     if (zeroed) {
         for (int i = 0; i < 4; i++)
             p[i] = saved[i];

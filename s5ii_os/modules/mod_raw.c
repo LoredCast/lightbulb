@@ -165,7 +165,10 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
     uint32_t fps10   = prog ? prog->fps_x10 : 0U;
     uint32_t enc_ms  = prog ? (prog->last_enc_us / 1000U) : 0U;
     uint32_t mbps10  = prog ? prog->sd_mbps_x10 : 0U;
-    uint32_t mb_tot  = prog ? (uint32_t)(prog->bytes_written / 1048576ULL) : 0U;
+    uint32_t sen_hz  = prog ? prog->sensor_hz_x100 : 0U;
+    uint16_t clip10  = prog ? prog->clip_pct_x10 : 0U;
+    uint16_t rem_s   = prog ? prog->rem_sec : 0U;
+    uint8_t  seg_i   = prog ? prog->segment_idx : 0U;
     bool     flush   = (prog && prog->phase == 1U);
 
     uint32_t sec = ms / 1000U;
@@ -186,23 +189,52 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
     }
 
     char top_mid[40];
-    snprintf(top_mid, sizeof(top_mid), "%02u:%02u F:%04u %u.%uFPS %s",
-             (unsigned)mm, (unsigned)ss, (unsigned)frames,
-             (unsigned)(fps10 / 10U), (unsigned)(fps10 % 10U),
-             s5rv_crop_name((s5rv_crop_t)g_rec_crop));
+    if (seg_i > 0U) {
+        snprintf(top_mid, sizeof(top_mid), "%02u:%02u %u.%uF S%u %u.%uHz",
+                 (unsigned)mm, (unsigned)ss,
+                 (unsigned)(fps10 / 10U), (unsigned)(fps10 % 10U),
+                 (unsigned)(seg_i + 1U),
+                 (unsigned)(sen_hz / 100U), (unsigned)((sen_hz % 100U) / 10U));
+    } else {
+        snprintf(top_mid, sizeof(top_mid), "%02u:%02u F%04u %u.%ufps",
+                 (unsigned)mm, (unsigned)ss, (unsigned)frames,
+                 (unsigned)(fps10 / 10U), (unsigned)(fps10 % 10U));
+    }
     uint8_t fps_col = (fps10 == 0U) ? LCOL_WHITE :
                       (fps10 >= 230U) ? LCOL_GREEN :
                       (fps10 >= 150U) ? LCOL_YELLOW : LCOL_ORANGE;
-    g_svc->disp_draw_text_ex(98, 9, top_mid, fps_col, LCOL_TRANSP, 2, 2);
+    g_svc->disp_draw_text_ex(94, 9, top_mid, fps_col, LCOL_TRANSP, 2, 2);
 
-    /* --- Bold Semi-Transparent Bottom Status Strip (y=446..480) --- */
+    /* True-RAW Highlight Clip Indicator (top-right) */
+    char clip_s[16];
+    snprintf(clip_s, sizeof(clip_s), "CLP:%u.%u%%", (unsigned)(clip10 / 10U), (unsigned)(clip10 % 10U));
+    uint8_t clip_col = (clip10 >= 20U) ? LCOL_RED : (clip10 >= 5U) ? LCOL_YELLOW : LCOL_OFFWHITE;
+    g_svc->disp_draw_text_ex(548, 9, clip_s, clip_col, LCOL_TRANSP, 2, 2);
+
+    /* --- Bold Semi-Transparent Bottom Status Strip (y=446..480) + True-RAW Mini Histogram --- */
     g_svc->disp_fill_rect(0, 446, 720, 34, LCOL_SHADE50);
     g_svc->disp_fill_rect(0, 445, 720, 1, LCOL_DIM_GRAY);
-    char bot[44];
-    snprintf(bot, sizeof(bot), "SET:STOP  %u.%uMB/s %uMB  E:%ums D:%u",
+    char bot[40];
+    uint32_t rem_m = rem_s / 60U;
+    snprintf(bot, sizeof(bot), "SET:STP %u.%uM E%u D%u R%um",
              (unsigned)(mbps10 / 10U), (unsigned)(mbps10 % 10U),
-             (unsigned)mb_tot, (unsigned)enc_ms, (unsigned)dropped);
-    g_svc->disp_draw_text_ex(14, 455, bot, dropped ? LCOL_ORANGE : LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
+             (unsigned)enc_ms, (unsigned)dropped, (unsigned)rem_m);
+    g_svc->disp_draw_text_ex(12, 455, bot, dropped ? LCOL_ORANGE : LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
+
+    /* 16-bin live monochrome true-RAW histogram (x=594..708, y=450..474) */
+    int hx = 594, hy = 450, hw = 114, hh = 24;
+    g_svc->disp_fill_rect(hx, hy, hw, hh, LCOL_BLACK);
+    g_svc->disp_draw_rect(hx, hy, hw, hh, LCOL_DIM_GRAY);
+    if (prog) {
+        for (int b = 0; b < 16; b++) {
+            int bh = (int)prog->hist16[b];
+            if (bh > 22) bh = 22;
+            if (bh > 0) {
+                uint8_t bcol = (b >= 14 && clip10 >= 5U) ? LCOL_RED : LCOL_OFFWHITE;
+                g_svc->disp_fill_rect(hx + 2 + b * 7, hy + 23 - bh, 5, bh, bcol);
+            }
+        }
+    }
 
     g_svc->disp_commit();
     if (init_clear) {
@@ -387,10 +419,11 @@ static void raw_render(void)
                    (est <= 60U) ? LCOL_YELLOW : LCOL_ORANGE;
     g_svc->disp_draw_text_ex(484, 16, badge, bcol, LCOL_TRANSP, 2, 2);
 
-    static const char *const k_diag_lbl[3] = {
+    static const char *const k_diag_lbl[4] = {
         "1-FRAME TAP",
         "HW 12B PROBE",
         "SENSOR PROBE",
+        "AUDIO-IN PROBE",
     };
 
     char rows[6][44];
@@ -501,6 +534,8 @@ static void raw_do_diag(void)
         memset(&r, 0, sizeof(r));
         (void)g_svc->capture_raw_probe_export(&r);
         strncpy(g_diag_msg, r.detail, sizeof(g_diag_msg) - 1);
+    } else if (g_diag_sel == 3 && g_svc->capture_audio_in_probe) {
+        (void)g_svc->capture_audio_in_probe(g_diag_msg, sizeof(g_diag_msg));
     }
     g_have_diag = true;
 }
@@ -531,7 +566,7 @@ static void cycle_option(int dir)
     } else if (g_sel == 3) {
         g_rec_crop = (uint8_t)((g_rec_crop + S5RV_CROP_COUNT + (uint32_t)dir) % S5RV_CROP_COUNT);
     } else if (g_sel == 5) {
-        g_diag_sel = (uint8_t)((g_diag_sel + 3U + (uint32_t)dir) % 3U);
+        g_diag_sel = (uint8_t)((g_diag_sel + 4U + (uint32_t)dir) % 4U);
     }
     raw_refresh_summary();
 }
