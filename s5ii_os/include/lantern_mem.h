@@ -320,7 +320,6 @@ _Static_assert(LANTERN_FRAME_POOL_BASE + LANTERN_FRAME_POOL_SIZE <= LANTERN_RING
 #define LANTERN_PARAM_AUTOLAUNCH_WB  (1UL << 24)
 #define LANTERN_PARAM_AUTOLAUNCH_DM  (1UL << 25)
 #define LANTERN_PARAM_AUTORECIPE     (1UL << 26)   /* run \DATA\RECIPE.TXT on boot */
-#define LANTERN_PARAM_HEADLESS       (1UL << 27)   /* silent background daemon (no GR1 hide, no UI, USB RAW remote) */
 
 /* ============================================================================
  * USB RIG! Status Page (0x4_C8C0_F000) & Command Page (0x4_C8C0_F100)
@@ -346,10 +345,6 @@ typedef enum {
     RIG_CMD_FRAME_PROBE        = 11,  /* passive read-only PWCH0 frame probe + vdtime */
     RIG_CMD_RECOVERY_AUDIT     = 12,  /* read-only anchor/GR1/audio/Port2 health JSON */
     RIG_CMD_DUMP_STOP          = 13,  /* request safe stop after current dump chunk */
-    RIG_CMD_RAW_START          = 14,  /* arg0 = codec|(crop<<8)|(mode<<16), arg1 = max_frames */
-    RIG_CMD_RAW_STOP           = 15,  /* request safe stop of active RAW recording */
-    RIG_CMD_RAW_SDBENCH        = 16,  /* run 5-pass 64M sustained SD speed benchmark */
-    RIG_CMD_RAW_STATUS         = 17,  /* JSON status of live/last RAW recording */
     RIG_CMD_QUIT               = 99,  /* ordered full shutdown */
 } lantern_rig_cmd_t;
 
@@ -406,32 +401,7 @@ typedef struct {
     volatile char     payload[2048];    /* +0x424: host->camera recipe text */
 } lantern_cmd_page_t;
 
-/* Live RAW recording telemetry block (48 B at +0xA0 inside the 256 B status page) */
-#define LANTERN_RAW_LIVE_CACHED      0x1C8C0F0A0UL
-#define LANTERN_RAW_LIVE_UNCACHED    0x4C8C0F0A0UL
-#define LANTERN_RAW_LIVE_MAGIC       0x5241574CU   /* "RAWL" */
-
-typedef struct {
-    volatile uint32_t magic;       /* +0x00: LANTERN_RAW_LIVE_MAGIC */
-    volatile uint32_t state;       /* +0x04: 0=idle, 1=recording, 2=flushing, 3=done, 4=error, 5=sdbench */
-    volatile uint32_t frames;      /* +0x08 */
-    volatile uint32_t dropped;     /* +0x0C */
-    volatile uint32_t fps_x10;     /* +0x10 */
-    volatile uint32_t sd_mbps_x10; /* +0x14 */
-    volatile uint32_t enc_us;      /* +0x18 */
-    volatile uint32_t elapsed_ms;  /* +0x1C */
-    volatile uint64_t bytes;       /* +0x20 */
-    volatile uint16_t width;       /* +0x28 */
-    volatile uint16_t height;      /* +0x2A */
-    volatile uint8_t  codec_id;    /* +0x2C */
-    volatile uint8_t  crop_id;     /* +0x2D */
-    volatile uint8_t  rec_mode;    /* +0x2E */
-    volatile uint8_t  stop_reason; /* +0x2F */
-} lantern_raw_live_t;
-
 _Static_assert(sizeof(lantern_status_page_t) == 152, "status page layout mismatch (update rig.py/rigd.py)");
-_Static_assert(sizeof(lantern_raw_live_t) == 48, "raw_live layout must be 48B");
-_Static_assert(0xA0U + sizeof(lantern_raw_live_t) <= LANTERN_STATUS_SIZE, "raw_live overflows 256B status page");
 _Static_assert(sizeof(lantern_status_page_t) <= LANTERN_STATUS_SIZE, "status page > 256B");
 _Static_assert(sizeof(lantern_cmd_page_t) <= LANTERN_CMD_SIZE, "cmd page > 3840B");
 

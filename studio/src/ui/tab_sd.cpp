@@ -340,7 +340,7 @@ void App::tab_sd() {
     } else {
       SectionLabel("SD CARD SPEED & 64M ENDURANCE");
       BeginCard("##sdbench_empty");
-      TextSmallWrappedDim("No speed test found on this card yet. Run '64M SD Test' from the RAW Video tab (over USB) or on camera in Lightbulb OS -> RAW VIDEO, then click Rescan.");
+      TextSmallWrappedDim("No speed test found on this card yet. On camera, open Lightbulb OS -> RAW VIDEO -> SD Card Speed Test (64M), then click Rescan.");
       EndCard();
     }
 

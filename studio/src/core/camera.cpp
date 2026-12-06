@@ -208,20 +208,14 @@ Result<CameraStatus> Camera::status() {
       s.active_mod_state = le32(st, 16);
       s.log_len = le32(st, 32);
       s.loaded_size = le32(st, 36);
-      uint32_t param0 = le32(st, 40);
-      s.headless = (param0 & (1u << 27)) != 0;
       s.last_cmd_rc = int32_t(le32(st, 72));
       s.err_count = le32(st, 92);
       s.os_state = s.status_magic == STATUS_RUNNING ? CameraStatus::OsState::Running
                  : s.status_magic == STATUS_CLEAN_EXIT ? CameraStatus::OsState::CleanExit
                                                        : CameraStatus::OsState::Error;
       // Match kern_main.c:1435: DRAM can retain stale STATUS_RUNNING across a power cycle
-      // while siteA reverts to stock. Headless mode deliberately leaves siteA stock!
-      s.os_running = (s.os_state == CameraStatus::OsState::Running) &&
-                     ((s.headless && s.heartbeat > 0) || (!s.sitea_stock && !s.boot_hook_armed));
-      if (s.os_running) {
-        if (auto rl = read_raw_live()) s.raw_live = *rl;
-      }
+      // while siteA reverts to stock.
+      s.os_running = (s.os_state == CameraStatus::OsState::Running) && !s.sitea_stock && !s.boot_hook_armed;
     } else {
       // Legacy layout as read by the old Studio bridge
       s.os_running = s.status_magic == STATUS_MAGIC && !s.sitea_stock && s.btn[1] != BOOT_MAGIC;
@@ -691,50 +685,6 @@ Result<uint32_t> Camera::unload_to_rec() {
     return err("Lightbulb OS rejected 'back to REC' (rc " + std::to_string(r->rc) + ")" +
                (r->body.empty() ? "" : ": " + r->body));
   return r->seq;
-}
-
-Result<CameraStatus::RawLive> Camera::read_raw_live() {
-  CameraStatus::RawLive out{};
-  constexpr uint64_t RAW_LIVE_VA = 0x4C8C0F0A0ULL;
-  constexpr uint32_t RAW_LIVE_MAGIC = 0x5241574CU;  // "RAWL"
-  LB_READ(b, link_->read_bytes(RAW_LIVE_VA, 48));
-  if (b.size() < 48 || le32(b, 0) != RAW_LIVE_MAGIC) return out;
-  out.valid       = true;
-  out.state       = le32(b, 4);
-  out.frames      = le32(b, 8);
-  out.dropped     = le32(b, 12);
-  out.fps_x10     = le32(b, 16);
-  out.sd_mbps_x10 = le32(b, 20);
-  out.enc_us      = le32(b, 24);
-  out.elapsed_ms  = le32(b, 28);
-  out.bytes       = uint64_t(le32(b, 32)) | (uint64_t(le32(b, 36)) << 32);
-  out.width       = uint16_t(b[40] | (uint16_t(b[41]) << 8));
-  out.height      = uint16_t(b[42] | (uint16_t(b[43]) << 8));
-  out.codec_id    = b[44];
-  out.crop_id     = b[45];
-  out.rec_mode    = b[46];
-  out.stop_reason = b[47];
-  return out;
-}
-
-Result<ToolOutput> Camera::start_headless_raw(const StepProgress& progress) {
-  return link_->boot_headless(/*warm=*/true, progress);
-}
-
-Result<Camera::RigReply> Camera::raw_rec_start(uint8_t codec_id, uint8_t crop_id, uint8_t rec_mode, uint32_t max_frames) {
-  constexpr uint32_t RIG_RAW_START = 14;
-  uint32_t packed = uint32_t(codec_id) | (uint32_t(crop_id) << 8) | (uint32_t(rec_mode) << 16);
-  return rig_command(RIG_RAW_START, packed, max_frames);
-}
-
-Result<Camera::RigReply> Camera::raw_rec_stop() {
-  constexpr uint32_t RIG_RAW_STOP = 15;
-  return rig_command(RIG_RAW_STOP, 0, 0);
-}
-
-Result<Camera::RigReply> Camera::raw_sd_bench() {
-  constexpr uint32_t RIG_RAW_SDBENCH = 16;
-  return rig_command(RIG_RAW_SDBENCH, 0, 0);
 }
 
 }  // namespace lb

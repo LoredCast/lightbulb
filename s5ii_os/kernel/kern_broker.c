@@ -864,7 +864,9 @@ void kern_broker_disp_keep_gr1_hidden(void)
     volatile uint32_t *req_masks = (volatile uint32_t *)S5II_DISP_REQ_MASKS_VA;
     volatile uint32_t *eff_masks = (volatile uint32_t *)S5II_DISP_EFF_MASKS_VA;
     for (uint32_t pipe = 0; pipe < 4U; pipe++) {
-        if (((req_masks[pipe] | eff_masks[pipe]) & S5II_DISP_MASK_HUD_OVERLAY) != 0U) {
+        uint32_t rm = req_masks[pipe];
+        if ((rm & 0x0CU) == 0x0CU) continue;
+        if (((rm | eff_masks[pipe]) & S5II_DISP_MASK_HUD_OVERLAY) != 0U) {
             (void)submit_broker_req(BROK_OP_HIDE_GR1);
             return;
         }

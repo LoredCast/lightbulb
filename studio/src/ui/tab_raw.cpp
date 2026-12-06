@@ -1,6 +1,6 @@
-// Dedicated RAW Video tab: cinema monitor player, headless USB RAW camera remote,
-// compact scrollable clip library, scientific telemetry & pacing plot, DaVinci Resolve
-// CinemaDNG 1.4 export, and compact 64 MiB SD endurance readiness panel.
+// Dedicated RAW Video tab: cinema monitor player, compact scrollable clip library,
+// scientific telemetry & pacing plot, DaVinci Resolve CinemaDNG 1.4 export, and
+// compact 64 MiB SD endurance readiness panel.
 #include "ui/app.h"
 
 #include <SDL3/SDL.h>
@@ -120,6 +120,61 @@ void draw_hairline() {
   float w = ImGui::GetContentRegionAvail().x;
   dl->AddLine(p, {p.x + w, p.y}, col::Line, 1.0f);
   ImGui::Dummy({0, 4});
+}
+
+// Flat segmented NLE strip helper (crisp 3px corners, 1px hairline dividers — ZERO pills!)
+struct FlatStripCell {
+  const char* label;
+  float width;
+  bool accent;
+  const char* tip;
+};
+
+int draw_flat_strip(const char* id, const FlatStripCell* cells, int count, float h, float sc) {
+  ImGui::PushID(id);
+  float total_w = 0.0f;
+  for (int i = 0; i < count; ++i) total_w += cells[i].width;
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  auto* dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled(p, {p.x + total_w, p.y + h}, IM_COL32(16, 16, 16, 255), 3 * sc);
+
+  int clicked = -1;
+  float x = p.x;
+  ImGui::PushFont(fonts().mono, size::Small);
+  for (int i = 0; i < count; ++i) {
+    float cw = cells[i].width;
+    ImGui::SetCursorScreenPos({x, p.y});
+    ImGui::PushID(i);
+    bool hit = ImGui::InvisibleButton("##c", {cw, h});
+    bool hov = ImGui::IsItemHovered();
+    bool act = ImGui::IsItemActive();
+    if (hov && cells[i].tip) Tooltip("%s", cells[i].tip);
+    ImGui::PopID();
+
+    if (cells[i].accent) {
+      dl->AddRectFilled({x + 1, p.y + 1}, {x + cw - 1, p.y + h - 1},
+                        hov ? col::AccentHover : col::Accent, 2 * sc);
+    } else if (act) {
+      dl->AddRectFilled({x + 1, p.y + 1}, {x + cw - 1, p.y + h - 1}, IM_COL32(48, 48, 48, 255), 2 * sc);
+    } else if (hov) {
+      dl->AddRectFilled({x + 1, p.y + 1}, {x + cw - 1, p.y + h - 1}, IM_COL32(32, 32, 32, 255), 2 * sc);
+    }
+    if (i > 0) {
+      dl->AddLine({x, p.y + 3 * sc}, {x, p.y + h - 3 * sc}, IM_COL32(44, 44, 44, 255), 1.0f);
+    }
+    ImVec2 ts = ImGui::CalcTextSize(cells[i].label);
+    ImU32 fg = cells[i].accent ? col::Black : (hov ? col::Text : IM_COL32(210, 210, 210, 255));
+    dl->AddText({x + (cw - ts.x) * 0.5f, p.y + (h - ts.y) * 0.5f}, fg, cells[i].label);
+    if (hit) clicked = i;
+    x += cw;
+  }
+  ImGui::PopFont();
+
+  dl->AddRect(p, {p.x + total_w, p.y + h}, IM_COL32(48, 48, 48, 255), 3 * sc, 0, 1.0f);
+  ImGui::SetCursorScreenPos(p);
+  ImGui::Dummy({total_w, h});
+  ImGui::PopID();
+  return clicked;
 }
 
 // Custom cinema timeline scrubber with shaded In-Out trim region and crisp playhead.
@@ -472,54 +527,74 @@ void App::tab_raw() {
       raw_playing_ = false;
     }
 
-    // Crisp unified transport + trim + timecode row
+    // Unified flat NLE Transport + Timecode + Trim + Rate bar (ZERO pill buttons!)
     double real_fps = info.fps_measured > 0.5 ? info.fps_measured : 24.0;
     double cur_sec  = static_cast<double>(raw_frame_idx_) / real_fps;
     double tot_sec  = static_cast<double>(std::max(1, max_idx)) / real_fps;
+    float bar_h = 28 * sc;
 
-    if (PrimaryButton(raw_playing_ ? "Pause" : "Play")) {
-      raw_playing_ = !raw_playing_;
-      raw_last_step_ = Clock::now();
-    }
-    ImGui::SameLine(0, 4 * sc);
-    if (SecondaryButton("|<")) { raw_playing_ = false; raw_frame_idx_ = raw_trim_in_; }
-    ImGui::SameLine(0, 3 * sc);
-    if (SecondaryButton("<")) { raw_playing_ = false; raw_frame_idx_ = std::max(0, raw_frame_idx_ - 1); }
-    ImGui::SameLine(0, 3 * sc);
-    if (SecondaryButton(">")) { raw_playing_ = false; raw_frame_idx_ = std::min(max_idx, raw_frame_idx_ + 1); }
-    ImGui::SameLine(0, 3 * sc);
-    if (SecondaryButton(">|")) { raw_playing_ = false; raw_frame_idx_ = raw_trim_out_; }
-
-    Flow(120 * sc);
-    ImGui::SetNextItemWidth(116 * sc);
-    char rate_lbl[24];
-    if (real_fps < 23.0) std::snprintf(rate_lbl, sizeof rate_lbl, "24p (%.1fx)", 24.0 / real_fps);
-    else std::snprintf(rate_lbl, sizeof rate_lbl, "24p");
-    const char* rate_opts[2] = {"Real FPS", rate_lbl};
-    ImGui::Combo("##playrate", &raw_play_fps_mode_, rate_opts, 2);
-
-    Flow(ButtonWidth("In") + ButtonWidth("Out") + ButtonWidth("All") + 12 * sc);
-    if (SecondaryButton("In")) {
-      raw_trim_in_ = raw_frame_idx_;
-      if (raw_trim_out_ < raw_trim_in_) raw_trim_out_ = raw_trim_in_;
-    }
-    if (ImGui::IsItemHovered()) Tooltip("Set export In point to current frame (%d)", raw_frame_idx_);
-    ImGui::SameLine(0, 3 * sc);
-    if (SecondaryButton("Out")) {
-      raw_trim_out_ = raw_frame_idx_;
-      if (raw_trim_in_ > raw_trim_out_) raw_trim_in_ = raw_trim_out_;
-    }
-    if (ImGui::IsItemHovered()) Tooltip("Set export Out point to current frame (%d)", raw_frame_idx_);
-    if (raw_trim_in_ > 0 || raw_trim_out_ < max_idx) {
-      ImGui::SameLine(0, 3 * sc);
-      if (SecondaryButton("All")) { raw_trim_in_ = 0; raw_trim_out_ = max_idx; }
-    }
+    FlatStripCell xport[5] = {
+        {"|<", 28 * sc, false, "Jump to In point"},
+        {"<",  26 * sc, false, "Previous frame"},
+        {raw_playing_ ? "Pause" : "Play", 58 * sc, true, "Play / Pause"},
+        {">",  26 * sc, false, "Next frame"},
+        {">|", 28 * sc, false, "Jump to Out point"},
+    };
+    int xp = draw_flat_strip("##xport", xport, 5, bar_h, sc);
+    if (xp == 0) { raw_playing_ = false; raw_frame_idx_ = raw_trim_in_; }
+    else if (xp == 1) { raw_playing_ = false; raw_frame_idx_ = std::max(0, raw_frame_idx_ - 1); }
+    else if (xp == 2) { raw_playing_ = !raw_playing_; raw_last_step_ = Clock::now(); }
+    else if (xp == 3) { raw_playing_ = false; raw_frame_idx_ = std::min(max_idx, raw_frame_idx_ + 1); }
+    else if (xp == 4) { raw_playing_ = false; raw_frame_idx_ = raw_trim_out_; }
 
     ImGui::SameLine(0, 12 * sc);
-    ImGui::AlignTextToFramePadding();
     ImGui::PushFont(fonts().mono, size::Small);
+    float tc_y = ImGui::GetCursorPosY() + (bar_h - ImGui::GetTextLineHeight()) * 0.5f;
+    ImGui::SetCursorPosY(tc_y);
     TextDim("F %04d/%04d  ·  %.2fs / %.2fs", raw_frame_idx_, max_idx, cur_sec, tot_sec);
     ImGui::PopFont();
+
+    bool trimmed = (raw_trim_in_ > 0 || raw_trim_out_ < max_idx);
+    float trim_w = (trimmed ? 114 : 76) * sc;
+    float rate_w = 108 * sc;
+    if (!narrow_) {
+      float right_need = trim_w + rate_w + 10 * sc;
+      float avail_after = ImGui::GetContentRegionAvail().x;
+      if (avail_after > right_need + 12 * sc) {
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - right_need);
+      }
+    } else {
+      VSpace(4);
+    }
+
+    FlatStripCell trims[3] = {
+        {"In",  38 * sc, false, "Set export In point to current frame"},
+        {"Out", 38 * sc, false, "Set export Out point to current frame"},
+        {"All", 38 * sc, false, "Reset trim range to full clip"},
+    };
+    int tr = draw_flat_strip("##trim", trims, trimmed ? 3 : 2, bar_h, sc);
+    if (tr == 0) {
+      raw_trim_in_ = raw_frame_idx_;
+      if (raw_trim_out_ < raw_trim_in_) raw_trim_out_ = raw_trim_in_;
+    } else if (tr == 1) {
+      raw_trim_out_ = raw_frame_idx_;
+      if (raw_trim_in_ > raw_trim_out_) raw_trim_in_ = raw_trim_out_;
+    } else if (tr == 2) {
+      raw_trim_in_ = 0;
+      raw_trim_out_ = max_idx;
+    }
+
+    ImGui::SameLine(0, 8 * sc);
+    char r24[16];
+    if (real_fps < 23.0) std::snprintf(r24, sizeof r24, "24p");
+    else std::snprintf(r24, sizeof r24, "24p");
+    FlatStripCell rates[2] = {
+        {"Real", 54 * sc, raw_play_fps_mode_ == 0, "Play at actual recorded frame rate"},
+        {r24,    54 * sc, raw_play_fps_mode_ == 1, "Play at 24.0 fps (sped up if recorded slower)"},
+    };
+    int rt = draw_flat_strip("##rate", rates, 2, bar_h, sc);
+    if (rt == 0 || rt == 1) raw_play_fps_mode_ = rt;
 
     VSpace(6);
     draw_hairline();
@@ -527,7 +602,7 @@ void App::tab_raw() {
     // Compact Look & Luma Scope Strip (EV drag, WB dropdown, crisp monochrome histogram)
     if (ImGui::BeginTable("##look_row", narrow_ ? 1 : 2, ImGuiTableFlags_SizingStretchProp)) {
       if (!narrow_) {
-        ImGui::TableSetupColumn("ctrl", ImGuiTableColumnFlags_WidthStretch, 1.35f);
+        ImGui::TableSetupColumn("ctrl", ImGuiTableColumnFlags_WidthStretch, 1.2f);
         ImGui::TableSetupColumn("scope", ImGuiTableColumnFlags_WidthStretch, 1.0f);
       }
       ImGui::TableNextRow();
@@ -535,19 +610,19 @@ void App::tab_raw() {
       ImGui::AlignTextToFramePadding();
       TextSmallDim("EV");
       ImGui::SameLine(0, 6 * sc);
-      ImGui::SetNextItemWidth(115 * sc);
+      ImGui::SetNextItemWidth(104 * sc);
       if (ImGui::DragFloat("##ev", &raw_exposure_ev_, 0.05f, -3.0f, 4.0f, "%+.2f")) {
         raw_look_dirty_ = true;
       }
       if (ImGui::IsItemHovered()) Tooltip("Drag left/right to adjust preview exposure (double-click to type)");
       if (std::fabs(raw_exposure_ev_) > 0.01f) {
-        ImGui::SameLine(0, 4 * sc);
-        if (SecondaryButton("0")) { raw_exposure_ev_ = 0.0f; raw_look_dirty_ = true; }
+        ImGui::SameLine(0, 6 * sc);
+        if (LinkButton("Reset")) { raw_exposure_ev_ = 0.0f; raw_look_dirty_ = true; }
       }
       ImGui::SameLine(0, 14 * sc);
       TextSmallDim("WB");
       ImGui::SameLine(0, 6 * sc);
-      ImGui::SetNextItemWidth(110 * sc);
+      ImGui::SetNextItemWidth(106 * sc);
       static const char* kWbOpts[] = {"Daylight", "Tungsten", "Auto WB"};
       if (ImGui::Combo("##wb", &raw_wb_preset_, kWbOpts, 3)) {
         raw_look_dirty_ = true;
@@ -556,7 +631,7 @@ void App::tab_raw() {
       if (!narrow_) ImGui::TableSetColumnIndex(1);
       else { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); VSpace(4); }
       draw_luma_histogram(raw_hist_plot_, raw_preview_.clipped_pct,
-                          ImGui::GetContentRegionAvail().x, 38 * sc, sc);
+                          ImGui::GetContentRegionAvail().x, 34 * sc, sc);
       ImGui::EndTable();
     }
     EndCard();
@@ -564,27 +639,29 @@ void App::tab_raw() {
   }
 
   // =========================================================================
-  // 2. COMPACT 2-COLUMN WORKSPACE: CLIP LIBRARY (LEFT) + DAVINCI EXPORT (RIGHT)
+  // 2. BALANCED 2-COLUMN WORKSPACE: CLIP LIBRARY (LEFT) + DAVINCI EXPORT (RIGHT)
   // =========================================================================
+  float mid_card_h = narrow_ ? 0.0f : 210.0f * sc;
   if (ImGui::BeginTable("##raw_mid", narrow_ ? 1 : 2, ImGuiTableFlags_SizingStretchProp)) {
     if (!narrow_) {
-      ImGui::TableSetupColumn("lib", ImGuiTableColumnFlags_WidthStretch, 1.35f);
+      ImGui::TableSetupColumn("lib", ImGuiTableColumnFlags_WidthStretch, 1.38f);
       ImGui::TableSetupColumn("exp", ImGuiTableColumnFlags_WidthStretch, 1.0f);
     }
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
 
-    // --- Left: Compact Scrollable Clip List ---
+    // --- Left: Compact Scrollable Clip Library (header links, no chunky buttons) ---
     SectionLabel("CLIP LIBRARY");
-    BeginCard("raw_lib");
-    if (SecondaryButton("Open .BIN...", {0, 0}, !busy())) pick_raw_clip();
-    ImGui::SameLine(0, 6 * sc);
-    if (SecondaryButton("Rescan", {0, 0}, !scanning_)) scan_cards(false);
+    BeginCard("raw_lib", {0, mid_card_h});
     if (card) {
-      ImGui::SameLine(0, 10 * sc);
-      ImGui::AlignTextToFramePadding();
       TextSmallDim("%s", card->vol.label.c_str());
+    } else {
+      TextSmallDim("No SD card");
     }
+    ImGui::SameLine(0, 12 * sc);
+    if (!busy() && LinkButton("Open .BIN...")) pick_raw_clip();
+    ImGui::SameLine(0, 12 * sc);
+    if (!scanning_ && LinkButton("Rescan")) scan_cards(false);
     if (!raw_clip_error_.empty()) {
       VSpace(4);
       TextColored(col::Bad, "%s", raw_clip_error_.c_str());
@@ -593,7 +670,8 @@ void App::tab_raw() {
     if (sd_clips && !sd_clips->empty()) {
       constexpr ImGuiTableFlags kTbl = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
                                        ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp;
-      if (ImGui::BeginTable("##clips_tbl", 5, kTbl, {0, 132 * sc})) {
+      float tbl_h = narrow_ ? 132 * sc : std::max(96 * sc, ImGui::GetContentRegionAvail().y);
+      if (ImGui::BeginTable("##clips_tbl", 5, kTbl, {0, tbl_h})) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Clip",   ImGuiTableColumnFlags_WidthStretch, 1.25f);
         ImGui::TableSetupColumn("Raster", ImGuiTableColumnFlags_WidthStretch, 1.15f);
@@ -623,7 +701,7 @@ void App::tab_raw() {
         ImGui::EndTable();
       }
     } else {
-      TextSmallWrappedDim("No RAW*.BIN clips on SD card yet. Record via Camera Remote below or on camera, or click Open .BIN...");
+      TextSmallWrappedDim("No RAW*.BIN clips on SD card yet. Record on camera in Lightbulb OS -> RAW VIDEO, or click Open .BIN...");
     }
     EndCard();
 
@@ -632,15 +710,27 @@ void App::tab_raw() {
     else { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); VSpace(10); }
 
     SectionLabel("DAVINCI RESOLVE CINEMADNG 1.4");
-    BeginCard("raw_exp");
+    BeginCard("raw_exp", {0, mid_card_h});
     if (raw_clip_) {
       const auto& info = raw_clip_->info;
       int n_sel = std::max(1, raw_trim_out_ - raw_trim_in_ + 1);
       uint64_t est_bytes = static_cast<uint64_t>(n_sel) * info.width * info.height * 2ULL;
 
-      ImGui::PushFont(fonts().mono, size::Small);
-      TextDim("Range: %d–%d (%d frames)  ·  ~%s", raw_trim_in_, raw_trim_out_, n_sel, fmt_size(est_bytes).c_str());
-      ImGui::PopFont();
+      if (ImGui::BeginTable("##exp_spec", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn(); TextSmallDim("Trim Range");
+        ImGui::TableNextColumn();
+        ImGui::PushFont(fonts().mono, size::Small);
+        ImGui::Text("%d – %d (%d f)", raw_trim_in_, raw_trim_out_, n_sel);
+        ImGui::PopFont();
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn(); TextSmallDim("Est. Output");
+        ImGui::TableNextColumn();
+        ImGui::PushFont(fonts().mono, size::Small);
+        ImGui::Text("~%s (16-bit DNG)", fmt_size(est_bytes).c_str());
+        ImGui::PopFont();
+        ImGui::EndTable();
+      }
       VSpace(6);
 
       static const char* kFpsLabels[] = {
@@ -651,12 +741,9 @@ void App::tab_raw() {
           "29.970 fps (30000/1001)",
           "30.000 fps (30/1)",
       };
-      TextSmallDim("CinemaDNG Frame Rate Tag (51044)");
+      TextSmallDim("Frame Rate Tag (51044)");
       ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
       ImGui::Combo("##exp_fps", &raw_export_fps_idx_, kFpsLabels, 6);
-      if (info.fps_measured < 20.0 && raw_export_fps_idx_ == 0) {
-        TextSmallWrappedDim("Clip recorded at %.1f fps. Pick 24.000 fps to play back sped up at 24p in Resolve.", info.fps_measured);
-      }
 
       VSpace(8);
       if (PrimaryButton("Export CinemaDNG Sequence...", {ImGui::GetContentRegionAvail().x, 0}, !busy())) {
@@ -670,16 +757,13 @@ void App::tab_raw() {
       }
 
       if (last_raw_export_) {
-        VSpace(6);
-        TextColored(col::Ok, "Exported %u frames (%d/%d fps, %s)",
+        VSpace(4);
+        TextColored(col::Ok, "Exported %u f (%d/%d fps, %s)",
                     static_cast<unsigned>(last_raw_export_->frames_exported),
                     last_raw_export_->fps_num, last_raw_export_->fps_den,
                     fmt_size(last_raw_export_->bytes_written).c_str());
-        TextSmallWrappedDim("%s", last_raw_export_->out_dir.string().c_str());
-        VSpace(4);
-        if (SecondaryButton("Copy folder path")) {
-          copy_text(last_raw_export_->out_dir.string(), "CinemaDNG folder path");
-        }
+        ImGui::SameLine(0, 8 * sc);
+        if (LinkButton("Copy path")) copy_text(last_raw_export_->out_dir.string(), "CinemaDNG folder path");
       }
     } else {
       TextSmallWrappedDim("Select a clip from the library or open a .BIN file to configure and export a DaVinci Resolve-ready Panasonic DC-S5M2 CinemaDNG 1.4 sequence.");
@@ -690,98 +774,7 @@ void App::tab_raw() {
   }
 
   // =========================================================================
-  // 3. HEADLESS USB CAMERA RAW REMOTE CONTROL (DESKTOP & ANDROID SMARTPHONE!)
-  // =========================================================================
-  VSpace(10);
-  SectionLabel("CAMERA RAW REMOTE (HEADLESS USB — NO ON-CAMERA OS UI NEEDED)");
-  BeginCard("raw_remote");
-  {
-    const auto& rl = cam_.raw_live;
-    bool live_rec   = cam_connected_ && cam_.os_running && rl.valid && (rl.state == 1 || rl.state == 2);
-    bool live_bench = cam_connected_ && cam_.os_running && rl.valid && (rl.state == 5);
-
-    if (!cam_connected_) {
-      TextSmallWrappedDim("Connect your S5 II in Service Mode over USB (works on PC and Android smartphone via USB-C) to adjust settings and start/stop RAW recording headlessly without booting the full on-camera UI.");
-    } else if (!cam_.pre.ok) {
-      TextColored(col::Bad, "Connected camera is not supported (%s).", cam_.pre.explain().c_str());
-    } else {
-      // Status line
-      ImGui::PushFont(fonts().mono, size::Small);
-      if (live_rec) {
-        TextColored(col::Bad, "● %s", rl.state == 2 ? "FLUSHING" : "REC");
-        ImGui::SameLine(0, 10 * sc);
-        ImGui::Text("%02u:%02u  ·  F:%04u  ·  %u.%u fps  ·  %u.%u MB/s  ·  enc %ums  ·  drop %u  ·  %s",
-                    static_cast<unsigned>(rl.elapsed_ms / 60000U),
-                    static_cast<unsigned>((rl.elapsed_ms / 1000U) % 60U),
-                    static_cast<unsigned>(rl.frames),
-                    static_cast<unsigned>(rl.fps_x10 / 10U), static_cast<unsigned>(rl.fps_x10 % 10U),
-                    static_cast<unsigned>(rl.sd_mbps_x10 / 10U), static_cast<unsigned>(rl.sd_mbps_x10 % 10U),
-                    static_cast<unsigned>(rl.enc_us / 1000U),
-                    static_cast<unsigned>(rl.dropped),
-                    fmt_size(rl.bytes).c_str());
-      } else if (live_bench) {
-        TextColored(col::Warn, "● 64M SD CARD ENDURANCE TEST RUNNING ON CAMERA...");
-      } else {
-        TextColored(col::Ok, "● READY");
-        ImGui::SameLine(0, 10 * sc);
-        TextDim("Sensor: %s  ·  Daemon: %s",
-                cam_.imx_label.empty() ? "live" : cam_.imx_label.c_str(),
-                cam_.os_running ? (cam_.headless ? "Headless active" : "Lightbulb OS active")
-                                : "Auto-starts silently on Record");
-      }
-      ImGui::PopFont();
-
-      VSpace(6);
-      static const char* kModes[] = {"STREAM (Continuous)", "BURST (DDR Max-FPS)"};
-      static const char* kCodecs[] = {
-          "LOG7 5:1 Lossy HQ (V30)",
-          "LOG6 6:1 Compact (V30)",
-          "LOG8 4:1 HQ (70dB)",
-          "LOG8 Fast (No DPCM)",
-          "HW12P 12-bit (0ms Burst)",
-          "LOSSLESS12 (Bit-Exact)",
-          "LOG9 1:1 Shadows",
-      };
-      static const char* kCrops[] = {"1080P (24p V30)", "2.39:1 Scope", "16:9 Wide", "Full Sensor (OG)"};
-
-      if (ImGui::BeginTable("##rem_cfg", narrow_ ? 1 : 3, ImGuiTableFlags_SizingStretchSame)) {
-        ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0);
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-        ImGui::Combo("##rmode", &remote_mode_idx_, kModes, 2);
-        if (!narrow_) ImGui::TableSetColumnIndex(1);
-        else { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); }
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-        ImGui::Combo("##rcodec", &remote_codec_idx_, kCodecs, 7);
-        if (!narrow_) ImGui::TableSetColumnIndex(2);
-        else { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); }
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-        ImGui::Combo("##rcrop", &remote_crop_idx_, kCrops, 4);
-        ImGui::EndTable();
-      }
-
-      VSpace(6);
-      if (live_rec) {
-        if (DangerButton("Stop Recording", {0, 0}, !busy())) raw_remote_stop();
-      } else {
-        if (PrimaryButton("Start RAW Recording", {0, 0}, !busy() && !live_bench)) raw_remote_start();
-      }
-      Flow(ButtonWidth("64M SD Test"));
-      if (SecondaryButton("64M SD Test", {0, 0}, !busy() && !live_rec && !live_bench)) raw_remote_sdbench();
-      if (cam_.os_running) {
-        Flow(ButtonWidth("Unload Daemon"));
-        if (SecondaryButton("Unload Daemon", {0, 0}, !busy() && !live_rec && !live_bench)) raw_remote_unload();
-      }
-      if (!remote_msg_.empty()) {
-        VSpace(4);
-        TextColored(remote_msg_ok_ ? col::TextDim : col::Bad, "%s", remote_msg_.c_str());
-      }
-    }
-  }
-  EndCard();
-
-  // =========================================================================
-  // 4. SCIENTIFIC TELEMETRY TABLE & FRAME PACING FIGURE
+  // 3. SCIENTIFIC TELEMETRY TABLE & FRAME PACING FIGURE
   // =========================================================================
   if (raw_clip_) {
     const auto& info = raw_clip_->info;
