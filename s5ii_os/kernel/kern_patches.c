@@ -249,7 +249,8 @@ bool kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes
             { 0x1D158420U, 0x1D158450U }, { 0x1D15AF40U, 0x1D15AF60U }, { 0x1D15BC20U, 0x1D15BC50U },
             { 0x1D253010U, 0x1D253050U }, { 0x1D2AC41CU, 0x1D2AC428U }, { 0x1D2ACA20U, 0x1D2ACE00U },
             { 0x1D2AEA10U, 0x1D2AEA50U },
-            { 0x1D2AEE70U, 0x1D2AEE90U }, { 0x1D2F5750U, 0x1D2F5780U }, { 0x1D3287E0U, 0x1D328820U },
+            { 0x1D2AEE70U, 0x1D2AEE90U }, { 0x1D2F5750U, 0x1D2F5780U }, { 0x1D325440U, 0x1D325480U },
+            { 0x1D3287E0U, 0x1D328820U }, { 0x1D363B50U, 0x1D363BC4U },
             { 0x1F5372A0U, 0x1F5374D0U }, { 0x1F560AA0U, 0x1F560AB0U }, { 0x1F7A3388U, 0x1F7A3398U },
             { 0x1F8DCD58U, 0x1F8DCD68U },
         };

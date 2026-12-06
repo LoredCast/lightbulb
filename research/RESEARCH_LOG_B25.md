@@ -201,3 +201,12 @@ Demosaic, defect-pixel correction and compression always stay on. RAW is the onl
   - Clip 61 (`6k_xpan83_48p`, C4K `4096×1536`): `W/H = 0.9982` (`+0.9%` vs OG, fixed from `1.340`).
 - Checked all 6 code references to `ISP_CROP` (`0x1_1EAB_EFE0`) in `rtdump.bin` (`0x1_1D2A_C438`, `D010`, `D4B8`, `D610`, `E640`, `E6D8`): only the APS-C C4K (`0x0094`) path at `0x1_1D2A_C41C`/`C424` bypassed the table for video recording. All other recording modes (`6k_xpan_24p`, `3k_og_*`, `full_height_48p`, `ff_12bit_48p`, `2k_og_*`, `3k_scope_hfr`, `3k_ultra_hfr`) read `ISP_CROP` directly with matching crop-to-file ratios. `[PROVEN]`
 - Promoted `6k_xpan240_48p` and `6k_xpan83_48p` out of Experimental into Tested in Studio 2.4.0 / Lightbulb OS 1.7, and retired the obsolete 12%-stretched `6k_xpan_48p` and `6k_xpan_60p` from Studio/OS (`30` modes total). `6k_xpan240_60p` and `6k_xpan83_60p` stay in Experimental until 50p/59.94p stability is tested.
+
+## True Live View candidates on `nightly` (2026-12-06, `rtdump.elf` + `s5unlockv2` comparison)
+
+- Compared `s5unlockv2`'s working live-view letterboxing (`hook_lv` at `0x0679FA9A` on S5, remapping packed `(h<<16)|w` aspect `16:9`/`256:135` without touching `get_movie_aspect`) against S5 II FW 3.7 `rtdump.elf`: `[PROVEN]` in code, `[UNKNOWN]` on camera.
+- Full S5 II live-view display plane chain:
+  `0x1_1D37_5800` (aspect enum) -> `0x1_1D36_3B20` (maps enum to `(w,h)`, only 2 callers `0x1_1D25_53E0/524`, no `0x900` case: `0x600 -> 256:135` at `B5C/B64`, default `-> 16:9` at `BB4/BBC`) -> `0x1_1D25_07A0` -> `0x1_1D14_8720` (IPC to `img_ctrl_mon_sub.c`) -> `0x1_1D32_54E0` (`panel_calc_rect`, called 4× for LCD/EVF/HDMI) -> `0x1_1D32_5440` (`disp_letterbox_wrapper`, 10 live-view callers) -> `0x1_1D32_5370` (`calc_letterbox_rect`, computes centered letterbox/pillarbox plane rect from `x1=(panel_h<<32)|panel_w` and `x2=(content_h<<32)|content_w`).
+- Bundled both candidates into `_lv_aspect_ops()` on `nightly` (applied automatically with each XPan / Open Gate / Scope mode; `get_movie_aspect` stays stock):
+  1. `0x1_1D36_3B5C/64/B4/BC` (4 `code32` words): sets monitor-IPC `16:9` and `256:135` outputs to `(asp_w, asp_h)` / `(c4k_w, c4k_h)`.
+  2. `0x1_1D32_5444..5474` (13 `code32` words in-place inside `disp_letterbox_wrapper`'s dead `{0,0}` check): remaps incoming `x2 == (9<<32)|16` and `(135<<32)|256` to the mode's aspect ratio before branching to `0x1_1D32_54B4` (`bl 0x11d325370`). Both ranges marked soft in `soft_cell()`.

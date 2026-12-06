@@ -74,6 +74,7 @@ const ModeCatalog& builtin_modes() {
 static bool soft_cell(uint64_t a) {
   if (a >= 0x11EABEF00 && a < 0x11EABEFE0) return true;
   if (a >= 0x11EAC99E0 && a < 0x11EAC9A40) return true;
+  if ((a >= 0x11D325440 && a < 0x11D325480) || (a >= 0x11D363B50 && a < 0x11D363BC4)) return true;
   for (uint64_t lo : {0x11D14E320ull, 0x11D14F818ull, 0x11D158438ull, 0x11D15BC30ull, 0x11D253020ull, 0x11D2F5770ull,
                       0x11D2F5760ull, 0x11D328800ull})
     if (a == lo || a == lo + 4) return true;

@@ -201,6 +201,8 @@ def soft_cell(a):
     the other mode's sensor area at its own size."""
     if 0x11EABEF00 <= a < 0x11EABEFE0 or 0x11EAC99E0 <= a < 0x11EAC9A40:
         return True
+    if 0x11D325440 <= a < 0x11D325480 or 0x11D363B50 <= a < 0x11D363BC4:
+        return True
     for lo in (0x11D14E320, 0x11D14F818, 0x11D158438, 0x11D15BC30, 0x11D253020, 0x11D2F5770, 0x11D2F5760, 0x11D328800):
         if a in (lo, lo + 4):
             return True
