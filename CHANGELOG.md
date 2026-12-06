@@ -1,5 +1,12 @@
 # Changelog
 
+## OS 1.7.2
+
+**Safe clean-unload by default (boot hook disabled)**
+- Disabled the exit `AF-ON + DISP` boot hook in Lightbulb OS so exiting (including *Exit to Record* and `RIG_CMD_QUIT`) never leaves a hook armed in `TSK4302` or code cave `0x1_1FCF_0000`.
+- Hardened shutdown to unconditionally restore `TSK4302` Site A (`0x97FFFCAC`) and Site B (`0x97F09EBC`), restore `op 0x66` (`0xAA0003E4`), zero trampoline `0x1_1FCF_0270`, scrub stale boot-hook magic, and flush SMP I-cache.
+- Legacy `keep_boot_hook=1` entries in saved `\DATA\BULBCFG.TXT` files are safely ignored.
+
 ## Studio 2.4.1, OS 1.7.1
 
 **True Live View aspect ratio for non-16:9 recording modes** ([B25](research/RESEARCH_LOG_B25.md))
