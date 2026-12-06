@@ -518,13 +518,12 @@ static void adjust_selected_row(int dir)
             break;
         }
         case RK_EXIT_TO_REC: {
-            /* Keep SW/DRAM patches active, arm volatile AF-ON+DISP SD reboot hook
-             * in cave 0x1_1FCF_0000 (outside 180 MiB video ring!), save config,
-             * and unload Lightbulb OS for 100% crash-free video recording! */
+            /* Keep SW/DRAM patches active, save config, and cleanly unload Lightbulb OS
+             * with ALL hooks removed (zero boot-hook persistence) for safe video recording! */
             lantern_settings_t s = *kern_get_settings();
             sync_settings_from_patches(&s);
             s.tdnr_keep_on_exit = 1U;
-            s.keep_boot_hook    = 1U;
+            s.keep_boot_hook    = 0U;
             kern_apply_settings(&s);
             (void)kern_settings_save_sd();
             kern_request_shutdown();
