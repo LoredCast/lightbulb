@@ -348,6 +348,10 @@ typedef struct {
     char     detail[64];
 } lantern_raw_probe_summary_t;
 
+typedef void (*lantern_sd_bench_cb_t)(uint32_t pass_idx, uint32_t pass_total,
+                                      const char *chunk_label, uint32_t mbps_x10,
+                                      bool finished_pass, void *ctx);
+
 typedef struct {
     uint32_t total_bytes;
     uint32_t chunk_bytes;
@@ -572,6 +576,8 @@ typedef struct lantern_svc_table {
     int      (*capture_frame_probe)(lantern_frame_probe_t *out);
     int      (*capture_raw_probe_export)(lantern_raw_probe_summary_t *out);
     int      (*capture_sd_bench)(uint32_t total_mib, lantern_sd_bench_result_t *out);
+    int      (*capture_sd_bench_prog)(uint32_t total_mib, lantern_sd_bench_result_t *out,
+                                      lantern_sd_bench_cb_t cb, void *cb_ctx);
     int      (*capture_raw_tap_1frame)(lantern_raw_tap_result_t *out);
     int      (*capture_raw_fmt_probe)(lantern_raw_fmt_result_t *out);
     int      (*capture_raw_record)(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *out,

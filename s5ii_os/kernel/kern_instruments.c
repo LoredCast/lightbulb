@@ -976,7 +976,8 @@ int kern_inst_raw_probe_export(lantern_raw_probe_summary_t *out)
  * Sweeps direct dfs_write() chunk sizes: 64 KiB, 256 KiB, 1 MiB, 4 MiB
  * (16 MiB per pass on camera, bounded on host test). Pure integer math (0 FP!).
  * ============================================================================ */
-int kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out)
+int kern_inst_sd_bench_prog(uint32_t total_mib, lantern_sd_bench_result_t *out,
+                            lantern_sd_bench_cb_t cb, void *cb_ctx)
 {
     if (!g_frame_pool || g_frame_pool_cap < 65536U || !g_export_buf || g_export_cap < 4096U)
         return -1;
@@ -1022,6 +1023,7 @@ int kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out)
     uint32_t best_total_ms = 0, best_chunks = 0, best_bytes = 0;
 
     for (uint32_t s = 0; s < 4U; s++) {
+        if (cb) cb(s, 4U, k_sweep_lbl[s], 0U, false, cb_ctx);
         uint32_t dfs_chunk = k_sweep_kib[s] * 1024U;
         uint32_t io_bytes  = (dfs_chunk >= 1048576U) ? dfs_chunk : 1048576U;
         if (io_bytes > fill_bytes) io_bytes = fill_bytes;
@@ -1038,6 +1040,7 @@ int kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out)
                     "SWEEP %-4s %u 0 0 0.0 0 0 0 %d\n",
                     k_sweep_lbl[s], (unsigned)dfs_chunk, fd);
             }
+            if (cb) cb(s, 4U, k_sweep_lbl[s], 0U, true, cb_ctx);
             continue;
         }
 
@@ -1078,6 +1081,7 @@ int kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out)
         uint64_t mbps10_u64 = (rc == 0) ? (((uint64_t)wrote_tot * 240ULL) / total_ticks) : 0ULL;
         uint32_t mbps10 = (mbps10_u64 > 99999ULL) ? 99999U : (uint32_t)mbps10_u64;
         res.sweep_mbps_x10[s] = mbps10;
+        if (cb) cb(s, 4U, k_sweep_lbl[s], mbps10, true, cb_ctx);
 
         if (pos + 120U < cap) {
             pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
@@ -1123,20 +1127,30 @@ int kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out)
     res.avg_chunk_ms   = best_avg_ms;
     res.max_chunk_ms   = best_max_ms;
 
-    const char *v2k_raw  = (best_mbps10 >= 1000U) ? "PASS" : "TOO_SLOW";
-    const char *v2k_comp = (best_mbps10 >= 550U)  ? "PASS" : "TOO_SLOW";
-    const char *v3k_comp = (best_mbps10 >= 1150U) ? "PASS" : "TOO_SLOW";
+    const char *rating = (best_mbps10 >= 1050U) ? "EXCELLENT_V90" :
+                         (best_mbps10 >= 500U)  ? "GREAT_V60" :
+                         (best_mbps10 >= 320U)  ? "GOOD_V30" :
+                         (best_mbps10 >= 200U)  ? "FAIR_BASIC" : "TOO_SLOW";
+    const char *v2k_scope = (best_mbps10 >= 210U) ? "PASS" : "BURST_ONLY";
+    const char *v2k_log8  = (best_mbps10 >= 330U) ? "PASS" : "BURST_ONLY";
+    const char *v2k_loss  = (best_mbps10 >= 490U) ? "PASS" : "BURST_ONLY";
+    const char *v3k_cont  = (best_mbps10 >= 730U) ? "PASS" : "BURST_ONLY";
 
-    if (pos + 256U < cap) {
+    if (pos + 320U < cap) {
         pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
             "BEST_CHUNK_KIB=%u\n"
             "SUSTAINED_MBPS=%u.%u\n"
-            "VERDICT_2K_OG_24P_RAW12=%s\n"
-            "VERDICT_2K_OG_24P_2TO1=%s\n"
-            "VERDICT_3K_OG_24P_2TO1=%s\n",
+            "CARD_RATING=%s\n"
+            "MAX_CHUNK_MS=%u\n"
+            "VERDICT_2K_SCOPE_24P=%s\n"
+            "VERDICT_2K_OG_LOG8_24P=%s\n"
+            "VERDICT_2K_OG_LOSSLESS_24P=%s\n"
+            "VERDICT_3K_OG_24P=%s\n"
+            "# END_SDBENCH\n",
             (unsigned)best_kib,
             (unsigned)(best_mbps10 / 10U), (unsigned)(best_mbps10 % 10U),
-            v2k_raw, v2k_comp, v3k_comp);
+            rating, (unsigned)best_max_ms,
+            v2k_scope, v2k_log8, v2k_loss, v3k_cont);
     }
 
     char rep_path[64];
@@ -1160,6 +1174,11 @@ int kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out)
     lantern_log_printf("INST: sd_bench %s\n", res.detail);
     if (out) *out = res;
     return wrc;
+}
+
+int kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out)
+{
+    return kern_inst_sd_bench_prog(total_mib, out, NULL, NULL);
 }
 
 /* ============================================================================

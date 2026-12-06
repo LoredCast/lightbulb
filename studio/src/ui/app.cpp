@@ -1002,9 +1002,16 @@ void App::scan_cards(bool quiet) {
         }
         auto build = inspect_local_build(bulb, quiet);
         std::map<std::string, BulbConfig> cfgs;
-        for (auto& c : cards)
-          if (auto r = read_bulbcfg(c.vol.mount)) cfgs[c.vol.mount.string()] = *r;
-        ctx.post([this, cards, build, cfgs] {
+        std::map<std::string, SdBenchReport> benches;
+        std::map<std::string, std::vector<RawClipInfo>> clips;
+        for (auto& c : cards) {
+          std::string key = c.vol.mount.string();
+          if (auto r = read_bulbcfg(c.vol.mount)) cfgs[key] = *r;
+          if (auto b = read_sd_bench(c.vol.mount)) benches[key] = *b;
+          auto rc = scan_sd_raw_clips(c.vol.mount);
+          if (!rc.empty()) clips[key] = std::move(rc);
+        }
+        ctx.post([this, cards, build, cfgs, benches, clips] {
           bool changed = cards.size() != cards_.size();
           if (!changed) {
             for (size_t i = 0; i < cards.size(); ++i)
@@ -1014,6 +1021,8 @@ void App::scan_cards(bool quiet) {
           cards_ = cards;
           build_ = build;
           card_cfg_ = cfgs;
+          card_sdbench_ = benches;
+          card_raw_clips_ = clips;
           cards_scanned_ = true;
           scanning_ = false;
           if (!selected_card()) {
@@ -1027,6 +1036,24 @@ void App::scan_cards(bool quiet) {
         return {};
       },
       quiet);
+}
+
+void App::export_raw_clip(const RawClipInfo& clip) {
+  folder_picked([clip](App& a, std::string out_dir) {
+    a.last_raw_export_.reset();
+    a.jobs_.submit(
+        "Exporting CinemaDNG (" + clip.name + ")",
+        [&a, clip, dst = fs::path(out_dir)](JobContext& ctx) -> Status {
+          auto r = export_s5rv_to_cinemadng(clip.path, dst, [&](const std::string& st, float f) {
+            ctx.progress(st, f);
+            return !ctx.cancelled();
+          });
+          if (!r) return err(r.error());
+          auto rep = *r;
+          ctx.post([&a, rep] { a.last_raw_export_ = rep; });
+          return {};
+        });
+  });
 }
 
 void App::deploy() {

@@ -140,6 +140,8 @@ void     kern_inst_timing_sample(lantern_timing_sample_t *out);
 int      kern_inst_frame_probe(lantern_frame_probe_t *out);
 int      kern_inst_raw_probe_export(lantern_raw_probe_summary_t *out);
 int      kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out);
+int      kern_inst_sd_bench_prog(uint32_t total_mib, lantern_sd_bench_result_t *out,
+                                 lantern_sd_bench_cb_t cb, void *cb_ctx);
 int      kern_inst_raw_tap_1frame(lantern_raw_tap_result_t *out);
 void     kern_raw_rec_init(void *frame_pool, size_t frame_pool_bytes,
                            void *export_mem, size_t export_bytes);

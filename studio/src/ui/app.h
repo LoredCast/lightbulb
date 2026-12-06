@@ -17,6 +17,7 @@
 #include "core/camera.h"
 #include "core/jobs.h"
 #include "core/log.h"
+#include "core/raw_dng.h"
 #include "core/sd_card.h"
 #include "core/settings.h"
 #include "core/updates.h"
@@ -74,6 +75,9 @@ class App {
   // SD
   std::vector<SdCard> cards_;
   std::map<std::string, BulbConfig> card_cfg_;
+  std::map<std::string, SdBenchReport> card_sdbench_;
+  std::map<std::string, std::vector<RawClipInfo>> card_raw_clips_;
+  std::optional<RawExportReport> last_raw_export_;
   LocalBuild build_;
   std::string sel_card_;  // mount path
   bool cards_scanned_ = false;
@@ -186,6 +190,7 @@ class App {
   // ---- actions (each submits a job)
   void scan_cards(bool quiet);
   void deploy();
+  void export_raw_clip(const RawClipInfo& clip);
   void eject();
   void rebuild();
   void poll_camera();

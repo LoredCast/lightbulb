@@ -42,6 +42,9 @@ static bool         g_have_bench   = false;
 static bool         g_have_tap     = false;
 static bool         g_have_fmt     = false;
 static bool         g_have_rec     = false;
+static bool         g_show_sd_card = false; /* User-friendly SD speed verdict overlay */
+static uint32_t     g_sd_prog_pass = 0;     /* 0..4 live pass index while running */
+static bool         g_sd_running   = false;
 static uint8_t      g_rec_mode     = S5RV_REC_STREAM;     /* default: Continuous V30 stream */
 static uint8_t      g_rec_codec    = S5RV_CODEC_LOG8_DPCM;/* default: V30 24p Log-RAW */
 static uint8_t      g_rec_crop     = S5RV_CROP_FULL;      /* default: native Open Gate */
@@ -177,21 +180,61 @@ static void wb_do_raw_probe(void)
     wb_refresh_summary();
 }
 
+static void wb_sd_bench_prog_cb(uint32_t pass_idx, uint32_t pass_total,
+                                const char *chunk_label, uint32_t mbps_x10,
+                                bool finished_pass, void *ctx)
+{
+    (void)ctx;
+    if (!g_svc) return;
+    const lantern_theme_t *th = g_svc->get_theme();
+    if (pass_idx < 4U) {
+        if (finished_pass) g_sd_bench.sweep_mbps_x10[pass_idx] = mbps_x10;
+        g_sd_prog_pass = finished_pass ? (pass_idx + 1U) : pass_idx;
+    }
+    if (finished_pass) {
+        snprintf(g_msg, sizeof(g_msg), "SD Test [%u/%u] %s done: %u.%u MB/s",
+                 (unsigned)(pass_idx + 1U), (unsigned)pass_total, chunk_label,
+                 (unsigned)(mbps_x10 / 10U), (unsigned)(mbps_x10 % 10U));
+        g_msg_col = (mbps_x10 >= 320U) ? th->ok : th->accent;
+    } else {
+        snprintf(g_msg, sizeof(g_msg), "SD Test [%u/%u] Testing %s write speed...",
+                 (unsigned)(pass_idx + 1U), (unsigned)pass_total, chunk_label);
+        g_msg_col = th->warn;
+    }
+    wb_render();
+}
+
 static void wb_do_sd_bench(void)
 {
-    if (!g_svc || !g_svc->capture_sd_bench) return;
+    if (!g_svc || (!g_svc->capture_sd_bench_prog && !g_svc->capture_sd_bench)) return;
     const lantern_theme_t *th = g_svc->get_theme();
-    snprintf(g_msg, sizeof(g_msg), "Sweeping SD Write 64K/256K/1M/4M (16 MiB each)...");
+    memset(&g_sd_bench, 0, sizeof(g_sd_bench));
+    g_sd_running   = true;
+    g_show_sd_card = true;
+    g_sd_prog_pass = 0U;
+    snprintf(g_msg, sizeof(g_msg), "Testing SD card write speed (4 passes, ~3 sec)...");
     g_msg_col = th->warn;
     wb_render();
 
-    int rc = g_svc->capture_sd_bench(16U, &g_sd_bench);
+    int rc = g_svc->capture_sd_bench_prog
+                 ? g_svc->capture_sd_bench_prog(16U, &g_sd_bench, wb_sd_bench_prog_cb, NULL)
+                 : g_svc->capture_sd_bench(16U, &g_sd_bench);
+    g_sd_running = false;
     if (rc == 0) {
-        g_have_bench = true;
-        snprintf(g_msg, sizeof(g_msg), "SDBENCH: %s", g_sd_bench.detail);
-        g_msg_col = (g_sd_bench.mbps_x10 >= 550U) ? th->ok : th->warn;
+        g_have_bench   = true;
+        g_sd_prog_pass = 4U;
+        uint32_t m10 = g_sd_bench.mbps_x10;
+        const char *verdict = (m10 >= 1050U) ? "EXCELLENT (V90+)" :
+                              (m10 >= 500U)  ? "GREAT (V60+)" :
+                              (m10 >= 320U)  ? "GOOD (V30 OK)" :
+                              (m10 >= 200U)  ? "FAIR (2K Scope/Burst)" : "SLOW (Burst only)";
+        snprintf(g_msg, sizeof(g_msg), "SD CARD %s: %u.%u MB/s (max stall %ums) [SET=Back]",
+                 verdict, (unsigned)(m10 / 10U), (unsigned)(m10 % 10U),
+                 (unsigned)g_sd_bench.max_chunk_ms);
+        g_msg_col = (m10 >= 320U) ? th->ok : ((m10 >= 200U) ? th->warn : th->err);
     } else {
-        snprintf(g_msg, sizeof(g_msg), "SDBENCH FAILED rc=%d", rc);
+        g_show_sd_card = false;
+        snprintf(g_msg, sizeof(g_msg), "SD Speed Test FAILED rc=%d (check card lock/free space)", rc);
         g_msg_col = th->err;
     }
     wb_refresh_summary();
@@ -429,6 +472,79 @@ static void wb_render(void)
             uint8_t col = (s->quality == LANTERN_CAP_COMPLETE) ? th->ok : th->warn;
             g_svc->disp_draw_text_ex(20, 158 + (int)i * row_h, line, col, LCOL_TRANSP, 1, sy_row);
         }
+    } else if (g_show_sd_card) {
+        /* User-friendly SD Card Speed Test Live Progress & Verdict Screen */
+        uint32_t best = g_sd_bench.mbps_x10;
+        const char *grade_title = g_sd_running ? "MEASURING SD CARD WRITE SPEED..." :
+                                  (best >= 1050U) ? "CARD OK: EXCELLENT (PRO V90+)" :
+                                  (best >= 500U)  ? "CARD OK: GREAT (FAST V60+)" :
+                                  (best >= 320U)  ? "CARD OK: GOOD (V30 READY)" :
+                                  (best >= 200U)  ? "CARD FAIR: BASIC SPEED" :
+                                                    "CARD TOO SLOW FOR STREAMING";
+        const char *grade_sub = g_sd_running ? "Writing 4 test passes (64K / 256K / 1M / 4M) - do not eject" :
+                                (best >= 1050U) ? "Ready for continuous 2K & 3K RAW video!" :
+                                (best >= 500U)  ? "Ready for 2K Open Gate Lossless 24p + 3K Burst!" :
+                                (best >= 320U)  ? "Ready for 2K RAW Continuous + 3K Open Gate DDR Burst!" :
+                                (best >= 200U)  ? "OK for 2K 2.39:1 RAW Continuous & DDR Burst mode." :
+                                                  "Use DDR BURST mode or upgrade to a V30/V60 SD card.";
+        uint8_t gcol = g_sd_running ? th->warn :
+                       (best >= 320U ? th->ok : (best >= 200U ? th->warn : th->err));
+
+        g_svc->disp_fill_rect(20, 126, 680, 62, th->card_bg);
+        g_svc->disp_draw_rect(20, 126, 680, 62, gcol);
+        g_svc->disp_draw_text_ex(32, 134, grade_title, gcol, LCOL_TRANSP, 1, 2);
+        g_svc->disp_draw_text_ex(32, 160, grade_sub, th->fg, LCOL_TRANSP, 1, 2);
+
+        /* Progress / Speed Bars for 64K, 256K, 1M, 4M (scale: 0..100 MB/s -> 0..420 px) */
+        static const char *const k_lbls[4] = { "64K ", "256K", "1M  ", "4M  " };
+        g_svc->disp_fill_rect(20, 194, 680, 108, th->panel_bg);
+        g_svc->disp_draw_rect(20, 194, 680, 108, th->border);
+        for (uint32_t i = 0; i < 4U; i++) {
+            int y = 202 + (int)i * 24;
+            uint32_t m10 = g_sd_bench.sweep_mbps_x10[i];
+            int bar_w = (int)((m10 * 420U) / 1000U);
+            if (bar_w > 420) bar_w = 420;
+            if (m10 > 0U && bar_w < 8) bar_w = 8;
+            uint8_t bcol = (m10 >= 320U) ? th->ok : ((m10 >= 200U) ? th->warn : th->accent);
+
+            g_svc->disp_draw_text_ex(32, y + 2, k_lbls[i], th->fg, LCOL_TRANSP, 1, 2);
+            g_svc->disp_fill_rect(96, y + 2, 420, 16, th->bg);
+            g_svc->disp_draw_rect(96, y + 2, 420, 16, th->border);
+            if (bar_w > 0) g_svc->disp_fill_rect(97, y + 3, bar_w - 2 > 0 ? bar_w - 2 : 1, 14, bcol);
+
+            char vtxt[24];
+            if (g_sd_running && i == g_sd_prog_pass) {
+                snprintf(vtxt, sizeof(vtxt), "testing...");
+            } else if (m10 > 0U) {
+                snprintf(vtxt, sizeof(vtxt), "%3u.%u MB/s", (unsigned)(m10 / 10U), (unsigned)(m10 % 10U));
+            } else {
+                snprintf(vtxt, sizeof(vtxt), "  --.- MB/s");
+            }
+            g_svc->disp_draw_text_ex(530, y + 2, vtxt, m10 > 0U ? bcol : th->fg_dim, LCOL_TRANSP, 1, 2);
+        }
+
+        /* Plain-English "What Your Card Can Record" Compatibility Checklist */
+        g_svc->disp_fill_rect(20, 308, 680, 118, th->panel_bg);
+        g_svc->disp_draw_rect(20, 308, 680, 118, th->border);
+        g_svc->disp_draw_text_ex(32, 314, "WHAT YOUR CARD CAN RECORD (saved to \\DATA\\SDBENCH.TXT):",
+                                 th->accent, LCOL_TRANSP, 1, 2);
+
+        const char *m_names[4] = {
+            "2K 2.39:1 RAW 24p (21-30 MB/s)",
+            "2K Open Gate Log8 24p (33 MB/s)",
+            "2K Open Gate Lossless 24p (48 MB/s)",
+            "3K Open Gate RAW (72+ MB/s / Burst)",
+        };
+        const uint32_t m_need[4] = { 210U, 330U, 490U, 730U };
+        for (int i = 0; i < 4; i++) {
+            int y = 338 + i * 21;
+            bool ok = (!g_sd_running && best >= m_need[i]);
+            const char *tag = g_sd_running ? "[ ... ]" : (ok ? "[ OK  ]" : "[BURST]");
+            uint8_t tcol = g_sd_running ? th->fg_dim : (ok ? th->ok : th->warn);
+            char row[88];
+            snprintf(row, sizeof(row), "%s  %s", tag, m_names[i]);
+            g_svc->disp_draw_text_ex(32, y, row, tcol, LCOL_TRANSP, 1, 2);
+        }
     } else {
         /* Tab 3: Direct Internal Bayer RAW Video Studio (SRO0 Tap + V30 Recorder) */
         char row_mode[72], row_cfg[72];
@@ -540,23 +656,29 @@ static bool wb_tick(void)
         dirty = true;
         switch ((lantern_btn_t)ev.btn) {
             case LBTN_LEFT:
+                g_show_sd_card = false;
                 g_tab = (wb_tab_t)(((int)g_tab + 3) % 4);
                 break;
             case LBTN_RIGHT:
+                g_show_sd_card = false;
                 g_tab = (wb_tab_t)(((int)g_tab + 1) % 4);
                 break;
             case LBTN_UP:
+                g_show_sd_card = false;
                 if (g_tab == WB_TAB_WORKFLOW) g_menu_sel = (g_menu_sel + 4) % 5;
                 else if (g_tab == WB_TAB_RAWLAB) g_raw_sel = (g_raw_sel + 5) % 6;
                 else if (g_tab == WB_TAB_DIFF && g_diff_scroll > 0) g_diff_scroll--;
                 break;
             case LBTN_DOWN:
+                g_show_sd_card = false;
                 if (g_tab == WB_TAB_WORKFLOW) g_menu_sel = (g_menu_sel + 1) % 5;
                 else if (g_tab == WB_TAB_RAWLAB) g_raw_sel = (g_raw_sel + 1) % 6;
                 else if (g_tab == WB_TAB_DIFF) g_diff_scroll++;
                 break;
             case LBTN_PLAY:
-                if (g_tab == WB_TAB_DIFF) {
+                if (g_show_sd_card) {
+                    g_show_sd_card = false;
+                } else if (g_tab == WB_TAB_DIFF) {
                     g_filter = (wb_filter_t)(((int)g_filter + 1) % 3);
                     g_diff_scroll = 0;
                 } else if (g_tab == WB_TAB_RAWLAB) {
@@ -569,7 +691,9 @@ static bool wb_tick(void)
                 break;
             case LBTN_SET:
             case LBTN_JOY_PRESS:
-                if (g_tab == WB_TAB_WORKFLOW) {
+                if (g_show_sd_card) {
+                    g_show_sd_card = false;
+                } else if (g_tab == WB_TAB_WORKFLOW) {
                     if (g_menu_sel == 0) wb_do_baseline();
                     else if (g_menu_sel == 1) wb_do_followup();
                     else if (g_menu_sel == 2) g_tab = WB_TAB_DIFF;

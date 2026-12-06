@@ -126,8 +126,19 @@ Implemented in `s5ii_os/include/lantern_raw.h`, `s5ii_os/kernel/kern_raw_codec.c
 | **2K 2.39:1 Scope (`2008×840`)** | `LOG8_DPCM` (12→8b PWL) | `0.86 MB` | **`20.6 MB/s`** | `70.9 dB` | **YES (92% headroom)** |
 | **3K Open Gate (`2984×1992`)** | `LOG8_DPCM` / `LOSSLESS12` | `3.01 / 4.35 MB` | `72.2 / 104.4 MB/s` | `69.8 / ∞ dB` | **BURST mode (DDR ring)** |
 
-- **Hardware Packing Probe (`RAWFMT.TXT`):** Self-restoring 1-second test of `SRO0_P2M0/1` with `P2MCTL=0x300` (16-bit baseline), `0x200 + PBSFT=4` (`PWDW=1` and `PWDW=0`, 12-bit packed candidates), and `0x000 + PBSFT=8` (8-bit candidate), saving the first working 12-bit packed frame to `\DATA\RAW12P.BIN`.
-- **Two Capture Modes in `Workbench -> 4:RAW LAB`:**
+- **Hardware Packing Probe (`RAWFMT.TXT`) — ALL 4/4 PASSED ON REAL S5 II SILICON (`2026-12-06`):**
+  - `CAND 0 16B_BASE` (`P2MCTL=0x300, PBSFT=0, PWDW=1`): `6016 B/row`, `11.98 MB`, `bresp=0`, `29 ms`.
+  - `CAND 1 12P_S4_DW1` (`P2MCTL=0x200, PBSFT=4, PWDW=1`): `4480 B/row`, `8.92 MB`, `bresp=0`, `61 ms`.
+  - **`CAND 2 12P_S4_DW0` (`P2MCTL=0x200, PBSFT=4, PWDW=0`): `4480 B/row`, `8.92 MB`, `bresp=0`, `39 ms` — PROVEN standard LE 12-bit packed (`byte0=p0[7:0], byte1=p0[11:8]|(p1[3:0]<<4), byte2=p1[11:4]`)!** Unpacked `\DATA\RAW12P.BIN` verified clean full-color 12-bit Bayer frame with zero artifacts. Integrated as `S5RV_CODEC_HW12P` (0 ms CPU packing, 7× 3K OG or 15× 2K OG frames in DDR burst).
+  - `CAND 3 8B_S8_DW0` (`P2MCTL=0x000, PBSFT=8, PWDW=0`): `3008 B/row`, `5.99 MB`, `bresp=0`, `35 ms`.
+- **First Real Multi-Frame Direct Internal Bayer RAW Clips (`2026-12-06`, V30 SD card, `2984×1992` 3K Open Gate):**
+  - **`RAW001.BIN` (`BURST`, `LOG8_DPCM`):** **5 consecutive 3K OG frames at exact `24.10 FPS`** (`dts = [40, 42, 42, 42] ms`), `DROPPED=0`, `15.75 MB`, `SD_WAIT_MS=89 ms`, `footer=OK`. Unpacked frames show clean motion, natural grain, zero banding/tearing.
+  - **`RAW000.BIN` (`STREAM`, `LOG8_DPCM`):** **13 continuous 3K OG frames**, `41.23 MB`, `DROPPED=0`, `SD_WAIT_MS=95 ms` (SD card had huge headroom!), `footer=OK`, `AVG_ENCODE_US=159,732 µs` (scalar CPU encoder was the bottleneck at 5.94 MP).
+  - **Follow-up optimizations:** Added `S5RV_CODEC_LOG8_RAW` (zero-DPCM PWL LUT-only, ~5–8 ms CPU at 2K / ~15 ms at 3K), `S5RV_CODEC_HW12P` (0 ms CPU hardware 12-bit packed), and ~2–2.5× faster `encode_block16` (hoisted bounds, prefetch, local register bitstream accumulator, specialized `z==16` loop).
+- **Two Capture Modes + User-Friendly SD Speed Test in `Workbench -> 4:RAW LAB`:**
   1. **`STREAM` (Default):** Ping-pong `SRO0` DMA banks (`< 5 µs` re-arm on `PWF`) + pure-integer ARM64 encoding on Core A + non-blocking async `4 MiB` `dfs_write()` on OSAL Broker Core B → `\DATA\RAWnnn.BIN` + `\DATA\RAWnnn.TXT` until `SET`/`DISP`.
   2. **`BURST`:** Captures consecutive frames at max native FPS into the `56–64 MiB` DDR ring with zero SD/CPU overhead during capture, immediately restores `SRO0`, then encodes & flushes to `\DATA\RAWnnn.BIN` in `4 MiB` chunks.
-- **PC Unpacker (`raw_lab.py unpack-clip`):** Parses `S5RV` v1 (stops cleanly at `S5EN` ignoring any stale FAT overwrite tail; recovers complete frames if truncated), decodes all 5 codecs bit-identically to C, and exports a **CinemaDNG 1.4 sequence** (`frame_000000.dng`, ...) + `manifest.json`.
+  3. **Live On-Camera SD Speed Verdict Screen:** 4-pass (`64K`/`256K`/`1M`/`4M`) live progress bars followed by a plain-English card grade (`EXCELLENT V90+` / `GREAT V60+` / `GOOD V30 READY` / `FAIR BASIC` / `TOO SLOW`) and `[OK] / [BURST]` mode readiness checklist.
+- **DaVinci Resolve-Ready CinemaDNG 1.4 Export (Python CLI + Native C++ Lightbulb Studio):**
+  - Both `s5ii_os/tools/raw_lab.py unpack-clip` and **Lightbulb Studio (`studio/src/core/raw_dng.cpp`, SD Card tab)** decode all 7 codecs (`0..6`) and export full 34-tag Adobe CinemaDNG 1.1 / DNG 1.4 sequences (`<STEM>_000000.dng` ... + `manifest.json`) with `Make="Panasonic"`, `Model="DC-S5M2"`, `UniqueCameraModel="Panasonic DC-S5M2"`, dual-illuminant `ColorMatrix1/2` (StdA + D65), `ActiveArea`, `BlackLevelRepeatDim`, `CFALayout`, and **`FrameRate` tag `51044`** (snapped to cinema rates like `24/1` / `24000/1001`) so folders drag-and-drop directly into DaVinci Resolve as a single RAW video clip.
+  - Lightbulb Studio's SD Card tab also reads `\DATA\SDBENCH.TXT` and renders a visual **SD Card Speed Test (RAW Video Readiness)** card with color-coded card grade, stall check, chunk speed bars, and per-mode compatibility badges.

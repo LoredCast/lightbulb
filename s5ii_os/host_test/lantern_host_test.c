@@ -601,18 +601,34 @@ int main(int argc, char **argv)
         }
         bool all_codec_ok = true;
         for (int c = 0; c < S5RV_CODEC_COUNT; c++) {
-            size_t elen = s5rv_codec_encode((s5rv_codec_t)c, src, tw, th, tw * 2U, enc, sizeof(enc));
+            const void *in_ptr = src;
+            uint32_t in_stride = tw * 2U;
+            uint8_t hw12_in[(128 * 32 * 3) / 2];
+            if (c == S5RV_CODEC_HW12P) {
+                /* Pack src>>4 into standard LE 12-bit packed (exact SRO0 P2MCTL=0x200 hardware format) */
+                uint8_t *d = hw12_in;
+                for (size_t i = 0; i < tw * th; i += 2U) {
+                    uint32_t a = src[i] >> 4, b = src[i + 1U] >> 4;
+                    d[0] = (uint8_t)(a & 0xFFU);
+                    d[1] = (uint8_t)(((a >> 8) & 0x0FU) | ((b & 0x0FU) << 4));
+                    d[2] = (uint8_t)((b >> 4) & 0xFFU);
+                    d += 3U;
+                }
+                in_ptr = hw12_in;
+                in_stride = (tw * 3U) / 2U;
+            }
+            size_t elen = s5rv_codec_encode((s5rv_codec_t)c, (const uint16_t *)in_ptr, tw, th, in_stride, enc, sizeof(enc));
             if (elen == 0U || elen > s5rv_codec_bound((s5rv_codec_t)c, tw, th)) all_codec_ok = false;
             if (s5rv_codec_decode((s5rv_codec_t)c, enc, elen, dec, tw, th) != 0) all_codec_ok = false;
             if (c == S5RV_CODEC_RAW16) {
                 if (memcmp(src, dec, sizeof(src)) != 0) all_codec_ok = false;
-            } else if (c == S5RV_CODEC_RAW12P || c == S5RV_CODEC_LOSSLESS12) {
+            } else if (c == S5RV_CODEC_RAW12P || c == S5RV_CODEC_LOSSLESS12 || c == S5RV_CODEC_HW12P) {
                 for (size_t i = 0; i < tw * th; i++) {
                     if ((dec[i] >> 4) != (src[i] >> 4)) { all_codec_ok = false; break; }
                 }
             }
         }
-        CHECK(all_codec_ok, "S5RV Codec: all 5 codecs (RAW16/RAW12P/LOSSLESS12/LOG8/LOG9) round-trip cleanly");
+        CHECK(all_codec_ok, "S5RV Codec: all 7 codecs (RAW16/RAW12P/LOSSLESS12/LOG8/LOG9/LOG8_RAW/HW12P) round-trip cleanly");
     }
 
     /* Hardware P2M 12-bit/8-bit Packing Probe + Multi-frame BURST & STREAM S5RV Recorder */

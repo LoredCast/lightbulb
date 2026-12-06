@@ -25,7 +25,9 @@ typedef enum {
     S5RV_CODEC_LOSSLESS12 = 2,  /* Bit-exact 12-bit linear (px >> 4) + Block-16 same-color DPCM */
     S5RV_CODEC_LOG8_DPCM  = 3,  /* 12->8-bit PWL shot-noise Log-RAW + Block-16 DPCM (V30 24p!) */
     S5RV_CODEC_LOG9_DPCM  = 4,  /* 12->9-bit PWL shot-noise Log-RAW + Block-16 DPCM (1:1 shadows) */
-    S5RV_CODEC_COUNT      = 5,
+    S5RV_CODEC_LOG8_RAW   = 5,  /* Ultra-fast 12->8-bit PWL Log-RAW (NO DPCM, ~5-8 ms CPU!) */
+    S5RV_CODEC_HW12P      = 6,  /* Hardware 12-bit packed directly from SRO0_P2M (0 ms CPU!) */
+    S5RV_CODEC_COUNT      = 7,
 } s5rv_codec_t;
 
 typedef enum {
