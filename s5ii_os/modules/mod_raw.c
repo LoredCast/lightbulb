@@ -249,54 +249,50 @@ static void raw_sd_progress_cb(uint32_t pass_idx, uint32_t pass_total,
     g_svc->disp_clear(bg);
     g_svc->disp_fill_rect(0, 0, 720, 48, th ? th->header_bg : LCOL_BLACK);
     g_svc->disp_fill_rect(0, 48, 720, 2, acc);
-    g_svc->disp_draw_text_ex(16, 12, "SD CARD SPEED & 64M ENDURANCE TEST", fg, LCOL_TRANSP, 2, 2);
+    g_svc->disp_draw_text_ex(18, 15, "SD SPEED TEST (64M)", fg, LCOL_TRANSP, 2, 2);
 
-    char hdr[80];
-    snprintf(hdr, sizeof(hdr), "Pass %u/%u: Testing %s write... (checks post-SLC speed!)",
+    char hdr[40];
+    snprintf(hdr, sizeof(hdr), "PASS %u/%u: %s WRITE...",
              (unsigned)(pass_idx + 1U), (unsigned)pass_total,
              chunk_label ? chunk_label : "");
-    g_svc->disp_draw_text_ex(24, 68, hdr, acc, LCOL_TRANSP, 1, 2);
+    g_svc->disp_draw_text_ex(24, 64, hdr, acc, LCOL_TRANSP, 2, 2);
 
     /* Overall progress bar */
     uint32_t done_cnt = 0;
     for (uint32_t i = 0; i < 5U; i++) if (st->done_flag[i]) done_cnt++;
     int fill_w = (int)((done_cnt * 668U) / 5U);
     if (!finished_pass && fill_w < 600) fill_w += 54;
-    g_svc->disp_fill_rect(24, 102, 672, 24, pnl);
-    g_svc->disp_draw_rect(24, 102, 672, 24, brd);
-    if (fill_w > 0) g_svc->disp_fill_rect(26, 104, fill_w, 20, acc);
+    g_svc->disp_fill_rect(24, 96, 672, 22, pnl);
+    g_svc->disp_draw_rect(24, 96, 672, 22, brd);
+    if (fill_w > 0) g_svc->disp_fill_rect(26, 98, fill_w, 18, acc);
 
     static const char *const k_lbls[5] = {
-        "1. 64K  Quick (16M)",
-        "2. 256K Quick (16M)",
-        "3. 1M   Quick (16M)",
-        "4. 4M   Quick (16M)",
-        "5. 64M  SUSTAINED  "
+        "64K", "256K", "1M", "4M", "64M"
     };
     for (uint32_t i = 0; i < 5U; i++) {
-        int y = 148 + (int)i * 48;
-        g_svc->disp_fill_rect(24, y, 672, 40, pnl);
-        g_svc->disp_draw_rect(24, y, 672, 40, (i == pass_idx && !finished_pass) ? acc : brd);
-        g_svc->disp_draw_text_ex(36, y + 12, k_lbls[i], fg, LCOL_TRANSP, 1, 2);
+        int y = 132 + (int)i * 56;
+        g_svc->disp_fill_rect(24, y, 672, 48, pnl);
+        g_svc->disp_draw_rect(24, y, 672, 48, (i == pass_idx && !finished_pass) ? acc : brd);
+        g_svc->disp_draw_text_ex(36, y + 16, k_lbls[i], fg, LCOL_TRANSP, 2, 2);
         if (st->done_flag[i]) {
-            char sp[32];
+            char sp[24];
             snprintf(sp, sizeof(sp), "%u.%u MB/s",
                      (unsigned)(st->done_mbps10[i] / 10U), (unsigned)(st->done_mbps10[i] % 10U));
-            uint32_t bar_w = (st->done_mbps10[i] * 260U) / 1000U;
-            if (bar_w > 260U) bar_w = 260U;
+            uint32_t bar_w = (st->done_mbps10[i] * 320U) / 1000U;
+            if (bar_w > 320U) bar_w = 320U;
             uint8_t bc = (st->done_mbps10[i] >= 320U) ? ok :
                          (st->done_mbps10[i] >= 200U) ? LCOL_YELLOW : LCOL_RED;
-            g_svc->disp_fill_rect(250, y + 10, (int)bar_w, 20, bc);
-            g_svc->disp_draw_text_ex(536, y + 12, sp, bc, LCOL_TRANSP, 1, 2);
+            g_svc->disp_fill_rect(140, y + 14, (int)bar_w, 20, bc);
+            g_svc->disp_draw_text_ex(492, y + 16, sp, bc, LCOL_TRANSP, 2, 2);
         } else if (i == pass_idx) {
-            g_svc->disp_draw_text_ex(250, y + 12, "Writing to SD card...", acc, LCOL_TRANSP, 1, 2);
+            g_svc->disp_draw_text_ex(140, y + 16, "WRITING...", acc, LCOL_TRANSP, 2, 2);
         } else {
-            g_svc->disp_draw_text_ex(250, y + 12, "Waiting...", dim, LCOL_TRANSP, 1, 2);
+            g_svc->disp_draw_text_ex(140, y + 16, "WAITING", dim, LCOL_TRANSP, 2, 2);
         }
     }
 
-    g_svc->disp_fill_rect(0, 436, 720, 44, th ? th->header_bg : LCOL_BLACK);
-    g_svc->disp_draw_text_ex(24, 450, "Pass 5 writes 64 MiB nonstop to catch SLC cache speed drops.", dim, LCOL_TRANSP, 1, 2);
+    g_svc->disp_fill_rect(0, 434, 720, 46, th ? th->header_bg : LCOL_BLACK);
+    g_svc->disp_draw_text_ex(24, 449, "64M PASS CHECKS SUSTAINED SPEED", dim, LCOL_TRANSP, 2, 2);
     g_svc->disp_commit();
 }
 
@@ -307,67 +303,56 @@ static void raw_render_sd_verdict(void)
     uint8_t grade_col = (mbps10 >= 500U) ? th->ok :
                         (mbps10 >= 320U) ? LCOL_GREEN :
                         (mbps10 >= 200U) ? LCOL_YELLOW : th->err;
-    const char *grade_lbl = (mbps10 >= 1050U) ? "EXCELLENT (V90+)" :
-                            (mbps10 >= 500U)  ? "GREAT (V60+)" :
-                            (mbps10 >= 320U)  ? "GOOD (V30 READY)" :
-                            (mbps10 >= 200U)  ? "FAIR (BASIC)" : "TOO SLOW (BURST)";
+    const char *grade_lbl = (mbps10 >= 1050U) ? "EXCELLENT (V90)" :
+                            (mbps10 >= 500U)  ? "GREAT (V60)" :
+                            (mbps10 >= 320U)  ? "GOOD (V30)" :
+                            (mbps10 >= 200U)  ? "FAIR (BASIC)" : "TOO SLOW";
 
     g_svc->disp_clear(th->bg);
-    g_svc->disp_fill_rect(0, 0, 720, 46, th->header_bg);
-    g_svc->disp_fill_rect(0, 46, 720, 2, grade_col);
-    g_svc->disp_draw_text_ex(16, 11, "SD CARD VERDICT (64M VERIFIED)", th->fg, LCOL_TRANSP, 2, 2);
+    g_svc->disp_fill_rect(0, 0, 720, 48, th->header_bg);
+    g_svc->disp_fill_rect(0, 48, 720, 2, grade_col);
+    g_svc->disp_draw_text_ex(18, 15, "SD CARD VERDICT", th->fg, LCOL_TRANSP, 2, 2);
 
-    /* Big Rating Banner */
-    g_svc->disp_fill_rect(18, 56, 684, 72, th->panel_bg);
-    g_svc->disp_draw_rect(18, 56, 684, 72, grade_col);
-    g_svc->disp_draw_rect(19, 57, 682, 70, grade_col);
-    g_svc->disp_draw_text_ex(32, 64, grade_lbl, grade_col, LCOL_TRANSP, 2, 2);
+    /* Big Rating Banner (y=58..136) */
+    g_svc->disp_fill_rect(18, 58, 684, 76, th->panel_bg);
+    g_svc->disp_draw_rect(18, 58, 684, 76, grade_col);
+    g_svc->disp_draw_rect(19, 59, 682, 74, grade_col);
+    g_svc->disp_draw_text_ex(32, 70, grade_lbl, grade_col, LCOL_TRANSP, 2, 2);
 
-    char sp_big[48];
+    char sp_big[24];
     snprintf(sp_big, sizeof(sp_big), "%u.%u MB/s", (unsigned)(mbps10 / 10U), (unsigned)(mbps10 % 10U));
-    g_svc->disp_draw_text_ex(470, 64, sp_big, th->fg, LCOL_TRANSP, 2, 2);
+    g_svc->disp_draw_text_ex(480, 70, sp_big, th->fg, LCOL_TRANSP, 2, 2);
 
-    char sub[96];
-    snprintf(sub, sizeof(sub), "64M Avg:%u.%u  Post-SLC:%u.%u  Worst Chunk:%u.%u MB/s (%ums)",
+    char sub[48];
+    snprintf(sub, sizeof(sub), "64M:%u.%u TAIL:%u.%u MIN:%u.%u (%ums)",
              (unsigned)(g_bench.sustained_64m_mbps_x10 / 10U), (unsigned)(g_bench.sustained_64m_mbps_x10 % 10U),
              (unsigned)(g_bench.sustained_tail_mbps_x10 / 10U), (unsigned)(g_bench.sustained_tail_mbps_x10 % 10U),
              (unsigned)(g_bench.sustained_min_chunk_mbps_x10 / 10U), (unsigned)(g_bench.sustained_min_chunk_mbps_x10 % 10U),
              (unsigned)(g_bench.sustained_max_ms ? g_bench.sustained_max_ms : g_bench.max_chunk_ms));
-    g_svc->disp_draw_text_ex(32, 102, sub, th->fg_dim, LCOL_TRANSP, 1, 2);
+    g_svc->disp_draw_text_ex(32, 106, sub, th->fg_dim, LCOL_TRANSP, 2, 2);
 
-    /* What Your Card Can Record Checklist */
-    g_svc->disp_draw_text_ex(22, 138, "WHAT THIS CARD CAN RECORD CONTINUOUSLY (24p):", th->accent, LCOL_TRANSP, 1, 2);
+    /* Bold 16x16 Mode Readiness Checklist (6 clean 44px rows, y=144..408) */
     struct { const char *name; uint32_t need10; } modes[6] = {
-        { "1080P LOG6 6:1 / LOG7 5:1  (17-21 MB/s)", 210U },
-        { "2K Open Gate LOG6 / LOG7   (22-27 MB/s)", 270U },
-        { "3K 2.39:1 Scope LOG6 6:1   (30 MB/s)",    300U },
-        { "3K 2.39:1 Scope LOG7 5:1   (37 MB/s)",    370U },
-        { "2K Open Gate LOSSLESS 12b  (49 MB/s)",    490U },
-        { "3K Open Gate LOG6/LOG7     (48-59 MB/s)", 590U },
+        { "1080P LOG6/7  (21 MB/s)", 210U },
+        { "2K OG LOG6/7  (27 MB/s)", 270U },
+        { "3K 2.39 LOG6  (30 MB/s)", 300U },
+        { "3K 2.39 LOG7  (37 MB/s)", 370U },
+        { "2K OG LOSS12  (49 MB/s)", 490U },
+        { "3K OG LOG6/7  (59 MB/s)", 590U },
     };
     for (int i = 0; i < 6; i++) {
-        int y = 166 + i * 36;
+        int y = 144 + i * 46;
         bool ok = (mbps10 >= modes[i].need10);
-        g_svc->disp_fill_rect(18, y, 684, 30, th->panel_bg);
-        g_svc->disp_draw_rect(18, y, 684, 30, ok ? th->ok : th->border);
-        g_svc->disp_draw_text_ex(28, y + 7, ok ? "[  OK  ]" : "[BURST ]",
-                                 ok ? th->ok : LCOL_YELLOW, LCOL_TRANSP, 1, 2);
-        g_svc->disp_draw_text_ex(122, y + 7, modes[i].name, ok ? th->fg : th->fg_dim, LCOL_TRANSP, 1, 2);
+        g_svc->disp_fill_rect(18, y, 684, 40, th->panel_bg);
+        g_svc->disp_draw_rect(18, y, 684, 40, ok ? th->ok : th->border);
+        g_svc->disp_draw_text_ex(30, y + 12, ok ? "[ OK ]" : "[BRST]",
+                                 ok ? th->ok : LCOL_YELLOW, LCOL_TRANSP, 2, 2);
+        g_svc->disp_draw_text_ex(152, y + 12, modes[i].name, ok ? th->fg : th->fg_dim, LCOL_TRANSP, 2, 2);
     }
-
-    /* Quick sweep summary strip */
-    char sw[96];
-    snprintf(sw, sizeof(sw), "Sweep: 64K:%u.%u  256K:%u.%u  1M:%u.%u  4M:%u.%u  64M:%u.%u MB/s",
-             (unsigned)(g_bench.sweep_mbps_x10[0] / 10U), (unsigned)(g_bench.sweep_mbps_x10[0] % 10U),
-             (unsigned)(g_bench.sweep_mbps_x10[1] / 10U), (unsigned)(g_bench.sweep_mbps_x10[1] % 10U),
-             (unsigned)(g_bench.sweep_mbps_x10[2] / 10U), (unsigned)(g_bench.sweep_mbps_x10[2] % 10U),
-             (unsigned)(g_bench.sweep_mbps_x10[3] / 10U), (unsigned)(g_bench.sweep_mbps_x10[3] % 10U),
-             (unsigned)(g_bench.sustained_64m_mbps_x10 / 10U), (unsigned)(g_bench.sustained_64m_mbps_x10 % 10U));
-    g_svc->disp_draw_text_ex(22, 396, sw, th->fg_dim, LCOL_TRANSP, 1, 2);
 
     g_svc->disp_fill_rect(0, 434, 720, 46, th->header_bg);
     g_svc->disp_fill_rect(0, 434, 720, 2, th->border);
-    g_svc->disp_draw_text_ex(18, 449, "Saved \\DATA\\SDBENCH.TXT  |  SET/PLAY: Back to RAW Video", th->fg, LCOL_TRANSP, 1, 2);
+    g_svc->disp_draw_text_ex(18, 449, "SAVED SDBENCH.TXT | SET: BACK", th->fg, LCOL_TRANSP, 2, 2);
     g_svc->disp_commit();
 }
 

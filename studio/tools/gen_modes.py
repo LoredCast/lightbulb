@@ -24,7 +24,7 @@ BROKEN = ["3k_og_hfr", "6k_xpan_48p", "6k_xpan_60p"]
 # Listed first, in this order. Keep the order even when a mode leaves TESTED.
 FIRST = ["full_height_48p", "6k_xpan240_48p", "6k_xpan83_48p", "3k_og_60p", "3k_og_48p", "ff_12bit_48p", "2k_og_120p"]
 # Recorded cleanly on the camera.
-TESTED = {"full_height_48p", "6k_xpan240_48p", "6k_xpan83_48p", "3k_og_60p", "3k_og_48p", "ff_12bit_48p", "2k_og_120p"}
+TESTED = {"6k_xpan240_48p", "6k_xpan83_48p", "3k_og_60p", "3k_og_48p", "ff_12bit_48p", "2k_og_120p"}
 NAMES = {
     "full_height_48p": "Full height 4:3",
     "6k_xpan_60p": "6K XPan, 50/60p",

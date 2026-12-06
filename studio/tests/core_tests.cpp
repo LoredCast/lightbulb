@@ -864,7 +864,7 @@ static void test_modes() {
   int tested = 0, blocked = 0;
   for (auto& m : c.modes) tested += m.tested;
   for (auto& x : c.cells) blocked += !addr_allowed(x.kind, x.addr);
-  CHECK(tested == 7 && blocked == 0);
+  CHECK(tested == 6 && blocked == 0);  // full_height_48p moved to Experimental (8px center strip caveat)
   auto conflict = [&](const char* a, const char* b) {
     auto m = merge_modes(c, {a, b});
     return m.conflicts.empty() ? 0 : m.conflicts[0].hard ? 2 : 1;

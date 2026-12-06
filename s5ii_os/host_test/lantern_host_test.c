@@ -715,8 +715,9 @@ int main(int argc, char **argv)
     CHECK(kern_broker_is_gr1_hidden(), "Settings re-hid GR1 HUD live");
     tap_btn(LBTN_DOWN); /* row 3: Font */
     tap_btn(LBTN_DOWN); /* row 4: Theme */
-    tap_btn(LBTN_RIGHT);/* MIDNIGHT -> HIGH CONTRAST */
-    CHECK(kern_get_settings()->theme_id == LTHEME_HIGH_CONTRAST, "Settings switched theme to HIGH CONTRAST");
+    CHECK(kern_get_settings()->theme_id == LTHEME_SLATE_MONO, "Default theme is MONOCHROME (SLATE_MONO)");
+    tap_btn(LBTN_RIGHT);/* MONOCHROME -> CRIMSON_DARK */
+    CHECK(kern_get_settings()->theme_id == LTHEME_CRIMSON_DARK, "Settings switched theme MONOCHROME -> CRIMSON_DARK");
     tap_btn(LBTN_Q);    /* Q exits Settings back to Home */
     CHECK(kern_module_status(3) == MOD_IDLE, "Settings returned cleanly to Home");
 

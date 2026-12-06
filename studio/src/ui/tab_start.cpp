@@ -169,7 +169,7 @@ void App::tab_diagnostics() {
   TextWrappedDim("Logs and low-level details. The support bundle collects all of it in one file.");
   VSpace(6);
   int prev = diag_tab_;
-  if (compact_) Segmented("diag", {"Camera", "Card", "ISP", "More"}, &diag_tab_);
+  if (compact_) Segmented("diag", {"Camera", "Card", "ISP", "Details"}, &diag_tab_);
   else Segmented("diag", {"Camera log", "Card logs", "ISP audit", "Details"}, &diag_tab_);
   if (diag_tab_ != prev && diag_tab_ == 1) last_scan_ = {};
   const char* exp = narrow_ ? "Export bundle" : "Export support bundle";
@@ -181,6 +181,7 @@ void App::tab_diagnostics() {
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 4 * sc);
   }
   if (SecondaryButton(exp, {0, 0}, !busy(), "Busy")) export_bundle();
+  if (ImGui::IsItemHovered()) Tooltip("Collects Studio logs, SD card logs, and camera status (works offline too)");
   if (last_bundle_) {
 #ifdef __ANDROID__
     if (LinkButton("Save the bundle to the phone")) save_bundle_copy();
@@ -202,7 +203,14 @@ void App::tab_diagnostics() {
   bool b = busy();
   switch (diag_tab_) {
     case 0: {
-      if (!cam_connected_) { TextDim("Connect the camera to read its RAM log."); break; }
+      if (!cam_connected_) {
+        BeginCard("##diag_off");
+        Title("Camera not connected");
+        TextWrappedDim("Connect your S5 II in Service Mode over USB to inspect live RAM logs and ISP pipeline registers.");
+        TextSmallWrappedDim("Card logs and Export support bundle both work offline — switch to Card logs above or click Export support bundle anytime.");
+        EndCard();
+        break;
+      }
       // Load it once by itself; after a failure, wait for Refresh instead of retrying every frame.
       if (prev != 0) ram_log_tried_ = false;
       if (!b && !ram_log_loaded_ && !ram_log_tried_) read_ram_log();

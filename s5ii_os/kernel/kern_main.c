@@ -437,7 +437,8 @@ int kern_settings_save_sd(void)
         "doom_warp_e1m1=%u\n"
         "doom_keymap=%u\n"
         "wad_keep_cached=%u\n"
-        "auto_shutdown_min=%u\n",
+        "auto_shutdown_min=%u\n"
+        "show_experimental=%u\n",
         (unsigned)g_settings.audio_enabled,
         (unsigned)g_settings.speaker_vol,
         (unsigned)g_settings.hide_gr1,
@@ -454,7 +455,8 @@ int kern_settings_save_sd(void)
         (unsigned)g_settings.doom_warp_e1m1,
         (unsigned)g_settings.doom_keymap,
         (unsigned)g_settings.wad_keep_cached,
-        (unsigned)g_settings.auto_shutdown_min);
+        (unsigned)g_settings.auto_shutdown_min,
+        (unsigned)g_settings.show_experimental);
     if (n <= 0 || (size_t)n >= CFG_BUF_BYTES) return -1;
 
     /* Dynamically persist every registered built-in & SD-loaded patch choice */
@@ -548,6 +550,7 @@ int kern_settings_load_sd(void)
         else if (strcmp(k, "doom_keymap") == 0)              s.doom_keymap              = v ? 1U : 0U;
         else if (strcmp(k, "wad_keep_cached") == 0)          s.wad_keep_cached          = v ? 1U : 0U;
         else if (strcmp(k, "auto_shutdown_min") == 0)        s.auto_shutdown_min        = (uint8_t)v;
+        else if (strcmp(k, "show_experimental") == 0)        s.show_experimental        = v ? 1U : 0U;
     }
     uint32_t t0 = kern_time_ms();
     uint32_t problems0 = kern_patches_problem_count();
@@ -1253,8 +1256,8 @@ bool kern_step_once(void)
         home_ui_tick();
     }
 
-    /* Keep stock GR1/GR2 overlays hidden if camera UI re-enables them while OS is visible */
-    if (g_settings.hide_gr1 && (g_heartbeat & 0x07U) == 0U) {
+    /* Keep stock GR1/GR2 overlays (AF boxes, peaking, camera OSD) hidden every tick (<0.2 us) */
+    if (g_settings.hide_gr1) {
         kern_broker_disp_keep_gr1_hidden();
     }
 
@@ -1312,7 +1315,8 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     g_settings.speaker_vol       = 6U;
     g_settings.hide_gr1          = (param0 & LANTERN_PARAM_HIDE_GR1) ? 1U : 0U;
     g_settings.ui_large_font     = 1U;
-    g_settings.theme_id          = LTHEME_MIDNIGHT;
+    g_settings.theme_id          = LTHEME_SLATE_MONO; /* Clean Leica/ARRI Monochrome default! */
+    g_settings.show_experimental = 0U;                /* Experimental patches hidden until unlocked in Settings */
     g_settings.doom_warp_e1m1    = (param0 & LANTERN_PARAM_DOOM_WARP) ? 1U : 0U;
     g_settings.doom_keymap       = 0U;
     g_settings.home_chord_mode   = LCHORD_BOTH;

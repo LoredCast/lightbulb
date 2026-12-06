@@ -193,7 +193,7 @@ void Badge(const char* text, ImU32 color) {
   float y = p.y + (line - (ts.y + pad.y * 2)) * 0.5f;
   ImU32 bg = (color & 0x00FFFFFF) | (36u << 24);
   auto* dl = ImGui::GetWindowDrawList();
-  dl->AddRectFilled({p.x, y}, {p.x + ts.x + pad.x * 2, y + ts.y + pad.y * 2}, bg, 3 * sc);
+  dl->AddRectFilled({p.x, y}, {p.x + ts.x + pad.x * 2, y + ts.y + pad.y * 2}, bg, 6 * sc);
   dl->AddText({p.x + pad.x, y + pad.y}, color, text);
   ImGui::Dummy({ts.x + pad.x * 2, line});
   ImGui::PopFont();
@@ -281,8 +281,8 @@ bool Segmented(const char* id, const std::vector<const char*>& labels, int* curr
   std::vector<float> widths;
   float total = pad;
   for (auto* l : labels) { widths.push_back(ImGui::CalcTextSize(l).x + 28 * sc); total += widths.back() + pad; }
-  dl->AddRectFilled(start, {start.x + total, start.y + h + pad * 2}, IM_COL32(18, 18, 18, 255), 5 * sc);
-  dl->AddRect(start, {start.x + total, start.y + h + pad * 2}, IM_COL32(44, 44, 44, 255), 5 * sc);
+  dl->AddRectFilled(start, {start.x + total, start.y + h + pad * 2}, IM_COL32(18, 18, 18, 255), 10 * sc);
+  dl->AddRect(start, {start.x + total, start.y + h + pad * 2}, IM_COL32(44, 44, 44, 255), 10 * sc);
   bool changed = false;
   float x = start.x + pad;
   for (int i = 0; i < int(labels.size()); ++i) {
@@ -292,7 +292,7 @@ bool Segmented(const char* id, const std::vector<const char*>& labels, int* curr
     bool hov = ImGui::IsItemHovered();
     ImGui::PopID();
     bool sel = *current == i;
-    if (sel) dl->AddRectFilled({x, start.y + pad}, {x + widths[i], start.y + pad + h}, IM_COL32(44, 44, 44, 255), 3 * sc);
+    if (sel) dl->AddRectFilled({x, start.y + pad}, {x + widths[i], start.y + pad + h}, IM_COL32(44, 44, 44, 255), 8 * sc);
     ImVec2 ts = ImGui::CalcTextSize(labels[i]);
     dl->AddText({x + (widths[i] - ts.x) * 0.5f, start.y + pad + (h - ts.y) * 0.5f},
                 sel ? col::Text : (hov ? IM_COL32(200, 200, 200, 255) : col::TextDim), labels[i]);

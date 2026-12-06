@@ -99,6 +99,8 @@ class App {
   int raw_trim_out_ = 0;       // inclusive in UI (0..N-1)
   std::vector<float> raw_dt_plot_;
   std::vector<float> raw_hist_plot_;
+  bool raw_fullscreen_ = false;
+  bool show_other_drives_ = false;
 
   LocalBuild build_;
   std::string sel_card_;  // mount path
@@ -202,6 +204,7 @@ class App {
   void open_raw_clip(const std::filesystem::path& clip_path);
   void pick_raw_clip();
   void release_raw_texture();
+  void draw_raw_fullscreen();
   void draw_tool_out();
   void draw_busy_card();
   void draw_confirm();

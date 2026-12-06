@@ -29,7 +29,7 @@ struct Settings {
   std::string last_sd;
   std::vector<std::string> modes;              // remembered recording modes
   std::map<std::string, int> patch_selection;  // remembered patch picks
-  float accent_kelvin = 2400.f;                // accent color, as a light temperature
+  float accent_kelvin = 6500.f;                // accent color, as a light temperature (6500 K = monochrome white)
   bool auto_update = true;                     // ask GitHub for new versions
   float ui_scale = 0.f;                        // 0 => follow the display
 
