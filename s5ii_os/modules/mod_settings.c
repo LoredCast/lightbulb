@@ -89,7 +89,7 @@ static void settings_format_val(const lantern_settings_t *s, int row, char *buf,
             else snprintf(buf, cap, "%u MIN", (unsigned)s->auto_shutdown_min);
             break;
         case 14:
-            snprintf(buf, cap, "%s", s->keep_boot_hook ? "AF-ON+DISP (SD)" : "OFF (Full Unload)");
+            snprintf(buf, cap, "DISABLED (Clean Unload)");
             break;
         case 15:
             snprintf(buf, cap, "%s", g_save_msg);
@@ -126,7 +126,7 @@ static void settings_adjust(int row, int dir)
             else                                s.auto_shutdown_min = 0;
             break;
         case 14:
-            s.keep_boot_hook = s.keep_boot_hook ? 0U : 1U;
+            s.keep_boot_hook = 0U; /* locked off for safe clean-unload */
             break;
         case 15:
             if (g_svc->settings_save_sd) {

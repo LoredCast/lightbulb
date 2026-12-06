@@ -533,7 +533,7 @@ int kern_settings_load_sd(void)
         else if (strcmp(k, "tdnr_preset") == 0)              s.tdnr_preset              = (uint8_t)v;
         else if (strcmp(k, "tdnr_all_floor") == 0)           s.tdnr_all_floor           = v ? 1U : 0U;
         else if (strcmp(k, "tdnr_keep_on_exit") == 0)        s.tdnr_keep_on_exit        = v ? 1U : 0U;
-        else if (strcmp(k, "keep_boot_hook") == 0)           s.keep_boot_hook           = v ? 1U : 0U;
+        else if (strcmp(k, "keep_boot_hook") == 0)           s.keep_boot_hook           = 0U; /* disabled for safe clean unload */
         else if (strcmp(k, "show_isp_bar") == 0)             s.show_isp_bar             = v ? 1U : 0U;
         else if (strcmp(k, "patch_tdnr_alpha_bypass") == 0)  s.patch_tdnr_alpha_bypass  = v ? 1U : 0U;
         else if (strcmp(k, "patch_r2y_ynr_off") == 0)        s.patch_r2y_ynr_off        = v ? 1U : 0U;
@@ -583,6 +583,7 @@ int kern_apply_settings(const lantern_settings_t *next)
     if (s.tdnr_preset >= LTDNR_COUNT) s.tdnr_preset = LTDNR_STOCK;
     if (s.home_chord_mode >= LCHORD_COUNT) s.home_chord_mode = 0U;
     if (s.doom_keymap > 1U) s.doom_keymap = 0U;
+    s.keep_boot_hook = 0U; /* always clean-unload; never re-arm boot hook */
 
     bool gr1_changed  = (s.hide_gr1 != g_settings.hide_gr1);
     bool floor_chg    = (s.tdnr_all_floor != g_settings.tdnr_all_floor);
@@ -1158,13 +1159,10 @@ static void poll_usb_rig_cmd(void)
         case RIG_CMD_QUIT:
             if (arg0 == 1U) {
                 g_settings.tdnr_keep_on_exit = 1U;
-                g_settings.keep_boot_hook    = 1U;
-            } else {
-                g_settings.keep_boot_hook    = 0U;
             }
+            g_settings.keep_boot_hook = 0U; /* never leave a boot hook armed */
             kern_request_shutdown();
-            snprintf(out, sizeof(out), "{\"shutdown\":true,\"keep_hook\":%u}",
-                     (unsigned)g_settings.keep_boot_hook);
+            snprintf(out, sizeof(out), "{\"shutdown\":true,\"keep_hook\":0}");
             break;
         default:
             rc = -22;
@@ -1321,7 +1319,7 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     g_settings.tdnr_preset       = LTDNR_STOCK;
     g_settings.tdnr_all_floor    = 1U;                /* Patch NR 0..7 floor slots */
     g_settings.tdnr_keep_on_exit = 0U;                /* Restore stock on full exit */
-    g_settings.keep_boot_hook    = 1U;                /* v1.3: Auto-arm AF-ON+DISP SD reboot on manual UI exit */
+    g_settings.keep_boot_hook    = 0U;                /* Safe mode: ALWAYS cleanly unload & unhook on exit */
     g_settings.show_isp_bar      = 1U;
     rebuild_active_theme();
 
@@ -1435,9 +1433,9 @@ void lantern_kernel_teardown_common(bool is_bg_task)
     lantern_wad_window_reclaim();
     lantern_doom_arena_reset();
 
-    if (g_settings.keep_boot_hook) {
-        kern_input_install_btn_boot_hook();
-    }
+    /* Safe clean-unload: never install a boot hook on exit; TSK4302 and code cave
+     * trampoline are restored to stock by kern_input_shutdown(). */
+    g_settings.keep_boot_hook = 0U;
 
     if (g_status) {
         g_status->exit_code = 0;
