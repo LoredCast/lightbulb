@@ -210,6 +210,7 @@ Demosaic, defect-pixel correction and compression always stay on. RAW is the onl
 - Bundled both candidates into `_lv_aspect_ops()` on `nightly` (applied automatically with each XPan / Open Gate / Scope mode; `get_movie_aspect` stays stock):
   1. `0x1_1D36_3B5C/64/B4/BC` (4 `code32` words): sets monitor-IPC `16:9` and `256:135` outputs to `(asp_w, asp_h)` / `(c4k_w, c4k_h)`.
   2. `0x1_1D32_5444..5474` (13 `code32` words in-place inside `disp_letterbox_wrapper`'s dead `{0,0}` check): remaps incoming `x2 == (9<<32)|16` and `(135<<32)|256` to the mode's aspect ratio before branching to `0x1_1D32_54B4` (`bl 0x11d325370`). Both ranges marked soft in `soft_cell()`.
+- **Camera verification (`nightly 2.4.0.5`):** Confirmed working on real S5 II hardware — live view displays correct aspect ratio and off-aspect recordings decode cleanly. Promoted to `main` as **Studio 2.4.1 / Lightbulb OS 1.7.1**.
 
 ### 2026-12-06 — Direct Internal Bayer RAW (`IO_PRO` SEN/SRO/B2B Map + Workbench `4:RAW LAB`)
 - Deprioritized ProRes RAW (`0x0158`) in favor of Direct Internal Bayer RAW (`SEN`/`SRO`/`B2B` → `P2M`/`PWCH` → DDR → SD).
