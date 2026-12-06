@@ -1449,9 +1449,9 @@ int main(int argc, char **argv)
     lantern_kernel_teardown_common(false);
     CHECK(!kern_broker_is_gr1_hidden(), "GR1 HUD restored");
     CHECK(!kern_input_is_hooked(), "TSK4302 unhooked");
-    CHECK(!kern_input_btn_boot_hook_armed(), "v1.2: Full unload leaves AF-ON+DISP boot hook disarmed");
+    CHECK(!kern_input_btn_boot_hook_armed(), "Safe unload: boot hook remains disarmed on exit");
     kern_input_install_btn_boot_hook();
-    CHECK(kern_input_btn_boot_hook_armed(), "v1.2: Volatile AF-ON+DISP SD boot hook arms cleanly after OS exit");
+    CHECK(!kern_input_btn_boot_hook_armed(), "Safe unload: kern_input_install_btn_boot_hook() refuses to arm");
     CHECK(!kern_broker_audio_is_active(), "Audio stopped");
     CHECK(kern_disp_get_backbuf()[0] == LCOL_TRANSP, "Port-2 cleared to 0xFA");
     {
