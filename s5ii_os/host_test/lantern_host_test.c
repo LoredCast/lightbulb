@@ -1160,28 +1160,28 @@ int main(int argc, char **argv)
               kern_patches_host_read_dram32(0x11EADACC0UL) == 2U && kern_patches_host_read_dram32(0x11DD15F98UL) == 3072U,
               "Modes: 3K Open Gate 24p sets Open Gate Size to stock, then everything is stock");
         /* Same values are fine: the mode takes the shared cells, then the patch keeps them */
-        CHECK(kern_patches_set_by_id("rec_cs4k_60p", 1U) == 0 && kern_patches_set_by_id("6k_xpan_48p", 1U) == 0 &&
-              kern_patches_set_by_id("6k_xpan_48p", 0U) == 0 &&
+        CHECK(kern_patches_set_by_id("rec_cs4k_60p", 1U) == 0 && kern_patches_set_by_id("6k_xpan240_48p", 1U) == 0 &&
+              kern_patches_set_by_id("6k_xpan240_48p", 0U) == 0 &&
               kern_patches_get((uint32_t)kern_patches_find_by_id("rec_cs4k_60p"))->cur_choice == 1U &&
               kern_patches_host_read_dram32(0x11DD14EBCUL) == 1728U && kern_patches_set_by_id("rec_cs4k_60p", 0U) == 0 &&
               kern_patches_host_read_dram32(0x11DD14EBCUL) == 2160U,
               "Modes: shared cells go to the mode, back to the patch, back to stock");
         /* Unexpected code: refused, nothing written */
         kern_cell_write(LPATCH_OP_CODE32, 0x11D2AEA20UL, 0x12345678U);
-        CHECK(kern_patches_set_by_id("6k_xpan_60p", 1U) == -6 && kern_patches_get((uint32_t)kern_patches_find_by_id("6k_xpan_60p"))->cur_choice == 0U,
+        CHECK(kern_patches_set_by_id("6k_xpan240_60p", 1U) == -6 && kern_patches_get((uint32_t)kern_patches_find_by_id("6k_xpan240_60p"))->cur_choice == 0U,
               "Modes: refuses to write over unknown code");
         kern_cell_write(LPATCH_OP_CODE32, 0x11D2AEA20UL, 0x52810E00U);
         /* Modes that need the same settings with different values can't be on together */
-        int ix = kern_patches_find_by_id("6k_xpan_60p"), io = kern_patches_find_by_id("3k_og_60p");
+        int ix = kern_patches_find_by_id("6k_xpan240_60p"), io = kern_patches_find_by_id("3k_og_60p");
         uint32_t bx = 0, bo = 0;
         for (uint32_t i = 0; i < kern_modes_count(); i++) {
-            if (strcmp(kern_modes_get(i)->id, "6k_xpan_60p") == 0) bx = 1U << i;
+            if (strcmp(kern_modes_get(i)->id, "6k_xpan240_60p") == 0) bx = 1U << i;
             if (strcmp(kern_modes_get(i)->id, "3k_og_60p") == 0) bo = 1U << i;
         }
         uint32_t mask0 = kern_modes_mask();
         CHECK(ix >= 0 && io >= 0 && bx && bo && kern_modes_apply(mask0 | bx | bo) == -7 && kern_modes_mask() == mask0,
               "Modes: XPan 60p with 3K Open Gate 60p refused, nothing changed");
-        CHECK(kern_patches_set_by_id("6k_xpan_60p", 1U) == 0 && kern_patches_set_by_id("3k_og_60p", 1U) == 0 &&
+        CHECK(kern_patches_set_by_id("6k_xpan240_60p", 1U) == 0 && kern_patches_set_by_id("3k_og_60p", 1U) == 0 &&
               (kern_modes_mask() & (bx | bo)) == bo && kern_patches_get((uint32_t)ix)->cur_choice == 0U &&
               kern_patches_get((uint32_t)io)->cur_choice == 1U &&
               kern_patches_host_read_code32(0x11CE59E50UL) == (0x52800000U | (2880U << 5)),
@@ -1214,9 +1214,9 @@ int main(int argc, char **argv)
                   kern_patches_host_read_code32(0x11CE59E50UL) == (0x52800000U | (2880U << 5)),
                   "Clash: 3K Open Gate 60p sets CinemaScope 4K back to stock");
             CHECK(kern_patches_set_by_id("3k_og_60p", 0U) == 0 && kern_patches_set_by_id("rec_cs4k_60p", 1U) == 0 &&
-                  kern_patches_set_by_id("6k_xpan_48p", 1U) == 0 && kern_patches_get((uint32_t)pcs)->cur_choice == 1U,
-                  "Clash: CinemaScope 4K 2.37 stays on with 6K XPan 48p (same values)");
-            CHECK(kern_patches_set_by_id("6k_xpan_48p", 0U) == 0 && kern_patches_set_by_id("rec_cs4k_60p", 0U) == 0 &&
+                  kern_patches_set_by_id("6k_xpan240_48p", 1U) == 0 && kern_patches_get((uint32_t)pcs)->cur_choice == 1U,
+                  "Clash: CinemaScope 4K 2.37 stays on with 6K XPan 2.40:1 48p (same values)");
+            CHECK(kern_patches_set_by_id("6k_xpan240_48p", 0U) == 0 && kern_patches_set_by_id("rec_cs4k_60p", 0U) == 0 &&
                   kern_patches_set_by_id("rec_cs6k", 2U) == 0 && kern_patches_set_by_id("rec_sensor_lab", 2U) == 0 &&
                   kern_patches_get((uint32_t)pc6)->cur_choice == 0U && kern_patches_get((uint32_t)plab)->cur_choice == 2U,
                   "Clash: Sensor Lab sets 6K CinemaScope FAST back to stock");
@@ -1417,7 +1417,7 @@ int main(int argc, char **argv)
     snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", sd_dir);
     (void)system(rm_cmd);
 
-    printf("\n=== Lightbulb OS v1.6.2 Release Test: %s (failures=%d) ===\n",
+    printf("\n=== Lightbulb OS v1.7 Release Test: %s (failures=%d) ===\n",
            g_failures == 0 ? "ALL GATES PASSED" : "FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

@@ -18,12 +18,13 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT.parent / "s5ii_os/tools"))
 import mode_lab as ml  # noqa: E402
 
-# No sensor timing exists for these (the camera falls back to 59.94p timing): not offered.
-BROKEN = ["3k_og_hfr"]
+# Not offered: 3k_og_hfr has no sensor timing (falls back to 59.94p); 6k_xpan_48p and 6k_xpan_60p
+# are the old 12%-stretched modes replaced by 6k_xpan240_* (2.40:1) and 6k_xpan83_* (full width 8:3).
+BROKEN = ["3k_og_hfr", "6k_xpan_48p", "6k_xpan_60p"]
 # Listed first, in this order. Keep the order even when a mode leaves TESTED.
-FIRST = ["full_height_48p", "6k_xpan_60p", "3k_og_60p", "3k_og_48p", "ff_12bit_48p", "2k_og_120p"]
+FIRST = ["full_height_48p", "6k_xpan240_48p", "6k_xpan83_48p", "3k_og_60p", "3k_og_48p", "ff_12bit_48p", "2k_og_120p"]
 # Recorded cleanly on the camera.
-TESTED = {"full_height_48p", "3k_og_60p", "3k_og_48p", "ff_12bit_48p", "2k_og_120p"}
+TESTED = {"full_height_48p", "6k_xpan240_48p", "6k_xpan83_48p", "3k_og_60p", "3k_og_48p", "ff_12bit_48p", "2k_og_120p"}
 NAMES = {
     "full_height_48p": "Full height 4:3",
     "6k_xpan_60p": "6K XPan, 50/60p",
@@ -55,10 +56,10 @@ NOTES = {
     "3k_ultra_hfr": "Same fix as 3K CinemaScope. Not tested yet.",
     "6k_xpan_24p": "24p sensor timing was missing and is added now.",
     "6k_xpan_48p": "The picture is 12% too tall: the camera squeezes a 2.70:1 sensor area into the 2.40:1 file. The 2.40:1 crop and full width 8:3 modes fix that.",
-    "6k_xpan240_48p": "Keeps the 2.40:1 file and records a sensor area of the same shape: 5536x2304, about 93% of the sensor width (4096x1728: 5456x2304). Untested: a sensor area this tall is new for 48p.",
-    "6k_xpan240_60p": "Keeps the 2.40:1 file and records a sensor area of the same shape: 5536x2304, about 93% of the sensor width. Untested. 59.94p reads as many pixels as 6K XPan 50/60p, which stopped after a few seconds; try 50p first.",
-    "6k_xpan83_48p": "Full sensor width, 5952x2232, recorded as 3840x1440 or 4096x1536. All are 8:3 (2.67:1), so the picture keeps its proportions. Untested.",
-    "6k_xpan83_60p": "Full sensor width, 5952x2232, recorded as 3840x1440 (8:3, 2.67:1), so the picture keeps its proportions. Untested. 59.94p reads as many pixels as 6K XPan 50/60p, which stopped after a few seconds; try 50p first.",
+    "6k_xpan240_48p": "Tested at 48p (3840x1600 and 4096x1728): true 2.40:1 proportions from 5536x2304 / 5456x2304 (~93% sensor width). Live view looks stretched; the recording is not.",
+    "6k_xpan240_60p": "Keeps the 2.40:1 file (3840x1600) and records a matching 5536x2304 crop (~93% sensor width). Untested at 50/60p: 59.94p reads as many pixels per second as the old XPan 60p, which stopped after a few seconds; try 50p first.",
+    "6k_xpan83_48p": "Tested at 48p (3840x1440 and 4096x1536): full sensor width (5952x2232) at true 8:3 (2.67:1) proportions. Live view looks stretched; the recording is not.",
+    "6k_xpan83_60p": "Full sensor width (5952x2232) recorded as 3840x1440 (8:3, 2.67:1). Untested at 50/60p: 59.94p reads as many pixels per second as the old XPan 60p, which stopped after a few seconds; try 50p first.",
     "3k_og_24p": "24p sensor timing was missing and is added now.",
     "alli_c4k_400": "29.97p was recorded once in an early test, with another method.",
     "alli_fhd_hfr": "Uses the stock Full HD 100/120p sensor mode.",

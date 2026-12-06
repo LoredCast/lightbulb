@@ -56,7 +56,7 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
   std::erase_if(sel_modes_, [](auto& id) { return !builtin_modes().find(id); });
   patch_page_ = opt_.patch_page;
   if (opt_.demo_patches) {
-    sel_modes_ = {"full_height_48p", "6k_xpan_60p", "2k_og_120p"};
+    sel_modes_ = {"full_height_48p", "6k_xpan240_48p"};
     if (opt_.patch_page) sel_modes_ = {"3k_og_60p", "full_height_48p", "2k_og_120p"};
     sel_["tdnr_alpha"] = 1;
     sel_["r2y_edge"] = 1;

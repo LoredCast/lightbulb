@@ -249,7 +249,7 @@ static void test_boot_flow_and_logs() {
   auto st = cam.status();
   CHECK(st->os_running);
   auto logs = cam.read_logs();
-  CHECK(logs.ok() && logs->ram_log.find("Lightbulb OS v1.6.2") != std::string::npos);
+  CHECK(logs.ok() && logs->ram_log.find("Lightbulb OS v1.7") != std::string::npos);
   auto seq = cam.unload_to_rec();
   CHECK(seq.ok());
   st = cam.status();
@@ -817,7 +817,7 @@ static void test_updates() {
 // The numbers below come from running mode_lab.py (see the conflict table in its data).
 static void test_modes() {
   auto& c = builtin_modes();
-  CHECK(c.modes.size() == 32 && c.cells.size() == 826 && c.stub.size() == 496);
+  CHECK(c.modes.size() == 30 && c.cells.size() == 826 && c.stub.size() == 496);
   // The display aspect code (get_movie_aspect and its caller) stays stock: changing it to 3:2
   // made 3K Open Gate 50/60p crash the camera in live view.
   bool display_code = false;
@@ -834,25 +834,25 @@ static void test_modes() {
       for (auto q : m.rows[t]) CHECK(std::count(m.rows[t + 1].begin(), m.rows[t + 1].end(), q) == 1);
     groups.insert(m.group);
   }
-  CHECK(groups.size() == 3 && !c.find("3k_og_hfr"));
-  auto& xp = c.find("6k_xpan_60p")->entries;
+  CHECK(groups.size() == 3 && !c.find("3k_og_hfr") && !c.find("6k_xpan_48p") && !c.find("6k_xpan_60p"));
+  auto& xp = c.find("6k_xpan240_60p")->entries;
   CHECK(xp[0].size == "3840x1600" && xp[0].fps == "59.94p" && xp[0].mbps == 200 && xp[1].fps == "50.00p");
-  CHECK(!c.find("6k_xpan_60p")->stock_impact.empty());
+  CHECK(!c.find("6k_xpan240_60p")->stock_impact.empty());
   int tested = 0, blocked = 0;
   for (auto& m : c.modes) tested += m.tested;
   for (auto& x : c.cells) blocked += !addr_allowed(x.kind, x.addr);
-  CHECK(tested == 5 && blocked == 0);
+  CHECK(tested == 7 && blocked == 0);
   auto conflict = [&](const char* a, const char* b) {
     auto m = merge_modes(c, {a, b});
     return m.conflicts.empty() ? 0 : m.conflicts[0].hard ? 2 : 1;
   };
   CHECK(conflict("full_height_48p", "2k_og_120p") == 0);
   CHECK(conflict("full_height_48p", "ff_12bit_48p") == 0);
-  CHECK(conflict("full_height_48p", "6k_xpan_60p") == 0);  // zero crop clash after dropping asp=0!
-  CHECK(conflict("6k_xpan_60p", "2k_og_120p") == 1);
-  CHECK(conflict("6k_xpan_60p", "ff_12bit_48p") == 2);
-  CHECK(conflict("6k_xpan_60p", "3k_og_60p") == 2);
-  auto all = merge_modes(c, {"full_height_48p", "6k_xpan_60p", "ff_12bit_48p", "2k_og_120p"});
+  CHECK(conflict("full_height_48p", "6k_xpan240_60p") == 0);  // zero crop clash after dropping asp=0!
+  CHECK(conflict("6k_xpan240_60p", "2k_og_120p") == 1);
+  CHECK(conflict("6k_xpan240_60p", "ff_12bit_48p") == 2);
+  CHECK(conflict("6k_xpan240_60p", "3k_og_60p") == 2);
+  auto all = merge_modes(c, {"full_height_48p", "6k_xpan240_60p", "ff_12bit_48p", "2k_og_120p"});
   CHECK(all.rows[kRowsListNtsc].size() == 7 && all.rows[kRowsList24].empty());
   // Modes that can't be on together: the generator's lists (also in Lightbulb OS) match the rule here.
   {
@@ -869,31 +869,31 @@ static void test_modes() {
     }
     CHECK(same && symmetric);
   }
-  auto x60 = hard_conflicts(c, "6k_xpan_60p");
+  auto x60 = hard_conflicts(c, "6k_xpan240_60p");
   CHECK(std::find(x60.begin(), x60.end(), "3k_og_60p") != x60.end() && hard_conflicts(c, "full_height_48p").empty());
-  CHECK(!modes_conflict_error(c, {"6k_xpan_60p", "3k_og_60p"}).empty() && modes_conflict_error(c, {"6k_xpan_60p", "6k_xpan_48p", "full_height_48p"}).empty());
+  CHECK(!modes_conflict_error(c, {"6k_xpan240_60p", "3k_og_60p"}).empty() && modes_conflict_error(c, {"6k_xpan240_60p", "6k_xpan240_48p", "full_height_48p"}).empty());
   ModeSet every;  // as many as can be on together: each mode unless it conflicts with an earlier one
   for (auto& m : c.modes) {
     auto ex = hard_conflicts(c, m.id);
     if (std::none_of(ex.begin(), ex.end(), [&](auto& id) { return every.count(id) != 0; })) every.insert(m.id);
   }
-  CHECK(every.size() >= 20 && modes_conflict_error(c, every).empty());
+  CHECK(every.size() >= 19 && modes_conflict_error(c, every).empty());
   // The sensor crop table is not soft: 6K XPan 48p and 2K Open Gate 120p need different full-frame 16:9 crops.
-  auto x48 = hard_conflicts(c, "6k_xpan_48p");
+  auto x48 = hard_conflicts(c, "6k_xpan240_48p");
   CHECK(std::find(x48.begin(), x48.end(), "2k_og_120p") != x48.end() && std::find(x48.begin(), x48.end(), "3k_ultra_hfr") != x48.end());
   // Patches that rebuild the same entries as a mode, or set the same sensor mode as another patch.
   {
     auto& pc = builtin_catalog();
     auto conf = [&](const char* id, int ch) { return patch_mode_conflicts(c, *pc.find(id), ch); };
     auto has = [](const std::vector<std::string>& v, const char* id) { return std::find(v.begin(), v.end(), id) != v.end(); };
-    CHECK(has(conf("rec_cs4k_60p", 2), "3k_og_60p") && has(conf("rec_cs4k_60p", 2), "6k_xpan_60p"));
+    CHECK(has(conf("rec_cs4k_60p", 2), "3k_og_60p") && has(conf("rec_cs4k_60p", 2), "6k_xpan240_60p"));
     // CinemaScope 4K 4096x1728 goes with every mode that keeps C4K at 1728 lines; 8:3 XPan records 1536.
     CHECK(conf("rec_cs4k_60p", 1) == std::vector<std::string>{"6k_xpan83_48p"});
-    // The three XPan variants change the same cells to other sizes: one variant at a time. Within a
+    // The two XPan variants change the same cells to other sizes: one variant at a time. Within a
     // variant, 48p and 50/60p agree on every shared cell and go together.
     auto family = [](const std::string& id) { return id.substr(0, id.rfind('_')); };
-    for (const char* a : {"6k_xpan_48p", "6k_xpan240_48p", "6k_xpan83_48p", "6k_xpan_60p", "6k_xpan240_60p", "6k_xpan83_60p"})
-      for (const char* b : {"6k_xpan_48p", "6k_xpan240_48p", "6k_xpan83_48p", "6k_xpan_60p", "6k_xpan240_60p", "6k_xpan83_60p"})
+    for (const char* a : {"6k_xpan240_48p", "6k_xpan83_48p", "6k_xpan240_60p", "6k_xpan83_60p"})
+      for (const char* b : {"6k_xpan240_48p", "6k_xpan83_48p", "6k_xpan240_60p", "6k_xpan83_60p"})
         if (std::string(a) != b) CHECK(has(hard_conflicts(c, a), b) == (family(a) != family(b)));
     CHECK(conf("rec_cs6k", 1) == std::vector<std::string>{"6k_xpan_24p"} && conf("rec_og_size", 4) == std::vector<std::string>{"3k_og_24p"});
     CHECK(patches_clash(*pc.find("rec_cs6k"), 2, *pc.find("rec_sensor_lab"), 2) && !patches_clash(*pc.find("rec_cs6k"), 2, *pc.find("rec_sensor_lab"), 1));
@@ -915,7 +915,7 @@ static void test_modes() {
     auto e1 = selection_conflict_error(pc, c, {{"rec_cs4k_60p", 2}}, {"3k_og_60p"});
     auto e2 = selection_conflict_error(pc, c, {{"rec_cs6k", 2}, {"rec_sensor_lab", 3}}, {});
     CHECK(e1.find("can't be on together") != std::string::npos && e1.find("CinemaScope") != std::string::npos && e2.find("Sensor Lab") != std::string::npos);
-    CHECK(selection_conflict_error(pc, c, {{"rec_cs4k_60p", 1}, {"rec_cs6k", 0}}, {"6k_xpan_48p"}).empty());
+    CHECK(selection_conflict_error(pc, c, {{"rec_cs4k_60p", 1}, {"rec_cs6k", 0}}, {"6k_xpan240_48p"}).empty());
   }
 
   auto link = std::make_unique<MockLink>();
@@ -934,9 +934,9 @@ static void test_modes() {
   CHECK(!cam.status()->modes_active);
   // Modes that can't be on together are refused before anything is read or written.
   size_t writes0 = raw->writes().size();
-  auto both = cam.set_modes({"6k_xpan_60p", "3k_og_60p"}, {}, false);
+  auto both = cam.set_modes({"6k_xpan240_60p", "3k_og_60p"}, {}, false);
   CHECK(!both && both.error().find("can't be on together") != std::string::npos && raw->writes().size() == writes0);
-  CHECK(!cam.set_modes({"6k_xpan_60p", "3k_og_60p"}, {}, true));
+  CHECK(!cam.set_modes({"6k_xpan240_60p", "3k_og_60p"}, {}, true));
   CHECK(!cam.set_modes({"3k_og_60p"}, {{"rec_cs4k_60p", 2}}, false) && raw->writes().size() == writes0);
   auto dry = cam.set_modes({"2k_og_120p"}, {}, true);
   CHECK(dry && *dry > 150 && !cam.status()->modes_active && raw->writes().empty());
@@ -985,7 +985,7 @@ static void test_modes() {
   CHECK(stock);
   // A patch that stays on keeps its cells when a mode that shares them (same values) goes away.
   CHECK(cam.apply({{"rec_cs4k_60p", 1}}, false));
-  CHECK(cam.set_modes({"6k_xpan_48p"}, {{"rec_cs4k_60p", 1}}, false) && cam.set_modes({}, {{"rec_cs4k_60p", 1}}, false));
+  CHECK(cam.set_modes({"6k_xpan240_48p"}, {{"rec_cs4k_60p", 1}}, false) && cam.set_modes({}, {{"rec_cs4k_60p", 1}}, false));
   CHECK(cam.status()->patch_states["rec_cs4k_60p"] == 1);
   // A patch and a mode that need different values are refused.
   CHECK(cam.apply({{"rec_cs4k_60p", 0}, {"rec_og_size", 4}}, false));

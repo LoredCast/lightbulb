@@ -1140,26 +1140,6 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
 
     modes.update(_list_modes())
 
-    # Unified `all` pack combining 4 COMPLETELY DISJOINT proven families (6 clean HEVC entries!):
-    #   1. 0x00B8 (4K 48p -> 4K TILEs):       6K XPan 3840x1600 48p (PROVEN razor sharp!)
-    #   2. 0x00DB/0x00D9 (3.3K -> 33K TILEs): Full-H 2560x1920 4:3 48p & 50p (8px center strip still there)
-    #   3. 0x013B (6K OG 24p -> 6KOG TILE):   3K OG 2880x1920 24p
-    #   4. 0x016F/0x00FB (wired FHD HFR!):    3K Scope 2880x1152 120p & 100p (wired pipeline!)
-    all_ops_map: Dict[Tuple[str, int], Dict[str, Any]] = {}
-    all_qids: List[int] = [0x00B8]
-    for op in modes["6k_xpan_48p"]["ops"]:
-        # Keep only the 4K (3840x1600) subset from 6k_xpan_48p to avoid C4K overlap
-        if op["addr"] not in (0x11CE59EC0, 0x11D153D44, 0x11D153D54, 0x11D2AC41C, 0x11D2AC424, 0x11D2ACAEC):
-            all_ops_map[(op["kind"], op["addr"])] = op
-    for k in ("full_height_48p", "3k_og_24p", "3k_scope_hfr"):
-        for q in modes[k]["append_qids"]:
-            if q not in all_qids:
-                all_qids.append(q)
-        for op in modes[k]["ops"]:
-            key = (op["kind"], op["addr"])
-            if key not in all_ops_map:
-                all_ops_map[key] = op
-
     modes.update({
         # B25: the camera scales the crop-table size to the file size in each direction. The XPan
         # crop above is 5952x2208 (2.70:1) in a 2.40:1 file, so those files are 12% too tall.
@@ -1209,6 +1189,26 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
             "ops": _xpan60_ops(br, (5952, 2232), 1440, 720, (8, 3)),
         },
     })
+
+    # Unified `all` pack combining 4 COMPLETELY DISJOINT proven families (6 clean HEVC entries!):
+    #   1. 0x00B8 (4K 48p -> 4K TILEs):       6K XPan 2.40:1 3840x1600 48p (PROVEN razor sharp!)
+    #   2. 0x00DB/0x00D9 (3.3K -> 33K TILEs): Full-H 2560x1920 4:3 48p & 50p (8px center strip still there)
+    #   3. 0x013B (6K OG 24p -> 6KOG TILE):   3K OG 2880x1920 24p
+    #   4. 0x016F/0x00FB (wired FHD HFR!):    3K Scope 2880x1152 120p & 100p (wired pipeline!)
+    all_ops_map: Dict[Tuple[str, int], Dict[str, Any]] = {}
+    all_qids: List[int] = [0x00B8]
+    for op in modes["6k_xpan240_48p"]["ops"]:
+        # Keep only the 4K (3840x1600) subset from 6k_xpan240_48p to avoid C4K overlap
+        if op["addr"] not in (0x11CE59EC0, 0x11D153D44, 0x11D153D54, 0x11D2AC41C, 0x11D2AC424, 0x11D2ACAEC):
+            all_ops_map[(op["kind"], op["addr"])] = op
+    for k in ("full_height_48p", "3k_og_24p", "3k_scope_hfr"):
+        for q in modes[k]["append_qids"]:
+            if q not in all_qids:
+                all_qids.append(q)
+        for op in modes[k]["ops"]:
+            key = (op["kind"], op["addr"])
+            if key not in all_ops_map:
+                all_ops_map[key] = op
 
     modes["all"] = {
         "id": "lab_all_pack",
