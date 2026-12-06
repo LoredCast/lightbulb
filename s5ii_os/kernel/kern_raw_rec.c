@@ -38,7 +38,7 @@ void kern_raw_keepalive_tick(void)
 #ifndef LANTERN_HOST_TEST
     if (!kern_os_is_visible()) return;
     uint64_t now = lantern_cntvct();
-    if (now >= g_last_keepalive_tick + 8ULL * S5II_TICKS_PER_MS) {
+    if (now >= g_last_keepalive_tick + 4ULL * S5II_TICKS_PER_MS) {
         g_last_keepalive_tick = now;
         kern_broker_disp_keep_gr1_hidden();
         kern_disp_anti_clear_rec_hud();
@@ -161,8 +161,8 @@ static void read_live_b2b0_geom(sro_geom_t *g)
     g->pw_ctl   = lantern_mmio_read32(S5II_IMPRO_B2B0_PWCH0_BASE + 0x10UL);
     g->pw_dw    = lantern_mmio_read32(S5II_IMPRO_B2B0_PWCH0_BASE + 0x84UL);
 
-    if (g->w_px < 64U || g->h_half < 16U) {
-        /* Proven 2K Open Gate defaults */
+    if (g->w_px < 64U || g->w_px > 4096U || g->h_half < 16U || g->h_half > 2048U) {
+        /* Proven 2K Open Gate defaults (bounds-guarded against corrupted MMIO) */
         g->w_px     = 2008U;
         g->h_half   = 672U;
         g->vstart   = 16U;
@@ -530,6 +530,7 @@ static int aw_wait_inflight(async_writer_t *aw)
 
 static int aw_append(async_writer_t *aw, const void *data, size_t len)
 {
+    if (!aw || aw->fd < 1 || !data || len == 0U) return aw ? (aw->io_err ? aw->io_err : -22) : -22;
     if (aw->io_err != 0) return aw->io_err;
     const uint8_t *p = (const uint8_t *)data;
     while (len > 0U) {
@@ -792,8 +793,13 @@ int kern_raw_audio_in_probe(char *detail_out, size_t detail_cap)
     outp[0] = '\0';
     int wrc = kern_broker_file_write("\\DATA\\AUDIN.TXT", g_raw_txt, pos, outp, sizeof(outp));
     if (detail_out && detail_cap > 0U) {
-        snprintf(detail_out, detail_cap, "CS47L35 ID=0x%04x IN=0x%04x (%u regs) -> AUDIN.TXT",
-                 (unsigned)devid, (unsigned)in_en, (unsigned)ok_cnt);
+        if (wrc == 0) {
+            snprintf(detail_out, detail_cap, "AUDIN OK: IN=0x%04x (%u regs) -> AUDIN.TXT",
+                     (unsigned)in_en, (unsigned)ok_cnt);
+        } else {
+            snprintf(detail_out, detail_cap, "AUDIN ERR rc=%d (IN=0x%04x %u regs)",
+                     wrc, (unsigned)in_en, (unsigned)ok_cnt);
+        }
     }
     return wrc;
 }
@@ -1125,7 +1131,9 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             }
 
 #ifndef LANTERN_HOST_TEST
+            kern_raw_keepalive_tick();
             lantern_dc_ivac_range((uintptr_t)banks[cur], bank_bytes);
+            kern_raw_keepalive_tick();
 #else
             synth_host_bayer(banks[cur], g.w_px, height, g.row_stride, frames, cfg->codec_id == S5RV_CODEC_HW12P);
 #endif

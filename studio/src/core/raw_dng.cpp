@@ -478,7 +478,7 @@ std::vector<RawClipInfo> scan_sd_raw_clips(const fs::path& sd_root) {
     }
   }
   std::sort(out.begin(), out.end(), [](const RawClipInfo& a, const RawClipInfo& b) {
-    return a.name < b.name;
+    return a.name > b.name;  // newest recorded clip first (RAW008.BIN -> RAW000.BIN)
   });
   return out;
 }
@@ -843,7 +843,8 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
                                        uint16_t black_level,
                                        uint8_t cfa_phase,
                                        float exposure_ev,
-                                       int wb_preset) {
+                                       int wb_preset,
+                                       int view_mode) {
   RawPreviewImage img;
   if (!pixels_u16le || width < 4 || height < 4) return img;
   uint32_t pw = width / 2U;
@@ -893,7 +894,7 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
   }
 
   const float gain = std::pow(2.0f, exposure_ev) * inv_range;
-  // Precomputed sRGB gamma LUT (4096 entries) for ultra-fast preview rendering
+  // Precomputed sRGB/Rec.709 filmic LUT (4096 entries)
   static const auto srgb_lut = [] {
     std::array<uint8_t, 4096> t{};
     for (size_t i = 0; i < 4096; ++i) {
@@ -906,10 +907,26 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
     return t;
   }();
 
-  // Panasonic DC-S5M2 approximate Camera RGB -> Linear sRGB matrix (D65)
-  constexpr float m00 =  1.58f, m01 = -0.48f, m02 = -0.10f;
-  constexpr float m10 = -0.22f, m11 =  1.38f, m12 = -0.16f;
-  constexpr float m20 =  0.02f, m21 = -0.44f, m22 =  1.42f;
+  // Official Panasonic V-Log OETF LUT (4096 entries; 0..1 sensor scaled to 5.76 linear
+  // so 18% grey ~5 stops below clip maps to 42.3% IRE and sensor clip maps to ~78.2% IRE).
+  static const auto vlog_lut = [] {
+    std::array<uint8_t, 4096> t{};
+    for (size_t i = 0; i < 4096; ++i) {
+      float lin = (static_cast<float>(i) / 4095.0f) * 5.76f;
+      float vl = (lin < 0.01f) ? (5.6f * lin + 0.125f)
+                               : (0.241514f * std::log10(lin + 0.00873f) + 0.598206f);
+      t[i] = static_cast<uint8_t>(std::clamp(vl * 255.0f + 0.5f, 0.0f, 255.0f));
+    }
+    return t;
+  }();
+
+  const bool is_vlog = (view_mode == 1);
+  const auto& tone_lut = is_vlog ? vlog_lut : srgb_lut;
+
+  // Panasonic DC-S5M2 Camera RGB -> Rec.709/sRGB matrix (LUT) vs wide-gamut V-Gamut-style matrix (V-Log)
+  const float m00 = is_vlog ?  1.23f :  1.58f, m01 = is_vlog ? -0.19f : -0.48f, m02 = is_vlog ? -0.04f : -0.10f;
+  const float m10 = is_vlog ? -0.09f : -0.22f, m11 = is_vlog ?  1.15f :  1.38f, m12 = is_vlog ? -0.06f : -0.16f;
+  const float m20 = is_vlog ?  0.01f :  0.02f, m21 = is_vlog ? -0.18f : -0.44f, m22 = is_vlog ?  1.17f :  1.42f;
 
   uint64_t clipped = 0;
   uint8_t* dst = img.rgba.data();
@@ -933,9 +950,9 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
       float sg = std::clamp(m10 * cr + m11 * cg + m12 * cb, 0.0f, 1.0f);
       float sb = std::clamp(m20 * cr + m21 * cg + m22 * cb, 0.0f, 1.0f);
 
-      uint8_t R = srgb_lut[static_cast<size_t>(sr * 4095.0f)];
-      uint8_t G = srgb_lut[static_cast<size_t>(sg * 4095.0f)];
-      uint8_t B = srgb_lut[static_cast<size_t>(sb * 4095.0f)];
+      uint8_t R = tone_lut[static_cast<size_t>(sr * 4095.0f)];
+      uint8_t G = tone_lut[static_cast<size_t>(sg * 4095.0f)];
+      uint8_t B = tone_lut[static_cast<size_t>(sb * 4095.0f)];
       dst[0] = R; dst[1] = G; dst[2] = B; dst[3] = 255;
       dst += 4;
 
