@@ -9,6 +9,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "lantern_internal.h"
+#include "lantern_raw.h"
 
 #ifndef LANTERN_HOST_TEST
 extern void kern_broker_set_osal_loop_active(bool active);
@@ -181,10 +182,18 @@ static uint32_t g_last_step_ms    = 0;
 
 static lantern_status_page_t *g_status = NULL;
 static lantern_cmd_page_t    *g_cmd    = NULL;
+static lantern_raw_live_t    *g_raw_live = NULL;
+static bool                   g_headless_mode = false;
+static bool                   g_raw_usb_start_req = false;
+static bool                   g_raw_usb_bench_req = false;
+static lantern_raw_rec_cfg_t  g_raw_usb_cfg;
+static lantern_raw_rec_result_t g_last_usb_raw_res;
+static lantern_sd_bench_result_t g_last_usb_bench;
 
 #ifdef LANTERN_HOST_TEST
 static lantern_status_page_t g_host_status;
 static lantern_cmd_page_t    g_host_cmd;
+static lantern_raw_live_t    g_host_raw_live;
 static uint8_t               g_host_backbuf[LANTERN_DISP_BACKBUF_SIZE];
 static uint8_t               g_host_dataset_mem[256 * 1024];
 static uint8_t               g_host_export_mem[64 * 1024];
@@ -1039,6 +1048,31 @@ void kern_status_refresh(void)
     update_status_page();
 }
 
+lantern_raw_live_t *kern_raw_live_ptr(void) { return g_raw_live; }
+
+bool kern_poll_raw_stop_cmd(void)
+{
+    if (!g_cmd || g_cmd->magic != LANTERN_CMD_MAGIC) return false;
+    uint32_t seq = g_cmd->seq;
+    if (seq == g_cmd->ack_seq) return false;
+    if (g_cmd->cmd == RIG_CMD_RAW_STOP || g_cmd->cmd == RIG_CMD_QUIT) {
+        if (g_cmd->cmd == RIG_CMD_QUIT) kern_request_shutdown();
+        const char *msg = "{\"raw_stop_requested\":true}";
+        size_t n = strlen(msg);
+        for (size_t i = 0; i < n; i++) g_cmd->result_buf[i] = msg[i];
+        g_cmd->result_buf[n] = '\0';
+        g_cmd->result_len = (uint32_t)n;
+        g_cmd->result_rc  = 0;
+        if (g_status) {
+            g_status->last_cmd_seq = seq;
+            g_status->last_cmd_rc  = 0;
+        }
+        g_cmd->ack_seq = seq;
+        return true;
+    }
+    return false;
+}
+
 bool kern_poll_dump_stop_cmd(void)
 {
     if (!g_cmd || g_cmd->magic != LANTERN_CMD_MAGIC) return false;
@@ -1160,6 +1194,46 @@ static void poll_usb_rig_cmd(void)
             kern_dump_request_stop();
             snprintf(out, sizeof(out), "{\"dump_stop_requested\":true}");
             break;
+        case RIG_CMD_RAW_START:
+            memset(&g_raw_usb_cfg, 0, sizeof(g_raw_usb_cfg));
+            g_raw_usb_cfg.codec_id = (uint8_t)(arg0 & 0xFFU);
+            g_raw_usb_cfg.crop_id  = (uint8_t)((arg0 >> 8) & 0xFFU);
+            g_raw_usb_cfg.rec_mode = (uint8_t)((arg0 >> 16) & 0xFFU);
+            g_raw_usb_cfg.enable_payload_crc = (g_raw_usb_cfg.rec_mode == S5RV_REC_BURST) ? 1U : 0U;
+            g_raw_usb_cfg.max_frames = arg1;
+            g_raw_usb_start_req = true;
+            snprintf(out, sizeof(out), "{\"raw_started\":true,\"codec\":%u,\"crop\":%u,\"mode\":%u}",
+                     (unsigned)g_raw_usb_cfg.codec_id, (unsigned)g_raw_usb_cfg.crop_id,
+                     (unsigned)g_raw_usb_cfg.rec_mode);
+            break;
+        case RIG_CMD_RAW_STOP:
+            g_raw_usb_start_req = false;
+            snprintf(out, sizeof(out), "{\"raw_stop_requested\":true}");
+            break;
+        case RIG_CMD_RAW_SDBENCH:
+            g_raw_usb_bench_req = true;
+            snprintf(out, sizeof(out), "{\"sdbench_started\":true}");
+            break;
+        case RIG_CMD_RAW_STATUS: {
+            lantern_raw_live_t *lv = g_raw_live;
+            snprintf(out, sizeof(out),
+                     "{\"state\":%u,\"frames\":%u,\"dropped\":%u,\"fps_x10\":%u,\"sd_mbps_x10\":%u,\"enc_us\":%u,\"ms\":%u,\"bytes\":%lu,\"w\":%u,\"h\":%u,\"codec\":%u,\"crop\":%u,\"mode\":%u,\"clip\":\"%s\"}",
+                     lv ? (unsigned)lv->state : 0U,
+                     lv ? (unsigned)lv->frames : 0U,
+                     lv ? (unsigned)lv->dropped : 0U,
+                     lv ? (unsigned)lv->fps_x10 : 0U,
+                     lv ? (unsigned)lv->sd_mbps_x10 : 0U,
+                     lv ? (unsigned)lv->enc_us : 0U,
+                     lv ? (unsigned)lv->elapsed_ms : 0U,
+                     lv ? (unsigned long)lv->bytes : 0UL,
+                     lv ? (unsigned)lv->width : 0U,
+                     lv ? (unsigned)lv->height : 0U,
+                     lv ? (unsigned)lv->codec_id : 0U,
+                     lv ? (unsigned)lv->crop_id : 0U,
+                     lv ? (unsigned)lv->rec_mode : 0U,
+                     g_last_usb_raw_res.clip_path);
+            break;
+        }
         case RIG_CMD_QUIT:
             if (arg0 == 1U) {
                 g_settings.tdnr_keep_on_exit = 1U;
@@ -1193,6 +1267,29 @@ bool kern_step_once(void)
     g_heartbeat++;
     kern_input_poll_hw();
     poll_usb_rig_cmd();
+
+    /* Execute queued headless USB RAW recording or 64M SD benchmark right after ACK! */
+    if (g_raw_usb_start_req) {
+        g_raw_usb_start_req = false;
+        memset(&g_last_usb_raw_res, 0, sizeof(g_last_usb_raw_res));
+        (void)kern_raw_record(&g_raw_usb_cfg, &g_last_usb_raw_res, NULL, NULL);
+        update_status_page();
+    }
+    if (g_raw_usb_bench_req) {
+        g_raw_usb_bench_req = false;
+        if (g_raw_live) {
+            g_raw_live->magic = LANTERN_RAW_LIVE_MAGIC;
+            g_raw_live->state = 5U; /* SDBENCH running */
+        }
+        memset(&g_last_usb_bench, 0, sizeof(g_last_usb_bench));
+        int brc = kern_inst_sd_bench(16U, &g_last_usb_bench);
+        if (g_raw_live) {
+            g_raw_live->state       = (brc == 0) ? 3U : 4U;
+            g_raw_live->sd_mbps_x10 = g_last_usb_bench.mbps_x10;
+            g_raw_live->elapsed_ms  = g_last_usb_bench.sustained_max_ms ? g_last_usb_bench.sustained_max_ms : g_last_usb_bench.max_chunk_ms;
+        }
+        update_status_page();
+    }
 
     if (g_duration_ms > 0 && kern_time_ms() >= g_duration_ms) {
         lantern_log_printf("KERN: duration timer reached (%u ms), shutting down\n",
@@ -1335,8 +1432,9 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     lantern_libc_init(LANTERN_KHEAP_BASE, LANTERN_KHEAP_SIZE,
                       LANTERN_DOOM_ARENA_BASE, LANTERN_DOOM_ARENA_SIZE,
                       LANTERN_LOG_UNCACHED, LANTERN_LOG_SIZE);
-    g_status = (lantern_status_page_t *)LANTERN_STATUS_UNCACHED;
-    g_cmd    = (lantern_cmd_page_t *)LANTERN_CMD_UNCACHED;
+    g_status   = (lantern_status_page_t *)LANTERN_STATUS_UNCACHED;
+    g_cmd      = (lantern_cmd_page_t *)LANTERN_CMD_UNCACHED;
+    g_raw_live = (lantern_raw_live_t *)LANTERN_RAW_LIVE_UNCACHED;
     kern_disp_init((uint8_t *)LANTERN_DISP_BACKBUF_BASE);
     kern_inst_init((void *)LANTERN_DATASET_BASE, LANTERN_DATASET_SIZE,
                    (void *)LANTERN_EXPORT_BASE, LANTERN_EXPORT_SIZE,
@@ -1345,8 +1443,9 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
                       (void *)LANTERN_EXPORT_BASE, LANTERN_EXPORT_SIZE);
 #else
     lantern_libc_init(0, LANTERN_KHEAP_SIZE, 0, LANTERN_DOOM_ARENA_SIZE, 0, LANTERN_LOG_SIZE);
-    g_status = &g_host_status;
-    g_cmd    = &g_host_cmd;
+    g_status   = &g_host_status;
+    g_cmd      = &g_host_cmd;
+    g_raw_live = &g_host_raw_live;
     kern_disp_init(g_host_backbuf);
     kern_inst_init(g_host_dataset_mem, sizeof(g_host_dataset_mem),
                    g_host_export_mem, sizeof(g_host_export_mem),
@@ -1356,6 +1455,14 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
 #endif
 
     memset(g_status, 0, sizeof(*g_status));
+    memset(g_raw_live, 0, sizeof(*g_raw_live));
+    g_raw_live->magic = LANTERN_RAW_LIVE_MAGIC;
+    g_raw_usb_start_req = false;
+    g_raw_usb_bench_req = false;
+    g_headless_mode = (param0 & LANTERN_PARAM_HEADLESS) != 0UL;
+    if (g_headless_mode) {
+        g_os_visible = false;
+    }
     g_status->magic = LANTERN_STATUS_MAGIC_RUN;
     if (g_cmd->magic != LANTERN_CMD_MAGIC) {
         memset(g_cmd, 0, sizeof(*g_cmd));
@@ -1385,16 +1492,19 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     }
 
     kern_patches_init();
-    kern_broker_init(g_bg_mode, g_settings.audio_enabled != 0);
+    kern_broker_init(g_bg_mode, (!g_headless_mode && g_settings.audio_enabled != 0));
     kern_broker_set_speaker_vol(g_settings.speaker_vol);
-    if (g_settings.hide_gr1)
+    if (!g_headless_mode && g_settings.hide_gr1)
         (void)kern_broker_disp_hide_gr1();
 
-    kern_input_init(param0);
+    uint64_t in_param = g_headless_mode
+                            ? (param0 | LANTERN_PARAM_NO_SUPPRESS | LANTERN_PARAM_NO_NATIVE_KEY)
+                            : param0;
+    kern_input_init(in_param);
     kern_input_set_chord_mode(g_settings.home_chord_mode);
     kern_input_set_toggle_mode(g_settings.toggle_hotkey);
-    /* Show what is happening while the card is read and saved patches are applied. */
-    {
+    if (!g_headless_mode) {
+        /* Show what is happening while the card is read and saved patches are applied. */
         const lantern_theme_t *th = kern_get_theme();
         kern_disp_clear(th->bg);
         kern_disp_draw_text_ex(16, 8, LANTERN_VERSION_STR, th->fg, LCOL_TRANSP, 2, 2);
@@ -1403,14 +1513,18 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     }
     /* Auto-load saved user config from \DATA\BULBCFG.TXT if present on SD card */
     uint32_t boot_problems0 = kern_patches_problem_count();
-    (void)kern_settings_load_sd();
+    if (!g_headless_mode) {
+        (void)kern_settings_load_sd();
+    }
     home_ui_init();
     if (kern_patches_problem_count() != boot_problems0) {
         char note[96];
         snprintf(note, sizeof(note), "Saved patch failed: %s", kern_patches_last_note());
         home_ui_set_banner(note, kern_get_theme()->err);
     }
-    home_ui_render();
+    if (!g_headless_mode) {
+        home_ui_render();
+    }
 
     if (param0 & LANTERN_PARAM_AUTORECIPE) {
         char rsum[256];

@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include "lantern_mod.h"
 #include "lantern_raw.h"
+extern void kern_disp_set_force_full(bool full);
 
 static const lantern_svc_table_t *g_svc = NULL;
 static mod_status_t g_status = MOD_IDLE;
@@ -145,12 +146,16 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
 {
     if (!g_svc) return;
     if (init_clear) {
-        /* Make the entire live-view window transparent ONCE! */
+        /* Make the entire live-view window transparent ONCE!
+         * Open Gate (FULL) has NO black bars — full 3:2 live view visible edge-to-edge! */
+        kern_disp_set_force_full(true);
         g_svc->disp_clear(LCOL_TRANSP);
-        /* Subtle 1-px aspect frameline ticks in corners (non-intrusive) */
         if (g_rec_crop == S5RV_CROP_239) {
-            g_svc->disp_fill_rect(0, 96, 720, 1, LCOL_DIM_GRAY);
-            g_svc->disp_fill_rect(0, 384, 720, 1, LCOL_DIM_GRAY);
+            g_svc->disp_fill_rect(0, 90, 720, 1, LCOL_DIM_GRAY);
+            g_svc->disp_fill_rect(0, 390, 720, 1, LCOL_DIM_GRAY);
+        } else if (g_rec_crop == S5RV_CROP_16_9) {
+            g_svc->disp_fill_rect(0, 38, 720, 1, LCOL_DIM_GRAY);
+            g_svc->disp_fill_rect(0, 442, 720, 1, LCOL_DIM_GRAY);
         }
     }
 
@@ -167,18 +172,17 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
     uint32_t mm  = (sec / 60U) % 100U;
     uint32_t ss  = sec % 60U;
 
-    /* --- Top Cinema REC Bar (y=0..42, dark semi-opaque backdrop) --- */
-    g_svc->disp_fill_rect(0, 0, 720, 42, LCOL_BLACK);
-    g_svc->disp_fill_rect(0, 42, 720, 1, flush ? LCOL_YELLOW : LCOL_RED);
+    /* --- Slim Semi-Transparent Top Cinema Strip (y=0..28, 50% dark tint so Open Gate stays visible!) --- */
+    g_svc->disp_fill_rect(0, 0, 720, 28, LCOL_SHADE50);
+    g_svc->disp_fill_rect(0, 28, 720, 1, flush ? LCOL_YELLOW : LCOL_RED);
 
-    /* Blinking REC tally indicator */
     bool blink = ((ms / 400U) & 1U) == 0U;
     if (flush) {
-        g_svc->disp_fill_rect(14, 13, 16, 16, LCOL_YELLOW);
-        g_svc->disp_draw_text_ex(38, 13, "FLUSH", LCOL_YELLOW, LCOL_TRANSP, 1, 2);
+        g_svc->disp_fill_rect(12, 8, 12, 12, LCOL_YELLOW);
+        g_svc->disp_draw_text_ex(30, 6, "FLUSH", LCOL_YELLOW, LCOL_TRANSP, 1, 2);
     } else {
-        g_svc->disp_fill_rect(14, 13, 16, 16, blink ? LCOL_RED : LCOL_WINE);
-        g_svc->disp_draw_text_ex(38, 13, "REC", LCOL_RED, LCOL_TRANSP, 1, 2);
+        g_svc->disp_fill_rect(12, 8, 12, 12, blink ? LCOL_RED : LCOL_WINE);
+        g_svc->disp_draw_text_ex(30, 6, "REC", LCOL_RED, LCOL_TRANSP, 1, 2);
     }
 
     char top_mid[80];
@@ -190,18 +194,22 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
     uint8_t fps_col = (fps10 == 0U) ? LCOL_WHITE :
                       (fps10 >= 230U) ? LCOL_GREEN :
                       (fps10 >= 150U) ? LCOL_YELLOW : LCOL_ORANGE;
-    g_svc->disp_draw_text_ex(96, 13, top_mid, fps_col, LCOL_TRANSP, 1, 2);
+    g_svc->disp_draw_text_ex(84, 6, top_mid, fps_col, LCOL_TRANSP, 1, 2);
 
-    /* --- Bottom Status Bar (y=438..480) --- */
-    g_svc->disp_fill_rect(0, 438, 720, 42, LCOL_BLACK);
-    g_svc->disp_fill_rect(0, 437, 720, 1, LCOL_DIM_GRAY);
+    /* --- Slim Semi-Transparent Bottom Status Strip (y=452..480) --- */
+    g_svc->disp_fill_rect(0, 452, 720, 28, LCOL_SHADE50);
+    g_svc->disp_fill_rect(0, 451, 720, 1, LCOL_DIM_GRAY);
     char bot[96];
-    snprintf(bot, sizeof(bot), "SET/DISP: STOP  |  SD:%u.%uMB/s  %uMB  |  ENC:%ums  DROP:%u",
+    snprintf(bot, sizeof(bot), "SET/DISP: STOP  |  SD:%u.%uMB/s %uMB  |  ENC:%ums  DROP:%u",
              (unsigned)(mbps10 / 10U), (unsigned)(mbps10 % 10U),
              (unsigned)mb_tot, (unsigned)enc_ms, (unsigned)dropped);
-    g_svc->disp_draw_text_ex(14, 451, bot, dropped ? LCOL_ORANGE : LCOL_OFFWHITE, LCOL_TRANSP, 1, 2);
+    g_svc->disp_draw_text_ex(12, 458, bot, dropped ? LCOL_ORANGE : LCOL_OFFWHITE, LCOL_TRANSP, 1, 2);
 
     g_svc->disp_commit();
+    if (init_clear) {
+        /* Subsequent HUD ticks blit ONLY the 56 dirty HUD rows (< 0.3 ms!) */
+        kern_disp_set_force_full(false);
+    }
 }
 
 static bool raw_rec_progress_cb(const lantern_raw_rec_progress_t *prog, void *ctx)
@@ -489,6 +497,7 @@ static void raw_do_record(void)
 
     memset(&g_rec, 0, sizeof(g_rec));
     (void)g_svc->capture_raw_record(&cfg, &g_rec, raw_rec_progress_cb, NULL);
+    kern_disp_set_force_full(true);
     g_have_rec = true;
     raw_refresh_summary();
 }

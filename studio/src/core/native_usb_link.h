@@ -34,6 +34,7 @@ class NativeUsbLink final : public Link {
 
   Result<ToolOutput> boot(bool dry_run, bool warm) override;
   Result<ToolOutput> boot(bool dry_run, bool warm, const StepProgress& progress) override;
+  Result<ToolOutput> boot_headless(bool warm, const StepProgress& progress = {}) override;
   Result<ToolOutput> rig(RigAction a) override;
   Result<ToolOutput> isp_audit(std::string& raw_json_out) override;
 

@@ -124,6 +124,13 @@ Result<ToolOutput> NativeUsbLink::boot(bool dry_run, bool warm, const StepProgre
   return lantern::boot(cfg_, dry_run, warm);
 }
 
+Result<ToolOutput> NativeUsbLink::boot_headless(bool warm, const StepProgress& progress) {
+  new_epoch();
+  auto p = proto();
+  if (!p) return err(p.error());
+  return native::boot(**p, warm, progress, /*headless=*/true);
+}
+
 Result<ToolOutput> NativeUsbLink::rig(RigAction a) {
   new_epoch();
   release();

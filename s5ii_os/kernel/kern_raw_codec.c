@@ -16,6 +16,9 @@
 #include <stdbool.h>
 #include <string.h>
 #include "lantern_raw.h"
+#ifndef LANTERN_HOST_TEST
+extern void kern_raw_keepalive_tick(void);
+#endif
 
 /* 4 KiB L1-resident LUTs initialized once by s5rv_codec_init() */
 static uint8_t  g_lut_12to8[4096];
@@ -340,6 +343,9 @@ static size_t encode_block16(s5rv_codec_t codec,
     const uint16_t *lut9 = g_lut_12to9;
 
     for (uint32_t y = 0; y < height; y++) {
+#ifndef LANTERN_HOST_TEST
+        if ((y & 127U) == 127U) kern_raw_keepalive_tick();
+#endif
         if (pos + row_max > out_cap) return 0;
         uint8_t *hdr = out + pos;
         memset(hdr, 0, hb);

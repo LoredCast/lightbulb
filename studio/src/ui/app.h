@@ -99,6 +99,12 @@ class App {
   int raw_trim_out_ = 0;       // inclusive in UI (0..N-1)
   std::vector<float> raw_dt_plot_;
   std::vector<float> raw_hist_plot_;
+  // Headless USB RAW remote control state
+  int remote_mode_idx_ = 0;   // 0=STREAM, 1=BURST
+  int remote_codec_idx_ = 0;  // index into kRemoteCodecs (default LOG7 5:1 HQ)
+  int remote_crop_idx_ = 0;   // 0=1080P, 1=2.39:1, 2=16:9, 3=FULL
+  std::string remote_msg_;
+  bool remote_msg_ok_ = true;
 
   LocalBuild build_;
   std::string sel_card_;  // mount path
@@ -202,6 +208,10 @@ class App {
   void open_raw_clip(const std::filesystem::path& clip_path);
   void pick_raw_clip();
   void release_raw_texture();
+  void raw_remote_start();
+  void raw_remote_stop();
+  void raw_remote_sdbench();
+  void raw_remote_unload();
   void draw_tool_out();
   void draw_busy_card();
   void draw_confirm();
@@ -255,5 +265,8 @@ class App {
   JobRunner jobs_;
   JobRunner net_;  // downloads, so they never hold up the camera or the card
 };
+
+// Shared compact 2-column SD speed & 64M endurance panel (used by SD and RAW tabs).
+void draw_compact_sd_panel(const SdBenchReport& sb, float sc, bool narrow, const char* card_id = "raw_sd_compact");
 
 }  // namespace lb::ui

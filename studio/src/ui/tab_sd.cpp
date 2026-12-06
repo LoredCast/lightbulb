@@ -256,13 +256,13 @@ void App::tab_sd() {
   }
   EndCard();
 
-  // ---------------------------------------------------------------- RAW clips (DaVinci Resolve)
+  // ---------------------------------------------------------------- RAW clips (compact scrollable table)
   if (c) {
     auto clip_it = card_raw_clips_.find(c->vol.mount.string());
     bool exporting_raw = v.busy && v.title.rfind("Exporting CinemaDNG", 0) == 0;
     if (exporting_raw || last_raw_export_ || (clip_it != card_raw_clips_.end() && !clip_it->second.empty())) {
       VSpace(8);
-      SectionLabel("DIRECT RAW VIDEO CLIPS (DAVINCI RESOLVE)");
+      SectionLabel("RAW CLIPS ON THIS CARD");
       BeginCard("##rawclips");
       if (exporting_raw) {
         Title(v.title.c_str());
@@ -272,13 +272,11 @@ void App::tab_sd() {
         VSpace(6);
         if (SecondaryButton("Cancel")) jobs_.cancel();
       } else if (last_raw_export_) {
-        Hero("Ready for DaVinci Resolve", col::Ok);
-        TextWrappedDim("%u CinemaDNG 1.4 frames (%ux%u, %d/%d fps, %s, %s) exported.",
-                       last_raw_export_->frames_exported, last_raw_export_->width, last_raw_export_->height,
-                       last_raw_export_->fps_num, last_raw_export_->fps_den,
-                       last_raw_export_->codec_name.c_str(), human_bytes(last_raw_export_->bytes_written).c_str());
-        TextSmallWrappedDim("Folder: %s", last_raw_export_->out_dir.string().c_str());
-        TextSmallWrappedDim("Drag this folder into DaVinci Resolve's Media Pool to edit as native Panasonic DC-S5M2 CinemaDNG.");
+        TextColored(col::Ok, "Exported %u CinemaDNG frames (%ux%u, %d/%d fps, %s)",
+                    last_raw_export_->frames_exported, last_raw_export_->width, last_raw_export_->height,
+                    last_raw_export_->fps_num, last_raw_export_->fps_den,
+                    human_bytes(last_raw_export_->bytes_written).c_str());
+        TextSmallWrappedDim("%s", last_raw_export_->out_dir.string().c_str());
         VSpace(4);
         if (SecondaryButton("Copy folder path")) copy_text(last_raw_export_->out_dir.string(), "folder path");
         Flow(ButtonWidth("Dismiss"));
@@ -286,89 +284,65 @@ void App::tab_sd() {
       }
       if (clip_it != card_raw_clips_.end() && !clip_it->second.empty()) {
         if (exporting_raw || last_raw_export_) VSpace(6);
-        for (size_t i = 0; i < clip_it->second.size(); ++i) {
-          const auto& cl = clip_it->second[i];
-          ImGui::PushID(static_cast<int>(i));
-          ImGui::PushFont(fonts().bold, 0);
-          ImGui::TextUnformatted(cl.name.c_str());
+        const auto& clips = clip_it->second;
+        TextSmallDim("%zu clip%s on SD card — click a row to inspect, play, or export in RAW Video.",
+                     clips.size(), clips.size() == 1 ? "" : "s");
+        VSpace(4);
+        float tbl_h = std::min(138 * sc, (static_cast<float>(clips.size()) + 1.4f) * 24 * sc);
+        ImGuiTableFlags tflags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
+                                 ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp;
+        if (ImGui::BeginTable("##sd_raw_tbl", 5, tflags, {0, tbl_h})) {
+          ImGui::TableSetupScrollFreeze(0, 1);
+          ImGui::TableSetupColumn("Clip",   ImGuiTableColumnFlags_WidthFixed,   96 * sc);
+          ImGui::TableSetupColumn("Raster", ImGuiTableColumnFlags_WidthStretch, 1.3f);
+          ImGui::TableSetupColumn("Codec",  ImGuiTableColumnFlags_WidthStretch, 1.4f);
+          ImGui::TableSetupColumn("FPS",    ImGuiTableColumnFlags_WidthFixed,   58 * sc);
+          ImGui::TableSetupColumn("Size",   ImGuiTableColumnFlags_WidthFixed,   72 * sc);
+          ImGui::TableHeadersRow();
+
+          ImGui::PushFont(fonts().mono, size::Small);
+          for (size_t i = 0; i < clips.size(); ++i) {
+            const auto& cl = clips[i];
+            bool cur = (raw_clip_ && raw_clip_->info.path == cl.path);
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            char sel_lbl[64];
+            std::snprintf(sel_lbl, sizeof sel_lbl, "%s%s##sdclip%zu",
+                          cl.name.c_str(), cl.truncated ? "*" : "", i);
+            if (ImGui::Selectable(sel_lbl, cur, ImGuiSelectableFlags_SpanAllColumns)) {
+              open_raw_clip(cl.path);
+              go_to_tab(TabRaw);
+            }
+            ImGui::TableSetColumnIndex(1);
+            ImGui::Text("%ux%u (%uf)", cl.width, cl.height, cl.frame_count);
+            ImGui::TableSetColumnIndex(2);
+            ImGui::TextUnformatted(cl.codec_name.c_str());
+            ImGui::TableSetColumnIndex(3);
+            double fps = cl.fps_measured > 0.1 ? cl.fps_measured : static_cast<double>(cl.fps_num) / cl.fps_den;
+            ImGui::Text("%.1f", fps);
+            ImGui::TableSetColumnIndex(4);
+            ImGui::TextUnformatted(human_bytes(cl.file_bytes).c_str());
+          }
           ImGui::PopFont();
-          char meta[192];
-          std::snprintf(meta, sizeof(meta), "%ux%u  •  %u frames  •  %.1f fps  •  %s (%s)  •  %s",
-                        cl.width, cl.height, cl.frame_count,
-                        cl.fps_measured > 0.1 ? cl.fps_measured : static_cast<double>(cl.fps_num) / cl.fps_den,
-                        cl.codec_name.c_str(), cl.mode_name.c_str(), human_bytes(cl.file_bytes).c_str());
-          TextSmallWrappedDim("%s", meta);
-          if (cl.truncated) TextColored(col::Warn, "Clip ended without footer (all complete frames can still be recovered).");
-          if (PrimaryButton("Inspect & Play in RAW tab", {0, 0}, !busy(), "Busy")) {
-            open_raw_clip(cl.path);
-            go_to_tab(TabRaw);
-          }
-          Flow(ButtonWidth("Export CinemaDNG"));
-          if (SecondaryButton("Export CinemaDNG", {0, 0}, !busy(), "Busy")) {
-            export_raw_clip(cl);
-          }
-          if (i + 1 < clip_it->second.size()) {
-            VSpace(6);
-            ImGui::Separator();
-            VSpace(6);
-          }
-          ImGui::PopID();
+          ImGui::EndTable();
         }
+        VSpace(4);
+        if (SecondaryButton("Open RAW Video Tab", {0, 0}, !busy())) go_to_tab(TabRaw);
       }
       EndCard();
     }
 
-    // ---------------------------------------------------------------- SD card speed test report
+    // ---------------------------------------------------------------- SD card speed test report (compact 2-column)
     auto bench_it = card_sdbench_.find(c->vol.mount.string());
     VSpace(8);
-    SectionLabel("SD CARD SPEED TEST (RAW VIDEO READINESS)");
-    BeginCard("##sdbench");
     if (bench_it != card_sdbench_.end() && bench_it->second.exists) {
-      const auto& b = bench_it->second;
-      ImU32 gcol = (b.grade == SdCardGrade::ExcellentV90 || b.grade == SdCardGrade::GreatV60 || b.grade == SdCardGrade::GoodV30)
-                       ? col::Ok
-                       : (b.grade == SdCardGrade::FairBasic ? col::Warn : col::Bad);
-      ImGui::PushFont(fonts().bold, size::Title);
-      TextColored(gcol, "%s  —  %.1f MB/s", b.grade_badge.c_str(), b.best_mbps);
-      ImGui::PopFont();
-      Title(b.headline.c_str());
-      TextSmallWrappedDim("%s", b.advice.c_str());
-      if (b.has_64m_endurance) {
-        TextSmallWrappedDim("64 MiB endurance test: avg %.1f MB/s, post-SLC tail %.1f MB/s, worst chunk %.1f MB/s (%u ms)%s.",
-                            b.sustained_64m_mbps, b.sustained_tail_mbps, b.sustained_min_chunk_mbps,
-                            b.sustained_max_ms, b.slc_drop_detected ? " — SLC cache drop detected" : "");
-      } else if (b.max_stall_ms > 0) {
-        TextSmallWrappedDim("%s (worst chunk write: %u ms at %u KiB chunks).",
-                            b.stalls_ok ? "Write latency looks stable with no stalls" : "Warning: write stalls detected",
-                            b.max_stall_ms, b.best_chunk_kib);
-      }
-
-      if (!b.sweeps.empty()) {
-        VSpace(6);
-        TextSmallDim("Measured write throughput by chunk size:");
-        for (const auto& sw : b.sweeps) {
-          float frac = static_cast<float>(std::min(1.0, sw.mbps / 100.0));
-          char lbl[64];
-          std::snprintf(lbl, sizeof(lbl), "%-4s  %5.1f MB/s  (max %ums)", sw.label.c_str(), sw.mbps, sw.max_ms);
-          ImGui::PushFont(fonts().mono, size::Small);
-          ImGui::TextUnformatted(lbl);
-          ImGui::PopFont();
-          Progress(frac, {0, 6 * sc});
-        }
-      }
-
-      if (!b.modes.empty()) {
-        VSpace(6);
-        TextSmallDim("What this card can record:");
-        for (const auto& m : b.modes) {
-          ImU32 mc = m.continuous_ok ? col::Ok : col::TextDim;
-          TextColored(mc, "%s  %s", m.continuous_ok ? "[OK]" : "[Burst]", m.label.c_str());
-        }
-      }
+      draw_compact_sd_panel(bench_it->second, sc, narrow_, "##sd_bench_compact");
     } else {
-      TextWrappedDim("No speed test found on this card yet. On camera, open Lightbulb OS -> RAW VIDEO tab -> SD Card Speed & 64M Endurance Test, then click Rescan to check continuous RAW readiness.");
+      SectionLabel("SD CARD SPEED & 64M ENDURANCE");
+      BeginCard("##sdbench_empty");
+      TextSmallWrappedDim("No speed test found on this card yet. Run '64M SD Test' from the RAW Video tab (over USB) or on camera in Lightbulb OS -> RAW VIDEO, then click Rescan.");
+      EndCard();
     }
-    EndCard();
 
     // ---------------------------------------------------------------- config on card
     auto it = card_cfg_.find(c->vol.mount.string());
