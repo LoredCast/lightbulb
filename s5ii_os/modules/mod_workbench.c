@@ -615,9 +615,9 @@ static void wb_render(void)
     /* Footer */
     g_svc->disp_fill_rect(0, 434, 720, 46, th->header_bg);
     g_svc->disp_fill_rect(0, 434, 720, 2, th->border);
-    g_svc->disp_draw_text_ex(16, 449,
-        "L/R: Tab   U/D: Move   SET: Run   PLAY: Filter   DISP+Q: Home",
-        th->fg, LCOL_TRANSP, 1, 2);
+    g_svc->disp_draw_text_ex(18, 449,
+        "L/R:Tab U/D:Sel SET:Run Q:Home",
+        th->fg_dim, LCOL_TRANSP, 2, 2);
 
     g_svc->disp_commit();
 }
@@ -710,6 +710,9 @@ static bool wb_tick(void)
                     else if (g_raw_sel == 5) wb_do_sd_bench();
                 }
                 break;
+            case LBTN_Q:
+                g_status = g_have_diff ? MOD_RESULT_READY : MOD_IDLE;
+                return false;
             default:
                 break;
         }

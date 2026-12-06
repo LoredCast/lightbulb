@@ -265,7 +265,7 @@ void home_ui_render(void)
     kern_disp_fill_rect(0, 432, 720, 2, th->border);
     char foot[44];
     snprintf(foot, sizeof(foot), "L/R:Tab U/D:Sel SET:Go %s:Hide",
-             kern_toggle_hotkey_label(cfg->toggle_hotkey));
+             kern_toggle_hotkey_short_label(cfg->toggle_hotkey));
     kern_disp_draw_text_ex(18, 448, foot, th->fg_dim, LCOL_TRANSP, sx_ui, sy_ui);
 
     kern_disp_commit();

@@ -230,6 +230,20 @@ const char *kern_toggle_hotkey_label(uint8_t mode)
     return k_names[mode < LTOGGLE_COUNT ? mode : 0U];
 }
 
+const char *kern_toggle_hotkey_short_label(uint8_t mode)
+{
+    static const char *const k_short[LTOGGLE_COUNT] = {
+        "AF-ON",
+        "DISP+Q",
+        "Q-HOLD",
+        "DISP",
+        "AF+DSP",
+        "PLAY",
+        "SET",
+    };
+    return k_short[mode < LTOGGLE_COUNT ? mode : 0U];
+}
+
 const char *kern_tdnr_preset_label(uint8_t preset)
 {
     static const char *const k_names[LTDNR_COUNT] = {

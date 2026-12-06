@@ -930,8 +930,7 @@ void App::draw_busy_card() {
   }
   if (std::string tm = busy_timing(v, true); !tm.empty()) TextSmallWrappedDim("%s", tm.c_str());
   VSpace(4);
-  float frac = v.fraction >= 0 ? v.fraction : float(0.15 + 0.70 * (0.5 + 0.5 * std::sin(ImGui::GetTime() * 3.0)));
-  Progress(frac, {ImGui::GetContentRegionAvail().x, 8 * sc});
+  Progress(v.fraction, {ImGui::GetContentRegionAvail().x, 8 * sc});
   if (v.cancellable) {
     VSpace(4);
     if (SecondaryButton("Cancel")) jobs_.cancel();
@@ -1102,6 +1101,7 @@ void App::export_raw_clip(const RawClipInfo& clip, const RawExportOptions& opt) 
     a.jobs_.submit(
         "Exporting CinemaDNG (" + clip.name + ")",
         [&a, clip, opt, dst = fs::path(out_dir)](JobContext& ctx) -> Status {
+          ctx.progress("Preparing export...", 0.0f);
           auto r = export_s5rv_to_cinemadng(clip.path, dst, [&](const std::string& st, float f) {
             ctx.progress(st, f);
             return !ctx.cancelled();
@@ -1110,7 +1110,8 @@ void App::export_raw_clip(const RawClipInfo& clip, const RawExportOptions& opt) 
           auto rep = *r;
           ctx.post([&a, rep] { a.last_raw_export_ = rep; });
           return {};
-        });
+        },
+        false, true);
   });
 }
 

@@ -386,7 +386,7 @@ static void raw_render_sd_verdict(void)
 
     g_svc->disp_fill_rect(0, 434, 720, 46, th->header_bg);
     g_svc->disp_fill_rect(0, 434, 720, 2, th->border);
-    g_svc->disp_draw_text_ex(18, 449, "SAVED SDBENCH.TXT | SET: BACK", th->fg, LCOL_TRANSP, 2, 2);
+    g_svc->disp_draw_text_ex(18, 449, "SAVED SDBENCH.TXT | Q/SET:BACK", th->fg, LCOL_TRANSP, 2, 2);
     g_svc->disp_commit();
 }
 
@@ -482,7 +482,7 @@ static void raw_render(void)
     /* Footer (y=434..480) */
     g_svc->disp_fill_rect(0, 434, 720, 46, th->header_bg);
     g_svc->disp_fill_rect(0, 434, 720, 2, th->border);
-    g_svc->disp_draw_text_ex(18, 449, "U/D:Sel L/R:Opt SET:Go PLAY:Back", th->fg_dim, LCOL_TRANSP, 2, 2);
+    g_svc->disp_draw_text_ex(18, 449, "U/D:Sel L/R:Opt SET:Go Q:Home", th->fg_dim, LCOL_TRANSP, 2, 2);
     g_svc->disp_commit();
 }
 
@@ -615,6 +615,7 @@ static bool raw_tick(void)
             case LBTN_RIGHT:
                 cycle_option(1);
                 break;
+            case LBTN_Q:
             case LBTN_PLAY:
                 g_status = g_have_rec ? MOD_RESULT_READY : MOD_IDLE;
                 return false;

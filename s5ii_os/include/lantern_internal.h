@@ -245,6 +245,7 @@ int      kern_settings_load_sd(void);
 bool     kern_os_is_visible(void);
 void     kern_os_set_visible(bool visible);
 const char *kern_toggle_hotkey_label(uint8_t mode);
+const char *kern_toggle_hotkey_short_label(uint8_t mode);
 const char *kern_tdnr_preset_label(uint8_t preset);
 uint32_t kern_module_count(void);
 const lantern_module_t *kern_module_get(uint32_t idx);
