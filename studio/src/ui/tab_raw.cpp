@@ -327,9 +327,9 @@ void draw_pacing_figure(const std::vector<float>& dts, float w, float h, float s
 
   char hdr[112];
   if (compact) {
-    std::snprintf(hdr, sizeof hdr, "dt (ms)  med %.1f · max %.1f", davg, dmax);
+    std::snprintf(hdr, sizeof hdr, "dt (ms)   med %.1f   max %.1f", davg, dmax);
   } else {
-    std::snprintf(hdr, sizeof hdr, "Frame Interval dt (ms)  |  min %.1f  mean %.1f  max %.1f  (dashed = 41.7 ms / 24p)",
+    std::snprintf(hdr, sizeof hdr, "Frame Interval dt (ms)   min %.1f   mean %.1f   max %.1f   (dashed = 41.7 ms / 24p)",
                   dmin, davg, dmax);
   }
   dl->PushClipRect({gx0, p.y + 2 * sc}, {gx1, gy0}, true);
@@ -365,12 +365,12 @@ void draw_compact_sd_panel(const SdBenchReport& sb, float sc, bool narrow, const
   ImGui::TextUnformatted(sb.grade_badge.c_str());
   ImGui::PopFont();
   if (sb.has_64m_endurance) {
-    TextSmallWrappedDim("64 MiB endurance: avg %.1f MB/s · post-SLC %.1f MB/s · min %.1f MB/s (max %u ms)%s",
+    TextSmallWrappedDim("64 MiB endurance: avg %.1f MB/s   post-SLC %.1f MB/s   min %.1f MB/s (max %u ms)%s",
                         sb.sustained_64m_mbps, sb.sustained_tail_mbps,
                         sb.sustained_min_chunk_mbps, static_cast<unsigned>(sb.sustained_max_ms),
-                        sb.slc_drop_detected ? " · SLC drop detected" : "");
+                        sb.slc_drop_detected ? "   SLC drop detected" : "");
   } else {
-    TextSmallWrappedDim("16 MiB sweep @ %u KiB chunks · worst chunk %u ms",
+    TextSmallWrappedDim("16 MiB sweep @ %u KiB chunks   worst chunk %u ms",
                         static_cast<unsigned>(sb.best_chunk_kib), static_cast<unsigned>(sb.max_stall_ms));
   }
   VSpace(4);
@@ -453,6 +453,7 @@ void App::open_raw_clip(const fs::path& clip_path) {
   raw_frame_u16_.clear();
   raw_dt_plot_.clear();
   raw_hist_plot_.clear();
+  raw_attached_wav_.clear();
   last_raw_export_.reset();
 
   auto det = inspect_s5rv_clip_detailed(clip_path);
@@ -501,9 +502,9 @@ void App::draw_raw_fullscreen() {
     ImGui::PushFont(fonts().bold, size::Body);
     ImGui::TextUnformatted(info.name.c_str());
     ImGui::PopFont();
-    ImGui::SameLine(0, 12 * sc);
+    ImGui::SameLine(0, 14 * sc);
     ImGui::PushFont(fonts().mono, size::Small);
-    TextDim("%ux%u · %s · %.2f fps · F %04d/%04d",
+    TextDim("%ux%u   %s   %.2f fps   F %04d/%04d",
             info.width, info.height, info.codec_name.c_str(), info.fps_measured, raw_frame_idx_, max_idx);
     ImGui::PopFont();
     ImGui::SameLine();
@@ -511,7 +512,7 @@ void App::draw_raw_fullscreen() {
     RightAlign(ex_w);
     if (SecondaryButton("Exit Fullscreen (Esc)", {ex_w, 0})) raw_fullscreen_ = false;
 
-    // Video canvas filling viewport minus top/bottom bars
+    // Video canvas filling viewport minus top/bottom bars (sharp square corners in fullscreen!)
     float bottom_h = 84 * sc;
     float avail_w = ImGui::GetContentRegionAvail().x;
     float avail_h = std::max(120 * sc, ImGui::GetContentRegionAvail().y - bottom_h);
@@ -531,12 +532,24 @@ void App::draw_raw_fullscreen() {
       raw_last_step_ = Clock::now();
     }
 
-    // Bottom transport overlay
+    // Bottom transport overlay — classic cinema player: transport centered horizontally!
     ImGui::SetCursorPosY(vp->WorkSize.y - bottom_h - 4 * sc);
     if (draw_timeline_scrubber("##fs_scrub", &raw_frame_idx_, max_idx, raw_trim_in_, raw_trim_out_, sc)) {
       raw_playing_ = false;
     }
     float bar_h = 30 * sc;
+    float row_y = ImGui::GetCursorPosY();
+    float row_x = ImGui::GetCursorPosX();
+    float row_w = ImGui::GetContentRegionAvail().x;
+
+    // Left: timecode
+    ImGui::PushFont(fonts().mono, size::Small);
+    ImGui::SetCursorPos({row_x, row_y + (bar_h - ImGui::GetTextLineHeight()) * 0.5f});
+    TextDim("%.2fs / %.2fs", static_cast<double>(raw_frame_idx_) / real_fps,
+            static_cast<double>(std::max(1, max_idx)) / real_fps);
+    ImGui::PopFont();
+
+    // Center: transport controls (|< < Play > >|)
     StripCell xport[5] = {
         {"|<", 32 * sc, false, false, "Jump to In (Home)"},
         {"<",  30 * sc, false, false, "Previous frame (Left)"},
@@ -544,6 +557,8 @@ void App::draw_raw_fullscreen() {
         {">",  30 * sc, false, false, "Next frame (Right)"},
         {">|", 32 * sc, false, false, "Jump to Out (End)"},
     };
+    float xp_w = (32 + 30 + 64 + 30 + 32) * sc;
+    ImGui::SetCursorPos({row_x + std::max(0.0f, (row_w - xp_w) * 0.5f), row_y});
     int xp = draw_control_strip("##fs_xp", xport, 5, bar_h, sc);
     if (xp == 0) { raw_playing_ = false; raw_frame_idx_ = raw_trim_in_; }
     else if (xp == 1) { raw_playing_ = false; raw_frame_idx_ = std::max(0, raw_frame_idx_ - 1); }
@@ -551,15 +566,15 @@ void App::draw_raw_fullscreen() {
     else if (xp == 3) { raw_playing_ = false; raw_frame_idx_ = std::min(max_idx, raw_frame_idx_ + 1); }
     else if (xp == 4) { raw_playing_ = false; raw_frame_idx_ = raw_trim_out_; }
 
-    ImGui::SameLine(0, 14 * sc);
-    ImGui::AlignTextToFramePadding();
-    ImGui::PushFont(fonts().mono, size::Small);
-    TextDim("%.2fs / %.2fs", static_cast<double>(raw_frame_idx_) / real_fps,
-            static_cast<double>(std::max(1, max_idx)) / real_fps);
+    // Right: concise shortcuts hint
+    const char* hint = "Space Play   Left/Right Step   I/O Trim   F/Esc Exit";
+    ImGui::PushFont(fonts().body, size::Small);
+    float hw = ImGui::CalcTextSize(hint).x;
+    if (row_w > xp_w + hw * 2.0f + 40 * sc) {
+      ImGui::SetCursorPos({row_x + row_w - hw, row_y + (bar_h - ImGui::GetTextLineHeight()) * 0.5f});
+      TextDim("%s", hint);
+    }
     ImGui::PopFont();
-
-    ImGui::SameLine(0, 18 * sc);
-    TextSmallDim("Shortcuts: Space Play · Left/Right Step · I/O Trim · F/Esc Fullscreen");
   }
   ImGui::End();
   ImGui::PopStyleVar();
@@ -677,22 +692,44 @@ void App::tab_raw() {
     const auto& info = raw_clip_->info;
     BeginCard("raw_monitor");
 
-    // Clean single-line metadata header (matching 1-decimal compression ratio with Telemetry below!)
+    // Clean responsive metadata header (never wraps awkwardly after filename on narrow screens!)
+    bool crc_ok = info.has_footer && !info.truncated;
+    char meta_buf[160];
+    std::snprintf(meta_buf, sizeof meta_buf, "%ux%u   %s (%.1f:1)   %.2f fps   %.1f MB/s   ",
+                  info.width, info.height, info.codec_name.c_str(), raw_clip_->compression_ratio,
+                  info.fps_measured, raw_clip_->avg_mbps);
+    const char* crc_lbl = crc_ok ? "CRC OK" : "Partial";
+
+    ImGui::PushFont(fonts().bold, size::Body);
+    float fn_w = ImGui::CalcTextSize(info.name.c_str()).x;
+    ImGui::PopFont();
+    ImGui::PushFont(fonts().mono, size::Small);
+    float meta_w = ImGui::CalcTextSize(meta_buf).x + ImGui::CalcTextSize(crc_lbl).x;
+    ImGui::PopFont();
+    float hdr_avail = ImGui::GetContentRegionAvail().x;
+    bool meta_inline = !narrow_ && (fn_w + 14 * sc + meta_w <= hdr_avail);
+
     ImGui::PushFont(fonts().bold, size::Body);
     ImGui::TextUnformatted(info.name.c_str());
     ImGui::PopFont();
-    ImGui::SameLine(0, 12 * sc);
-    ImGui::PushFont(fonts().mono, size::Small);
-    TextDim("%ux%u · %s (%.1f:1) · %.2f fps · %.1f MB/s · ",
-            info.width, info.height, info.codec_name.c_str(), raw_clip_->compression_ratio,
-            info.fps_measured, raw_clip_->avg_mbps);
-    ImGui::SameLine(0, 0);
-    bool crc_ok = info.has_footer && !info.truncated;
-    TextColored(crc_ok ? col::Ok : col::Warn, crc_ok ? "CRC OK" : "Partial");
-    ImGui::PopFont();
+    if (meta_inline) {
+      ImGui::SameLine(0, 14 * sc);
+      ImGui::PushFont(fonts().mono, size::Small);
+      TextDim("%s", meta_buf);
+      ImGui::SameLine(0, 0);
+      TextColored(crc_ok ? col::Ok : col::Warn, "%s", crc_lbl);
+      ImGui::PopFont();
+    } else {
+      ImGui::PushFont(fonts().mono, size::Small);
+      ImGui::PushStyleColor(ImGuiCol_Text, col::TextDim);
+      ImGui::TextWrapped("%s%s", meta_buf, crc_lbl);
+      ImGui::PopStyleColor();
+      ImGui::PopFont();
+    }
 
     VSpace(6);
-    // Aspect-locked OpenGL Bayer viewport (click to play/pause, double-click for fullscreen!)
+    // Aspect-locked OpenGL Bayer viewport with crisp rounded corners in normal view
+    // (square corners in fullscreen; click to play/pause, double-click for fullscreen!)
     if (raw_gl_tex_ != 0 && raw_gl_w_ > 0 && raw_gl_h_ > 0) {
       float avail_w = ImGui::GetContentRegionAvail().x;
       float aspect = static_cast<float>(raw_gl_h_) / static_cast<float>(raw_gl_w_);
@@ -706,14 +743,19 @@ void App::tab_raw() {
       float pad_x = std::max(0.0f, (avail_w - img_w) * 0.5f);
       if (pad_x > 1.0f) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + pad_x);
       ImVec2 p0 = ImGui::GetCursorScreenPos();
-      ImGui::Image(static_cast<ImTextureID>(static_cast<uintptr_t>(raw_gl_tex_)), {img_w, img_h});
+      ImVec2 p1 = {p0.x + img_w, p0.y + img_h};
+      ImGui::InvisibleButton("##raw_viewport", {img_w, img_h});
       if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
         raw_fullscreen_ = true;
       } else if (ImGui::IsItemClicked()) {
         raw_playing_ = !raw_playing_;
         raw_last_step_ = Clock::now();
       }
-      ImGui::GetWindowDrawList()->AddRect(p0, {p0.x + img_w, p0.y + img_h}, col::Line, 0.0f, 0, 1.0f);
+      auto* dl = ImGui::GetWindowDrawList();
+      float vid_rad = 10.0f * sc;
+      dl->AddImageRounded(static_cast<ImTextureID>(static_cast<uintptr_t>(raw_gl_tex_)),
+                          p0, p1, {0.0f, 0.0f}, {1.0f, 1.0f}, IM_COL32_WHITE, vid_rad);
+      dl->AddRect(p0, p1, col::Line, vid_rad, 0, 1.0f);
     }
 
     VSpace(4);
@@ -722,19 +764,43 @@ void App::tab_raw() {
       raw_playing_ = false;
     }
 
-    // Coherent Transport + Timecode + Trim + Playback Rate + Fullscreen Row
+    // Classic Cinema Player Transport Row: Play controls ALWAYS dead-center beneath video!
     double real_fps = info.fps_measured > 0.5 ? info.fps_measured : 24.0;
     double cur_sec  = static_cast<double>(raw_frame_idx_) / real_fps;
     double tot_sec  = static_cast<double>(std::max(1, max_idx)) / real_fps;
     float bar_h = 30 * sc;
+    float row1_x = ImGui::GetCursorPosX();
+    float row1_y = ImGui::GetCursorPosY();
+    float row1_w = ImGui::GetContentRegionAvail().x;
 
     StripCell xport[5] = {
-        {"|<", 28 * sc, false, false, "Jump to In point (Home)"},
-        {"<",  26 * sc, false, false, "Previous frame (Left)"},
-        {raw_playing_ ? "Pause" : "Play", 58 * sc, false, true, "Play / Pause (Space)"},
-        {">",  26 * sc, false, false, "Next frame (Right)"},
-        {">|", 28 * sc, false, false, "Jump to Out point (End)"},
+        {"|<", 30 * sc, false, false, "Jump to In point (Home)"},
+        {"<",  28 * sc, false, false, "Previous frame (Left)"},
+        {raw_playing_ ? "Pause" : "Play", 62 * sc, false, true, "Play / Pause (Space)"},
+        {">",  28 * sc, false, false, "Next frame (Right)"},
+        {">|", 30 * sc, false, false, "Jump to Out point (End)"},
     };
+    float xp_w = (30 + 28 + 62 + 28 + 30) * sc;
+    float fs_w = 50 * sc;
+
+    char tc_buf[64];
+    std::snprintf(tc_buf, sizeof tc_buf, "F %04d/%04d   %.2fs / %.2fs", raw_frame_idx_, max_idx, cur_sec, tot_sec);
+    ImGui::PushFont(fonts().mono, size::Small);
+    float tc_w = ImGui::CalcTextSize(tc_buf).x;
+    float tc_h = ImGui::GetTextLineHeight();
+    ImGui::PopFont();
+    bool tc_beside = !narrow_ && ((row1_w - xp_w) * 0.5f > tc_w + 14 * sc);
+
+    // Left: timecode (inline when room permits)
+    if (tc_beside) {
+      ImGui::SetCursorPos({row1_x, row1_y + (bar_h - tc_h) * 0.5f});
+      ImGui::PushFont(fonts().mono, size::Small);
+      TextDim("%s", tc_buf);
+      ImGui::PopFont();
+    }
+
+    // Center: classic transport strip |< < Play > >|
+    ImGui::SetCursorPos({row1_x + std::max(0.0f, (row1_w - xp_w) * 0.5f), row1_y});
     int xp = draw_control_strip("##xport", xport, 5, bar_h, sc);
     if (xp == 0) { raw_playing_ = false; raw_frame_idx_ = raw_trim_in_; }
     else if (xp == 1) { raw_playing_ = false; raw_frame_idx_ = std::max(0, raw_frame_idx_ - 1); }
@@ -742,14 +808,26 @@ void App::tab_raw() {
     else if (xp == 3) { raw_playing_ = false; raw_frame_idx_ = std::min(max_idx, raw_frame_idx_ + 1); }
     else if (xp == 4) { raw_playing_ = false; raw_frame_idx_ = raw_trim_out_; }
 
-    ImGui::SameLine(0, 12 * sc);
-    ImGui::PushFont(fonts().mono, size::Small);
-    float tc_y = ImGui::GetCursorPosY() + (bar_h - ImGui::GetTextLineHeight()) * 0.5f;
-    ImGui::SetCursorPosY(tc_y);
-    TextDim("F %04d/%04d · %.2fs / %.2fs", raw_frame_idx_, max_idx, cur_sec, tot_sec);
-    ImGui::PopFont();
+    // Right: Fullscreen button (inline when room permits)
+    if (tc_beside) {
+      ImGui::SetCursorPos({row1_x + row1_w - fs_w, row1_y});
+      StripCell fs_cell[1] = {{"Full", fs_w, false, false, "Fullscreen monitor (F or double-click video)"}};
+      if (draw_control_strip("##fsbtn", fs_cell, 1, bar_h, sc) == 0) {
+        raw_fullscreen_ = true;
+      }
+    }
 
-    // Trim controls with explicit frame numbers + Playback Rate + Fullscreen
+    // Secondary balanced control row: Trim (In / Out / All) + Rate (Real | 24p) [+ Full/TC on narrow]
+    VSpace(6);
+    if (!tc_beside) {
+      ImGui::PushFont(fonts().mono, size::Small);
+      float tw = ImGui::CalcTextSize(tc_buf).x;
+      ImGui::SetCursorPosX(row1_x + std::max(0.0f, (row1_w - tw) * 0.5f));
+      TextDim("%s", tc_buf);
+      ImGui::PopFont();
+      VSpace(4);
+    }
+
     bool trimmed = (raw_trim_in_ > 0 || raw_trim_out_ < max_idx);
     char in_lbl[20], out_lbl[20];
     std::snprintf(in_lbl, sizeof in_lbl, "In %d", raw_trim_in_);
@@ -759,15 +837,7 @@ void App::tab_raw() {
     float trim_all_w = trimmed ? 44 * sc : 0.0f;
     float rate_lbl_w = ImGui::CalcTextSize("Rate").x + 6 * sc;
     float rate_w = 96 * sc;
-    float fs_w = 48 * sc;
-    float right_total = trim_in_w + trim_out_w + trim_all_w + 10 * sc + rate_lbl_w + rate_w + 8 * sc + fs_w;
-
-    if (!narrow_ && ImGui::GetContentRegionAvail().x > right_total + 10 * sc) {
-      ImGui::SameLine();
-      ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - right_total);
-    } else {
-      VSpace(4);
-    }
+    float right_w = rate_lbl_w + rate_w + (tc_beside ? 0.0f : (8 * sc + fs_w));
 
     StripCell trims[3] = {
         {in_lbl,  trim_in_w,  false, false, "Set export In point to current frame (I)"},
@@ -786,7 +856,13 @@ void App::tab_raw() {
       raw_trim_out_ = max_idx;
     }
 
-    ImGui::SameLine(0, 10 * sc);
+    if (ImGui::GetContentRegionAvail().x > right_w + 10 * sc) {
+      ImGui::SameLine();
+      ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - right_w);
+    } else {
+      VSpace(4);
+    }
+
     float ry0 = ImGui::GetCursorPosY();
     ImGui::SetCursorPosY(ry0 + (bar_h - ImGui::GetTextLineHeight()) * 0.5f);
     TextSmallDim("Rate");
@@ -799,10 +875,12 @@ void App::tab_raw() {
     int rt = draw_control_strip("##rate", rates, 2, bar_h, sc);
     if (rt == 0 || rt == 1) raw_play_fps_mode_ = rt;
 
-    ImGui::SameLine(0, 8 * sc);
-    StripCell fs_cell[1] = {{"Full", fs_w, false, false, "Fullscreen monitor (F or double-click video)"}};
-    if (draw_control_strip("##fsbtn", fs_cell, 1, bar_h, sc) == 0) {
-      raw_fullscreen_ = true;
+    if (!tc_beside) {
+      ImGui::SameLine(0, 8 * sc);
+      StripCell fs_cell[1] = {{"Full", fs_w, false, false, "Fullscreen monitor (F or double-click video)"}};
+      if (draw_control_strip("##fsbtn_n", fs_cell, 1, bar_h, sc) == 0) {
+        raw_fullscreen_ = true;
+      }
     }
 
     VSpace(6);
@@ -865,7 +943,7 @@ void App::tab_raw() {
   // 2. BALANCED 2-COLUMN WORKSPACE: CLIP LIBRARY (LEFT) + DAVINCI EXPORT (RIGHT)
   // =========================================================================
   // Fixed height avoids AutoResizeY <-> ScrollY feedback flicker completely!
-  float mid_card_h = narrow_ ? 0.0f : 234.0f * sc;
+  float mid_card_h = narrow_ ? 0.0f : 262.0f * sc;
   if (ImGui::BeginTable("##raw_mid", narrow_ ? 1 : 2, ImGuiTableFlags_SizingStretchProp)) {
     if (!narrow_) {
       ImGui::TableSetupColumn("lib", ImGuiTableColumnFlags_WidthStretch, 1.38f);
@@ -980,7 +1058,24 @@ void App::tab_raw() {
       ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
       ImGui::Combo("##exp_fps", &raw_export_fps_idx_, kFpsLabels, 6);
 
-      VSpace(8);
+      // Audio sidecar row (auto-detected RAWnnn.WAV or user-attached external WAV)
+      fs::path active_wav = !raw_attached_wav_.empty() ? raw_attached_wav_ : info.audio_wav_path;
+      ImGui::AlignTextToFramePadding();
+      if (!active_wav.empty()) {
+        TextColored(col::Ok, "Audio: %s", active_wav.filename().string().c_str());
+        ImGui::SameLine(0, 8 * sc);
+        if (!raw_attached_wav_.empty() && LinkButton("Clear")) raw_attached_wav_.clear();
+      } else {
+        TextSmallDim("Audio: none");
+        ImGui::SameLine(0, 8 * sc);
+        if (LinkButton("Attach .WAV...")) {
+          show_dialog(false, [](App& a, std::string p) {
+            if (!p.empty()) a.raw_attached_wav_ = fs::path(p);
+          });
+        }
+      }
+
+      VSpace(6);
       if (PrimaryButton("Export CinemaDNG Sequence...", {ImGui::GetContentRegionAvail().x, 0}, !busy())) {
         RawExportOptions opt;
         auto [fn, fd] = export_fps_preset(raw_export_fps_idx_);
@@ -988,14 +1083,16 @@ void App::tab_raw() {
         opt.fps_den = fd;
         opt.start_frame = static_cast<uint32_t>(raw_trim_in_);
         opt.end_frame   = static_cast<uint32_t>(raw_trim_out_ + 1);
+        opt.audio_wav_path = active_wav;
         export_raw_clip(info, opt);
       }
 
       if (last_raw_export_) {
         VSpace(4);
-        TextColored(col::Ok, "Exported %u f (%d/%d fps, %s)",
+        TextColored(col::Ok, "Exported %u f (%d/%d fps%s, %s)",
                     static_cast<unsigned>(last_raw_export_->frames_exported),
                     last_raw_export_->fps_num, last_raw_export_->fps_den,
+                    last_raw_export_->audio_copied ? " + WAV" : "",
                     human_bytes(last_raw_export_->bytes_written).c_str());
         ImGui::SameLine(0, 8 * sc);
         if (LinkButton("Copy path")) copy_text(last_raw_export_->out_dir.string(), "CinemaDNG folder path");
@@ -1034,7 +1131,13 @@ void App::tab_raw() {
       std::snprintf(b5, sizeof b5, "%.1f / %.1f ms", raw_clip_->avg_encode_ms, raw_clip_->max_encode_ms);
       std::snprintf(b6, sizeof b6, "%u (%u dropped)", static_cast<unsigned>(info.frame_count), static_cast<unsigned>(info.dropped));
       std::snprintf(b7, sizeof b7, "%u (16-bit LE)", static_cast<unsigned>(info.black_level));
-      std::snprintf(b8, sizeof b8, "%s · %s", info.mode_name.c_str(), (info.has_footer && !info.truncated) ? "CRC OK" : "Partial");
+      if (info.sensor_hz > 1.0) {
+        std::snprintf(b8, sizeof b8, "%s   %.2f Hz   %s", info.mode_name.c_str(), info.sensor_hz,
+                      (info.has_footer && !info.truncated) ? "CRC OK" : "Partial");
+      } else {
+        std::snprintf(b8, sizeof b8, "%s   %s", info.mode_name.c_str(),
+                      (info.has_footer && !info.truncated) ? "CRC OK" : "Partial");
+      }
 
       ImGui::TableNextRow();
       kv("Geometry / CFA", b1);

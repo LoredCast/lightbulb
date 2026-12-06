@@ -15,13 +15,13 @@
 #include <stdio.h>
 #include "lantern_internal.h"
 
-#define HOME_TAB_CAMERA 0U
-#define HOME_TAB_RAW    1U
-#define HOME_TAB_DEV    2U
+#define HOME_TAB_HOME   0U
+#define HOME_TAB_TOOLS  1U
+#define HOME_TAB_EXTRAS 2U
 #define HOME_TAB_COUNT  3U
 #define HOME_MAX_TAB_MODS 8U
 
-static uint32_t g_tab             = HOME_TAB_CAMERA;
+static uint32_t g_tab             = HOME_TAB_HOME;
 static uint32_t g_selected        = 0;
 static uint32_t g_last_sec_drawn  = 0xFFFFFFFFU;
 static uint32_t g_hb_phase        = 0;
@@ -67,17 +67,19 @@ static const char *cat_label(uint8_t cat)
     return "MODULE";
 }
 
-/* Collect registry indices belonging to the active tab, ordered cleanly so
- * LANTERN_MOD_CAT_CAMERA (Camera Patches) always appears first on Tab 0! */
+/* Collect registry indices belonging to the active tab:
+ *   Tab 0 [HOME]   : Direct RAW Video, Camera Patches, Settings
+ *   Tab 1 [TOOLS]  : Research Workbench, Timing Inspector
+ *   Tab 2 [EXTRAS] : Doom */
 static uint32_t collect_tab_modules(uint32_t tab, uint32_t *out_idxs, uint32_t cap)
 {
     uint32_t nmods = kern_module_count();
     uint32_t cnt   = 0;
-    if (tab == HOME_TAB_CAMERA) {
+    if (tab == HOME_TAB_HOME) {
         static const uint8_t k_order[3] = {
+            LANTERN_MOD_CAT_RAW,
             LANTERN_MOD_CAT_CAMERA,
             LANTERN_MOD_CAT_SYSTEM,
-            LANTERN_MOD_CAT_GAME,
         };
         for (uint32_t p = 0; p < 3U; p++) {
             for (uint32_t i = 0; i < nmods && cnt < cap; i++) {
@@ -86,16 +88,16 @@ static uint32_t collect_tab_modules(uint32_t tab, uint32_t *out_idxs, uint32_t c
                     out_idxs[cnt++] = i;
             }
         }
-    } else if (tab == HOME_TAB_RAW) {
+    } else if (tab == HOME_TAB_TOOLS) {
         for (uint32_t i = 0; i < nmods && cnt < cap; i++) {
             const lantern_module_t *m = kern_module_get(i);
-            if (m && m->category == LANTERN_MOD_CAT_RAW)
+            if (m && m->category == LANTERN_MOD_CAT_RESEARCH)
                 out_idxs[cnt++] = i;
         }
     } else {
         for (uint32_t i = 0; i < nmods && cnt < cap; i++) {
             const lantern_module_t *m = kern_module_get(i);
-            if (m && m->category == LANTERN_MOD_CAT_RESEARCH)
+            if (m && m->category == LANTERN_MOD_CAT_GAME)
                 out_idxs[cnt++] = i;
         }
     }
@@ -104,7 +106,7 @@ static uint32_t collect_tab_modules(uint32_t tab, uint32_t *out_idxs, uint32_t c
 
 void home_ui_init(void)
 {
-    g_tab             = HOME_TAB_CAMERA;
+    g_tab             = HOME_TAB_HOME;
     g_selected        = 0;
     g_last_sec_drawn  = 0xFFFFFFFFU;
     g_hb_phase        = 0;
@@ -164,12 +166,12 @@ void home_ui_render(void)
     kern_disp_fill_rect(688, 17, 16, 16, hb_col);
     kern_disp_draw_rect(688, 17, 16, 16, th->border);
 
-    /* --- Large Bold Tab Selector Bar (y=60..102): [ CAMERA ]  [ RAW VIDEO ]  [ TOOLS ] --- */
+    /* --- Large Bold Tab Selector Bar (y=60..102): [ HOME ]  [ TOOLS ]  [ EXTRAS ] --- */
     static const char *const k_tab_lbls[HOME_TAB_COUNT] = {
-        "CAMERA", "RAW VIDEO", "TOOLS"
+        "HOME", "TOOLS", "EXTRAS"
     };
     static const int k_tab_x[HOME_TAB_COUNT]   = { 18, 248, 478 };
-    static const int k_tab_tx[HOME_TAB_COUNT]  = { 82, 288, 550 };
+    static const int k_tab_tx[HOME_TAB_COUNT]  = { 98, 320, 542 };
     for (uint32_t t = 0; t < HOME_TAB_COUNT; t++) {
         bool act = (g_tab == t);
         kern_disp_fill_rect(k_tab_x[t], 60, 224, 42, act ? th->sel_bg : th->panel_bg);

@@ -52,18 +52,54 @@ bool sysfs_removable(const std::string& dev) {
   int v = 0;
   f >> v;
   if (v == 1) return true;
-  // USB card readers often report removable=0; check the bus.
-  return real.string().find("/usb") != std::string::npos;
+  // USB/MMC card readers often report removable=0; check the bus path too.
+  std::string rs = real.string();
+  return rs.find("/usb") != std::string::npos || rs.find("/mmc") != std::string::npos;
 }
 
 }  // namespace
+
+void try_mount_unmounted_cards(const std::string& skip_device) {
+  using namespace std::chrono_literals;
+  // Detect unmounted removable FAT/exFAT partitions (common on Wayland desktops
+  // without an active file-manager automounter or after re-inserting an SD card).
+  auto r = run_process({"lsblk", "-nrpo", "NAME,FSTYPE,MOUNTPOINT,RM,TRAN"}, {}, 3s);
+  if (!r || r->exit_code != 0) return;
+  std::istringstream iss(r->out);
+  std::string line;
+  while (std::getline(iss, line)) {
+    // Parse whitespace-delimited fields carefully (MOUNTPOINT may be empty!).
+    // Use lsblk -P? Even simpler: inspect NAME, FSTYPE, RM via /sys/class/block.
+    std::istringstream ls(line);
+    std::string name, fstype;
+    if (!(ls >> name >> fstype)) continue;
+    if (name.rfind("/dev/", 0) != 0) continue;
+    if (!skip_device.empty() && name == skip_device) continue;
+    if (fstype != "exfat" && fstype != "vfat" && fstype != "msdos" && fstype != "fat") continue;
+    if (!sysfs_removable(name)) continue;
+    // Check if already mounted in /proc/self/mountinfo before invoking udisksctl.
+    bool mounted = false;
+    {
+      std::ifstream mf("/proc/self/mountinfo");
+      std::string ml;
+      while (std::getline(mf, ml)) {
+        if (ml.find(" " + name + " ") != std::string::npos) { mounted = true; break; }
+      }
+    }
+    if (mounted) continue;
+    auto m = run_process({"udisksctl", "mount", "--no-user-interaction", "-b", name}, {}, 8s);
+    if (m && m->exit_code == 0) {
+      log_info("Auto-mounted SD card: " + name);
+    }
+  }
+}
 
 std::vector<Volume> list_candidate_volumes() {
   std::vector<Volume> out;
   std::ifstream f("/proc/self/mountinfo");
   std::string line;
   static const std::set<std::string> kFs = {
-      "vfat", "exfat", "msdos", "fat", "fuseblk", "fuse.exfat", "fuse.vfat", "ntfs3",
+      "vfat", "exfat", "msdos", "fat", "fuseblk", "fuse.exfat", "fuse.vfat", "fuse.exfat-fuse", "ntfs3",
   };
   static const std::set<std::string> kRemovableOnlyFs = {"ext4", "f2fs"};
   while (std::getline(f, line)) {
@@ -75,7 +111,8 @@ std::vector<Volume> list_candidate_volumes() {
     std::string fstype, source, superopts;
     post >> fstype >> source >> superopts;
     bool rem = sysfs_removable(source);
-    if (!kFs.count(fstype) && !(rem && kRemovableOnlyFs.count(fstype))) continue;
+    bool is_fuse = fstype.rfind("fuse", 0) == 0;
+    if (!kFs.count(fstype) && !(rem && (kRemovableOnlyFs.count(fstype) || is_fuse))) continue;
     mnt = unescape(mnt);
     // Never offer the EFI system partition or other system mounts.
     if (mnt == "/" || mnt.rfind("/boot", 0) == 0 || mnt.rfind("/efi", 0) == 0) continue;

@@ -390,9 +390,27 @@ Result<RawClipInfo> inspect_s5rv_clip(const fs::path& clip_path) {
   info.crop_id     = hdr[23];
   info.cntvct_hz   = rd_u32(hdr + 24);
   if (info.cntvct_hz == 0) info.cntvct_hz = 24000000U;
+  uint32_t hdr_fps_num = rd_u32(hdr + 48);
+  uint32_t hdr_fps_den = rd_u32(hdr + 52);
+  uint32_t hdr_smeta   = rd_u32(hdr + 56);
+  if (hdr_smeta != 0U) {
+    info.sensor_hz   = static_cast<double>(hdr_smeta & 0x00FFFFFFU) / 100.0;
+    info.segment_idx = static_cast<uint8_t>((hdr_smeta >> 24) & 0xFFU);
+  }
   info.codec_name  = codec_name_str(info.codec_id);
   info.cfa_name    = cfa_name_str(info.cfa_phase);
   info.mode_name   = (info.rec_mode == 1) ? "BURST" : "STREAM";
+
+  // Auto-detect matching audio sidecar (RAWnnn.WAV / RAWnnn.wav) beside clip
+  {
+    std::error_code wec;
+    fs::path w1 = clip_path;
+    w1.replace_extension(".WAV");
+    fs::path w2 = clip_path;
+    w2.replace_extension(".wav");
+    if (fs::is_regular_file(w1, wec)) info.audio_wav_path = w1;
+    else if (fs::is_regular_file(w2, wec)) info.audio_wav_path = w2;
+  }
 
   // Fast header-only seek scan across frames (never loads pixel payloads!)
   uint64_t pos = 64;
@@ -432,9 +450,14 @@ Result<RawClipInfo> inspect_s5rv_clip(const fs::path& clip_path) {
     double dt = static_cast<double>(last_ticks - first_ticks) / static_cast<double>(info.cntvct_hz);
     if (dt > 0.0) info.fps_measured = static_cast<double>(info.frame_count - 1) / dt;
   }
-  auto [fn, fd] = snap_cinema_fps(info.fps_measured);
-  info.fps_num = fn;
-  info.fps_den = fd;
+  if (hdr_fps_num > 0 && hdr_fps_den > 0) {
+    info.fps_num = static_cast<int32_t>(hdr_fps_num);
+    info.fps_den = static_cast<int32_t>(hdr_fps_den);
+  } else {
+    auto [fn, fd] = snap_cinema_fps(info.fps_measured);
+    info.fps_num = fn;
+    info.fps_den = fd;
+  }
   return info;
 }
 
@@ -1008,6 +1031,21 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     j_frames.push_back({{"seq", out_idx}, {"source_seq", seq}, {"ticks", ticks}, {"payload_bytes", plen}, {"file", fname}});
   }
 
+  // Automatically bundle synced WAV sidecar (if present or attached) into DaVinci CinemaDNG folder!
+  fs::path wav_src = !opt.audio_wav_path.empty() ? opt.audio_wav_path : info->audio_wav_path;
+  std::string wav_out_name;
+  if (!wav_src.empty() && fs::is_regular_file(wav_src, ec)) {
+    wav_out_name = info->stem + ".wav";
+    fs::path wav_dst = seq_dir / wav_out_name;
+    fs::copy_file(wav_src, wav_dst, fs::copy_options::overwrite_existing, ec);
+    if (!ec) {
+      rep.audio_copied = true;
+      rep.bytes_written += fs::file_size(wav_dst, ec);
+    } else {
+      wav_out_name.clear();
+    }
+  }
+
   nlohmann::json manifest = {
       {"source", clip_path.filename().string()},
       {"camera", "Panasonic DC-S5M2"},
@@ -1019,6 +1057,8 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
       {"fps_num", use_fps_num},
       {"fps_den", use_fps_den},
       {"fps_measured", info->fps_measured},
+      {"sensor_hz", info->sensor_hz},
+      {"audio_wav", wav_out_name},
       {"frame_count", rep.frames_exported},
       {"frames", j_frames},
   };

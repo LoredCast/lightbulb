@@ -280,6 +280,8 @@ int android_usb_open() {
 void android_usb_close() { call_void("usbClose"); }
 void android_usb_ask_again() { call_void("usbAskAgain"); }
 
+void try_mount_unmounted_cards(const std::string&) {}
+
 }  // namespace lb::platform
 
 extern "C" JNIEXPORT void JNICALL Java_org_s5iiunlock_lightbulb_MainActivity_nativeInit(JNIEnv* e, jclass cls) {

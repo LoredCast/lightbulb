@@ -312,7 +312,7 @@ void App::tab_patches() {
         if (!e.label.empty() && names.find("\"" + e.label + "\"") == std::string::npos) names += (names.empty() ? "\"" : ", \"") + e.label + "\"";
       if (m.entries[0].label.empty()) names = prores ? "" : "at the bottom of MOV";
       std::string meta = "Sensor: " + m.sensor;
-      if (!names.empty()) meta += "  ·  MOV: " + names;
+      if (!names.empty()) meta += "   MOV: " + names;
       small(col::TextDim, meta);
       if (!m.desc.empty()) small(col::TextDim, m.desc);
       if (!m.stock_impact.empty()) small(col::Warn, m.stock_impact);

@@ -63,6 +63,7 @@ void     kern_disp_draw_rect(int x, int y, int w, int h, uint8_t color);
 void     kern_disp_draw_text(int x, int y, const char *s, uint8_t fg, uint8_t bg, int scale);
 void     kern_disp_draw_text_ex(int x, int y, const char *s, uint8_t fg, uint8_t bg, int sx, int sy);
 void     kern_disp_anti_clear_tick(void);
+void     kern_disp_anti_clear_rec_hud(void);
 bool     kern_disp_is_full_mode(void);
 void     kern_disp_set_game_owner(bool active);
 void     kern_disp_set_force_full(bool full);
@@ -95,6 +96,7 @@ bool     kern_input_btn_boot_hook_armed(void);
 /* ---------- OSAL Broker (kernel/kern_broker.c) ---------- */
 void     kern_broker_init(bool bg_mode, bool audio_allowed);
 void     kern_broker_osal_poll_once(void);
+void     kern_broker_osal_enforce_gr1_fast(void);
 void     kern_broker_set_audio_allowed(bool allowed);
 void     kern_broker_set_speaker_vol(uint8_t vol);
 int      kern_broker_disp_hide_gr1(void);
@@ -149,6 +151,7 @@ void     kern_raw_rec_init(void *frame_pool, size_t frame_pool_bytes,
 int      kern_raw_fmt_probe(lantern_raw_fmt_result_t *out);
 int      kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *out,
                          lantern_raw_rec_cb_t cb, void *cb_ctx);
+int      kern_raw_audio_in_probe(char *detail_out, size_t detail_cap);
 void     kern_raw_keepalive_tick(void);
 bool     kern_os_is_visible(void);
 const uint8_t *kern_inst_frame_pool_ptr(size_t *out_bytes);

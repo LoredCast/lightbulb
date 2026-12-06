@@ -101,6 +101,7 @@ class App {
   std::vector<float> raw_hist_plot_;
   bool raw_fullscreen_ = false;
   bool show_other_drives_ = false;
+  std::filesystem::path raw_attached_wav_;
 
   LocalBuild build_;
   std::string sel_card_;  // mount path
@@ -109,6 +110,7 @@ class App {
   Clock::time_point last_scan_{};
   std::optional<DeployReport> last_deploy_;
   std::string ejected_label_;
+  std::string ejected_device_;
 
   // Camera
   bool cam_checked_ = false, cam_connected_ = false, polling_ = false;

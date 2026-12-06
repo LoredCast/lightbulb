@@ -499,28 +499,27 @@ int main(int argc, char **argv)
     CHECK((kern_module_get(5)->svc_mask & LANTERN_SVC_AUDIO) == 0,
           "Direct RAW Video has NO audio");
 
-    /* Verify Tab 0 (CAMERA & OS) puts Camera Patches FIRST (1-tap SET, zero dev clutter) */
-    tap_btn(LBTN_SET);
-    CHECK(kern_module_status(4) == MOD_RUNNING,
-          "v0.6: Default Home Tab 0 launches Camera Patches on 1 tap of SET");
-    tap_btn(LBTN_Q);
-    CHECK(kern_module_status(4) == MOD_IDLE, "v0.6: Camera Patches returned cleanly to Home");
-
-    /* Verify Tab 1 (RAW VIDEO) puts Direct RAW Video FIRST (1-tap RIGHT + SET) */
-    tap_btn(LBTN_RIGHT); /* Tab 0 -> Tab 1: RAW VIDEO */
+    /* Verify Tab 0 (HOME) puts Direct RAW Video FIRST and Camera Patches SECOND */
     tap_btn(LBTN_SET);   /* mod 5 = Direct RAW Video */
     CHECK(kern_module_status(5) == MOD_RUNNING,
-          "Home Tab 1 (RAW VIDEO) launches Direct RAW Video on 1 tap of SET");
+          "Home Tab 0 (HOME) launches Direct RAW Video on 1 tap of SET");
     tap_btn(LBTN_PLAY);  /* PLAY returns to Home */
     CHECK(kern_module_status(5) == MOD_IDLE, "Direct RAW Video returned cleanly to Home");
+
+    tap_btn(LBTN_DOWN);  /* row 1: Camera Patches */
+    tap_btn(LBTN_SET);
+    CHECK(kern_module_status(4) == MOD_RUNNING,
+          "Home Tab 0 launches Camera Patches on DOWN + SET");
+    tap_btn(LBTN_Q);
+    CHECK(kern_module_status(4) == MOD_IDLE, "Camera Patches returned cleanly to Home");
 
     /* ======================================================================
      * STEP 1: Research Workbench — PWCH-BASELINE + PARTIAL + Export
      * ====================================================================== */
-    printf("\n--- Step 1: Research Workbench (via DEV TOOLS tab) ---\n");
-    tap_btn(LBTN_RIGHT); /* Switch Home Tab 1 (RAW VIDEO) -> Tab 2: DEV TOOLS */
+    printf("\n--- Step 1: Research Workbench (via TOOLS tab) ---\n");
+    tap_btn(LBTN_RIGHT); /* Switch Home Tab 0 (HOME) -> Tab 1: TOOLS */
     tap_btn(LBTN_SET);   /* mod 0 = Workbench */
-    CHECK(kern_module_status(0) == MOD_RUNNING, "Workbench launched from Home DEV TOOLS tab");
+    CHECK(kern_module_status(0) == MOD_RUNNING, "Workbench launched from Home TOOLS tab");
 
     tap_btn(LBTN_SET); /* Capture Baseline */
     uint32_t base_id = mod_workbench_base_id();
@@ -665,13 +664,27 @@ int main(int argc, char **argv)
               lantern_mmio_read32(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL) == 2U,
               "RAW LAB: BURST recorder captured 4 LOSSLESS12 frames -> RAW000.BIN & restored SRO0");
 
-        lantern_raw_rec_cfg_t scfg = { S5RV_CODEC_LOG8_DPCM, S5RV_CROP_239, S5RV_REC_STREAM, 0U, 6U };
+        lantern_raw_rec_cfg_t scfg = { S5RV_CODEC_LOG8_DPCM, S5RV_CROP_239, S5RV_REC_STREAM, 0U, 6U, 0ULL };
         lantern_raw_rec_result_t sres;
         int src_rc = kern_raw_record(&scfg, &sres, NULL, NULL);
         CHECK(src_rc == 0 && sres.frames_recorded == 6U && sres.stop_reason == 0U &&
+              sres.sensor_hz_x100 >= 2300U && sres.fps_num == 24U && sres.fps_den == 1U &&
+              sres.segments_written == 1U &&
               strstr(sres.clip_path, "RAW001.BIN") != NULL &&
               lantern_mmio_read32(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL) == 2U,
-              "RAW LAB: STREAM recorder captured 6 LOG8_DPCM frames -> RAW001.BIN & restored SRO0");
+              "RAW LAB: STREAM recorder captured 6 LOG8_DPCM frames + auto V-blank rate -> RAW001.BIN");
+
+        /* Seamless automatic segment splitting + read-only Audio-In probe */
+        lantern_raw_rec_cfg_t split_cfg = { S5RV_CODEC_RAW16, S5RV_CROP_FULL, S5RV_REC_STREAM, 0U, 6U, 20000ULL };
+        lantern_raw_rec_result_t split_res;
+        int sp_rc = kern_raw_record(&split_cfg, &split_res, NULL, NULL);
+        CHECK(sp_rc == 0 && split_res.frames_recorded == 6U && split_res.segments_written >= 2U,
+              "RAW LAB: STREAM auto-split seamlessly rolled over across multiple valid segments");
+
+        char aud_det[96];
+        int arc = kern_raw_audio_in_probe(aud_det, sizeof(aud_det));
+        CHECK(arc == 0 && strstr(aud_det, "AUDIN.TXT") != NULL,
+              "RAW LAB: Read-only CS47L35 Audio-In hardware probe exported \\DATA\\AUDIN.TXT");
     }
     tap_btn(LBTN_RIGHT); /* restore Workbench to Tab 0 */
 

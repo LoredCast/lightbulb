@@ -330,7 +330,8 @@ static uint32_t dpcm_bits_for_codec(s5rv_codec_t codec)
 static size_t encode_block16(s5rv_codec_t codec,
                              const uint16_t *src_u16, uint32_t width, uint32_t height,
                              uint32_t row_stride_bytes,
-                             uint8_t *out, size_t out_cap)
+                             uint8_t *out, size_t out_cap,
+                             s5rv_exposure_stats_t *stats_out)
 {
     uint32_t bits = dpcm_bits_for_codec(codec);
     uint32_t nb = (width + 15U) / 16U;
@@ -341,34 +342,43 @@ static size_t encode_block16(s5rv_codec_t codec,
                           ((codec == S5RV_CODEC_LOG7_DPCM) ? g_lut_12to7 :
                           ((codec == S5RV_CODEC_LOG6_DPCM) ? g_lut_12to6 : NULL));
     const uint16_t *lut9 = g_lut_12to9;
+    const uint8_t  *hlut = g_lut_12to6; /* perceptual 6-bit -> 16-bin (>>2) exposure histogram */
+
+    uint32_t s_hist[16];
+    uint32_t s_samples = 0U, s_clipped = 0U, s_peak = 0U;
+    if (stats_out) memset(s_hist, 0, sizeof(s_hist));
 
     for (uint32_t y = 0; y < height; y++) {
 #ifndef LANTERN_HOST_TEST
-        if ((y & 127U) == 127U) kern_raw_keepalive_tick();
+        if ((y & 255U) == 255U) kern_raw_keepalive_tick();
 #endif
         if (pos + row_max > out_cap) return 0;
         uint8_t *hdr = out + pos;
-        memset(hdr, 0, hb);
         uint8_t *dst = hdr + hb;
         uint64_t acc = 0ULL;
         uint32_t nbits = 0U;
+        uint8_t  hpair = 0U;
 
         const uint16_t *row = (const uint16_t *)((const uint8_t *)src_u16 + (size_t)y * row_stride_bytes);
         bool row_aligned8 = (((uintptr_t)row & 7U) == 0U);
+        bool do_sample = (stats_out != NULL) && ((y & 3U) == 0U);
         uint32_t full_b = width >> 4;
 
         /* Ultra-fast specialized loop for full 16-pixel blocks:
-         * 4x 64-bit DDR loads, fused LUT+DPCM, and 3-flush branch-free packing for k<=4! */
+         * 4x 64-bit DDR loads, fused LUT+DPCM, zero-memset paired hdr store,
+         * in-register true-RAW histogram sampling, and branch-free 2-group pack! */
         for (uint32_t b = 0; b < full_b; b++) {
             const uint16_t *rp = row + (b << 4);
             __builtin_prefetch(rp + 64, 0, 0);
 
             uint32_t v[16];
+            uint32_t sp12 = 0U;
             if (lut8) {
                 if (row_aligned8) {
                     const uint64_t *rp64 = (const uint64_t *)rp;
                     uint64_t w0 = rp64[0], w1 = rp64[1], w2 = rp64[2], w3 = rp64[3];
-                    v[0]  = lut8[(w0 >>  4) & 0xFFFU];
+                    sp12  = (uint32_t)((w0 >> 4) & 0xFFFU);
+                    v[0]  = lut8[sp12];
                     v[1]  = lut8[(w0 >> 20) & 0xFFFU];
                     v[2]  = lut8[(w0 >> 36) & 0xFFFU];
                     v[3]  = lut8[(w0 >> 52) & 0xFFFU];
@@ -385,6 +395,7 @@ static size_t encode_block16(s5rv_codec_t codec,
                     v[14] = lut8[(w3 >> 36) & 0xFFFU];
                     v[15] = lut8[(w3 >> 52) & 0xFFFU];
                 } else {
+                    sp12 = (uint32_t)(rp[0] >> 4);
                     for (uint32_t i = 0; i < 16U; i += 4U) {
                         v[i + 0U] = lut8[rp[i + 0U] >> 4];
                         v[i + 1U] = lut8[rp[i + 1U] >> 4];
@@ -393,6 +404,7 @@ static size_t encode_block16(s5rv_codec_t codec,
                     }
                 }
             } else if (codec == S5RV_CODEC_LOG9_DPCM) {
+                sp12 = (uint32_t)(rp[0] >> 4);
                 for (uint32_t i = 0; i < 16U; i += 4U) {
                     v[i + 0U] = lut9[rp[i + 0U] >> 4];
                     v[i + 1U] = lut9[rp[i + 1U] >> 4];
@@ -400,12 +412,20 @@ static size_t encode_block16(s5rv_codec_t codec,
                     v[i + 3U] = lut9[rp[i + 3U] >> 4];
                 }
             } else {
+                sp12 = (uint32_t)(rp[0] >> 4);
                 for (uint32_t i = 0; i < 16U; i += 4U) {
                     v[i + 0U] = (uint32_t)(rp[i + 0U] >> 4);
                     v[i + 1U] = (uint32_t)(rp[i + 1U] >> 4);
                     v[i + 2U] = (uint32_t)(rp[i + 2U] >> 4);
                     v[i + 3U] = (uint32_t)(rp[i + 3U] >> 4);
                 }
+            }
+
+            if (do_sample) {
+                s_hist[hlut[sp12] >> 2]++;
+                s_samples++;
+                if (sp12 >= 4048U) s_clipped++;
+                if (sp12 > s_peak) s_peak = sp12;
             }
 
             uint32_t zz[16];
@@ -418,8 +438,9 @@ static size_t encode_block16(s5rv_codec_t codec,
             }
 
             uint32_t k = mask ? (32U - (uint32_t)__builtin_clz(mask)) : 0U;
+            uint8_t nib;
             if (k < bits && k < 15U) {
-                hdr[b >> 1] |= (uint8_t)((b & 1U) ? (k << 4) : k);
+                nib = (uint8_t)k;
                 /* Emit both literals in one shot (2*bits <= 24, nbits <= 31 -> <= 55 < 64) */
                 BW_PUT_FAST((uint64_t)v[0] | ((uint64_t)v[1] << bits), 2U * bits);
                 if (k == 0U) {
@@ -450,10 +471,15 @@ static size_t encode_block16(s5rv_codec_t codec,
                     }
                 }
             } else {
-                hdr[b >> 1] |= (uint8_t)((b & 1U) ? 0xF0U : 0x0FU);
+                nib = 0x0FU;
                 for (uint32_t i = 0; i < 16U; i += 2U) {
                     BW_PUT_FAST((uint64_t)v[i] | ((uint64_t)v[i + 1U] << bits), 2U * bits);
                 }
+            }
+            if ((b & 1U) == 0U) {
+                hpair = nib;
+            } else {
+                hdr[b >> 1] = (uint8_t)(hpair | (uint8_t)(nib << 4));
             }
         }
 
@@ -480,17 +506,25 @@ static size_t encode_block16(s5rv_codec_t codec,
             uint32_t k = mask ? (32U - (uint32_t)__builtin_clz(mask)) : 0U;
             uint32_t cb_bits = 2U * bits + (z - 2U) * k;
             uint32_t rb_bits = z * bits;
+            uint8_t nib;
             if (k < 15U && cb_bits < rb_bits) {
-                hdr[b >> 1] |= (uint8_t)((b & 1U) ? (k << 4) : k);
+                nib = (uint8_t)k;
                 BW_PUT_FAST(v[0], bits);
                 BW_PUT_FAST(v[1], bits);
                 if (k > 0U) {
                     for (uint32_t i = 2U; i < z; i++) BW_PUT_FAST(zz[i], k);
                 }
             } else {
-                hdr[b >> 1] |= (uint8_t)((b & 1U) ? 0xF0U : 0x0FU);
+                nib = 0x0FU;
                 for (uint32_t i = 0; i < z; i++) BW_PUT_FAST(v[i], bits);
             }
+            if ((b & 1U) == 0U) {
+                hdr[b >> 1] = nib;
+            } else {
+                hdr[b >> 1] = (uint8_t)(hpair | (uint8_t)(nib << 4));
+            }
+        } else if ((full_b & 1U) != 0U) {
+            hdr[full_b >> 1] = hpair;
         }
 
         while (nbits >= 8U) {
@@ -502,6 +536,14 @@ static size_t encode_block16(s5rv_codec_t codec,
             *dst++ = (uint8_t)(acc & 0xFFU);
         }
         pos = (size_t)(dst - out);
+    }
+
+    if (stats_out) {
+        memcpy(stats_out->hist16, s_hist, sizeof(s_hist));
+        stats_out->sample_count  = s_samples;
+        stats_out->clipped_count = s_clipped;
+        stats_out->peak_12b      = (uint16_t)s_peak;
+        stats_out->clip_pct_x10  = s_samples ? (uint16_t)(((uint64_t)s_clipped * 1000ULL) / s_samples) : 0U;
     }
     return pos;
 }
@@ -569,10 +611,56 @@ static int decode_block16(s5rv_codec_t codec,
     return (pos == in_len) ? 0 : -6;
 }
 
-size_t s5rv_codec_encode(s5rv_codec_t codec,
-                         const uint16_t *src_u16, uint32_t width, uint32_t height,
-                         uint32_t row_stride_bytes,
-                         uint8_t *out, size_t out_cap)
+static void sample_stats_u16(const uint16_t *src_u16, uint32_t width, uint32_t height,
+                             uint32_t row_stride_bytes, s5rv_exposure_stats_t *st)
+{
+    memset(st, 0, sizeof(*st));
+    const uint8_t *hlut = g_lut_12to6;
+    uint32_t samples = 0U, clipped = 0U, peak = 0U;
+    for (uint32_t y = 0; y < height; y += 4U) {
+        const uint16_t *row = (const uint16_t *)((const uint8_t *)src_u16 + (size_t)y * row_stride_bytes);
+        for (uint32_t x = 0; x < width; x += 16U) {
+            uint32_t p12 = (uint32_t)(row[x] >> 4);
+            st->hist16[hlut[p12] >> 2]++;
+            samples++;
+            if (p12 >= 4048U) clipped++;
+            if (p12 > peak) peak = p12;
+        }
+    }
+    st->sample_count  = samples;
+    st->clipped_count = clipped;
+    st->peak_12b      = (uint16_t)peak;
+    st->clip_pct_x10  = samples ? (uint16_t)(((uint64_t)clipped * 1000ULL) / samples) : 0U;
+}
+
+static void sample_stats_hw12p(const uint8_t *src, uint32_t width, uint32_t height,
+                               uint32_t row_stride_bytes, s5rv_exposure_stats_t *st)
+{
+    memset(st, 0, sizeof(*st));
+    const uint8_t *hlut = g_lut_12to6;
+    uint32_t samples = 0U, clipped = 0U, peak = 0U;
+    for (uint32_t y = 0; y < height; y += 4U) {
+        const uint8_t *row = src + (size_t)y * row_stride_bytes;
+        for (uint32_t x = 0; x < width; x += 16U) {
+            const uint8_t *p = row + (x >> 1) * 3U;
+            uint32_t p12 = (uint32_t)p[0] | (((uint32_t)p[1] & 0x0FU) << 8);
+            st->hist16[hlut[p12] >> 2]++;
+            samples++;
+            if (p12 >= 4048U) clipped++;
+            if (p12 > peak) peak = p12;
+        }
+    }
+    st->sample_count  = samples;
+    st->clipped_count = clipped;
+    st->peak_12b      = (uint16_t)peak;
+    st->clip_pct_x10  = samples ? (uint16_t)(((uint64_t)clipped * 1000ULL) / samples) : 0U;
+}
+
+size_t s5rv_codec_encode_ex(s5rv_codec_t codec,
+                            const uint16_t *src_u16, uint32_t width, uint32_t height,
+                            uint32_t row_stride_bytes,
+                            uint8_t *out, size_t out_cap,
+                            s5rv_exposure_stats_t *stats_out)
 {
     if (!g_codec_inited) s5rv_codec_init();
     if (!src_u16 || !out || !valid_dims(width, height)) return 0;
@@ -584,6 +672,7 @@ size_t s5rv_codec_encode(s5rv_codec_t codec,
         if (row_stride_bytes < row_bytes) return 0;
         size_t need = row_bytes * (size_t)height;
         if (out_cap < need) return 0;
+        if (stats_out) sample_stats_hw12p((const uint8_t *)src_u16, width, height, row_stride_bytes, stats_out);
         if (row_stride_bytes == row_bytes) {
             memcpy(out, src_u16, need);
         } else {
@@ -601,6 +690,7 @@ size_t s5rv_codec_encode(s5rv_codec_t codec,
         /* Ultra-fast 12->8-bit PWL Log-RAW (NO DPCM, 4 pixels per 64-bit load!) */
         size_t need = (size_t)width * (size_t)height;
         if (out_cap < need) return 0;
+        if (stats_out) sample_stats_u16(src_u16, width, height, row_stride_bytes, stats_out);
         const uint8_t *lut = g_lut_12to8;
         uint8_t *dst = out;
         for (uint32_t y = 0; y < height; y++) {
@@ -636,6 +726,7 @@ size_t s5rv_codec_encode(s5rv_codec_t codec,
         size_t row_bytes = (size_t)width * 2U;
         size_t need = row_bytes * (size_t)height;
         if (out_cap < need) return 0;
+        if (stats_out) sample_stats_u16(src_u16, width, height, row_stride_bytes, stats_out);
         for (uint32_t y = 0; y < height; y++) {
             const uint8_t *srow = (const uint8_t *)src_u16 + (size_t)y * row_stride_bytes;
             memcpy(out + (size_t)y * row_bytes, srow, row_bytes);
@@ -646,6 +737,7 @@ size_t s5rv_codec_encode(s5rv_codec_t codec,
     if (codec == S5RV_CODEC_RAW12P) {
         size_t need = ((size_t)width * (size_t)height * 3U) / 2U;
         if (out_cap < need) return 0;
+        if (stats_out) sample_stats_u16(src_u16, width, height, row_stride_bytes, stats_out);
         uint8_t *dst = out;
         for (uint32_t y = 0; y < height; y++) {
             const uint16_t *row = (const uint16_t *)((const uint8_t *)src_u16 + (size_t)y * row_stride_bytes);
@@ -666,10 +758,18 @@ size_t s5rv_codec_encode(s5rv_codec_t codec,
         codec == S5RV_CODEC_LOG9_DPCM ||
         codec == S5RV_CODEC_LOG7_DPCM ||
         codec == S5RV_CODEC_LOG6_DPCM) {
-        return encode_block16(codec, src_u16, width, height, row_stride_bytes, out, out_cap);
+        return encode_block16(codec, src_u16, width, height, row_stride_bytes, out, out_cap, stats_out);
     }
 
     return 0;
+}
+
+size_t s5rv_codec_encode(s5rv_codec_t codec,
+                         const uint16_t *src_u16, uint32_t width, uint32_t height,
+                         uint32_t row_stride_bytes,
+                         uint8_t *out, size_t out_cap)
+{
+    return s5rv_codec_encode_ex(codec, src_u16, width, height, row_stride_bytes, out, out_cap, NULL);
 }
 
 int s5rv_codec_decode(s5rv_codec_t codec,

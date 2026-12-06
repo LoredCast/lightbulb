@@ -34,6 +34,10 @@ struct Volume {
 // Mounted volumes that could be an SD card (FAT/exFAT or removable).
 std::vector<Volume> list_candidate_volumes();
 
+// Best-effort auto-mount of newly inserted unmounted removable FAT/exFAT cards (Linux).
+// Skips `skip_device` (e.g. a card the user just ejected) unless empty.
+void try_mount_unmounted_cards(const std::string& skip_device = {});
+
 // Unmount and power off so the card can be pulled out safely.
 Status eject_volume(const Volume& v);
 // False where only the system settings can do it (Android).
