@@ -32,7 +32,7 @@ Software and research notes for the **Panasonic Lumix S5 II** (DC-S5M2), firmwar
 | Menu, buttons, sound and SD card access; Doom | Works |
 | 400+ Mbps All-Intra recording | tested C4K 29.97p |
 | Turn noise reduction and sharpening off | Mostly, though you have to record in high bitrates to really see a difference |
-| Record from the full sensor: 3K Open Gate 60p, 2K Open Gate 120p and more | Works ([list](#extra-recording-modes)). The live view can be stretched still, files correct |
+| Record from the full sensor: 3K Open Gate 60p, 2K Open Gate 120p and more | Works ([list](#extra-recording-modes)), with corrected live view and true-proportion files |
 | More All-Intra sizes, higher bitrates, no 5.9K/6K time limit | Not thoroughly tested ([list](#all-patches)) |
 | RAW video recorded in the camera | Soon |
 | Stays installed after a battery pull | Later |
@@ -106,7 +106,7 @@ Turn them on in Studio, on the camera, or with `s5ii_os/tools/mode_lab.py`.
 They add up: each mode you pick is added to the MOV list. Some modes need the same camera settings with different values and can't be on together, for example 6K XPan 50/60p and 3K Open Gate 50/60p. Switching one on switches the other off, in Studio and in Lightbulb OS. The same goes for three recording patches: CinemaScope 4K 48/60p (2.37:1) with 3K Open Gate 48p and 50/60p and 6K XPan 50/60p, 6K CinemaScope with 6K XPan 24p, and Open Gate Size with 3K Open Gate 24p. The processing patches (noise reduction and sharpening) go with every mode.
 
 ### Full-sensor modes
-10-bit H.265 4:2:0. In these modes the live view was stretched, but the recordings weren't.
+10-bit H.265 4:2:0. Live view aspect ratio and recorded proportions are both corrected for non-16:9 modes.
 
 | Mode | Size and speed | State |
 |---|---|---|
