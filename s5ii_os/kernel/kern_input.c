@@ -238,55 +238,33 @@ void kern_input_shutdown(bool is_bg_task)
         cave[i] = 0;
     lantern_flush_code_smp(S5II_CAVE_TRAMP_IN_VA, 16);
 
+    /* Ensure Site B and op 0x66 are also stock and scrub any stale boot-hook magic */
+    volatile uint32_t *site_b = (volatile uint32_t *)S5II_TSK4302_SITE_B_VA;
+    if (*site_b != S5II_TSK4302_SITE_B_STOCK) {
+        *site_b = S5II_TSK4302_SITE_B_STOCK;
+        lantern_flush_code_smp(S5II_TSK4302_SITE_B_VA, 4);
+    }
+    volatile uint32_t *op66 = (volatile uint32_t *)S5II_OP66_HANDLER_VA;
+    if (*op66 != S5II_OP66_HANDLER_STOCK) {
+        *op66 = S5II_OP66_HANDLER_STOCK;
+        lantern_flush_code_smp(S5II_OP66_HANDLER_VA, 4);
+    }
+    *(volatile uint32_t *)S5II_CAVE_BTN_BUSY_VA  = 0U;
+    *(volatile uint32_t *)S5II_CAVE_BTN_MAGIC_VA = 0U;
+    lantern_dc_cvac_range(S5II_CAVE_BTN_BUSY_VA, 32U);
+
     g_hooked = false;
     g_btn_boot_armed = false;
-    lantern_log_printf("INPUT: TSK4302 unhooked (k19=%u suppressed=%u)\n",
+    lantern_log_printf("INPUT: TSK4302 cleanly unhooked & stock anchors verified (k19=%u suppressed=%u)\n",
                        (unsigned)g_k19_hits, (unsigned)g_suppressed);
 }
 
 void kern_input_install_btn_boot_hook(void)
 {
-    if (g_hooked)
-        return;
-
-    volatile uint32_t *site = (volatile uint32_t *)S5II_TSK4302_IN_VA;
-    if (*site != S5II_TSK4302_IN_STOCK) {
-        lantern_log_printf("INPUT: btn-boot hook skipped (siteA=0x%08x != stock)\n", (unsigned)*site);
-        return;
-    }
-
-    /* Copy <= 512 B volatile AF-ON+DISP SD boot stub into cave 0x1_1FCF_0000
-     * (100% OUTSIDE the 180 MiB video ring [0x1_C27E_0000 .. 0x1_CDBE_0000]!). */
-    uint8_t *dst = (uint8_t *)S5II_CAVE_BASE_VA;
-    size_t   len = sizeof(g_lantern_btn_boot_stub);
-    if (len > 512U) return;
-    memcpy(dst, g_lantern_btn_boot_stub, len);
-    *(volatile uint32_t *)S5II_CAVE_BTN_BUSY_VA    = 0U;
-    *(volatile uint32_t *)S5II_CAVE_BTN_MAGIC_VA   = S5II_CAVE_BTN_MAGIC_VAL;
-    *(volatile uint32_t *)S5II_CAVE_BTN_K19_VA     = 0U;
-    *(volatile uint32_t *)S5II_CAVE_BTN_TRIG_VA    = 0U;
-    *(volatile uint32_t *)S5II_CAVE_BTN_OPEN_RC_VA = 0U;
-    *(volatile uint32_t *)S5II_CAVE_BTN_READ_B_VA  = 0U;
-    *(volatile uint32_t *)S5II_CAVE_BTN_MAIN_RC_VA = 0U;
-    lantern_dc_cvac_range(S5II_CAVE_BTN_BUSY_VA, 32U);
-    lantern_flush_code_smp(S5II_CAVE_BASE_VA, len);
-
-    /* Point cave trampoline 0x1_1FCF_0270 -> 0x1_1FCF_0000 */
-    volatile uint32_t *cave   = (volatile uint32_t *)S5II_CAVE_TRAMP_IN_VA;
-    volatile uint64_t *cave64 = (volatile uint64_t *)(S5II_CAVE_TRAMP_IN_VA + 8UL);
-    cave[0]   = 0x58000050U;
-    cave[1]   = 0xD61F0200U;
-    cave64[0] = (uint64_t)S5II_CAVE_BASE_VA;
-    lantern_flush_code_smp(S5II_CAVE_TRAMP_IN_VA, 16U);
-
-    int64_t delta = (int64_t)S5II_CAVE_TRAMP_IN_VA - (int64_t)S5II_TSK4302_IN_VA;
-    uint32_t bl_insn = 0x94000000U | (((uint32_t)(delta >> 2)) & 0x03FFFFFFU);
-    *site = bl_insn;
-    lantern_flush_code_smp(S5II_TSK4302_IN_VA, 4U);
-
-    g_btn_boot_armed = true;
-    lantern_log_printf("INPUT: volatile AF-ON+DISP SD boot hook armed (%u B @0x11FCF0000)\n",
-                       (unsigned)len);
+    /* Disabled for safety: Lightbulb OS always cleanly unhooks TSK4302 on exit
+     * and never leaves a persistent/boot hook armed in code cave or TSK4302. */
+    g_btn_boot_armed = false;
+    lantern_log_printf("INPUT: boot hook disabled (safe clean-unload mode)\n");
 }
 
 bool kern_input_btn_boot_hook_armed(void) { return g_btn_boot_armed; }
@@ -472,7 +450,7 @@ void kern_input_init(uint64_t param0)
 }
 
 void kern_input_shutdown(bool is_bg_task) { (void)is_bg_task; g_host_hooked = false; g_host_btn_boot = false; }
-void kern_input_install_btn_boot_hook(void) { if (!g_host_hooked && sizeof(g_lantern_btn_boot_stub) <= 512U) g_host_btn_boot = true; }
+void kern_input_install_btn_boot_hook(void) { g_host_btn_boot = false; }
 bool kern_input_btn_boot_hook_armed(void) { return g_host_btn_boot; }
 void kern_input_poll_hw(void) {}
 bool kern_input_is_hooked(void) { return g_host_hooked; }
