@@ -308,6 +308,8 @@ S5RV_CODEC_NAMES = {
     4: "LOG9_DPCM",
     5: "LOG8_RAW",
     6: "HW12P",
+    7: "LOG7_DPCM",
+    8: "LOG6_DPCM",
 }
 
 S5RV_CFA_NAMES = {0: "RGGB", 1: "GRBG", 2: "GBRG", 3: "BGGR"}
@@ -329,6 +331,8 @@ def _build_pwl_dec_lut(segments: List[Tuple[int, int]], size: int) -> List[int]:
 
 
 _S5RV_LUT_8TO12 = _build_pwl_dec_lut([(64, 1), (192, 2), (448, 3), (1472, 4), (4096, 5)], 256)
+_S5RV_LUT_7TO12 = _build_pwl_dec_lut([(64, 2), (256, 3), (512, 4), (1536, 5), (4096, 6)], 128)
+_S5RV_LUT_6TO12 = _build_pwl_dec_lut([(64, 3), (256, 4), (512, 5), (1536, 6), (4096, 7)], 64)
 _S5RV_LUT_9TO12 = _build_pwl_dec_lut([(64, 0), (192, 1), (448, 2), (960, 3), (4096, 4)], 512)
 
 
@@ -362,14 +366,14 @@ def decode_s5rv_payload(codec_id: int, payload: bytes, width: int, height: int) 
             struct.pack_into("<H", out, i * 2, (lut[code] << 4) & 0xFFFF)
         return bytes(out)
 
-    if codec_id not in (2, 3, 4):
+    if codec_id not in (2, 3, 4, 7, 8):
         raise ValueError(f"Unknown S5RV codec_id={codec_id}")
 
-    bits = 8 if codec_id == 3 else (9 if codec_id == 4 else 12)
+    bits = {2: 12, 3: 8, 4: 9, 7: 7, 8: 6}[codec_id]
     max_code = (1 << bits) - 1
     nb = (width + 15) // 16
     hb = (nb + 1) // 2
-    lut = _S5RV_LUT_8TO12 if codec_id == 3 else (_S5RV_LUT_9TO12 if codec_id == 4 else None)
+    lut = {3: _S5RV_LUT_8TO12, 4: _S5RV_LUT_9TO12, 7: _S5RV_LUT_7TO12, 8: _S5RV_LUT_6TO12}.get(codec_id)
 
     out = bytearray(width * height * 2)
     pos = 0

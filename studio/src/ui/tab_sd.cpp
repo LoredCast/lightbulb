@@ -299,7 +299,12 @@ void App::tab_sd() {
                         cl.codec_name.c_str(), cl.mode_name.c_str(), human_bytes(cl.file_bytes).c_str());
           TextSmallWrappedDim("%s", meta);
           if (cl.truncated) TextColored(col::Warn, "Clip ended without footer (all complete frames can still be recovered).");
-          if (PrimaryButton("Export to DaVinci CinemaDNG", {0, 0}, !busy(), "Busy")) {
+          if (PrimaryButton("Inspect & Play in RAW tab", {0, 0}, !busy(), "Busy")) {
+            open_raw_clip(cl.path);
+            go_to_tab(TabRaw);
+          }
+          Flow(ButtonWidth("Export CinemaDNG"));
+          if (SecondaryButton("Export CinemaDNG", {0, 0}, !busy(), "Busy")) {
             export_raw_clip(cl);
           }
           if (i + 1 < clip_it->second.size()) {
@@ -328,7 +333,11 @@ void App::tab_sd() {
       ImGui::PopFont();
       Title(b.headline.c_str());
       TextSmallWrappedDim("%s", b.advice.c_str());
-      if (b.max_stall_ms > 0) {
+      if (b.has_64m_endurance) {
+        TextSmallWrappedDim("64 MiB endurance test: avg %.1f MB/s, post-SLC tail %.1f MB/s, worst chunk %.1f MB/s (%u ms)%s.",
+                            b.sustained_64m_mbps, b.sustained_tail_mbps, b.sustained_min_chunk_mbps,
+                            b.sustained_max_ms, b.slc_drop_detected ? " — SLC cache drop detected" : "");
+      } else if (b.max_stall_ms > 0) {
         TextSmallWrappedDim("%s (worst chunk write: %u ms at %u KiB chunks).",
                             b.stalls_ok ? "Write latency looks stable with no stalls" : "Warning: write stalls detected",
                             b.max_stall_ms, b.best_chunk_kib);
@@ -357,7 +366,7 @@ void App::tab_sd() {
         }
       }
     } else {
-      TextWrappedDim("No speed test found on this card yet. On camera, open Lightbulb OS -> Workbench -> 4:RAW LAB -> SD Write Bench, then click Rescan to see whether your card is fast enough for continuous RAW video.");
+      TextWrappedDim("No speed test found on this card yet. On camera, open Lightbulb OS -> RAW VIDEO tab -> SD Card Speed & 64M Endurance Test, then click Rescan to check continuous RAW readiness.");
     }
     EndCard();
 

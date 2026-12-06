@@ -20,6 +20,10 @@
 /* 4 KiB L1-resident LUTs initialized once by s5rv_codec_init() */
 static uint8_t  g_lut_12to8[4096];
 static uint16_t g_lut_8to12[256];
+static uint8_t  g_lut_12to7[4096];
+static uint16_t g_lut_7to12[128];
+static uint8_t  g_lut_12to6[4096];
+static uint16_t g_lut_6to12[64];
 static uint16_t g_lut_12to9[4096];
 static uint16_t g_lut_9to12[512];
 static uint32_t g_crc_tbl[256];
@@ -38,6 +42,22 @@ static const pwl_seg_t k_pwl8_segs[5] = {
     { 4096U, 5U }, /* 82 codes, step 32 -> 242 codes total */
 };
 
+static const pwl_seg_t k_pwl7_segs[5] = {
+    {   64U, 2U }, /* 16 codes, step 4   (5:1 Cinema Lossy HQ) */
+    {  256U, 3U }, /* 24 codes, step 8   */
+    {  512U, 4U }, /* 16 codes, step 16  */
+    { 1536U, 5U }, /* 32 codes, step 32  */
+    { 4096U, 6U }, /* 40 codes, step 64  -> 128 codes exact */
+};
+
+static const pwl_seg_t k_pwl6_segs[5] = {
+    {   64U, 3U }, /*  8 codes, step 8   (6:1 Compact Lossy) */
+    {  256U, 4U }, /* 12 codes, step 16  */
+    {  512U, 5U }, /*  8 codes, step 32  */
+    { 1536U, 6U }, /* 16 codes, step 64  */
+    { 4096U, 7U }, /* 20 codes, step 128 -> 64 codes exact */
+};
+
 static const pwl_seg_t k_pwl9_segs[5] = {
     {   64U, 0U }, /*  64 codes, step 1  (1:1 bit-exact shadows!) */
     {  192U, 1U }, /*  64 codes, step 2  */
@@ -45,6 +65,29 @@ static const pwl_seg_t k_pwl9_segs[5] = {
     {  960U, 3U }, /*  64 codes, step 8  */
     { 4096U, 4U }, /* 196 codes, step 16 -> 452 codes total */
 };
+
+static void build_pwl_u8(const pwl_seg_t segs[5], uint8_t *enc, uint16_t *dec, uint32_t dec_cap)
+{
+    uint32_t code = 0, pos = 0;
+    memset(dec, 0, dec_cap * sizeof(uint16_t));
+    for (size_t s = 0; s < 5U; s++) {
+        uint32_t end  = segs[s].end_excl;
+        uint32_t sh   = segs[s].shift;
+        uint32_t step = 1U << sh;
+        for (uint32_t v = pos; v < end; v++) {
+            enc[v] = (uint8_t)(code + ((v - pos) >> sh));
+        }
+        uint32_t n = (end - pos) >> sh;
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t rec = pos + i * step + (step > 1U ? (step >> 1) : 0U);
+            if (rec > 4095U) rec = 4095U;
+            dec[code + i] = (uint16_t)rec;
+        }
+        code += n;
+        pos = end;
+    }
+    for (uint32_t i = code; i < dec_cap; i++) dec[i] = 4095U;
+}
 
 void s5rv_codec_init(void)
 {
@@ -60,30 +103,13 @@ void s5rv_codec_init(void)
         g_crc_tbl[i] = c;
     }
 
-    /* Build 12->8 and 8->12 PWL tables */
-    uint32_t code = 0, pos = 0;
-    memset(g_lut_8to12, 0, sizeof(g_lut_8to12));
-    for (size_t s = 0; s < 5U; s++) {
-        uint32_t end = k_pwl8_segs[s].end_excl;
-        uint32_t sh  = k_pwl8_segs[s].shift;
-        uint32_t step = 1U << sh;
-        for (uint32_t v = pos; v < end; v++) {
-            g_lut_12to8[v] = (uint8_t)(code + ((v - pos) >> sh));
-        }
-        uint32_t n = (end - pos) >> sh;
-        for (uint32_t i = 0; i < n; i++) {
-            uint32_t rec = pos + i * step + (step > 1U ? (step >> 1) : 0U);
-            if (rec > 4095U) rec = 4095U;
-            g_lut_8to12[code + i] = (uint16_t)rec;
-        }
-        code += n;
-        pos = end;
-    }
-    for (uint32_t i = code; i < 256U; i++) g_lut_8to12[i] = 4095U;
+    build_pwl_u8(k_pwl8_segs, g_lut_12to8, g_lut_8to12, 256U);
+    build_pwl_u8(k_pwl7_segs, g_lut_12to7, g_lut_7to12, 128U);
+    build_pwl_u8(k_pwl6_segs, g_lut_12to6, g_lut_6to12,  64U);
 
     /* Build 12->9 and 9->12 PWL tables */
-    code = 0;
-    pos  = 0;
+    uint32_t code = 0;
+    uint32_t pos  = 0;
     memset(g_lut_9to12, 0, sizeof(g_lut_9to12));
     for (size_t s = 0; s < 5U; s++) {
         uint32_t end = k_pwl9_segs[s].end_excl;
@@ -127,6 +153,8 @@ const char *s5rv_codec_name(s5rv_codec_t codec)
         case S5RV_CODEC_LOG9_DPCM:  return "LOG9_DPCM";
         case S5RV_CODEC_LOG8_RAW:   return "LOG8_RAW";
         case S5RV_CODEC_HW12P:      return "HW12P";
+        case S5RV_CODEC_LOG7_DPCM:  return "LOG7_DPCM";
+        case S5RV_CODEC_LOG6_DPCM:  return "LOG6_DPCM";
         default:                    return "UNKNOWN";
     }
 }
@@ -173,6 +201,10 @@ size_t s5rv_codec_bound(s5rv_codec_t codec, uint32_t width, uint32_t height)
             return h * (hb + ((w * 12U + 7U) / 8U) + 4U);
         case S5RV_CODEC_LOG8_DPCM:
             return h * (hb + w + 4U);
+        case S5RV_CODEC_LOG7_DPCM:
+            return h * (hb + ((w * 7U + 7U) / 8U) + 4U);
+        case S5RV_CODEC_LOG6_DPCM:
+            return h * (hb + ((w * 6U + 7U) / 8U) + 4U);
         case S5RV_CODEC_LOG9_DPCM:
             return h * (hb + ((w * 9U + 7U) / 8U) + 4U);
         case S5RV_CODEC_LOG8_RAW:
@@ -281,18 +313,30 @@ static inline void br_align_row(br_t *r)
     } \
 } while (0)
 
+static uint32_t dpcm_bits_for_codec(s5rv_codec_t codec)
+{
+    switch (codec) {
+        case S5RV_CODEC_LOG6_DPCM: return 6U;
+        case S5RV_CODEC_LOG7_DPCM: return 7U;
+        case S5RV_CODEC_LOG8_DPCM: return 8U;
+        case S5RV_CODEC_LOG9_DPCM: return 9U;
+        default:                   return 12U;
+    }
+}
+
 static size_t encode_block16(s5rv_codec_t codec,
                              const uint16_t *src_u16, uint32_t width, uint32_t height,
                              uint32_t row_stride_bytes,
                              uint8_t *out, size_t out_cap)
 {
-    uint32_t bits = (codec == S5RV_CODEC_LOG8_DPCM) ? 8U :
-                    ((codec == S5RV_CODEC_LOG9_DPCM) ? 9U : 12U);
+    uint32_t bits = dpcm_bits_for_codec(codec);
     uint32_t nb = (width + 15U) / 16U;
     uint32_t hb = (nb + 1U) / 2U;
     size_t row_max = hb + ((size_t)width * bits + 7U) / 8U + 8U;
     size_t pos = 0;
-    const uint8_t  *lut8 = g_lut_12to8;
+    const uint8_t *lut8 = (codec == S5RV_CODEC_LOG8_DPCM) ? g_lut_12to8 :
+                          ((codec == S5RV_CODEC_LOG7_DPCM) ? g_lut_12to7 :
+                          ((codec == S5RV_CODEC_LOG6_DPCM) ? g_lut_12to6 : NULL));
     const uint16_t *lut9 = g_lut_12to9;
 
     for (uint32_t y = 0; y < height; y++) {
@@ -304,21 +348,43 @@ static size_t encode_block16(s5rv_codec_t codec,
         uint32_t nbits = 0U;
 
         const uint16_t *row = (const uint16_t *)((const uint8_t *)src_u16 + (size_t)y * row_stride_bytes);
+        bool row_aligned8 = (((uintptr_t)row & 7U) == 0U);
         uint32_t full_b = width >> 4;
 
-        /* Fast specialized loop for full 16-pixel blocks (99% of every frame):
-         * zero per-pixel bounds checks, local register bit-buffer, DDR prefetch! */
+        /* Ultra-fast specialized loop for full 16-pixel blocks:
+         * 4x 64-bit DDR loads, fused LUT+DPCM, and 3-flush branch-free packing for k<=4! */
         for (uint32_t b = 0; b < full_b; b++) {
             const uint16_t *rp = row + (b << 4);
             __builtin_prefetch(rp + 64, 0, 0);
 
             uint32_t v[16];
-            if (codec == S5RV_CODEC_LOG8_DPCM) {
-                for (uint32_t i = 0; i < 16U; i += 4U) {
-                    v[i + 0U] = lut8[rp[i + 0U] >> 4];
-                    v[i + 1U] = lut8[rp[i + 1U] >> 4];
-                    v[i + 2U] = lut8[rp[i + 2U] >> 4];
-                    v[i + 3U] = lut8[rp[i + 3U] >> 4];
+            if (lut8) {
+                if (row_aligned8) {
+                    const uint64_t *rp64 = (const uint64_t *)rp;
+                    uint64_t w0 = rp64[0], w1 = rp64[1], w2 = rp64[2], w3 = rp64[3];
+                    v[0]  = lut8[(w0 >>  4) & 0xFFFU];
+                    v[1]  = lut8[(w0 >> 20) & 0xFFFU];
+                    v[2]  = lut8[(w0 >> 36) & 0xFFFU];
+                    v[3]  = lut8[(w0 >> 52) & 0xFFFU];
+                    v[4]  = lut8[(w1 >>  4) & 0xFFFU];
+                    v[5]  = lut8[(w1 >> 20) & 0xFFFU];
+                    v[6]  = lut8[(w1 >> 36) & 0xFFFU];
+                    v[7]  = lut8[(w1 >> 52) & 0xFFFU];
+                    v[8]  = lut8[(w2 >>  4) & 0xFFFU];
+                    v[9]  = lut8[(w2 >> 20) & 0xFFFU];
+                    v[10] = lut8[(w2 >> 36) & 0xFFFU];
+                    v[11] = lut8[(w2 >> 52) & 0xFFFU];
+                    v[12] = lut8[(w3 >>  4) & 0xFFFU];
+                    v[13] = lut8[(w3 >> 20) & 0xFFFU];
+                    v[14] = lut8[(w3 >> 36) & 0xFFFU];
+                    v[15] = lut8[(w3 >> 52) & 0xFFFU];
+                } else {
+                    for (uint32_t i = 0; i < 16U; i += 4U) {
+                        v[i + 0U] = lut8[rp[i + 0U] >> 4];
+                        v[i + 1U] = lut8[rp[i + 1U] >> 4];
+                        v[i + 2U] = lut8[rp[i + 2U] >> 4];
+                        v[i + 3U] = lut8[rp[i + 3U] >> 4];
+                    }
                 }
             } else if (codec == S5RV_CODEC_LOG9_DPCM) {
                 for (uint32_t i = 0; i < 16U; i += 4U) {
@@ -348,17 +414,39 @@ static size_t encode_block16(s5rv_codec_t codec,
             uint32_t k = mask ? (32U - (uint32_t)__builtin_clz(mask)) : 0U;
             if (k < bits && k < 15U) {
                 hdr[b >> 1] |= (uint8_t)((b & 1U) ? (k << 4) : k);
-                BW_PUT_FAST(v[0], bits);
-                BW_PUT_FAST(v[1], bits);
-                if (k > 0U) {
+                /* Emit both literals in one shot (2*bits <= 24, nbits <= 31 -> <= 55 < 64) */
+                BW_PUT_FAST((uint64_t)v[0] | ((uint64_t)v[1] << bits), 2U * bits);
+                if (k == 0U) {
+                    /* nothing to emit */
+                } else if (k <= 4U) {
+                    /* Branch-free 2-group pack (94-99% of blocks in LOG6/7/8!):
+                     * 7*k <= 28 bits; nbits <= 31 -> max 59 bits (< 64) guaranteed! */
+                    uint32_t k2 = k + k, k3 = k2 + k, k4 = k2 + k2, k5 = k4 + k, k6 = k3 + k3;
+                    uint64_t lo = (uint64_t)zz[2]
+                                | ((uint64_t)zz[3] << k)
+                                | ((uint64_t)zz[4] << k2)
+                                | ((uint64_t)zz[5] << k3)
+                                | ((uint64_t)zz[6] << k4)
+                                | ((uint64_t)zz[7] << k5)
+                                | ((uint64_t)zz[8] << k6);
+                    BW_PUT_FAST(lo, k6 + k);
+                    uint64_t hi = (uint64_t)zz[9]
+                                | ((uint64_t)zz[10] << k)
+                                | ((uint64_t)zz[11] << k2)
+                                | ((uint64_t)zz[12] << k3)
+                                | ((uint64_t)zz[13] << k4)
+                                | ((uint64_t)zz[14] << k5)
+                                | ((uint64_t)zz[15] << k6);
+                    BW_PUT_FAST(hi, k6 + k);
+                } else {
                     for (uint32_t i = 2U; i < 16U; i++) {
                         BW_PUT_FAST(zz[i], k);
                     }
                 }
             } else {
                 hdr[b >> 1] |= (uint8_t)((b & 1U) ? 0xF0U : 0x0FU);
-                for (uint32_t i = 0; i < 16U; i++) {
-                    BW_PUT_FAST(v[i], bits);
+                for (uint32_t i = 0; i < 16U; i += 2U) {
+                    BW_PUT_FAST((uint64_t)v[i] | ((uint64_t)v[i + 1U] << bits), 2U * bits);
                 }
             }
         }
@@ -369,7 +457,7 @@ static size_t encode_block16(s5rv_codec_t codec,
             uint32_t x0 = b << 4;
             uint32_t z  = width - x0;
             uint32_t v[16], zz[16];
-            if (codec == S5RV_CODEC_LOG8_DPCM) {
+            if (lut8) {
                 for (uint32_t i = 0; i < z; i++) v[i] = lut8[row[x0 + i] >> 4];
             } else if (codec == S5RV_CODEC_LOG9_DPCM) {
                 for (uint32_t i = 0; i < z; i++) v[i] = lut9[row[x0 + i] >> 4];
@@ -417,8 +505,7 @@ static int decode_block16(s5rv_codec_t codec,
                           const uint8_t *in, size_t in_len,
                           uint16_t *dst_u16, uint32_t width, uint32_t height)
 {
-    uint32_t bits = (codec == S5RV_CODEC_LOG8_DPCM) ? 8U :
-                    ((codec == S5RV_CODEC_LOG9_DPCM) ? 9U : 12U);
+    uint32_t bits = dpcm_bits_for_codec(codec);
     uint32_t max_code = (1U << bits) - 1U;
     uint32_t nb = (width + 15U) / 16U;
     uint32_t hb = (nb + 1U) / 2U;
@@ -460,6 +547,10 @@ static int decode_block16(s5rv_codec_t codec,
 
             if (codec == S5RV_CODEC_LOG8_DPCM) {
                 for (uint32_t i = 0; i < z; i++) row[x0 + i] = (uint16_t)(g_lut_8to12[v[i] & 0xFFU] << 4);
+            } else if (codec == S5RV_CODEC_LOG7_DPCM) {
+                for (uint32_t i = 0; i < z; i++) row[x0 + i] = (uint16_t)(g_lut_7to12[v[i] & 0x7FU] << 4);
+            } else if (codec == S5RV_CODEC_LOG6_DPCM) {
+                for (uint32_t i = 0; i < z; i++) row[x0 + i] = (uint16_t)(g_lut_6to12[v[i] & 0x3FU] << 4);
             } else if (codec == S5RV_CODEC_LOG9_DPCM) {
                 for (uint32_t i = 0; i < z; i++) row[x0 + i] = (uint16_t)(g_lut_9to12[v[i] & 0x1FFU] << 4);
             } else {
@@ -501,7 +592,7 @@ size_t s5rv_codec_encode(s5rv_codec_t codec,
     if (row_stride_bytes < width * 2U) return 0;
 
     if (codec == S5RV_CODEC_LOG8_RAW) {
-        /* Ultra-fast 12->8-bit PWL Log-RAW (NO DPCM, ~5-8 ms CPU for 2K!) */
+        /* Ultra-fast 12->8-bit PWL Log-RAW (NO DPCM, 4 pixels per 64-bit load!) */
         size_t need = (size_t)width * (size_t)height;
         if (out_cap < need) return 0;
         const uint8_t *lut = g_lut_12to8;
@@ -509,13 +600,24 @@ size_t s5rv_codec_encode(s5rv_codec_t codec,
         for (uint32_t y = 0; y < height; y++) {
             const uint16_t *row = (const uint16_t *)((const uint8_t *)src_u16 + (size_t)y * row_stride_bytes);
             uint32_t x = 0;
-            for (; x + 4U <= width; x += 4U) {
-                __builtin_prefetch(row + x + 64, 0, 0);
-                dst[0] = lut[row[x + 0U] >> 4];
-                dst[1] = lut[row[x + 1U] >> 4];
-                dst[2] = lut[row[x + 2U] >> 4];
-                dst[3] = lut[row[x + 3U] >> 4];
-                dst += 4U;
+            if (((uintptr_t)row & 7U) == 0U) {
+                for (; x + 4U <= width; x += 4U) {
+                    __builtin_prefetch(row + x + 64, 0, 0);
+                    uint64_t w = *(const uint64_t *)(row + x);
+                    dst[0] = lut[(w >>  4) & 0xFFFU];
+                    dst[1] = lut[(w >> 20) & 0xFFFU];
+                    dst[2] = lut[(w >> 36) & 0xFFFU];
+                    dst[3] = lut[(w >> 52) & 0xFFFU];
+                    dst += 4U;
+                }
+            } else {
+                for (; x + 4U <= width; x += 4U) {
+                    dst[0] = lut[row[x + 0U] >> 4];
+                    dst[1] = lut[row[x + 1U] >> 4];
+                    dst[2] = lut[row[x + 2U] >> 4];
+                    dst[3] = lut[row[x + 3U] >> 4];
+                    dst += 4U;
+                }
             }
             for (; x < width; x++) {
                 *dst++ = lut[row[x] >> 4];
@@ -555,7 +657,9 @@ size_t s5rv_codec_encode(s5rv_codec_t codec,
 
     if (codec == S5RV_CODEC_LOSSLESS12 ||
         codec == S5RV_CODEC_LOG8_DPCM ||
-        codec == S5RV_CODEC_LOG9_DPCM) {
+        codec == S5RV_CODEC_LOG9_DPCM ||
+        codec == S5RV_CODEC_LOG7_DPCM ||
+        codec == S5RV_CODEC_LOG6_DPCM) {
         return encode_block16(codec, src_u16, width, height, row_stride_bytes, out, out_cap);
     }
 
@@ -603,7 +707,9 @@ int s5rv_codec_decode(s5rv_codec_t codec,
 
     if (codec == S5RV_CODEC_LOSSLESS12 ||
         codec == S5RV_CODEC_LOG8_DPCM ||
-        codec == S5RV_CODEC_LOG9_DPCM) {
+        codec == S5RV_CODEC_LOG9_DPCM ||
+        codec == S5RV_CODEC_LOG7_DPCM ||
+        codec == S5RV_CODEC_LOG6_DPCM) {
         return decode_block16(codec, in, in_len, dst_u16, width, height);
     }
 

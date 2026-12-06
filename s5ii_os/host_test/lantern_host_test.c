@@ -480,13 +480,13 @@ int main(int argc, char **argv)
           "A8: Stale QUIT from prior session does NOT trigger shutdown");
     CHECK(sizeof(lantern_status_page_t) <= LANTERN_STATUS_SIZE,
           "Status page struct fits inside 256 B LANTERN_STATUS_SIZE window");
-    CHECK(kern_module_count() == 5,
-          "Kernel registry has 5 modules (Workbench, Inspector, Doom, Settings, Camera Patches)");
+    CHECK(kern_module_count() == 6,
+          "Kernel registry has 6 modules (Workbench, Inspector, Doom, Settings, Camera Patches, Direct RAW Video)");
     CHECK(kern_broker_is_gr1_hidden(), "Boot hides Pipe-0 GR1 HUD");
     CHECK(kern_input_is_hooked(), "Boot installs TSK4302 input manager");
     CHECK(count_nonblack_pixels(kern_disp_get_backbuf()) > 20000, "Home Shell renders large high-contrast UI");
 
-    /* Verify least-privilege masks across all 5 modules */
+    /* Verify least-privilege masks across all 6 modules */
     CHECK((kern_module_get(0)->svc_mask & LANTERN_SVC_AUDIO) == 0, "Workbench has NO audio");
     CHECK((kern_module_get(1)->svc_mask & (LANTERN_SVC_AUDIO | LANTERN_SVC_FILE_WRITE)) == 0,
           "Inspector has NO audio and NO file_write");
@@ -496,6 +496,8 @@ int main(int argc, char **argv)
           "Settings has NO audio / capture / file_write");
     CHECK((kern_module_get(4)->svc_mask & (LANTERN_SVC_AUDIO | LANTERN_SVC_CAPTURE | LANTERN_SVC_FILE_WRITE)) == 0,
           "Camera Patches has NO audio / capture / file_write");
+    CHECK((kern_module_get(5)->svc_mask & LANTERN_SVC_AUDIO) == 0,
+          "Direct RAW Video has NO audio");
 
     /* Verify Tab 0 (CAMERA & OS) puts Camera Patches FIRST (1-tap SET, zero dev clutter) */
     tap_btn(LBTN_SET);
@@ -504,11 +506,19 @@ int main(int argc, char **argv)
     tap_btn(LBTN_Q);
     CHECK(kern_module_status(4) == MOD_IDLE, "v0.6: Camera Patches returned cleanly to Home");
 
+    /* Verify Tab 1 (RAW VIDEO) puts Direct RAW Video FIRST (1-tap RIGHT + SET) */
+    tap_btn(LBTN_RIGHT); /* Tab 0 -> Tab 1: RAW VIDEO */
+    tap_btn(LBTN_SET);   /* mod 5 = Direct RAW Video */
+    CHECK(kern_module_status(5) == MOD_RUNNING,
+          "Home Tab 1 (RAW VIDEO) launches Direct RAW Video on 1 tap of SET");
+    tap_btn(LBTN_PLAY);  /* PLAY returns to Home */
+    CHECK(kern_module_status(5) == MOD_IDLE, "Direct RAW Video returned cleanly to Home");
+
     /* ======================================================================
      * STEP 1: Research Workbench — PWCH-BASELINE + PARTIAL + Export
      * ====================================================================== */
     printf("\n--- Step 1: Research Workbench (via DEV TOOLS tab) ---\n");
-    tap_btn(LBTN_RIGHT); /* Switch Home to Tab 1: DEV TOOLS */
+    tap_btn(LBTN_RIGHT); /* Switch Home Tab 1 (RAW VIDEO) -> Tab 2: DEV TOOLS */
     tap_btn(LBTN_SET);   /* mod 0 = Workbench */
     CHECK(kern_module_status(0) == MOD_RUNNING, "Workbench launched from Home DEV TOOLS tab");
 
@@ -566,8 +576,9 @@ int main(int argc, char **argv)
     tap_btn(LBTN_SET);  /* Row 5 SET: SD Multi-Chunk Write Benchmark */
     const lantern_sd_bench_result_t *sb = mod_workbench_last_sd_bench();
     CHECK(sb != NULL && sb->total_bytes == 4U * 65536U && sb->best_chunk_kib >= 64U &&
+          sb->sustained_64m_mbps_x10 > 0U && sb->sustained_tail_mbps_x10 > 0U &&
           strstr(sb->out_path, "SDBENCH.TXT") != NULL,
-          "RAW LAB: Gate G3 Multi-Chunk SD Write Bench exported \\DATA\\SDBENCH.TXT");
+          "RAW LAB: Gate G3 Multi-Chunk & 64M Sustained SD Write Bench exported \\DATA\\SDBENCH.TXT");
 
     /* Set SRO0_PWCH0/1 idle (trg=2, paen=0) and run Row 4: Gate G2 1-Frame Parallel Bayer Tap */
     host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL, 2U);
@@ -628,7 +639,7 @@ int main(int argc, char **argv)
                 }
             }
         }
-        CHECK(all_codec_ok, "S5RV Codec: all 7 codecs (RAW16/RAW12P/LOSSLESS12/LOG8/LOG9/LOG8_RAW/HW12P) round-trip cleanly");
+        CHECK(all_codec_ok, "S5RV Codec: all 9 codecs (RAW16/12P/LOSSLESS12/LOG8/9/8RAW/HW12P/LOG7_5:1/LOG6_6:1) round-trip cleanly");
     }
 
     /* Hardware P2M 12-bit/8-bit Packing Probe + Multi-frame BURST & STREAM S5RV Recorder */

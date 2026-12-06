@@ -281,12 +281,19 @@ static bool sro_wait_pwf(uint32_t timeout_ms, uint32_t *iflg0_out, uint32_t *ifl
     uint32_t f0 = 0, f1 = 0;
 
 #ifndef LANTERN_HOST_TEST
+    uint64_t next_disp_tick = lantern_cntvct() + 12ULL * S5II_TICKS_PER_MS;
     while (lantern_cntvct() < deadline) {
         f0 = lantern_mmio_read32(pwch0 + 0x20UL);
         f1 = lantern_mmio_read32(pwch1 + 0x20UL);
         /* Wait until BOTH even (ch0) and odd (ch1) channels report PWF (or any error flag) */
         if (((f0 & 1U) != 0U && (f1 & 1U) != 0U) || (((f0 | f1) & 0x110U) != 0U))
             break;
+        uint64_t now_t = lantern_cntvct();
+        if (now_t >= next_disp_tick) {
+            /* Keep transparent Live-View Cinema REC HUD rock-solid against ~2 Hz clearer */
+            kern_disp_anti_clear_tick();
+            next_disp_tick = now_t + 12ULL * S5II_TICKS_PER_MS;
+        }
         kern_sleep_ms(1);
     }
 #else
@@ -897,7 +904,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             frames++;
             cur = next;
 
-            if (cb && ((frames % 6U) == 0U || !will_cont)) {
+            if (cb && ((frames <= 2U) || (frames % 3U) == 0U || !will_cont)) {
                 uint64_t now = lantern_cntvct();
                 uint64_t dt  = (now > t_rec_start) ? (now - t_rec_start) : 1ULL;
                 lantern_raw_rec_progress_t prog;
@@ -912,6 +919,9 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 prog.phase         = 0U;
                 if (!cb(&prog, cb_ctx)) break;
             }
+#ifndef LANTERN_HOST_TEST
+            kern_disp_anti_clear_tick();
+#endif
             if (!will_cont) break;
         }
 

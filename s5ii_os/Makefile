@@ -65,7 +65,8 @@ KERN_SRCS := \
     modules/mod_inspector.c \
     modules/mod_doom.c \
     modules/mod_settings.c \
-    modules/mod_patches.c
+    modules/mod_patches.c \
+    modules/mod_raw.c
 
 A64_KERN_OBJS := \
     $(BUILD)/a64/crt0.o \
@@ -145,7 +146,7 @@ $(BUILD)/a64/kern_instruments.o: kernel/kern_instruments.c include/*.h | $(BUILD
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
 
 $(BUILD)/a64/kern_raw_codec.o: kernel/kern_raw_codec.c include/*.h | $(BUILD)/a64
-	$(CLANG) $(A64_KERN_CFLAGS) -O2 -c $< -o $@
+	$(CLANG) $(A64_KERN_CFLAGS) -O3 -mcpu=cortex-a53 -c $< -o $@
 
 $(BUILD)/a64/kern_raw_rec.o: kernel/kern_raw_rec.c include/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
@@ -184,6 +185,9 @@ $(BUILD)/a64/mod_settings.o: modules/mod_settings.c include/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
 
 $(BUILD)/a64/mod_patches.o: modules/mod_patches.c include/*.h | $(BUILD)/a64
+	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
+
+$(BUILD)/a64/mod_raw.o: modules/mod_raw.c include/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
 
 # --- AArch64 Isolated Doom Objects ---
@@ -265,6 +269,9 @@ $(BUILD)/host/mod_settings.o: modules/mod_settings.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
 $(BUILD)/host/mod_patches.o: modules/mod_patches.c include/*.h | $(BUILD)/host
+	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
+
+$(BUILD)/host/mod_raw.o: modules/mod_raw.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
 $(BUILD)/host/lantern_host_test.o: host_test/lantern_host_test.c include/*.h | $(BUILD)/host

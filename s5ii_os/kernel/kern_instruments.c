@@ -1009,8 +1009,8 @@ int kern_inst_sd_bench_prog(uint32_t total_mib, lantern_sd_bench_result_t *out,
 
     size_t pos = 0, cap = g_export_cap;
     pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
-        "# LUMIX LIGHTBULB OS — MULTI-CHUNK DFS SD WRITE BENCHMARK (GATE G3)\n"
-        "SCHEMA=sdbench-v2\n"
+        "# LUMIX LIGHTBULB OS — MULTI-CHUNK & 64M SUSTAINED SD BENCHMARK (GATE G3)\n"
+        "SCHEMA=sdbench-v3\n"
         "FW_ID=%s\n"
         "PASS_BYTES=%u\n"
         "# SWEEP LABEL DFS_CHUNK_B BYTES TOTAL_MS MBPS MIN_MS AVG_MS MAX_MS RC\n",
@@ -1023,7 +1023,7 @@ int kern_inst_sd_bench_prog(uint32_t total_mib, lantern_sd_bench_result_t *out,
     uint32_t best_total_ms = 0, best_chunks = 0, best_bytes = 0;
 
     for (uint32_t s = 0; s < 4U; s++) {
-        if (cb) cb(s, 4U, k_sweep_lbl[s], 0U, false, cb_ctx);
+        if (cb) cb(s, 5U, k_sweep_lbl[s], 0U, false, cb_ctx);
         uint32_t dfs_chunk = k_sweep_kib[s] * 1024U;
         uint32_t io_bytes  = (dfs_chunk >= 1048576U) ? dfs_chunk : 1048576U;
         if (io_bytes > fill_bytes) io_bytes = fill_bytes;
@@ -1040,7 +1040,7 @@ int kern_inst_sd_bench_prog(uint32_t total_mib, lantern_sd_bench_result_t *out,
                     "SWEEP %-4s %u 0 0 0.0 0 0 0 %d\n",
                     k_sweep_lbl[s], (unsigned)dfs_chunk, fd);
             }
-            if (cb) cb(s, 4U, k_sweep_lbl[s], 0U, true, cb_ctx);
+            if (cb) cb(s, 5U, k_sweep_lbl[s], 0U, true, cb_ctx);
             continue;
         }
 
@@ -1062,6 +1062,9 @@ int kern_inst_sd_bench_prog(uint32_t total_mib, lantern_sd_bench_result_t *out,
             if (dt > max_ticks) max_ticks = dt;
             sum_ticks += dt;
             wrote_tot += (uint32_t)wrote;
+#ifndef LANTERN_HOST_TEST
+            kern_disp_anti_clear_tick();
+#endif
             if (rc != 0 || wrote != io_bytes) {
                 if (rc == 0) rc = -6;
                 break;
@@ -1081,7 +1084,7 @@ int kern_inst_sd_bench_prog(uint32_t total_mib, lantern_sd_bench_result_t *out,
         uint64_t mbps10_u64 = (rc == 0) ? (((uint64_t)wrote_tot * 240ULL) / total_ticks) : 0ULL;
         uint32_t mbps10 = (mbps10_u64 > 99999ULL) ? 99999U : (uint32_t)mbps10_u64;
         res.sweep_mbps_x10[s] = mbps10;
-        if (cb) cb(s, 4U, k_sweep_lbl[s], mbps10, true, cb_ctx);
+        if (cb) cb(s, 5U, k_sweep_lbl[s], mbps10, true, cb_ctx);
 
         if (pos + 120U < cap) {
             pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
@@ -1103,6 +1106,84 @@ int kern_inst_sd_bench_prog(uint32_t total_mib, lantern_sd_bench_result_t *out,
                 best_chunks   = done_cnt;
                 best_bytes    = wrote_tot;
             }
+        }
+    }
+
+    /* Pass 5: Sustained 64 MiB Endurance Stress Test (16 x 4 MiB chunks) to verify
+     * honest post-SLC-cache sustained speed and worst-case card GC stall! */
+    if (any_ok) {
+        if (cb) cb(4U, 5U, "64M", 0U, false, cb_ctx);
+        uint32_t dfs_chunk = best_kib * 1024U;
+        uint32_t io_bytes  = fill_bytes;
+        uint32_t sust_iters = 16U; /* 16 x 4 MiB = 64 MiB on camera */
+#ifdef LANTERN_HOST_TEST
+        sust_iters = 4U;
+#endif
+        char bin_path[64];
+        bin_path[0] = '\0';
+        int fd = kern_broker_file_open("\\DATA\\SDBENCH.BIN", LANTERN_FMODE_WRITE, bin_path, sizeof(bin_path));
+        if (fd >= 1) {
+            uint64_t t_start = lantern_cntvct();
+            uint64_t max_ticks = 0, tail_ticks = 0;
+            uint32_t wrote_tot = 0, tail_bytes = 0, done_cnt = 0;
+            int rc = 0;
+            for (uint32_t i = 0; i < sust_iters; i++) {
+                uint64_t c0 = lantern_cntvct();
+                size_t wrote = 0;
+                rc = kern_broker_file_write_fd_chunk(fd, g_frame_pool, io_bytes, dfs_chunk, &wrote);
+                uint64_t c1 = lantern_cntvct();
+                uint64_t dt = (c1 > c0) ? (c1 - c0) : 1ULL;
+                if (dt > max_ticks) max_ticks = dt;
+                wrote_tot += (uint32_t)wrote;
+                /* First 4 chunks (16 MiB) warm/fill SLC cache; measure tail on remaining chunks */
+                if (i >= (sust_iters / 4U)) {
+                    tail_ticks += dt;
+                    tail_bytes += (uint32_t)wrote;
+                }
+#ifndef LANTERN_HOST_TEST
+                kern_disp_anti_clear_tick();
+#endif
+                if (rc != 0 || wrote != io_bytes) { if (rc == 0) rc = -6; break; }
+                done_cnt++;
+            }
+            int crc = kern_broker_file_close(fd);
+            uint64_t t_end = lantern_cntvct();
+            if (rc == 0 && crc != 0) rc = crc;
+
+            if (rc == 0 && done_cnt > 0U) {
+                uint64_t tot_t = (t_end > t_start) ? (t_end - t_start) : 1ULL;
+                uint64_t s64   = ((uint64_t)wrote_tot * 240ULL) / tot_t;
+                uint64_t stail = (tail_ticks > 0ULL && tail_bytes > 0U)
+                                     ? (((uint64_t)tail_bytes * 240ULL) / tail_ticks) : s64;
+                uint64_t smin  = (max_ticks > 0ULL) ? (((uint64_t)io_bytes * 240ULL) / max_ticks) : s64;
+                res.sustained_64m_mbps_x10       = (s64   > 99999ULL) ? 99999U : (uint32_t)s64;
+                res.sustained_tail_mbps_x10      = (stail > 99999ULL) ? 99999U : (uint32_t)stail;
+                res.sustained_min_chunk_mbps_x10 = (smin  > 99999ULL) ? 99999U : (uint32_t)smin;
+                res.sustained_max_ms             = (uint32_t)(max_ticks / S5II_TICKS_PER_MS);
+                if (res.sustained_max_ms > best_max_ms) best_max_ms = res.sustained_max_ms;
+                /* Use honest post-SLC sustained speed if lower than quick 16M sweep! */
+                if (res.sustained_tail_mbps_x10 > 0U && res.sustained_tail_mbps_x10 < best_mbps10) {
+                    best_mbps10 = res.sustained_tail_mbps_x10;
+                }
+                if (pos + 220U < cap) {
+                    pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
+                        "SUSTAINED_64M_BYTES=%u\n"
+                        "SUSTAINED_64M_MBPS=%u.%u\n"
+                        "SUSTAINED_TAIL_MBPS=%u.%u\n"
+                        "SUSTAINED_MIN_CHUNK_MBPS=%u.%u\n"
+                        "SUSTAINED_MAX_MS=%u\n",
+                        (unsigned)wrote_tot,
+                        (unsigned)(res.sustained_64m_mbps_x10 / 10U), (unsigned)(res.sustained_64m_mbps_x10 % 10U),
+                        (unsigned)(res.sustained_tail_mbps_x10 / 10U), (unsigned)(res.sustained_tail_mbps_x10 % 10U),
+                        (unsigned)(res.sustained_min_chunk_mbps_x10 / 10U), (unsigned)(res.sustained_min_chunk_mbps_x10 % 10U),
+                        (unsigned)res.sustained_max_ms);
+                }
+                if (cb) cb(4U, 5U, "64M", res.sustained_64m_mbps_x10, true, cb_ctx);
+            } else {
+                if (cb) cb(4U, 5U, "64M", 0U, true, cb_ctx);
+            }
+        } else {
+            if (cb) cb(4U, 5U, "64M", 0U, true, cb_ctx);
         }
     }
 

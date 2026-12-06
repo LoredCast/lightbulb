@@ -47,6 +47,7 @@ static const lantern_module_t *const g_modules[] = {
     &g_mod_doom,
     &g_mod_settings,
     &g_mod_patches,
+    &g_mod_raw,
 };
 
 #define LANTERN_MOD_COUNT ((uint32_t)(sizeof(g_modules) / sizeof(g_modules[0])))

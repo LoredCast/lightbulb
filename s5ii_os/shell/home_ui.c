@@ -16,7 +16,9 @@
 #include "lantern_internal.h"
 
 #define HOME_TAB_CAMERA 0U
-#define HOME_TAB_DEV    1U
+#define HOME_TAB_RAW    1U
+#define HOME_TAB_DEV    2U
+#define HOME_TAB_COUNT  3U
 #define HOME_MAX_TAB_MODS 8U
 
 static uint32_t g_tab             = HOME_TAB_CAMERA;
@@ -58,6 +60,7 @@ static uint8_t status_color(const lantern_theme_t *th, mod_status_t st)
 static const char *cat_label(uint8_t cat)
 {
     if (cat == LANTERN_MOD_CAT_CAMERA)   return "CAMERA";
+    if (cat == LANTERN_MOD_CAT_RAW)      return "RAW VIDEO";
     if (cat == LANTERN_MOD_CAT_RESEARCH) return "DEV TOOL";
     if (cat == LANTERN_MOD_CAT_GAME)     return "GAME";
     if (cat == LANTERN_MOD_CAT_SYSTEM)   return "SYSTEM";
@@ -82,6 +85,12 @@ static uint32_t collect_tab_modules(uint32_t tab, uint32_t *out_idxs, uint32_t c
                 if (m && m->category == k_order[p])
                     out_idxs[cnt++] = i;
             }
+        }
+    } else if (tab == HOME_TAB_RAW) {
+        for (uint32_t i = 0; i < nmods && cnt < cap; i++) {
+            const lantern_module_t *m = kern_module_get(i);
+            if (m && m->category == LANTERN_MOD_CAT_RAW)
+                out_idxs[cnt++] = i;
         }
     } else {
         for (uint32_t i = 0; i < nmods && cnt < cap; i++) {
@@ -159,17 +168,19 @@ void home_ui_render(void)
     kern_disp_fill_rect(692, 16, 14, 14, hb_col);
     kern_disp_draw_rect(692, 16, 14, 14, th->border);
 
-    /* --- Tab Selector Bar (y=56..86): [ CAMERA & OS ]  [ DEV TOOLS ] --- */
-    bool cam_active = (g_tab == HOME_TAB_CAMERA);
-    kern_disp_fill_rect(18, 56, 336, 30, cam_active ? th->sel_bg : th->panel_bg);
-    kern_disp_draw_rect(18, 56, 336, 30, cam_active ? th->sel_border : th->border);
-    kern_disp_draw_text_ex(110, ty_tab, "CAMERA & OS",
-                           cam_active ? th->sel_fg : th->fg_dim, LCOL_TRANSP, 1, sy_sub);
-
-    kern_disp_fill_rect(366, 56, 336, 30, !cam_active ? th->sel_bg : th->panel_bg);
-    kern_disp_draw_rect(366, 56, 336, 30, !cam_active ? th->sel_border : th->border);
-    kern_disp_draw_text_ex(462, ty_tab, "DEV TOOLS",
-                           !cam_active ? th->sel_fg : th->fg_dim, LCOL_TRANSP, 1, sy_sub);
+    /* --- Tab Selector Bar (y=56..86): [ CAMERA & OS ]  [ RAW VIDEO ]  [ DEV TOOLS ] --- */
+    static const char *const k_tab_lbls[HOME_TAB_COUNT] = {
+        "CAMERA & OS", "RAW VIDEO", "DEV TOOLS"
+    };
+    static const int k_tab_x[HOME_TAB_COUNT]   = { 18, 250, 482 };
+    static const int k_tab_tx[HOME_TAB_COUNT]  = { 82, 322, 554 };
+    for (uint32_t t = 0; t < HOME_TAB_COUNT; t++) {
+        bool act = (g_tab == t);
+        kern_disp_fill_rect(k_tab_x[t], 56, 220, 30, act ? th->sel_bg : th->panel_bg);
+        kern_disp_draw_rect(k_tab_x[t], 56, 220, 30, act ? th->sel_border : th->border);
+        kern_disp_draw_text_ex(k_tab_tx[t], ty_tab, k_tab_lbls[t],
+                               act ? th->sel_fg : th->fg_dim, LCOL_TRANSP, 1, sy_sub);
+    }
 
     /* --- Live ISP Telemetry Strip or Alert Banner (y=92..120) --- */
     if (g_banner[0] && kern_time_ms() < g_banner_until_ms) {
@@ -222,6 +233,7 @@ void home_ui_render(void)
         /* Category pill + Module Name */
         uint8_t cat_c = sel ? th->sel_fg :
                         ((m->category == LANTERN_MOD_CAT_CAMERA)   ? th->ok :
+                         (m->category == LANTERN_MOD_CAT_RAW)      ? LCOL_RED :
                          (m->category == LANTERN_MOD_CAT_RESEARCH) ? th->accent :
                          (m->category == LANTERN_MOD_CAT_GAME)     ? th->warn : th->fg_dim);
         kern_disp_draw_text_ex(card_x + 14, cur_y + 10, m->name, fg, LCOL_TRANSP, sx_tit, 2);
@@ -287,8 +299,12 @@ void home_ui_tick(void)
         if (!ev.pressed) continue;
         switch ((lantern_btn_t)ev.btn) {
             case LBTN_LEFT:
+                g_tab      = (g_tab + HOME_TAB_COUNT - 1U) % HOME_TAB_COUNT;
+                g_selected = 0;
+                dirty      = true;
+                break;
             case LBTN_RIGHT:
-                g_tab      = (g_tab == HOME_TAB_CAMERA) ? HOME_TAB_DEV : HOME_TAB_CAMERA;
+                g_tab      = (g_tab + 1U) % HOME_TAB_COUNT;
                 g_selected = 0;
                 dirty      = true;
                 break;

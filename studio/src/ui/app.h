@@ -27,7 +27,7 @@ struct SDL_Window;
 
 namespace lb::ui {
 
-enum Tab { TabSd = 0, TabStart = 1, TabPatches = 2, TabDiag = 3 };
+enum Tab { TabSd = 0, TabStart = 1, TabPatches = 2, TabRaw = 3, TabDiag = 4 };
 
 struct AppOptions {
   bool force_demo = false;   // --demo: demo mode, settings are not saved
@@ -78,6 +78,28 @@ class App {
   std::map<std::string, SdBenchReport> card_sdbench_;
   std::map<std::string, std::vector<RawClipInfo>> card_raw_clips_;
   std::optional<RawExportReport> last_raw_export_;
+
+  // RAW Video tab (player, inspector, CinemaDNG export)
+  std::optional<RawClipDetail> raw_clip_;
+  std::string raw_clip_error_;
+  int raw_frame_idx_ = 0;
+  int raw_decoded_idx_ = -1;
+  std::vector<uint16_t> raw_frame_u16_;
+  RawPreviewImage raw_preview_;
+  unsigned raw_gl_tex_ = 0;
+  uint32_t raw_gl_w_ = 0, raw_gl_h_ = 0;
+  bool raw_playing_ = false;
+  int raw_play_fps_mode_ = 0;  // 0=Measured, 1=24p preview
+  Clock::time_point raw_last_step_{};
+  float raw_exposure_ev_ = 0.0f;
+  int raw_wb_preset_ = 0;      // 0=Daylight, 1=Tungsten, 2=Auto
+  bool raw_look_dirty_ = false;
+  int raw_export_fps_idx_ = 0; // 0=Auto, 1=23.976, 2=24, 3=25, 4=29.97, 5=30
+  int raw_trim_in_ = 0;
+  int raw_trim_out_ = 0;       // inclusive in UI (0..N-1)
+  std::vector<float> raw_dt_plot_;
+  std::vector<float> raw_hist_plot_;
+
   LocalBuild build_;
   std::string sel_card_;  // mount path
   bool cards_scanned_ = false;
@@ -175,7 +197,11 @@ class App {
   void tab_sd();
   void tab_start();
   void tab_patches();
+  void tab_raw();
   void tab_diagnostics();
+  void open_raw_clip(const std::filesystem::path& clip_path);
+  void pick_raw_clip();
+  void release_raw_texture();
   void draw_tool_out();
   void draw_busy_card();
   void draw_confirm();
@@ -190,7 +216,7 @@ class App {
   // ---- actions (each submits a job)
   void scan_cards(bool quiet);
   void deploy();
-  void export_raw_clip(const RawClipInfo& clip);
+  void export_raw_clip(const RawClipInfo& clip, const RawExportOptions& opt = {});
   void eject();
   void rebuild();
   void poll_camera();
