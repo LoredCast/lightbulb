@@ -480,7 +480,8 @@ static int osal_do_file_open(const char *path, uint32_t mode,
     return (int)(slot_idx + 1U);
 }
 
-static int osal_do_file_write_fd(int fd, const void *src, size_t bytes, volatile size_t *out_written)
+static int osal_do_file_write_fd(int fd, const void *src, size_t bytes,
+                                 uint32_t dfs_chunk_bytes, volatile size_t *out_written)
 {
     if (out_written) *out_written = 0;
     if (g_inject_export_fail) return -5;
@@ -493,15 +494,17 @@ static int osal_do_file_write_fd(int fd, const void *src, size_t bytes, volatile
     dfs_write_fn dfs_write = (dfs_write_fn)S5II_DFS_WRITE_VA;
     lantern_dc_cvac_range((uintptr_t)src, bytes);
     size_t sent = 0;
-    const uint32_t chunk = 0x00010000U;
+    const uint32_t chunk = (dfs_chunk_bytes >= 0x1000U && dfs_chunk_bytes <= 0x01000000U)
+                               ? dfs_chunk_bytes
+                               : 0x00010000U;
     while (sent < bytes) {
         size_t rem = bytes - sent;
         uint32_t req = (rem < chunk) ? (uint32_t)rem : chunk;
         uint32_t wrote = 0;
         uint16_t rc = dfs_write(slot->dfs_fh, (const uint8_t *)src + sent, req, &wrote, 0, NULL);
         if (rc != 0 || wrote == 0) {
-            lantern_log_printf("DFS: write_fd[%d] '%s' failed off=%u rc=0x%x\n",
-                               fd, slot->actual_path, (unsigned)sent, (unsigned)rc);
+            lantern_log_printf("DFS: write_fd[%d] '%s' failed off=%u chunk=%u rc=0x%x\n",
+                               fd, slot->actual_path, (unsigned)sent, (unsigned)chunk, (unsigned)rc);
             return rc ? -(int)rc : -6;
         }
         sent += wrote;
@@ -747,7 +750,7 @@ void kern_broker_osal_poll_once(void)
             break;
         case BROK_OP_FILE_WRITE_FD:
             rc = osal_do_file_write_fd(g_brok_req.fd, g_brok_req.cbuf, g_brok_req.len,
-                                       &g_brok_req.out_len);
+                                       (uint32_t)g_brok_req.offset, &g_brok_req.out_len);
             break;
         case BROK_OP_FILE_SEEK:
             rc = osal_do_file_seek(g_brok_req.fd, g_brok_req.offset);
@@ -916,17 +919,24 @@ int kern_broker_file_open(const char *path, uint32_t mode,
     return rc;
 }
 
-int kern_broker_file_write_fd(int fd, const void *src, size_t bytes, size_t *out_written)
+int kern_broker_file_write_fd_chunk(int fd, const void *src, size_t bytes,
+                                    uint32_t dfs_chunk_bytes, size_t *out_written)
 {
     if (out_written) *out_written = 0;
     if (fd < 1) return -9;
     g_brok_req.fd      = fd;
     g_brok_req.cbuf    = src;
     g_brok_req.len     = bytes;
+    g_brok_req.offset  = (uint64_t)dfs_chunk_bytes;
     g_brok_req.out_len = 0;
     int rc = submit_broker_req(BROK_OP_FILE_WRITE_FD);
     if (out_written) *out_written = g_brok_req.out_len;
     return rc;
+}
+
+int kern_broker_file_write_fd(int fd, const void *src, size_t bytes, size_t *out_written)
+{
+    return kern_broker_file_write_fd_chunk(fd, src, bytes, 0U, out_written);
 }
 
 int kern_broker_file_seek(int fd, uint64_t offset)
@@ -1060,10 +1070,17 @@ int kern_broker_file_open(const char *path, uint32_t mode,
     return host_hal_file_open(path, mode, actual_path_out, actual_path_cap);
 }
 
-int kern_broker_file_write_fd(int fd, const void *src, size_t bytes, size_t *out_written)
+int kern_broker_file_write_fd_chunk(int fd, const void *src, size_t bytes,
+                                    uint32_t dfs_chunk_bytes, size_t *out_written)
 {
+    (void)dfs_chunk_bytes;
     if (g_inject_export_fail) return -5;
     return host_hal_file_write_fd(fd, src, bytes, out_written);
+}
+
+int kern_broker_file_write_fd(int fd, const void *src, size_t bytes, size_t *out_written)
+{
+    return kern_broker_file_write_fd_chunk(fd, src, bytes, 0U, out_written);
 }
 
 int kern_broker_file_seek(int fd, uint64_t offset)

@@ -83,14 +83,18 @@ Verified in `0x11DAA4EF0..0x11DAA50E0` and `dump_SEN_PWCH0` (`0x11D92A400`):
 
 ---
 
-## 3. On-Camera Gate Plan (Zero Guessed MMIO Writes)
+## 3. Live Camera Probe Results (`2026-12-06`, Gate G1 & Gate G3 Baseline)
 
-Before programming any parallel `P2M`/`PWCH` tap, run the two read-only / non-destructive tools built into Lightbulb OS (**Workbench → `4:RAW LAB`**):
+From on-camera `\DATA\RAWPROBE.TXT` (Movie live view, `drv=0x05` `2020×1352` 2K Open Gate) and `\DATA\SDBENCH.TXT` (V30 SD card):
 
-1. **Gate G1 — Read-Only RAW HW Probe (`\DATA\RAWPROBE.TXT`):**
-   - Captures `IMX410` active mode pointer, `SENTOP`, `SRO0..2_TOP`, `B2B0..2_TOP`, all `SEN`/`SRO`/`B2B` `P2M` & `PWCH` blocks, and `B2R_PIPE0..1` in **movie live view** (and optionally right after a RAW still / SH30 burst).
-   - Parse on PC with `python3 s5ii_os/tools/raw_lab.py parse-probe RAWPROBE.TXT`.
-2. **Gate G3 — Sustained DFS SD Write Benchmark (`\DATA\SDBENCH.TXT`):**
-   - Streams 32 MiB of non-compressible pseudo-random data via `kern_broker_file_open/write_fd/close` timed with 24 MHz `CNTVCT_EL0`, reporting sustained `MB/s` and worst chunk stall in `ms` against 2K OG 24p (`98.3 MB/s` raw / `~55 MB/s` 2:1 compressed) and 3K OG 24p (`219.6 MB/s` raw / `~115 MB/s` 2:1 compressed).
-3. **Gate G2 — Parallel 1-Frame Bayer Tap (next step once G1 confirms `SROTOPCTL1`/`SENTOPCTL1` live state):**
-   - Either zero-write passive capture (if a `PWCH` channel is already active) or a single-frame parallel `SRO0_P2M0` + `SRO0_PWCH0` tap into the idle video ring (`0x1C27E0000`) unpacked via `raw_lab.py unpack-raw ... --out frame.dng`.
+- **Live Bayer DMA confirmed active in Movie live view on `B2B0_P2M0/1` → `B2B0_PWCH0/1` (`trg=0x3, paen=1`):**
+  - `B2B0_P2M0` (`0x16202500`) & `B2B0_P2M1` (`0x16202600`): `size=2008×672` each (`2008×1344` interleaved even/odd rows), `crop=(0,16)`, `P2MCTL=0x300`, `P2MOFS=0x200`.
+  - `B2B0_PWCH0` (`sa0=0x00FC00000`) & `B2B0_PWCH1` (`sa0=0x00FC01200`, `+4608 B`): `PWAXCTL=0x203`, `PWCHCTL=0x101`, `PWCHSCCTL=0x00630001` (100-line-pair circular ring in 1 MiB on-chip SRAM), `PWLSIZE=9216`, `PWDW=1`.
+  - `B2R_PIPE0` (`0x16220A90 = 0x00FC00000`) reads directly out of that SRAM circular ring (`.bss` shadow `0x117D18BC0` confirms `2008×1344`, `4608 B/row`).
+- **Idle parallel tap channels ready with clocks ON:**
+  - `SRO0_TOP` (`0x16100000`) has `clkstp=0`, `ctl1=0x100010`, `ctl2=0x300`, `ctl3=1` while **`SRO0_P2M0/1` & `SRO0_PWCH0/1` are idle** (`trg=0x2, paen=0`).
+  - `SEN_P2M0..3` & `SEN_PWCH0..3` are also idle and retain Panasonic's last full-res still setup (`3008×2012` + `3016×2012`, `P2MCTL=0x300`, `P2MOFS=0x800`).
+- **Gate G3 Baseline (V30 card, 64 KiB `dfs_write` chunks):** `17.6 MB/s` (`32 MiB` in `1,898 ms`, `47–89 ms/MiB`). Upgraded `SDBENCH` to sweep **`64 KiB` / `256 KiB` / `1 MiB` / `4 MiB`** direct `dfs_write()` chunks (`kern_broker_file_write_fd_chunk`).
+- **Gate G2 (Next on-camera test in Workbench → `4:RAW LAB`):**
+  - Item **2**: Multi-chunk SD Write Bench (`64K / 256K / 1M / 4M` → `\DATA\SDBENCH.TXT`).
+  - Item **3**: Self-restoring 1-frame parallel Bayer tap (`SRO0_P2M0/1 + SRO0_PWCH0/1`, fallback `SEN_P2M0/1 + SEN_PWCH0/1` → `0x4C8D60000` → `\DATA\RAWTEST.BIN` + `\DATA\RAWTEST.TXT`), zero writes to `B2B0`/`SRO0_TOP`/`SENTOP`.

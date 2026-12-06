@@ -220,7 +220,7 @@ def probe_bayer_dma(bus: Any) -> Dict[str, Any]:
                 "stride_bytes": pwlsize,
                 "pwdw": pwdw,
                 "bmoni": bmoni,
-                "active": bool((pwtrg & 1) or paen or pwlsize or any(a != 0 for a in pwsa)),
+                "active": bool((pwtrg & 1) or paen or pwlsize),
             })
         return out
 

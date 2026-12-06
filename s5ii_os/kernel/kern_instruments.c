@@ -771,7 +771,7 @@ static size_t append_pwch_row(char *buf, size_t pos, size_t cap, const char *nam
     uint32_t pwdw  = lantern_mmio_read32(base + 0x84UL);
     uint32_t bmoni = lantern_mmio_read32(base + 0x88UL);
 
-    bool active = ((trg & 1U) != 0U) || (paen != 0U) || (lsize != 0U) || (sa0 != 0ULL);
+    bool active = ((trg & 1U) != 0U) || (paen != 0U) || (lsize != 0U);
     if (active) {
         if (active_cnt) (*active_cnt)++;
         if (sum && !sum->first_active_name[0]) {
@@ -971,10 +971,10 @@ int kern_inst_raw_probe_export(lantern_raw_probe_summary_t *out)
 }
 
 /* ============================================================================
- * Direct Internal Bayer RAW — Gate G3 Sustained DFS SD Write Benchmark
+ * Direct Internal Bayer RAW — Gate G3 Multi-Chunk DFS SD Write Benchmark
  *
- * Streams non-compressible pseudo-random chunks via proven kern_broker_file_open/
- * write_fd/close timed with 24 MHz CNTVCT_EL0. Pure integer math (0 FP/NEON!).
+ * Sweeps direct dfs_write() chunk sizes: 64 KiB, 256 KiB, 1 MiB, 4 MiB
+ * (16 MiB per pass on camera, bounded on host test). Pure integer math (0 FP!).
  * ============================================================================ */
 int kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out)
 {
@@ -985,17 +985,14 @@ int kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out)
     memset(&res, 0, sizeof(res));
     lantern_job_t *job = alloc_job(LANTERN_JOB_KIND_SD_BENCH, false);
 
-    uint32_t chunk_bytes = (g_frame_pool_cap >= 1048576U) ? 1048576U : 65536U;
-    uint32_t chunks = (total_mib == 0U) ? 32U : total_mib;
-    if (chunks > 64U) chunks = 64U;
-#ifdef LANTERN_HOST_TEST
-    if (chunks > 4U) chunks = 4U;
-#endif
+    static const uint32_t k_sweep_kib[4] = { 64U, 256U, 1024U, 4096U };
+    static const char *const k_sweep_lbl[4] = { "64K", "256K", "1M", "4M" };
 
-    /* Fill 1 chunk with non-compressible xorshift32 pattern */
+    /* Fill up to 4 MiB (or g_frame_pool_cap on host) with non-compressible xorshift32 */
+    uint32_t fill_bytes = (g_frame_pool_cap >= 4U * 1048576U) ? (4U * 1048576U) : (uint32_t)g_frame_pool_cap;
     uint32_t x = 0x13579BDFU;
     uint32_t *wptr = (uint32_t *)g_frame_pool;
-    uint32_t words = chunk_bytes / 4U;
+    uint32_t words = fill_bytes / 4U;
     for (uint32_t i = 0; i < words; i++) {
         x ^= x << 13;
         x ^= x >> 17;
@@ -1003,123 +1000,487 @@ int kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out)
         wptr[i] = x;
     }
 
-    char bin_path[64];
-    bin_path[0] = '\0';
-    int fd = kern_broker_file_open("\\DATA\\SDBENCH.BIN", LANTERN_FMODE_WRITE, bin_path, sizeof(bin_path));
-    if (fd < 1) {
-        job->state        = (uint8_t)LANTERN_JOB_FAILED;
-        job->finished_ms  = kern_time_ms();
-        job->result_code  = fd;
-        job->result_vocab = (uint8_t)LANTERN_RES_PIPELINE_ERROR;
-        snprintf(res.detail, sizeof(res.detail), "SDBENCH open FAILED rc=%d", fd);
-        strncpy(job->detail, res.detail, sizeof(job->detail) - 1);
-        if (out) *out = res;
-        return fd;
-    }
-
-    uint32_t chunk_ms[64];
-    uint64_t t_start = lantern_cntvct();
-    uint64_t min_ticks = UINT64_MAX;
-    uint64_t max_ticks = 0;
-    uint64_t sum_ticks = 0;
-    uint32_t total_written = 0;
-    int rc = 0;
-
-    for (uint32_t i = 0; i < chunks; i++) {
-        uint64_t c0 = lantern_cntvct();
-        size_t wrote = 0;
-        rc = kern_broker_file_write_fd(fd, g_frame_pool, chunk_bytes, &wrote);
-        uint64_t c1 = lantern_cntvct();
-        uint64_t dt = (c1 > c0) ? (c1 - c0) : 1ULL;
-        chunk_ms[i] = (uint32_t)(dt / S5II_TICKS_PER_MS);
-        if (dt < min_ticks) min_ticks = dt;
-        if (dt > max_ticks) max_ticks = dt;
-        sum_ticks += dt;
-        total_written += (uint32_t)wrote;
-        if (rc != 0 || wrote != chunk_bytes) {
-            if (rc == 0) rc = -6;
-            break;
-        }
-        res.chunks_written = i + 1U;
-    }
-
-    int crc = kern_broker_file_close(fd);
-    uint64_t t_end = lantern_cntvct();
-    if (rc == 0 && crc != 0) rc = crc;
-
-    uint64_t total_ticks = (t_end > t_start) ? (t_end - t_start) : 1ULL;
-    res.total_bytes = total_written;
-    res.chunk_bytes = chunk_bytes;
-    res.total_ms    = (uint32_t)(total_ticks / S5II_TICKS_PER_MS);
-    if (res.chunks_written > 0U) {
-        res.min_chunk_ms = (uint32_t)(min_ticks / S5II_TICKS_PER_MS);
-        res.avg_chunk_ms = (uint32_t)((sum_ticks / (uint64_t)res.chunks_written) / S5II_TICKS_PER_MS);
-        res.max_chunk_ms = (uint32_t)(max_ticks / S5II_TICKS_PER_MS);
-    }
-    /* Decimal MB/s * 10 = (total_bytes * 240,000,000) / (total_ticks * 1,000,000) = (total_bytes * 240) / total_ticks */
-    uint64_t mbps10_u64 = ((uint64_t)total_written * 240ULL) / total_ticks;
-    res.mbps_x10 = (mbps10_u64 > 99999ULL) ? 99999U : (uint32_t)mbps10_u64;
-
-    if (rc != 0) {
-        job->state        = (uint8_t)LANTERN_JOB_FAILED;
-        job->finished_ms  = kern_time_ms();
-        job->result_code  = rc;
-        job->result_vocab = (uint8_t)LANTERN_RES_PIPELINE_ERROR;
-        snprintf(res.detail, sizeof(res.detail), "SDBENCH write FAILED rc=%d (%u B)",
-                 rc, (unsigned)total_written);
-        strncpy(job->detail, res.detail, sizeof(job->detail) - 1);
-        if (out) *out = res;
-        return rc;
-    }
+    uint32_t pass_bytes = (total_mib == 0U) ? (16U * 1048576U) : (total_mib * 1048576U);
+    if (pass_bytes > 32U * 1048576U) pass_bytes = 32U * 1048576U;
+#ifdef LANTERN_HOST_TEST
+    pass_bytes = 4U * 65536U; /* 256 KiB per pass for fast host tests */
+#endif
 
     size_t pos = 0, cap = g_export_cap;
-    const char *v2k_raw  = (res.mbps_x10 >= 1000U) ? "PASS" : "TOO_SLOW";
-    const char *v2k_comp = (res.mbps_x10 >= 550U)  ? "PASS" : "TOO_SLOW";
-    const char *v3k_comp = (res.mbps_x10 >= 1150U) ? "PASS" : "TOO_SLOW";
     pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
-        "# LUMIX LIGHTBULB OS — DFS SD WRITE BENCHMARK (GATE G3)\n"
-        "SCHEMA=sdbench-v1\n"
+        "# LUMIX LIGHTBULB OS — MULTI-CHUNK DFS SD WRITE BENCHMARK (GATE G3)\n"
+        "SCHEMA=sdbench-v2\n"
         "FW_ID=%s\n"
-        "BIN_PATH=%s\n"
-        "TOTAL_BYTES=%u\n"
-        "CHUNK_BYTES=%u\n"
-        "CHUNKS=%u\n"
-        "TOTAL_MS=%u\n"
-        "SUSTAINED_MBPS=%u.%u\n"
-        "MIN_CHUNK_MS=%u\n"
-        "AVG_CHUNK_MS=%u\n"
-        "MAX_CHUNK_MS=%u\n"
-        "VERDICT_2K_OG_24P_RAW12=%s\n"
-        "VERDICT_2K_OG_24P_2TO1=%s\n"
-        "VERDICT_3K_OG_24P_2TO1=%s\n"
-        "# CHUNK_IDX MS\n",
-        LANTERN_FW_ID_STR, bin_path[0] ? bin_path : "\\DATA\\SDBENCH.BIN",
-        (unsigned)res.total_bytes, (unsigned)res.chunk_bytes, (unsigned)res.chunks_written,
-        (unsigned)res.total_ms, (unsigned)(res.mbps_x10 / 10U), (unsigned)(res.mbps_x10 % 10U),
-        (unsigned)res.min_chunk_ms, (unsigned)res.avg_chunk_ms, (unsigned)res.max_chunk_ms,
-        v2k_raw, v2k_comp, v3k_comp);
-    for (uint32_t i = 0; i < res.chunks_written && pos + 32U < cap; i++) {
-        pos += (size_t)snprintf(g_export_buf + pos, cap - pos, "%02u %u\n",
-                                (unsigned)i, (unsigned)chunk_ms[i]);
+        "PASS_BYTES=%u\n"
+        "# SWEEP LABEL DFS_CHUNK_B BYTES TOTAL_MS MBPS MIN_MS AVG_MS MAX_MS RC\n",
+        LANTERN_FW_ID_STR, (unsigned)pass_bytes);
+
+    int any_ok = 0;
+    uint32_t best_mbps10 = 0;
+    uint32_t best_kib    = 64U;
+    uint32_t best_min_ms = 0, best_avg_ms = 0, best_max_ms = 0;
+    uint32_t best_total_ms = 0, best_chunks = 0, best_bytes = 0;
+
+    for (uint32_t s = 0; s < 4U; s++) {
+        uint32_t dfs_chunk = k_sweep_kib[s] * 1024U;
+        uint32_t io_bytes  = (dfs_chunk >= 1048576U) ? dfs_chunk : 1048576U;
+        if (io_bytes > fill_bytes) io_bytes = fill_bytes;
+        uint32_t iters = pass_bytes / io_bytes;
+        if (iters == 0U) iters = 1U;
+        if (iters > 64U) iters = 64U;
+
+        char bin_path[64];
+        bin_path[0] = '\0';
+        int fd = kern_broker_file_open("\\DATA\\SDBENCH.BIN", LANTERN_FMODE_WRITE, bin_path, sizeof(bin_path));
+        if (fd < 1) {
+            if (pos + 96U < cap) {
+                pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
+                    "SWEEP %-4s %u 0 0 0.0 0 0 0 %d\n",
+                    k_sweep_lbl[s], (unsigned)dfs_chunk, fd);
+            }
+            continue;
+        }
+
+        uint64_t t_start   = lantern_cntvct();
+        uint64_t min_ticks = UINT64_MAX;
+        uint64_t max_ticks = 0;
+        uint64_t sum_ticks = 0;
+        uint32_t wrote_tot = 0;
+        uint32_t done_cnt  = 0;
+        int rc = 0;
+
+        for (uint32_t i = 0; i < iters; i++) {
+            uint64_t c0 = lantern_cntvct();
+            size_t wrote = 0;
+            rc = kern_broker_file_write_fd_chunk(fd, g_frame_pool, io_bytes, dfs_chunk, &wrote);
+            uint64_t c1 = lantern_cntvct();
+            uint64_t dt = (c1 > c0) ? (c1 - c0) : 1ULL;
+            if (dt < min_ticks) min_ticks = dt;
+            if (dt > max_ticks) max_ticks = dt;
+            sum_ticks += dt;
+            wrote_tot += (uint32_t)wrote;
+            if (rc != 0 || wrote != io_bytes) {
+                if (rc == 0) rc = -6;
+                break;
+            }
+            done_cnt++;
+        }
+
+        int crc = kern_broker_file_close(fd);
+        uint64_t t_end = lantern_cntvct();
+        if (rc == 0 && crc != 0) rc = crc;
+
+        uint64_t total_ticks = (t_end > t_start) ? (t_end - t_start) : 1ULL;
+        uint32_t total_ms = (uint32_t)(total_ticks / S5II_TICKS_PER_MS);
+        uint32_t min_ms   = done_cnt ? (uint32_t)(min_ticks / S5II_TICKS_PER_MS) : 0U;
+        uint32_t avg_ms   = done_cnt ? (uint32_t)((sum_ticks / (uint64_t)done_cnt) / S5II_TICKS_PER_MS) : 0U;
+        uint32_t max_ms   = done_cnt ? (uint32_t)(max_ticks / S5II_TICKS_PER_MS) : 0U;
+        uint64_t mbps10_u64 = (rc == 0) ? (((uint64_t)wrote_tot * 240ULL) / total_ticks) : 0ULL;
+        uint32_t mbps10 = (mbps10_u64 > 99999ULL) ? 99999U : (uint32_t)mbps10_u64;
+        res.sweep_mbps_x10[s] = mbps10;
+
+        if (pos + 120U < cap) {
+            pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
+                "SWEEP %-4s %u %u %u %u.%u %u %u %u %d\n",
+                k_sweep_lbl[s], (unsigned)dfs_chunk, (unsigned)wrote_tot, (unsigned)total_ms,
+                (unsigned)(mbps10 / 10U), (unsigned)(mbps10 % 10U),
+                (unsigned)min_ms, (unsigned)avg_ms, (unsigned)max_ms, rc);
+        }
+
+        if (rc == 0) {
+            any_ok = 1;
+            if (mbps10 >= best_mbps10) {
+                best_mbps10   = mbps10;
+                best_kib      = k_sweep_kib[s];
+                best_min_ms   = min_ms;
+                best_avg_ms   = avg_ms;
+                best_max_ms   = max_ms;
+                best_total_ms = total_ms;
+                best_chunks   = done_cnt;
+                best_bytes    = wrote_tot;
+            }
+        }
+    }
+
+    if (!any_ok) {
+        job->state        = (uint8_t)LANTERN_JOB_FAILED;
+        job->finished_ms  = kern_time_ms();
+        job->result_code  = -5;
+        job->result_vocab = (uint8_t)LANTERN_RES_PIPELINE_ERROR;
+        snprintf(res.detail, sizeof(res.detail), "SDBENCH all chunk sizes FAILED");
+        strncpy(job->detail, res.detail, sizeof(job->detail) - 1);
+        if (out) *out = res;
+        return -5;
+    }
+
+    res.total_bytes    = best_bytes;
+    res.chunk_bytes    = best_kib * 1024U;
+    res.chunks_written = best_chunks;
+    res.total_ms       = best_total_ms;
+    res.mbps_x10       = best_mbps10;
+    res.best_chunk_kib = best_kib;
+    res.min_chunk_ms   = best_min_ms;
+    res.avg_chunk_ms   = best_avg_ms;
+    res.max_chunk_ms   = best_max_ms;
+
+    const char *v2k_raw  = (best_mbps10 >= 1000U) ? "PASS" : "TOO_SLOW";
+    const char *v2k_comp = (best_mbps10 >= 550U)  ? "PASS" : "TOO_SLOW";
+    const char *v3k_comp = (best_mbps10 >= 1150U) ? "PASS" : "TOO_SLOW";
+
+    if (pos + 256U < cap) {
+        pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
+            "BEST_CHUNK_KIB=%u\n"
+            "SUSTAINED_MBPS=%u.%u\n"
+            "VERDICT_2K_OG_24P_RAW12=%s\n"
+            "VERDICT_2K_OG_24P_2TO1=%s\n"
+            "VERDICT_3K_OG_24P_2TO1=%s\n",
+            (unsigned)best_kib,
+            (unsigned)(best_mbps10 / 10U), (unsigned)(best_mbps10 % 10U),
+            v2k_raw, v2k_comp, v3k_comp);
     }
 
     char rep_path[64];
     rep_path[0] = '\0';
     int wrc = kern_broker_file_write("\\DATA\\SDBENCH.TXT", g_export_buf, pos, rep_path, sizeof(rep_path));
     strncpy(res.out_path, rep_path[0] ? rep_path : "\\DATA\\SDBENCH.TXT", sizeof(res.out_path) - 1);
-    snprintf(res.detail, sizeof(res.detail), "%u.%u MB/s | max=%ums | 2K:%s 2K-2:1:%s",
-             (unsigned)(res.mbps_x10 / 10U), (unsigned)(res.mbps_x10 % 10U),
-             (unsigned)res.max_chunk_ms, v2k_raw, v2k_comp);
+    snprintf(res.detail, sizeof(res.detail), "Best %u.%uMB/s @%uK (64K:%u.%u 256K:%u.%u 1M:%u.%u 4M:%u.%u)",
+             (unsigned)(best_mbps10 / 10U), (unsigned)(best_mbps10 % 10U), (unsigned)best_kib,
+             (unsigned)(res.sweep_mbps_x10[0] / 10U), (unsigned)(res.sweep_mbps_x10[0] % 10U),
+             (unsigned)(res.sweep_mbps_x10[1] / 10U), (unsigned)(res.sweep_mbps_x10[1] % 10U),
+             (unsigned)(res.sweep_mbps_x10[2] / 10U), (unsigned)(res.sweep_mbps_x10[2] % 10U),
+             (unsigned)(res.sweep_mbps_x10[3] / 10U), (unsigned)(res.sweep_mbps_x10[3] % 10U));
 
     job->state         = (wrc == 0) ? (uint8_t)LANTERN_JOB_DONE : (uint8_t)LANTERN_JOB_FAILED;
     job->finished_ms   = kern_time_ms();
     job->result_code   = wrc;
     job->export_state  = (wrc == 0) ? (uint8_t)LANTERN_EXPORT_DONE : (uint8_t)LANTERN_EXPORT_FAILED;
     job->result_vocab  = (wrc == 0) ? (uint8_t)LANTERN_RES_OK : (uint8_t)LANTERN_RES_PIPELINE_ERROR;
-    job->bytes_written = res.total_bytes;
+    job->bytes_written = best_bytes;
     strncpy(job->detail, res.detail, sizeof(job->detail) - 1);
-    lantern_log_printf("INST: sd_bench %s (%u B in %u ms)\n",
-                       res.detail, (unsigned)res.total_bytes, (unsigned)res.total_ms);
+    lantern_log_printf("INST: sd_bench %s\n", res.detail);
+    if (out) *out = res;
+    return wrc;
+}
+
+/* ============================================================================
+ * Direct Internal Bayer RAW — Gate G2 Safe 1-Frame Parallel Bayer Tap
+ *
+ * Tests idle SRO0_P2M0/1 + SRO0_PWCH0/1 first (then idle SEN_P2M0/1 + PWCH0/1)
+ * WITHOUT touching live B2B0/SRO0_TOP/SENTOP! Restores every modified register
+ * immediately after 1 frame or 180 ms timeout. Saves \DATA\RAWTEST.TXT and, if
+ * non-sentinel sensor pixels arrived, \DATA\RAWTEST.BIN!
+ * ============================================================================ */
+typedef struct {
+    uint32_t p2m_ctl, p2m_ofs, p2m_v, p2m_h, p2m_vw, p2m_hw;
+    uint32_t pw_pws, pw_ax, pw_ctl, pw_sc, pw_ab, pw_sa0_l, pw_sa0_h, pw_lsize, pw_dw;
+} raw_tap_saved_ch_t;
+
+typedef struct {
+    uint32_t intflg0, intflg1;
+    uint32_t bresp0, bresp1;
+    uint32_t elapsed_ms;
+    uint32_t non_sentinel;
+    uint8_t  skipped_busy;
+} raw_tap_attempt_t;
+
+static void save_p2m_pwch_ch(uintptr_t p2m, uintptr_t pwch, raw_tap_saved_ch_t *s)
+{
+    s->p2m_ctl  = lantern_mmio_read32(p2m  + 0x08UL);
+    s->p2m_ofs  = lantern_mmio_read32(p2m  + 0x0CUL);
+    s->p2m_v    = lantern_mmio_read32(p2m  + 0x50UL);
+    s->p2m_h    = lantern_mmio_read32(p2m  + 0x54UL);
+    s->p2m_vw   = lantern_mmio_read32(p2m  + 0x58UL);
+    s->p2m_hw   = lantern_mmio_read32(p2m  + 0x5CUL);
+    s->pw_pws   = lantern_mmio_read32(pwch + 0x08UL);
+    s->pw_ax    = lantern_mmio_read32(pwch + 0x0CUL);
+    s->pw_ctl   = lantern_mmio_read32(pwch + 0x10UL);
+    s->pw_sc    = lantern_mmio_read32(pwch + 0x14UL);
+    s->pw_ab    = lantern_mmio_read32(pwch + 0x18UL);
+    s->pw_sa0_l = lantern_mmio_read32(pwch + 0x40UL);
+    s->pw_sa0_h = lantern_mmio_read32(pwch + 0x44UL);
+    s->pw_lsize = lantern_mmio_read32(pwch + 0x80UL);
+    s->pw_dw    = lantern_mmio_read32(pwch + 0x84UL);
+}
+
+static void restore_p2m_pwch_ch(uintptr_t p2m, uintptr_t pwch, const raw_tap_saved_ch_t *s)
+{
+    lantern_mmio_write32(p2m  + 0x00UL, 2U); /* stop */
+    lantern_mmio_write32(pwch + 0x00UL, 2U); /* stop */
+    lantern_mmio_write32(p2m  + 0x04UL, 0U); /* PAEN=0 */
+    lantern_mmio_write32(pwch + 0x04UL, 0U); /* PAEN=0 */
+    lantern_mmio_write32(p2m  + 0x08UL, s->p2m_ctl);
+    lantern_mmio_write32(p2m  + 0x0CUL, s->p2m_ofs);
+    lantern_mmio_write32(p2m  + 0x50UL, s->p2m_v);
+    lantern_mmio_write32(p2m  + 0x54UL, s->p2m_h);
+    lantern_mmio_write32(p2m  + 0x58UL, s->p2m_vw);
+    lantern_mmio_write32(p2m  + 0x5CUL, s->p2m_hw);
+    lantern_mmio_write32(pwch + 0x08UL, s->pw_pws);
+    lantern_mmio_write32(pwch + 0x0CUL, s->pw_ax);
+    lantern_mmio_write32(pwch + 0x10UL, s->pw_ctl);
+    lantern_mmio_write32(pwch + 0x14UL, s->pw_sc);
+    lantern_mmio_write32(pwch + 0x18UL, s->pw_ab);
+    lantern_mmio_write32(pwch + 0x40UL, s->pw_sa0_l);
+    lantern_mmio_write32(pwch + 0x44UL, s->pw_sa0_h);
+    lantern_mmio_write32(pwch + 0x80UL, s->pw_lsize);
+    lantern_mmio_write32(pwch + 0x84UL, s->pw_dw);
+    lantern_mmio_write32(pwch + 0x20UL, 0x111U); /* W1C intflg */
+}
+
+static void run_parallel_tap_pair(uintptr_t p2m0, uintptr_t pwch0,
+                                  uint32_t p2m_ctl, uint32_t p2m_ofs,
+                                  uint32_t vstart, uint32_t hstart,
+                                  uint32_t h_half, uint32_t w_px,
+                                  uint32_t pw_ax, uint32_t pw_ctl,
+                                  uint32_t lsize, uint32_t pw_dw,
+                                  size_t frame_bytes, raw_tap_attempt_t *att)
+{
+    memset(att, 0, sizeof(*att));
+    uintptr_t p2m1  = p2m0  + 0x100UL;
+    uintptr_t pwch1 = pwch0 + 0x100UL;
+
+    /* Fail closed if channel is already active! */
+    if ((lantern_mmio_read32(pwch0 + 0x00UL) & 1U) != 0U ||
+        lantern_mmio_read32(pwch0 + 0x04UL) != 0U ||
+        (lantern_mmio_read32(pwch1 + 0x00UL) & 1U) != 0U ||
+        lantern_mmio_read32(pwch1 + 0x04UL) != 0U) {
+        att->skipped_busy = 1U;
+        return;
+    }
+
+    /* Prefill frame pool with 0xA5 sentinel and flush/invalidate D-cache */
+    memset(g_frame_pool, 0xA5, frame_bytes);
+#ifndef LANTERN_HOST_TEST
+    lantern_dc_cvac_range((uintptr_t)g_frame_pool, frame_bytes);
+    lantern_dc_ivac_range((uintptr_t)g_frame_pool, frame_bytes);
+    uint64_t pa0 = (uint64_t)(uintptr_t)g_frame_pool + LANTERN_UNCACHED_DELTA;
+#else
+    uint64_t pa0 = 0x4C8D60000ULL;
+#endif
+    uint64_t pa1 = pa0 + (uint64_t)(lsize / 2U);
+
+    raw_tap_saved_ch_t sv0, sv1;
+    save_p2m_pwch_ch(p2m0, pwch0, &sv0);
+    save_p2m_pwch_ch(p2m1, pwch1, &sv1);
+
+    /* Configure P2M0/1 + PWCH0/1 in linear single-bank mode into FRAME_POOL PA */
+    uintptr_t p2ms[2]  = { p2m0,  p2m1  };
+    uintptr_t pwchs[2] = { pwch0, pwch1 };
+    uint64_t  pas[2]   = { pa0,   pa1   };
+    for (int i = 0; i < 2; i++) {
+        lantern_mmio_write32(p2ms[i]  + 0x08UL, p2m_ctl);
+        lantern_mmio_write32(p2ms[i]  + 0x0CUL, p2m_ofs);
+        lantern_mmio_write32(p2ms[i]  + 0x50UL, vstart);
+        lantern_mmio_write32(p2ms[i]  + 0x54UL, hstart);
+        lantern_mmio_write32(p2ms[i]  + 0x58UL, h_half);
+        lantern_mmio_write32(p2ms[i]  + 0x5CUL, w_px);
+
+        lantern_mmio_write32(pwchs[i] + 0x08UL, 0U);      /* PWS = 0 */
+        lantern_mmio_write32(pwchs[i] + 0x0CUL, pw_ax);
+        lantern_mmio_write32(pwchs[i] + 0x10UL, pw_ctl);
+        lantern_mmio_write32(pwchs[i] + 0x14UL, 0U);      /* SCCTL = 0 (linear!) */
+        lantern_mmio_write32(pwchs[i] + 0x18UL, 0U);      /* ABCTL = 0 (single bank!) */
+        lantern_mmio_write32(pwchs[i] + 0x40UL, (uint32_t)(pas[i] & 0xFFFFFFFFULL));
+        lantern_mmio_write32(pwchs[i] + 0x44UL, (uint32_t)(pas[i] >> 32));
+        lantern_mmio_write32(pwchs[i] + 0x80UL, lsize);
+        lantern_mmio_write32(pwchs[i] + 0x84UL, pw_dw);
+        lantern_mmio_write32(pwchs[i] + 0x20UL, 0x111U);  /* Clear PWF/PWEF/PWXF */
+    }
+
+    /* Exact Panasonic start sequence: PAEN=1 then TRG=1 (PWCH then P2M) */
+    lantern_mmio_write32(pwch0 + 0x04UL, 1U);
+    lantern_mmio_write32(p2m0  + 0x04UL, 1U);
+    lantern_mmio_write32(pwch1 + 0x04UL, 1U);
+    lantern_mmio_write32(p2m1  + 0x04UL, 1U);
+
+    uint64_t t0 = lantern_cntvct();
+    lantern_mmio_write32(pwch0 + 0x00UL, 1U);
+    lantern_mmio_write32(p2m0  + 0x00UL, 1U);
+    lantern_mmio_write32(pwch1 + 0x00UL, 1U);
+    lantern_mmio_write32(p2m1  + 0x00UL, 1U);
+
+    uint64_t deadline = t0 + 180ULL * S5II_TICKS_PER_MS;
+    uint32_t f0 = 0, f1 = 0;
+#ifndef LANTERN_HOST_TEST
+    while (lantern_cntvct() < deadline) {
+        f0 = lantern_mmio_read32(pwch0 + 0x20UL);
+        f1 = lantern_mmio_read32(pwch1 + 0x20UL);
+        if (((f0 | f1) & 0x111U) != 0U) break;
+        kern_sleep_ms(2);
+    }
+#else
+    (void)deadline;
+    f0 = lantern_mmio_read32(pwch0 + 0x20UL);
+    f1 = lantern_mmio_read32(pwch1 + 0x20UL);
+    if ((f0 & 1U) != 0U) {
+        /* Host test simulation: write deterministic non-0xA5 Bayer pattern */
+        for (size_t i = 0; i < frame_bytes; i++) {
+            g_frame_pool[i] = (uint8_t)((i * 29U + 0x11U) & 0xFFU);
+        }
+    }
+#endif
+    uint64_t t1 = lantern_cntvct();
+    att->intflg0    = f0;
+    att->intflg1    = f1;
+    att->bresp0     = lantern_mmio_read32(pwch0 + 0x24UL);
+    att->bresp1     = lantern_mmio_read32(pwch1 + 0x24UL);
+    att->elapsed_ms = (uint32_t)((t1 > t0 ? (t1 - t0) : 0ULL) / S5II_TICKS_PER_MS);
+
+    /* Stop & restore all registers cleanly! */
+    restore_p2m_pwch_ch(p2m0, pwch0, &sv0);
+    restore_p2m_pwch_ch(p2m1, pwch1, &sv1);
+
+#ifndef LANTERN_HOST_TEST
+    lantern_dc_ivac_range((uintptr_t)g_frame_pool, frame_bytes);
+#endif
+    uint32_t non_sent = 0;
+    for (size_t i = 0; i < frame_bytes; i++) {
+        if (g_frame_pool[i] != 0xA5U) non_sent++;
+    }
+    att->non_sentinel = non_sent;
+}
+
+int kern_inst_raw_tap_1frame(lantern_raw_tap_result_t *out)
+{
+    if (!g_frame_pool || g_frame_pool_cap < 65536U || !g_export_buf || g_export_cap < 4096U)
+        return -1;
+
+    lantern_raw_tap_result_t res;
+    memset(&res, 0, sizeof(res));
+    lantern_job_t *job = alloc_job(LANTERN_JOB_KIND_RAW_TAP, true);
+
+    /* Borrow live geometry & format from active B2B0_P2M0 / B2B0_PWCH0 (or proven 2K OG defaults) */
+    uint32_t w_px    = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x5CUL) & 0xFFFFU;
+    uint32_t h_half  = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x58UL) & 0xFFFFU;
+    uint32_t vstart  = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x50UL) & 0xFFFFU;
+    uint32_t hstart  = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x54UL) & 0xFFFFU;
+    uint32_t p2m_ctl = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x08UL);
+    uint32_t p2m_ofs = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x0CUL);
+    uint32_t pw_ax   = lantern_mmio_read32(S5II_IMPRO_B2B0_PWCH0_BASE + 0x0CUL);
+    uint32_t pw_ctl  = lantern_mmio_read32(S5II_IMPRO_B2B0_PWCH0_BASE + 0x10UL);
+    uint32_t lsize   = lantern_mmio_read32(S5II_IMPRO_B2B0_PWCH0_BASE + 0x80UL);
+    uint32_t pw_dw   = lantern_mmio_read32(S5II_IMPRO_B2B0_PWCH0_BASE + 0x84UL);
+
+    if (w_px < 64U || h_half < 16U || lsize < 128U) {
+        w_px    = 2008U;
+        h_half  = 672U;
+        vstart  = 16U;
+        hstart  = 0U;
+        p2m_ctl = 0x00000300U;
+        p2m_ofs = 0x00000200U;
+        pw_ax   = 0x00000203U;
+        pw_ctl  = 0x00000101U;
+        lsize   = 9216U;
+        pw_dw   = 1U;
+    }
+
+    size_t frame_bytes = (size_t)lsize * (size_t)h_half;
+    if (frame_bytes > g_frame_pool_cap) {
+        h_half      = (uint32_t)(g_frame_pool_cap / (size_t)lsize);
+        frame_bytes = (size_t)lsize * (size_t)h_half;
+    }
+
+    res.width_px     = w_px;
+    res.height_lines = h_half * 2U;
+    res.stride_bytes = lsize / 2U; /* per-row stride (even+odd interleaved) */
+    res.frame_bytes  = (uint32_t)frame_bytes;
+
+    raw_tap_attempt_t att_sro, att_sen;
+    memset(&att_sro, 0, sizeof(att_sro));
+    memset(&att_sen, 0, sizeof(att_sen));
+
+    /* Attempt A: idle SRO0_P2M0/1 + SRO0_PWCH0/1 */
+    run_parallel_tap_pair(S5II_IMPRO_SRO0_P2M0_BASE, S5II_IMPRO_SRO0_PWCH0_BASE,
+                          p2m_ctl, p2m_ofs, vstart, hstart, h_half, w_px,
+                          pw_ax, pw_ctl, lsize, pw_dw, frame_bytes, &att_sro);
+    res.sro_intflg = att_sro.intflg0 | (att_sro.intflg1 << 16);
+
+    if (att_sro.non_sentinel > 0U) {
+        res.captured           = 1U;
+        res.source             = 1U; /* SRO0 */
+        res.non_sentinel_bytes = att_sro.non_sentinel;
+        res.elapsed_ms         = att_sro.elapsed_ms;
+    } else {
+        /* Attempt B: idle SEN_P2M0/1 + SEN_PWCH0/1 */
+        run_parallel_tap_pair(S5II_IMPRO_P2M0_BASE, S5II_IMPRO_PWCH0_BASE,
+                              p2m_ctl, p2m_ofs, vstart, hstart, h_half, w_px,
+                              pw_ax, pw_ctl, lsize, pw_dw, frame_bytes, &att_sen);
+        res.sen_intflg = att_sen.intflg0 | (att_sen.intflg1 << 16);
+        if (att_sen.non_sentinel > 0U) {
+            res.captured           = 1U;
+            res.source             = 2U; /* SEN */
+            res.non_sentinel_bytes = att_sen.non_sentinel;
+            res.elapsed_ms         = att_sen.elapsed_ms;
+        } else {
+            res.elapsed_ms = att_sro.elapsed_ms + att_sen.elapsed_ms;
+        }
+    }
+
+    if (res.captured) {
+        res.crc32 = simple_crc32(g_frame_pool, frame_bytes);
+        char bin_path[64];
+        bin_path[0] = '\0';
+        int fd = kern_broker_file_open("\\DATA\\RAWTEST.BIN", LANTERN_FMODE_WRITE, bin_path, sizeof(bin_path));
+        if (fd >= 1) {
+            size_t wrote = 0;
+            (void)kern_broker_file_write_fd_chunk(fd, g_frame_pool, frame_bytes, 1048576U, &wrote);
+            (void)kern_broker_file_close(fd);
+            strncpy(res.out_path, bin_path[0] ? bin_path : "\\DATA\\RAWTEST.BIN", sizeof(res.out_path) - 1);
+        }
+    }
+
+    size_t pos = 0, cap = g_export_cap;
+    const char *src_name = (res.source == 1U) ? "SRO0" : ((res.source == 2U) ? "SEN" : "NONE");
+    pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
+        "# LUMIX LIGHTBULB OS — GATE G2 1-FRAME PARALLEL BAYER TAP\n"
+        "SCHEMA=rawtap-v1\n"
+        "FW_ID=%s\n"
+        "CAPTURED=%u\n"
+        "SOURCE=%s\n"
+        "GEOM=%ux%u\n"
+        "ROW_STRIDE=%u\n"
+        "PAIR_LSIZE=%u\n"
+        "FRAME_BYTES=%u\n"
+        "NON_SENTINEL=%u\n"
+        "CRC32=0x%08x\n"
+        "SRO0 busy=%u iflg0=0x%x iflg1=0x%x bresp0=0x%x bresp1=0x%x ms=%u non_a5=%u\n"
+        "SEN  busy=%u iflg0=0x%x iflg1=0x%x bresp0=0x%x bresp1=0x%x ms=%u non_a5=%u\n"
+        "FIRST32=",
+        LANTERN_FW_ID_STR, (unsigned)res.captured, src_name,
+        (unsigned)res.width_px, (unsigned)res.height_lines,
+        (unsigned)res.stride_bytes, (unsigned)lsize,
+        (unsigned)res.frame_bytes, (unsigned)res.non_sentinel_bytes, (unsigned)res.crc32,
+        (unsigned)att_sro.skipped_busy, (unsigned)att_sro.intflg0, (unsigned)att_sro.intflg1,
+        (unsigned)att_sro.bresp0, (unsigned)att_sro.bresp1, (unsigned)att_sro.elapsed_ms, (unsigned)att_sro.non_sentinel,
+        (unsigned)att_sen.skipped_busy, (unsigned)att_sen.intflg0, (unsigned)att_sen.intflg1,
+        (unsigned)att_sen.bresp0, (unsigned)att_sen.bresp1, (unsigned)att_sen.elapsed_ms, (unsigned)att_sen.non_sentinel);
+    for (size_t i = 0; i < 32U && i < frame_bytes && pos + 8U < cap; i++) {
+        pos += (size_t)snprintf(g_export_buf + pos, cap - pos, "%02x", (unsigned)g_frame_pool[i]);
+    }
+    if (pos + 2U < cap) g_export_buf[pos++] = '\n';
+
+    char txt_path[64];
+    txt_path[0] = '\0';
+    int wrc = kern_broker_file_write("\\DATA\\RAWTEST.TXT", g_export_buf, pos, txt_path, sizeof(txt_path));
+    if (!res.out_path[0]) {
+        strncpy(res.out_path, txt_path[0] ? txt_path : "\\DATA\\RAWTEST.TXT", sizeof(res.out_path) - 1);
+    }
+    if (res.captured) {
+        snprintf(res.detail, sizeof(res.detail), "CAPTURED via %s %ux%u (%u B) -> RAWTEST.BIN",
+                 src_name, (unsigned)res.width_px, (unsigned)res.height_lines,
+                 (unsigned)res.non_sentinel_bytes);
+    } else {
+        snprintf(res.detail, sizeof(res.detail), "NO PIXELS (SRO iflg=0x%x SEN iflg=0x%x) -> RAWTEST.TXT",
+                 (unsigned)res.sro_intflg, (unsigned)res.sen_intflg);
+    }
+
+    job->state         = (wrc == 0) ? (uint8_t)LANTERN_JOB_DONE : (uint8_t)LANTERN_JOB_FAILED;
+    job->finished_ms   = kern_time_ms();
+    job->result_code   = wrc;
+    job->export_state  = (wrc == 0) ? (uint8_t)LANTERN_EXPORT_DONE : (uint8_t)LANTERN_EXPORT_FAILED;
+    job->result_vocab  = res.captured ? (uint8_t)LANTERN_RES_OK : (uint8_t)LANTERN_RES_UNAVAILABLE;
+    job->bytes_written = res.captured ? res.frame_bytes : (uint32_t)pos;
+    strncpy(job->detail, res.detail, sizeof(job->detail) - 1);
+    lantern_log_printf("INST: raw_tap %s\n", res.detail);
     if (out) *out = res;
     return wrc;
 }

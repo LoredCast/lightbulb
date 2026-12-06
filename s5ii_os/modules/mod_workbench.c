@@ -38,9 +38,11 @@ static uint32_t     g_last_exp_job = 0;
 static bool         g_have_diff    = false;
 static bool         g_have_raw     = false;
 static bool         g_have_bench   = false;
+static bool         g_have_tap     = false;
 static lantern_regdiff_t           g_diff;
 static lantern_raw_probe_summary_t g_raw_sum;
 static lantern_sd_bench_result_t   g_sd_bench;
+static lantern_raw_tap_result_t    g_raw_tap;
 static char         g_last_export_path[64];
 static char         g_msg[96];
 static uint8_t      g_msg_col      = LCOL_CYAN;
@@ -171,17 +173,37 @@ static void wb_do_sd_bench(void)
 {
     if (!g_svc || !g_svc->capture_sd_bench) return;
     const lantern_theme_t *th = g_svc->get_theme();
-    snprintf(g_msg, sizeof(g_msg), "Running 32 MiB SD Write Benchmark (please wait)...");
+    snprintf(g_msg, sizeof(g_msg), "Sweeping SD Write 64K/256K/1M/4M (16 MiB each)...");
     g_msg_col = th->warn;
     wb_render();
 
-    int rc = g_svc->capture_sd_bench(32U, &g_sd_bench);
+    int rc = g_svc->capture_sd_bench(16U, &g_sd_bench);
     if (rc == 0) {
         g_have_bench = true;
-        snprintf(g_msg, sizeof(g_msg), "SDBENCH OK: %s", g_sd_bench.detail);
+        snprintf(g_msg, sizeof(g_msg), "SDBENCH: %s", g_sd_bench.detail);
         g_msg_col = (g_sd_bench.mbps_x10 >= 550U) ? th->ok : th->warn;
     } else {
         snprintf(g_msg, sizeof(g_msg), "SDBENCH FAILED rc=%d", rc);
+        g_msg_col = th->err;
+    }
+    wb_refresh_summary();
+}
+
+static void wb_do_raw_tap(void)
+{
+    if (!g_svc || !g_svc->capture_raw_tap_1frame) return;
+    const lantern_theme_t *th = g_svc->get_theme();
+    snprintf(g_msg, sizeof(g_msg), "Arming 1-frame parallel Bayer tap (SRO0/SEN)...");
+    g_msg_col = th->warn;
+    wb_render();
+
+    int rc = g_svc->capture_raw_tap_1frame(&g_raw_tap);
+    if (rc == 0) {
+        g_have_tap = true;
+        snprintf(g_msg, sizeof(g_msg), "RAWTAP: %s", g_raw_tap.detail);
+        g_msg_col = g_raw_tap.captured ? th->ok : th->warn;
+    } else {
+        snprintf(g_msg, sizeof(g_msg), "RAWTAP FAILED rc=%d", rc);
         g_msg_col = th->err;
     }
     wb_refresh_summary();
@@ -331,51 +353,55 @@ static void wb_render(void)
             g_svc->disp_draw_text_ex(20, 158 + (int)i * row_h, line, col, LCOL_TRANSP, 1, sy_row);
         }
     } else {
-        /* Tab 3: Direct Internal Bayer RAW Lab (Gates G1 & G3) */
-        const char *ritems[4] = {
+        /* Tab 3: Direct Internal Bayer RAW Lab (Gates G1, G2, G3) */
+        const char *ritems[5] = {
             "1. Read-Only RAW HW Probe -> \\DATA\\RAWPROBE.TXT",
-            "2. SD Sustained Write Bench (32 MiB) -> SDBENCH.TXT",
-            "3. Passive Frame Probe (Live PWCH0 + vdtime)",
-            "4. Return to Home",
+            "2. SD Write Bench (64K/256K/1M/4M) -> SDBENCH.TXT",
+            "3. 1-Frame Parallel Bayer Tap -> RAWTEST.BIN/TXT",
+            "4. Passive Frame Probe (Live PWCH0 + vdtime)",
+            "5. Return to Home",
         };
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             bool sel = (g_raw_sel == i);
-            int y = 130 + i * 44;
-            g_svc->disp_fill_rect(20, y, 680, 38, sel ? th->sel_bg : th->card_bg);
-            g_svc->disp_draw_rect(20, y, 680, 38, sel ? th->sel_border : th->border);
-            g_svc->disp_draw_text_ex(34, y + 11, ritems[i],
+            int y = 128 + i * 38;
+            g_svc->disp_fill_rect(20, y, 680, 34, sel ? th->sel_bg : th->card_bg);
+            g_svc->disp_draw_rect(20, y, 680, 34, sel ? th->sel_border : th->border);
+            g_svc->disp_draw_text_ex(34, y + 9, ritems[i],
                                      sel ? th->sel_fg : th->fg, LCOL_TRANSP, 1, 2);
         }
 
-        g_svc->disp_fill_rect(20, 314, 680, 108, th->panel_bg);
-        g_svc->disp_draw_rect(20, 314, 680, 108, th->border);
+        g_svc->disp_fill_rect(20, 322, 680, 104, th->panel_bg);
+        g_svc->disp_draw_rect(20, 322, 680, 104, th->border);
 
         char l1[96], l2[96], l3[96];
         if (g_have_raw) {
-            snprintf(l1, sizeof(l1), "G1 RAWPROBE: SEN=%u SRO=%u B2B=%u first=%s B2R0=0x%lx",
+            snprintf(l1, sizeof(l1), "G1 PROBE: SEN=%u SRO=%u B2B=%u first=%s B2R0=0x%lx",
                      (unsigned)g_raw_sum.sen_active_cnt, (unsigned)g_raw_sum.sro_active_cnt,
                      (unsigned)g_raw_sum.b2b_active_cnt,
                      g_raw_sum.first_active_name[0] ? g_raw_sum.first_active_name : "INLINE",
                      (unsigned long)g_raw_sum.b2r0_addr);
         } else {
-            snprintf(l1, sizeof(l1), "G1 RAWPROBE: (not run) - safe read-only SEN/SRO/B2B/B2R dump");
+            snprintf(l1, sizeof(l1), "G1 PROBE: (not run) - safe read-only SEN/SRO/B2B/B2R dump");
         }
         if (g_have_bench) {
-            snprintf(l2, sizeof(l2), "G3 SDBENCH : %u.%u MB/s | min=%u avg=%u max=%u ms (%u chks)",
+            snprintf(l2, sizeof(l2), "G3 BENCH: Best %u.%uMB/s @%uK | 64K:%u.%u 256K:%u.%u 1M:%u.%u 4M:%u.%u",
                      (unsigned)(g_sd_bench.mbps_x10 / 10U), (unsigned)(g_sd_bench.mbps_x10 % 10U),
-                     (unsigned)g_sd_bench.min_chunk_ms, (unsigned)g_sd_bench.avg_chunk_ms,
-                     (unsigned)g_sd_bench.max_chunk_ms, (unsigned)g_sd_bench.chunks_written);
-            snprintf(l3, sizeof(l3), "RAW 24p Fit: 2K-raw:%s  2K-2:1:%s  3K-2:1:%s",
-                     (g_sd_bench.mbps_x10 >= 1000U) ? "PASS" : "SLOW",
-                     (g_sd_bench.mbps_x10 >= 550U)  ? "PASS" : "SLOW",
-                     (g_sd_bench.mbps_x10 >= 1150U) ? "PASS" : "SLOW");
+                     (unsigned)g_sd_bench.best_chunk_kib,
+                     (unsigned)(g_sd_bench.sweep_mbps_x10[0] / 10U), (unsigned)(g_sd_bench.sweep_mbps_x10[0] % 10U),
+                     (unsigned)(g_sd_bench.sweep_mbps_x10[1] / 10U), (unsigned)(g_sd_bench.sweep_mbps_x10[1] % 10U),
+                     (unsigned)(g_sd_bench.sweep_mbps_x10[2] / 10U), (unsigned)(g_sd_bench.sweep_mbps_x10[2] % 10U),
+                     (unsigned)(g_sd_bench.sweep_mbps_x10[3] / 10U), (unsigned)(g_sd_bench.sweep_mbps_x10[3] % 10U));
         } else {
-            snprintf(l2, sizeof(l2), "G3 SDBENCH : (not run) - streams 32 MiB to \\DATA\\SDBENCH.BIN");
-            snprintf(l3, sizeof(l3), "Targets 24p: 2K-raw 98.3 MB/s | 2K-2:1 ~55 MB/s | 3K-2:1 ~115 MB/s");
+            snprintf(l2, sizeof(l2), "G3 BENCH: (not run) - sweeps 64K/256K/1M/4M direct dfs_write");
         }
-        g_svc->disp_draw_text_ex(30, 326, l1, g_have_raw ? th->ok : th->fg_dim, LCOL_TRANSP, 1, 2);
-        g_svc->disp_draw_text_ex(30, 356, l2, g_have_bench ? th->accent : th->fg_dim, LCOL_TRANSP, 1, 2);
-        g_svc->disp_draw_text_ex(30, 386, l3, g_have_bench ? th->ok : th->fg_dim, LCOL_TRANSP, 1, 2);
+        if (g_have_tap) {
+            snprintf(l3, sizeof(l3), "G2 TAP  : %s", g_raw_tap.detail);
+        } else {
+            snprintf(l3, sizeof(l3), "G2 TAP  : (not run) - self-restoring 1-frame SRO0/SEN parallel tap");
+        }
+        g_svc->disp_draw_text_ex(30, 332, l1, g_have_raw ? th->ok : th->fg_dim, LCOL_TRANSP, 1, 2);
+        g_svc->disp_draw_text_ex(30, 362, l2, g_have_bench ? th->accent : th->fg_dim, LCOL_TRANSP, 1, 2);
+        g_svc->disp_draw_text_ex(30, 392, l3, (g_have_tap && g_raw_tap.captured) ? th->ok : th->fg_dim, LCOL_TRANSP, 1, 2);
     }
 
     /* Footer */
@@ -428,12 +454,12 @@ static bool wb_tick(void)
                 break;
             case LBTN_UP:
                 if (g_tab == WB_TAB_WORKFLOW) g_menu_sel = (g_menu_sel + 4) % 5;
-                else if (g_tab == WB_TAB_RAWLAB) g_raw_sel = (g_raw_sel + 3) % 4;
+                else if (g_tab == WB_TAB_RAWLAB) g_raw_sel = (g_raw_sel + 4) % 5;
                 else if (g_tab == WB_TAB_DIFF && g_diff_scroll > 0) g_diff_scroll--;
                 break;
             case LBTN_DOWN:
                 if (g_tab == WB_TAB_WORKFLOW) g_menu_sel = (g_menu_sel + 1) % 5;
-                else if (g_tab == WB_TAB_RAWLAB) g_raw_sel = (g_raw_sel + 1) % 4;
+                else if (g_tab == WB_TAB_RAWLAB) g_raw_sel = (g_raw_sel + 1) % 5;
                 else if (g_tab == WB_TAB_DIFF) g_diff_scroll++;
                 break;
             case LBTN_PLAY:
@@ -456,9 +482,10 @@ static bool wb_tick(void)
                 } else if (g_tab == WB_TAB_RAWLAB) {
                     if (g_raw_sel == 0) wb_do_raw_probe();
                     else if (g_raw_sel == 1) wb_do_sd_bench();
-                    else if (g_raw_sel == 2) wb_do_frame_probe();
-                    else if (g_raw_sel == 3) {
-                        g_status = (g_have_diff || g_have_raw || g_have_bench) ? MOD_RESULT_READY : MOD_IDLE;
+                    else if (g_raw_sel == 2) wb_do_raw_tap();
+                    else if (g_raw_sel == 3) wb_do_frame_probe();
+                    else if (g_raw_sel == 4) {
+                        g_status = (g_have_diff || g_have_raw || g_have_bench || g_have_tap) ? MOD_RESULT_READY : MOD_IDLE;
                         return false;
                     }
                 }
@@ -496,6 +523,7 @@ const char *mod_workbench_last_export_path(void) { return g_last_export_path; }
 uint32_t mod_workbench_last_export_job(void) { return g_last_exp_job; }
 const lantern_raw_probe_summary_t *mod_workbench_last_raw_probe(void) { return g_have_raw ? &g_raw_sum : NULL; }
 const lantern_sd_bench_result_t *mod_workbench_last_sd_bench(void) { return g_have_bench ? &g_sd_bench : NULL; }
+const lantern_raw_tap_result_t *mod_workbench_last_raw_tap(void) { return g_have_tap ? &g_raw_tap : NULL; }
 
 const lantern_module_t g_mod_workbench = {
     .id            = 0,
