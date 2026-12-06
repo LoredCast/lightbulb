@@ -32,6 +32,7 @@ static size_t   g_raw_pool_cap = 0;
 static char    *g_raw_txt      = NULL;
 static size_t   g_raw_txt_cap  = 0;
 static uint64_t g_last_keepalive_tick = 0;
+static uint64_t g_last_gr1_check_tick = 0;
 
 void kern_raw_keepalive_tick(void)
 {
@@ -42,32 +43,12 @@ void kern_raw_keepalive_tick(void)
         g_last_keepalive_tick = now;
         kern_disp_anti_clear_tick();
     }
+    /* Keep stock GR1/GR2 (AF boxes, peaking, camera OSD) suppressed during REC */
+    if (now >= g_last_gr1_check_tick + 32ULL * S5II_TICKS_PER_MS) {
+        g_last_gr1_check_tick = now;
+        kern_broker_disp_keep_gr1_hidden();
+    }
 #endif
-}
-
-static void raw_live_set(uint32_t state, uint32_t frames, uint32_t dropped,
-                         uint32_t fps_x10, uint32_t sd_mbps_x10, uint32_t enc_us,
-                         uint32_t elapsed_ms, uint64_t bytes,
-                         uint16_t width, uint16_t height,
-                         uint8_t codec_id, uint8_t crop_id, uint8_t rec_mode, uint8_t stop_reason)
-{
-    lantern_raw_live_t *lv = kern_raw_live_ptr();
-    if (!lv) return;
-    lv->magic       = LANTERN_RAW_LIVE_MAGIC;
-    lv->state       = state;
-    lv->frames      = frames;
-    lv->dropped     = dropped;
-    lv->fps_x10     = fps_x10;
-    lv->sd_mbps_x10 = sd_mbps_x10;
-    lv->enc_us      = enc_us;
-    lv->elapsed_ms  = elapsed_ms;
-    lv->bytes       = bytes;
-    lv->width       = width;
-    lv->height      = height;
-    lv->codec_id    = codec_id;
-    lv->crop_id     = crop_id;
-    lv->rec_mode    = rec_mode;
-    lv->stop_reason = stop_reason;
 }
 
 void kern_raw_rec_init(void *frame_pool, size_t frame_pool_bytes,
@@ -612,8 +593,6 @@ static uint32_t pick_next_clip_index(void)
 
 static bool poll_user_stop_btn(void)
 {
-    if (kern_poll_raw_stop_cmd()) return true;
-    if (!kern_os_is_visible()) return false; /* Headless USB mode: don't intercept camera buttons! */
     kern_input_poll_hw();
     lantern_input_ev_t ev;
     while (kern_input_pop(&ev)) {
@@ -812,9 +791,8 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     uint64_t last_frame_ticks  = 0;
     uint64_t logical_bytes     = sizeof(fhdr);
 
-    raw_live_set(1U, 0U, 0U, 0U, 0U, 0U, 0U, logical_bytes,
-                 (uint16_t)g.w_px, (uint16_t)height,
-                 cfg->codec_id, cfg->crop_id, cfg->rec_mode, 0U);
+    /* Ensure stock GR1/GR2 (AF boxes & camera OSD) stay suppressed for the entire recording */
+    kern_broker_disp_keep_gr1_hidden();
 
     if (cfg->rec_mode == S5RV_REC_BURST) {
         /* ==================== BURST MODE (DDR Max-FPS) ==================== */
@@ -853,10 +831,6 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             if (frames == 0U) first_frame_ticks = t_done;
             last_frame_ticks = t_done;
             frames++;
-            raw_live_set(1U, frames, dropped, 240U, 0U, 0U,
-                         (uint32_t)((t_done - t_rec_start) / S5II_TICKS_PER_MS),
-                         logical_bytes, (uint16_t)g.w_px, (uint16_t)height,
-                         cfg->codec_id, cfg->crop_id, cfg->rec_mode, 0U);
             if (poll_user_stop_btn()) break;
         }
 
@@ -898,9 +872,6 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             logical_bytes += sizeof(fr) + plen;
 
             uint32_t el_ms = (uint32_t)((lantern_cntvct() - t_rec_start) / S5II_TICKS_PER_MS);
-            raw_live_set(2U, i + 1U, dropped, 0U, 0U, enc_us, el_ms, logical_bytes,
-                         (uint16_t)g.w_px, (uint16_t)height,
-                         cfg->codec_id, cfg->crop_id, cfg->rec_mode, 0U);
             if (cb && ((i & 3U) == 0U || i + 1U == frames)) {
                 lantern_raw_rec_progress_t prog;
                 memset(&prog, 0, sizeof(prog));
@@ -1005,9 +976,6 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             uint32_t el_ms   = (uint32_t)(dt / S5II_TICKS_PER_MS);
             uint32_t fps10   = (uint32_t)(((uint64_t)frames * S5II_CNTVCT_HZ * 10ULL) / dt);
             uint32_t mbps10  = (uint32_t)((logical_bytes * 240ULL) / dt);
-            raw_live_set(1U, frames, dropped, fps10, mbps10, enc_us, el_ms, logical_bytes,
-                         (uint16_t)g.w_px, (uint16_t)height,
-                         cfg->codec_id, cfg->crop_id, cfg->rec_mode, 0U);
 
             if (cb && ((frames <= 2U) || (frames % 3U) == 0U || !will_cont)) {
                 lantern_raw_rec_progress_t prog;
@@ -1105,11 +1073,6 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     actual_txt[0] = '\0';
     (void)kern_broker_file_write(txt_req, g_raw_txt, pos, actual_txt, sizeof(actual_txt));
     strncpy(res.txt_path, actual_txt[0] ? actual_txt : txt_req, sizeof(actual_txt) - 1);
-
-    raw_live_set(frc == 0 ? 3U : 4U, res.frames_recorded, res.frames_dropped,
-                 res.fps_x10, res.sd_mbps_x10, res.avg_enc_us, res.duration_ms,
-                 res.total_bytes, (uint16_t)res.width_px, (uint16_t)res.height_lines,
-                 res.codec_id, res.crop_id, res.rec_mode, res.stop_reason);
 
     snprintf(res.detail, sizeof(res.detail), "%s %uF %u.%ufps enc=%ums %u.%uMB/s -> RAW%03u",
              s5rv_codec_name((s5rv_codec_t)cfg->codec_id),

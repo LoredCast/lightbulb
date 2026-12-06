@@ -21,8 +21,6 @@ constexpr uint32_t HANDLER_STOCK = 0xAA0003E4, SITE_A_OK = 0x97FFFCAC, SITE_A_HO
 constexpr uint32_t BRANCH_WORD = 0x17FFFF4C;
 // rig.py defaults: warp, background mode, hide GR1, audio
 constexpr uint32_t PARAM0 = (1u << 16) | (1u << 18) | (1u << 21) | (1u << 22);
-// Headless USB RAW daemon: background mode + headless (no GR1 hide, no UI, no button hook)
-constexpr uint32_t PARAM0_HEADLESS = (1u << 18) | (1u << 27);
 
 std::vector<uint8_t> le(uint64_t v, int n) {
   std::vector<uint8_t> b;
@@ -64,9 +62,9 @@ ToolOutput boot_plan() {
   return o;
 }
 
-Result<ToolOutput> boot(S5Protocol& cam, bool warm, const StepProgress& progress, bool headless) {
+Result<ToolOutput> boot(S5Protocol& cam, bool warm, const StepProgress& progress) {
   ToolOutput o;
-  o.command = headless ? "native boot (headless)" : "native boot";
+  o.command = "native boot";
   auto say = [&](const std::string& s) { o.out += s + "\n"; };
   auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
 
@@ -109,8 +107,8 @@ Result<ToolOutput> boot(S5Protocol& cam, bool warm, const StepProgress& progress
              0.15f + 0.65f * float(done) / float(std::max<size_t>(1, total)));
     }));
   }
-  prog(headless ? "Arming headless RAW daemon" : "Arming boot trigger", 0.85f);
-  LB_TRY(cam.write_block(PARAM0_VA, le(headless ? PARAM0_HEADLESS : PARAM0, 8)));
+  prog("Arming boot trigger", 0.85f);
+  LB_TRY(cam.write_block(PARAM0_VA, le(PARAM0, 8)));
   LB_TRY(cam.write_block(0x11FCF02C0, le(0, 4)));
 
   NB_READ(hb, cam.read_bytes75(HANDLER_VA, 4));

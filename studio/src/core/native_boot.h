@@ -10,7 +10,7 @@
 
 namespace lb::native {
 
-Result<ToolOutput> boot(S5Protocol& cam, bool warm, const StepProgress& progress = {}, bool headless = false);
+Result<ToolOutput> boot(S5Protocol& cam, bool warm, const StepProgress& progress = {});
 ToolOutput boot_plan();  // what a dry run prints
 Result<ToolOutput> isp_audit(S5Protocol& cam, std::string& raw_json_out);
 

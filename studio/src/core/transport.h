@@ -58,7 +58,6 @@ class Link {
   // Higher-level camera commands.
   virtual Result<ToolOutput> boot(bool dry_run, bool warm) = 0;
   virtual Result<ToolOutput> boot(bool dry_run, bool warm, const StepProgress& /*progress*/) { return boot(dry_run, warm); }
-  virtual Result<ToolOutput> boot_headless(bool warm, const StepProgress& progress = {}) { return boot(false, warm, progress); }
   virtual Result<ToolOutput> rig(RigAction a) = 0;
   virtual Result<ToolOutput> isp_audit(std::string& raw_json_out) = 0;
 

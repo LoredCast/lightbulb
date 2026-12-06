@@ -150,9 +150,7 @@ int      kern_raw_fmt_probe(lantern_raw_fmt_result_t *out);
 int      kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *out,
                          lantern_raw_rec_cb_t cb, void *cb_ctx);
 void     kern_raw_keepalive_tick(void);
-bool     kern_poll_raw_stop_cmd(void);
 bool     kern_os_is_visible(void);
-lantern_raw_live_t *kern_raw_live_ptr(void);
 const uint8_t *kern_inst_frame_pool_ptr(size_t *out_bytes);
 size_t   kern_inst_format_regs_csv(char *buf, size_t cap, uint32_t snap_a, uint32_t snap_b);
 /* A3/A4: Async job generation & late-completion isolation */

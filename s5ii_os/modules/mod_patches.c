@@ -18,7 +18,7 @@
 #include "lantern_mod.h"
 #include "lantern_patch.h"
 
-#define PATCH_VIS_ROWS   7
+#define PATCH_VIS_ROWS   5
 #define PATCH_MAX_ROWS   (LANTERN_MAX_PATCHES + 6U)
 
 typedef enum {
@@ -267,81 +267,60 @@ static void render_patches(void)
     if (g_sel >= g_scroll + PATCH_VIS_ROWS) g_scroll = g_sel - PATCH_VIS_ROWS + 1;
     if (g_scroll < 0) g_scroll = 0;
 
-    int sy_font = s->ui_large_font ? 2 : 1;
-    int ty_off  = s->ui_large_font ? 9 : 13;
+    int sx_font = s->ui_large_font ? 2 : 1;
+    int sy_font = 2;
 
     kern_disp_clear(th->bg);
 
-    /* Top Header (y=0..40) */
-    kern_disp_fill_rect(0, 0, 720, 40, th->header_bg);
-    kern_disp_fill_rect(0, 40, 720, 1, th->border);
-    kern_disp_draw_text_ex(16, 8, "CAMERA PATCHES", th->fg, LCOL_TRANSP, 2, 2);
+    /* Top Header (y=0..46) */
+    kern_disp_fill_rect(0, 0, 720, 46, th->header_bg);
+    kern_disp_fill_rect(0, 46, 720, 2, th->accent);
+    kern_disp_draw_text_ex(18, 14, "CAMERA PATCHES", th->fg, LCOL_TRANSP, 2, 2);
 
-    char badge[32];
+    char badge[24];
     if (!isp.preconditions_ok) {
-        snprintf(badge, sizeof(badge), "GUARD FAIL");
-        kern_disp_fill_rect(572, 6, 136, 28, th->err);
+        snprintf(badge, sizeof(badge), "GUARD ERR");
+        kern_disp_draw_text_ex(536, 14, badge, th->err, LCOL_TRANSP, 2, 2);
     } else {
         snprintf(badge, sizeof(badge), "%u/%u ON", (unsigned)isp.active_patches, (unsigned)kern_patches_count());
-        kern_disp_fill_rect(572, 6, 136, 28, isp.active_patches ? th->warn : th->ok);
+        kern_disp_draw_text_ex(564, 14, badge, isp.active_patches ? th->warn : th->ok, LCOL_TRANSP, 2, 2);
     }
-    kern_disp_draw_text_ex(582, s->ui_large_font ? 12 : 16, badge, LCOL_BLACK, LCOL_TRANSP, 1, sy_font);
 
-    /* Live Hardware Readback Strip (all 5 proven-active V-Log stages) */
-    kern_disp_fill_rect(12, 44, 696, 46, th->panel_bg);
-    kern_disp_draw_rect(12, 44, 696, 46, th->border);
-
-    char line1[96], line2[96];
-    snprintf(line1, sizeof(line1), "3DNR: W=%u %s  |  YNR:%s  EdgeNR:%s  |  GUARD:%s",
-             (unsigned)isp.tdnr0_wght0,
-             (isp.tdnr_alphasel & 1U) ? "BYP" : "AUTO",
-             (isp.r2y_ynr_ctl & 3U) ? "ON" : "OFF",
-             (isp.r2y_edgenr_ctl & 1U) ? "ON" : "OFF",
-             isp.preconditions_ok ? "OK" : "FAIL");
-    snprintf(line2, sizeof(line2), "SHARP(H/M/L): %u/%u/%u  |  ChromaNR:%s  HPF:%s  |  %s",
-             (unsigned)(isp.r2y_high_edge & 1U),
-             (unsigned)(isp.r2y_med_edge & 1U),
-             (unsigned)(isp.r2y_low_edge & 1U),
-             (isp.cnr_otf_c_en & 1U) ? "ON" : "OFF",
-             (isp.b2r_hpf_ctl & 1U) ? "ON" : "OFF",
-             isp.imx410_label);
-    kern_disp_draw_text_ex(22, s->ui_large_font ? 49 : 53, line1, isp.preconditions_ok ? th->accent : th->err, LCOL_TRANSP, 1, sy_font);
-    kern_disp_draw_text_ex(22, s->ui_large_font ? 69 : 72, line2, th->fg, LCOL_TRANSP, 1, sy_font);
-
-    /* Category Filter Tabs Bar (y=94..120) */
-    static const int k_tab_w[LPATCH_GRP_COUNT] = { 84, 124, 144, 144, 176 };
-    int tx = 12;
+    /* Clean Single-Line Category Tabs (y=54..90) */
+    static const char *const k_grp_short[LPATCH_GRP_COUNT] = { "ALL", "NR", "SHARP", "MODES", "EXP" };
+    static const int k_tab_w[LPATCH_GRP_COUNT] = { 96, 92, 134, 134, 108 };
+    int tx = 18;
     for (uint8_t g = 0; g < LPATCH_GRP_COUNT; g++) {
         bool act = (g == g_group);
         uint8_t tbg = act ? th->sel_bg : th->panel_bg;
         uint8_t tfg = act ? th->sel_fg : th->fg_dim;
-        kern_disp_fill_rect(tx, 94, k_tab_w[g], 26, tbg);
-        kern_disp_draw_rect(tx, 94, k_tab_w[g], 26, act ? th->sel_border : th->border);
-        kern_disp_draw_text_ex(tx + 14, s->ui_large_font ? 99 : 103, kern_patches_group_label(g), tfg, LCOL_TRANSP, 1, sy_font);
-        tx += k_tab_w[g] + 6;
+        kern_disp_fill_rect(tx, 54, k_tab_w[g], 36, tbg);
+        kern_disp_draw_rect(tx, 54, k_tab_w[g], 36, act ? th->sel_border : th->border);
+        kern_disp_draw_text_ex(tx + 14, 64, k_grp_short[g], tfg, LCOL_TRANSP, 2, 2);
+        tx += k_tab_w[g] + 10;
     }
 
     static const char *const k_mp_names[5] = {
-        "STOCK (CAMERA DEFAULT)",
-        "CLEAN 3DNR ONLY (DRAM)",
-        "ALL NR+SHARP OFF (SW)",
-        "TEST: MAX SMOOTH (DRAM)",
+        "STOCK",
+        "3DNR OFF",
+        "ALL OFF",
+        "MAX SMOOTH",
         "CUSTOM",
     };
 
-    /* Dynamic Scrollable Patch List (y=126..392) */
+    /* Spacious Scrollable Patch List (5 tall 52px rows, y=98..388, bold 16x16!) */
     for (int v = 0; v < PATCH_VIS_ROWS; v++) {
         int i = g_scroll + v;
         if (i >= g_row_count) break;
         const patch_row_t *r = &g_rows[i];
-        int y = 126 + v * 38;
+        int y = 98 + v * 58;
         bool sel = (i == g_sel);
-        uint8_t rbg = sel ? th->sel_bg : th->panel_bg;
+        uint8_t rbg = sel ? th->sel_bg : th->card_bg;
         uint8_t rfg = sel ? th->sel_fg : th->fg;
         uint8_t vfg = sel ? th->sel_fg : th->accent;
 
-        char label[44];
-        char val[32];
+        char label[28];
+        char val[18];
         label[0] = '\0';
         val[0] = '\0';
 
@@ -356,8 +335,8 @@ static void render_patches(void)
             case RK_PATCH: {
                 const lantern_patch_t *p = kern_patches_get(r->patch_idx);
                 if (p) {
-                    snprintf(label, sizeof(label), "%s", p->name);
-                    snprintf(val, sizeof(val), "%s", p->choices[p->cur_choice].label);
+                    snprintf(label, sizeof(label), "%.22s", p->name);
+                    snprintf(val, sizeof(val), "%.14s", p->choices[p->cur_choice].label);
                     if (!sel) vfg = (p->cur_choice != 0U) ? th->warn : th->accent;
                 }
                 break;
@@ -368,25 +347,25 @@ static void render_patches(void)
                 if (!sel) vfg = th->fg_dim;
                 break;
             case RK_TDNR_SCOPE:
-                snprintf(label, sizeof(label), "3DNR Table Scope");
-                snprintf(val, sizeof(val), "%s", s->tdnr_all_floor ? "NR -5..+2 (0..7)" : "NR -5 ONLY (0)");
+                snprintf(label, sizeof(label), "3DNR Scope");
+                snprintf(val, sizeof(val), "%s", s->tdnr_all_floor ? "NR -5..+2" : "NR -5 ONLY");
                 break;
             case RK_KEEP_ON_EXIT:
-                snprintf(label, sizeof(label), "When Exiting OS");
-                snprintf(val, sizeof(val), "%s", s->tdnr_keep_on_exit ? "KEEP PATCHES ON" : "RESTORE STOCK");
+                snprintf(label, sizeof(label), "On Exit OS");
+                snprintf(val, sizeof(val), "%s", s->tdnr_keep_on_exit ? "KEEP ON" : "STOCK");
                 break;
             case RK_EXIT_TO_REC:
-                snprintf(label, sizeof(label), "[REC] Keep Patches & Exit OS");
-                snprintf(val, sizeof(val), "AF-ON+DISP REBOOTS");
+                snprintf(label, sizeof(label), "Keep & Exit OS");
+                snprintf(val, sizeof(val), "PRESS SET");
                 if (!sel) vfg = th->ok;
                 break;
             case RK_SAVE_SD:
-                snprintf(label, sizeof(label), "[SAVE] Save Patches to SD");
+                snprintf(label, sizeof(label), "Save to SD");
                 snprintf(val, sizeof(val), "PRESS SET");
                 if (!sel) vfg = th->ok;
                 break;
             case RK_RESTORE_ALL:
-                snprintf(label, sizeof(label), "[RESET] Restore All Stock");
+                snprintf(label, sizeof(label), "Restore Stock");
                 snprintf(val, sizeof(val), "PRESS SET");
                 if (!sel) vfg = th->ok;
                 break;
@@ -394,34 +373,35 @@ static void render_patches(void)
                 break;
         }
 
-        kern_disp_fill_rect(14, y, 682, 34, rbg);
-        kern_disp_draw_rect(14, y, 682, 34, sel ? th->sel_border : th->border);
-        kern_disp_draw_text_ex(24, y + ty_off, label, rfg, LCOL_TRANSP, 1, sy_font);
-        kern_disp_draw_text_ex(378, y + ty_off, val, vfg, LCOL_TRANSP, 1, sy_font);
+        kern_disp_fill_rect(18, y, 676, 52, rbg);
+        kern_disp_draw_rect(18, y, 676, 52, sel ? th->sel_border : th->border);
+        if (sel) kern_disp_draw_rect(19, y + 1, 674, 50, th->sel_border);
+        kern_disp_draw_text_ex(30, y + 18, label, rfg, LCOL_TRANSP, sx_font, sy_font);
+        kern_disp_draw_text_ex(432, y + 18, val, vfg, LCOL_TRANSP, sx_font, sy_font);
     }
 
     /* Scrollbar */
     if (g_row_count > PATCH_VIS_ROWS) {
-        int sb_y = 126, sb_h = PATCH_VIS_ROWS * 38 - 4;
+        int sb_y = 98, sb_h = PATCH_VIS_ROWS * 58 - 6;
         kern_disp_fill_rect(702, sb_y, 6, sb_h, th->border);
         int th_h = (sb_h * PATCH_VIS_ROWS) / g_row_count;
-        if (th_h < 18) th_h = 18;
+        if (th_h < 22) th_h = 22;
         int th_y = sb_y + (sb_h * g_scroll) / g_row_count;
         if (th_y + th_h > sb_y + sb_h) th_y = sb_y + sb_h - th_h;
         kern_disp_fill_rect(702, th_y, 6, th_h, th->accent);
     }
 
-    /* Plain-English Status / Description Banner (y=398..434) */
-    kern_disp_fill_rect(12, 398, 696, 34, th->panel_bg);
-    kern_disp_draw_rect(12, 398, 696, 34, th->border);
-    kern_disp_draw_text_ex(20, s->ui_large_font ? 407 : 411, g_banner, g_banner_col, LCOL_TRANSP, 1, sy_font);
+    /* Clean Status Banner (y=390..426) */
+    kern_disp_fill_rect(18, 390, 684, 36, th->panel_bg);
+    kern_disp_draw_rect(18, 390, 684, 36, th->border);
+    kern_disp_draw_text_ex(28, 400, g_banner, g_banner_col, LCOL_TRANSP, 1, 2);
 
-    /* Footer (y=440..480) */
-    kern_disp_fill_rect(0, 440, 720, 40, th->header_bg);
-    kern_disp_fill_rect(0, 440, 720, 1, th->border);
-    kern_disp_draw_text_ex(14, s->ui_large_font ? 452 : 456,
-        "UP/DN:Select  L/R/SET:Toggle  DISP:Tab  Q:Home",
-        th->fg_dim, LCOL_TRANSP, 1, sy_font);
+    /* Footer (y=434..480) */
+    kern_disp_fill_rect(0, 434, 720, 46, th->header_bg);
+    kern_disp_fill_rect(0, 434, 720, 2, th->border);
+    kern_disp_draw_text_ex(18, 449,
+        "U/D:Sel L/R:Chg DISP:Tab Q:Home",
+        th->fg_dim, LCOL_TRANSP, 2, 2);
     kern_disp_commit();
 }
 

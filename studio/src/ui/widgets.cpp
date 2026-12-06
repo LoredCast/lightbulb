@@ -193,7 +193,7 @@ void Badge(const char* text, ImU32 color) {
   float y = p.y + (line - (ts.y + pad.y * 2)) * 0.5f;
   ImU32 bg = (color & 0x00FFFFFF) | (36u << 24);
   auto* dl = ImGui::GetWindowDrawList();
-  dl->AddRectFilled({p.x, y}, {p.x + ts.x + pad.x * 2, y + ts.y + pad.y * 2}, bg, 100);
+  dl->AddRectFilled({p.x, y}, {p.x + ts.x + pad.x * 2, y + ts.y + pad.y * 2}, bg, 3 * sc);
   dl->AddText({p.x + pad.x, y + pad.y}, color, text);
   ImGui::Dummy({ts.x + pad.x * 2, line});
   ImGui::PopFont();
@@ -216,16 +216,17 @@ void Progress(float f, ImVec2 size, const char* overlay) {
   float w = size.x > 0 ? size.x : ImGui::GetContentRegionAvail().x;
   float h = size.y > 0 ? size.y : 6 * ImGui::GetStyle().FontScaleDpi;
   auto* dl = ImGui::GetWindowDrawList();
-  dl->AddRectFilled(p, {p.x + w, p.y + h}, IM_COL32(30, 30, 30, 255), h);
+  float r = 2 * ImGui::GetStyle().FontScaleDpi;
+  dl->AddRectFilled(p, {p.x + w, p.y + h}, IM_COL32(30, 30, 30, 255), r);
   if (f < 0) {  // indeterminate: a sliding segment
     float t = float(std::fmod(ImGui::GetTime() * 0.8, 1.0));
     float seg = w * 0.3f;
     float x0 = p.x + (w + seg) * t - seg;
     dl->PushClipRect(p, {p.x + w, p.y + h}, true);
-    dl->AddRectFilled({x0, p.y}, {x0 + seg, p.y + h}, col::Accent, h);
+    dl->AddRectFilled({x0, p.y}, {x0 + seg, p.y + h}, col::Accent, r);
     dl->PopClipRect();
   } else {
-    dl->AddRectFilled(p, {p.x + std::max(h, w * std::min(f, 1.f)), p.y + h}, col::Accent, h);
+    dl->AddRectFilled(p, {p.x + std::max(r * 2, w * std::min(f, 1.f)), p.y + h}, col::Accent, r);
   }
   ImGui::Dummy({w, h});
   if (overlay) TextSmallDim("%s", overlay);
@@ -280,7 +281,8 @@ bool Segmented(const char* id, const std::vector<const char*>& labels, int* curr
   std::vector<float> widths;
   float total = pad;
   for (auto* l : labels) { widths.push_back(ImGui::CalcTextSize(l).x + 28 * sc); total += widths.back() + pad; }
-  dl->AddRectFilled(start, {start.x + total, start.y + h + pad * 2}, IM_COL32(18, 18, 18, 255), (h + pad * 2) * 0.5f);
+  dl->AddRectFilled(start, {start.x + total, start.y + h + pad * 2}, IM_COL32(18, 18, 18, 255), 5 * sc);
+  dl->AddRect(start, {start.x + total, start.y + h + pad * 2}, IM_COL32(44, 44, 44, 255), 5 * sc);
   bool changed = false;
   float x = start.x + pad;
   for (int i = 0; i < int(labels.size()); ++i) {
@@ -290,7 +292,7 @@ bool Segmented(const char* id, const std::vector<const char*>& labels, int* curr
     bool hov = ImGui::IsItemHovered();
     ImGui::PopID();
     bool sel = *current == i;
-    if (sel) dl->AddRectFilled({x, start.y + pad}, {x + widths[i], start.y + pad + h}, IM_COL32(44, 44, 44, 255), h * 0.5f);
+    if (sel) dl->AddRectFilled({x, start.y + pad}, {x + widths[i], start.y + pad + h}, IM_COL32(44, 44, 44, 255), 3 * sc);
     ImVec2 ts = ImGui::CalcTextSize(labels[i]);
     dl->AddText({x + (widths[i] - ts.x) * 0.5f, start.y + pad + (h - ts.y) * 0.5f},
                 sel ? col::Text : (hov ? IM_COL32(200, 200, 200, 255) : col::TextDim), labels[i]);
