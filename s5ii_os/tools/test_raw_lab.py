@@ -5,6 +5,7 @@ import json
 import struct
 import tempfile
 import unittest
+import zlib
 from argparse import Namespace
 from pathlib import Path
 
@@ -122,6 +123,51 @@ class TestRawLab(unittest.TestCase):
             self.assertEqual(r64(0x11DAAFE88), 0x16000000)
             # Verify IM_PRO_SROTOP_Ctrl base 0x16000000 (+ 0x100000 = 0x16100000)
             self.assertEqual(r64(0x11DAACEA8), 0x16000000)
+
+    def test_s5rv_clip_parse_decode_trailing_garbage_and_unpack_clip(self):
+        w, h = 32, 4
+        # Build a valid 2-frame S5RV clip with RAW16 + trailing garbage after S5EN footer
+        pix0 = b"".join(struct.pack("<H", 512 + (i * 17) % 4000) for i in range(w * h))
+        pix1 = b"".join(struct.pack("<H", 512 + (i * 23) % 4000) for i in range(w * h))
+
+        hdr_body = struct.pack(
+            "<IHHIIHHBBBBIIIIQ3I",
+            rl.S5RV_FILE_MAGIC, 1, 64, w, h, 16, 512, 0, 0, 0, 0,
+            24000000, 0x300, 0x200, 1, 1000, 0, 0, 0,
+        )
+        hdr = hdr_body + struct.pack("<I", zlib.crc32(hdr_body) & 0xFFFFFFFF)
+        buf = bytearray(hdr)
+        for seq, p in enumerate((pix0, pix1)):
+            fbody = struct.pack(
+                "<IIQIIHH",
+                rl.S5RV_FRAME_MAGIC, seq, 1000 + seq * 1000000,
+                len(p), zlib.crc32(p) & 0xFFFFFFFF, 4200, 1,
+            )
+            buf.extend(fbody + struct.pack("<I", zlib.crc32(fbody) & 0xFFFFFFFF))
+            buf.extend(p)
+        ebody = struct.pack("<IIQQI", rl.S5RV_END_MAGIC, 2, len(buf), 3000000, 0)
+        buf.extend(ebody + struct.pack("<I", zlib.crc32(ebody) & 0xFFFFFFFF))
+        # Append trailing stale-FAT bytes — parser MUST stop cleanly at S5EN!
+        buf.extend(b"\xDE\xAD\xBE\xEF" * 16)
+
+        parsed = rl.parse_s5rv_clip(bytes(buf))
+        self.assertEqual((parsed["width"], parsed["height"]), (w, h))
+        self.assertEqual(len(parsed["frames"]), 2)
+        self.assertIsNotNone(parsed["end_footer"])
+        self.assertEqual(parsed["end_footer"]["frame_count"], 2)
+        self.assertFalse(parsed["truncated"])
+
+        with tempfile.TemporaryDirectory() as td:
+            clip_file = Path(td) / "RAW000.BIN"
+            clip_file.write_bytes(bytes(buf))
+            out_dir = Path(td) / "dng_seq"
+            rc = rl.cmd_unpack_clip(Namespace(file=str(clip_file), out_dir=str(out_dir), max_frames=0))
+            self.assertEqual(rc, 0)
+            self.assertTrue((out_dir / "frame_000000.dng").is_file())
+            self.assertTrue((out_dir / "frame_000001.dng").is_file())
+            manifest = json.loads((out_dir / "manifest.json").read_text())
+            self.assertEqual(manifest["frame_count"], 2)
+            self.assertAlmostEqual(manifest["fps_measured"], 24.0, delta=0.1)
 
 
 if __name__ == "__main__":

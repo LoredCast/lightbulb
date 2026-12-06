@@ -141,6 +141,9 @@ static uint8_t          g_size_probe_buf[64] __attribute__((aligned(64)));
 
 static broker_req_t g_brok_req;
 static volatile uint32_t g_osal_loop_active = 0;
+static volatile uint32_t g_async_write_active = 0;
+static volatile int32_t  g_async_inline_rc    = 0;
+static volatile size_t   g_async_inline_wrote = 0;
 
 static void lantern_audio_dma_cb(void *arg)
 {
@@ -847,6 +850,9 @@ void kern_broker_init(bool bg_mode, bool audio_allowed)
     g_append_cache_fd    = -1;
     g_append_cache_path[0] = '\0';
     g_osal_loop_active   = 0;
+    g_async_write_active = 0;
+    g_async_inline_rc    = 0;
+    g_async_inline_wrote = 0;
 }
 
 int kern_broker_disp_hide_gr1(void)    { return submit_broker_req(BROK_OP_HIDE_GR1); }
@@ -932,6 +938,75 @@ int kern_broker_file_write_fd_chunk(int fd, const void *src, size_t bytes,
     int rc = submit_broker_req(BROK_OP_FILE_WRITE_FD);
     if (out_written) *out_written = g_brok_req.out_len;
     return rc;
+}
+
+int kern_broker_file_write_fd_async_start(int fd, const void *src, size_t bytes,
+                                          uint32_t dfs_chunk_bytes)
+{
+    if (fd < 1 || !src || bytes == 0) return -9;
+    if (g_async_write_active) return -16; /* EBUSY */
+    if (__atomic_load_n(&g_brok_req.pending, __ATOMIC_ACQUIRE) != 0U) return -16;
+
+    g_brok_req.fd      = fd;
+    g_brok_req.cbuf    = src;
+    g_brok_req.len     = bytes;
+    g_brok_req.offset  = (uint64_t)dfs_chunk_bytes;
+    g_brok_req.out_len = 0;
+    g_brok_req.op      = (uint32_t)BROK_OP_FILE_WRITE_FD;
+    g_brok_req.rc      = -1;
+
+    if (!__atomic_load_n(&g_osal_loop_active, __ATOMIC_ACQUIRE)) {
+        /* Fallback when OSAL loop isn't running on a separate task */
+        g_brok_req.pending = 1U;
+        kern_broker_osal_poll_once();
+        g_async_inline_rc    = g_brok_req.rc;
+        g_async_inline_wrote = g_brok_req.out_len;
+        g_async_write_active = 2U; /* completed inline */
+        return 0;
+    }
+
+    g_async_write_active = 1U;
+    __atomic_store_n(&g_brok_req.pending, 1U, __ATOMIC_RELEASE);
+    return 0;
+}
+
+bool kern_broker_file_write_fd_async_busy(void)
+{
+    if (g_async_write_active != 1U) return false;
+    return __atomic_load_n(&g_brok_req.pending, __ATOMIC_ACQUIRE) != 0U;
+}
+
+int kern_broker_file_write_fd_async_wait(size_t *out_written)
+{
+    if (out_written) *out_written = 0;
+    if (g_async_write_active == 0U) return 0;
+    if (g_async_write_active == 2U) {
+        g_async_write_active = 0U;
+        if (out_written) *out_written = g_async_inline_wrote;
+        return g_async_inline_rc;
+    }
+
+    tk_slp_tsk_fn slp = (tk_slp_tsk_fn)S5II_TK_SLP_TSK_VA;
+    uint64_t start_t    = lantern_cntvct();
+    uint64_t stall_dl   = start_t + 20000UL * S5II_TICKS_PER_MS;
+    size_t   last_bytes = 0;
+    while (__atomic_load_n(&g_brok_req.pending, __ATOMIC_ACQUIRE) != 0U) {
+        uint64_t now = lantern_cntvct();
+        size_t cur = g_brok_req.out_len;
+        if (cur != last_bytes) {
+            last_bytes = cur;
+            stall_dl   = now + 20000UL * S5II_TICKS_PER_MS;
+        }
+        if (now >= stall_dl) {
+            __atomic_store_n(&g_brok_req.pending, 0U, __ATOMIC_RELEASE);
+            g_async_write_active = 0U;
+            return -110;
+        }
+        slp(1);
+    }
+    g_async_write_active = 0U;
+    if (out_written) *out_written = g_brok_req.out_len;
+    return g_brok_req.rc;
 }
 
 int kern_broker_file_write_fd(int fd, const void *src, size_t bytes, size_t *out_written)
@@ -1021,6 +1096,9 @@ static bool     g_host_gr1_hidden    = false;
 static bool     g_host_audio_active  = false;
 static uint32_t g_host_audio_cb_hits = 0;
 static lantern_audio_mix_cb_t g_host_audio_cb = NULL;
+static int      g_host_async_rc      = 0;
+static size_t   g_host_async_wrote   = 0;
+static bool     g_host_async_have    = false;
 
 void kern_broker_init(bool bg_mode, bool audio_allowed)
 {
@@ -1032,6 +1110,9 @@ void kern_broker_init(bool bg_mode, bool audio_allowed)
     g_host_audio_active  = false;
     g_host_audio_cb_hits = 0;
     g_host_audio_cb      = NULL;
+    g_host_async_rc      = 0;
+    g_host_async_wrote   = 0;
+    g_host_async_have    = false;
     g_append_cache_fd    = -1;
     g_append_cache_path[0] = '\0';
     host_hal_file_close_all();
@@ -1076,6 +1157,34 @@ int kern_broker_file_write_fd_chunk(int fd, const void *src, size_t bytes,
     (void)dfs_chunk_bytes;
     if (g_inject_export_fail) return -5;
     return host_hal_file_write_fd(fd, src, bytes, out_written);
+}
+
+int kern_broker_file_write_fd_async_start(int fd, const void *src, size_t bytes,
+                                          uint32_t dfs_chunk_bytes)
+{
+    (void)dfs_chunk_bytes;
+    if (g_host_async_have) return -16;
+    g_host_async_wrote = 0;
+    if (g_inject_export_fail) {
+        g_host_async_rc = -5;
+    } else {
+        g_host_async_rc = host_hal_file_write_fd(fd, src, bytes, &g_host_async_wrote);
+    }
+    g_host_async_have = true;
+    return 0;
+}
+
+bool kern_broker_file_write_fd_async_busy(void)
+{
+    return false;
+}
+
+int kern_broker_file_write_fd_async_wait(size_t *out_written)
+{
+    if (out_written) *out_written = g_host_async_have ? g_host_async_wrote : 0;
+    if (!g_host_async_have) return 0;
+    g_host_async_have = false;
+    return g_host_async_rc;
 }
 
 int kern_broker_file_write_fd(int fd, const void *src, size_t bytes, size_t *out_written)

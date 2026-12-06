@@ -380,6 +380,62 @@ typedef struct {
     char     detail[64];
 } lantern_raw_tap_result_t;
 
+typedef struct {
+    uint32_t width_px;
+    uint32_t height_lines;
+    uint32_t non_sentinel[4];    /* [0]=16b baseline, [1]=12p_s4, [2]=12p_dw0, [3]=8b_s8 */
+    uint32_t elapsed_ms[4];
+    uint32_t intflg[4];
+    uint32_t bresp[4];
+    uint8_t  pass_mask;          /* bit i = candidate i captured non-sentinel pixels with bresp=0 */
+    uint8_t  _pad[3];
+    char     out_path[64];
+    char     detail[64];
+} lantern_raw_fmt_result_t;
+
+typedef struct {
+    uint8_t  codec_id;           /* s5rv_codec_t (0..4) */
+    uint8_t  crop_id;            /* s5rv_crop_t  (0..3) */
+    uint8_t  rec_mode;           /* s5rv_rec_mode_t (0=STREAM, 1=BURST) */
+    uint8_t  enable_payload_crc; /* 1=CRC32 each frame payload (BURST default), 0=skip for speed */
+    uint32_t max_frames;         /* 0 = unlimited in STREAM (until SET/DISP), or max banks in BURST */
+} lantern_raw_rec_cfg_t;
+
+typedef struct {
+    uint32_t frames;
+    uint32_t dropped;
+    uint32_t elapsed_ms;
+    uint32_t fps_x10;
+    uint32_t last_enc_us;
+    uint32_t sd_mbps_x10;
+    uint64_t bytes_written;
+    uint8_t  phase;              /* 0=CAPTURING, 1=FLUSHING */
+    uint8_t  _pad[3];
+} lantern_raw_rec_progress_t;
+
+typedef bool (*lantern_raw_rec_cb_t)(const lantern_raw_rec_progress_t *prog, void *ctx);
+
+typedef struct {
+    uint32_t width_px;
+    uint32_t height_lines;
+    uint32_t frames_recorded;
+    uint32_t frames_dropped;
+    uint32_t duration_ms;
+    uint32_t fps_x10;
+    uint32_t avg_enc_us;
+    uint32_t max_enc_us;
+    uint32_t sd_mbps_x10;
+    uint32_t sd_wait_ms;
+    uint64_t total_bytes;
+    uint8_t  codec_id;
+    uint8_t  crop_id;
+    uint8_t  rec_mode;
+    uint8_t  stop_reason;        /* 0=user/max_frames, 1=timeout, 2=bresp, 3=io_err, 4=busy */
+    char     clip_path[64];
+    char     txt_path[64];
+    char     detail[64];
+} lantern_raw_rec_result_t;
+
 typedef enum {
     LANTERN_JOB_QUEUED    = 0,
     LANTERN_JOB_RUNNING   = 1,
@@ -397,6 +453,8 @@ typedef enum {
     LANTERN_JOB_KIND_RAW_PROBE = 6,
     LANTERN_JOB_KIND_SD_BENCH  = 7,
     LANTERN_JOB_KIND_RAW_TAP   = 8,
+    LANTERN_JOB_KIND_RAW_FMT   = 9,
+    LANTERN_JOB_KIND_RAW_REC   = 10,
 } lantern_job_kind_t;
 
 /* B8: First-class result vocabulary (unknown is NEVER zero!) */
@@ -515,6 +573,9 @@ typedef struct lantern_svc_table {
     int      (*capture_raw_probe_export)(lantern_raw_probe_summary_t *out);
     int      (*capture_sd_bench)(uint32_t total_mib, lantern_sd_bench_result_t *out);
     int      (*capture_raw_tap_1frame)(lantern_raw_tap_result_t *out);
+    int      (*capture_raw_fmt_probe)(lantern_raw_fmt_result_t *out);
+    int      (*capture_raw_record)(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *out,
+                                   lantern_raw_rec_cb_t cb, void *cb_ctx);
 
     /* LANTERN_SVC_DATASET */
     uint32_t (*dataset_count)(void);

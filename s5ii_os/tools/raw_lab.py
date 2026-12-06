@@ -22,8 +22,10 @@ PROVEN S5 II BAYER RAW HARDWARE DMA REGISTERS (verified in rtdump.bin):
 from __future__ import annotations
 
 import argparse
+import json
 import struct
 import sys
+import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -288,6 +290,234 @@ def unpack_bayer_12le_packed(raw: bytes, width: int, height: int, stride: int) -
             struct.pack_into("<HH", out, dst, p0, p1)
             dst += 4
     return bytes(out)
+
+
+# ============================================================================
+# S5RV v1 Direct Internal Bayer RAW Video Container & Codec Decoder
+# (Bit-exact mirror of s5ii_os/kernel/kern_raw_codec.c)
+# ============================================================================
+S5RV_FILE_MAGIC = 0x56523553   # "S5RV"
+S5RV_FRAME_MAGIC = 0x52463553  # "S5FR"
+S5RV_END_MAGIC = 0x4E453553    # "S5EN"
+
+S5RV_CODEC_NAMES = {
+    0: "RAW16",
+    1: "RAW12P",
+    2: "LOSSLESS12",
+    3: "LOG8_DPCM",
+    4: "LOG9_DPCM",
+}
+
+S5RV_CFA_NAMES = {0: "RGGB", 1: "GRBG", 2: "GBRG", 3: "BGGR"}
+
+
+def _build_pwl_dec_lut(segments: List[Tuple[int, int]], size: int) -> List[int]:
+    lut = [4095] * size
+    code = 0
+    pos = 0
+    for end, sh in segments:
+        step = 1 << sh
+        n = (end - pos) >> sh
+        for i in range(n):
+            rec = pos + i * step + (step >> 1 if step > 1 else 0)
+            lut[code + i] = min(4095, rec)
+        code += n
+        pos = end
+    return lut
+
+
+_S5RV_LUT_8TO12 = _build_pwl_dec_lut([(64, 1), (192, 2), (448, 3), (1472, 4), (4096, 5)], 256)
+_S5RV_LUT_9TO12 = _build_pwl_dec_lut([(64, 0), (192, 1), (448, 2), (960, 3), (4096, 4)], 512)
+
+
+def decode_s5rv_payload(codec_id: int, payload: bytes, width: int, height: int) -> bytes:
+    """Decode any S5RV v1 codec payload into tightly-packed 16-bit LE linear Bayer pixels."""
+    if codec_id == 0:  # RAW16
+        need = width * height * 2
+        if len(payload) != need:
+            raise ValueError(f"RAW16 length {len(payload)} != {need}")
+        return payload
+
+    if codec_id == 1:  # RAW12P
+        need = (width * height * 3) // 2
+        if len(payload) != need:
+            raise ValueError(f"RAW12P length {len(payload)} != {need}")
+        raw12 = unpack_bayer_12le_packed(payload, width, height, (width * 3) // 2)
+        # Shift 12-bit -> 16-bit LE to match SRO0 black=512 / white=65535 scale
+        out = bytearray(len(raw12))
+        for i in range(0, len(raw12), 2):
+            v = struct.unpack_from("<H", raw12, i)[0]
+            struct.pack_into("<H", out, i, (v << 4) & 0xFFFF)
+        return bytes(out)
+
+    if codec_id not in (2, 3, 4):
+        raise ValueError(f"Unknown S5RV codec_id={codec_id}")
+
+    bits = 8 if codec_id == 3 else (9 if codec_id == 4 else 12)
+    max_code = (1 << bits) - 1
+    nb = (width + 15) // 16
+    hb = (nb + 1) // 2
+    lut = _S5RV_LUT_8TO12 if codec_id == 3 else (_S5RV_LUT_9TO12 if codec_id == 4 else None)
+
+    out = bytearray(width * height * 2)
+    pos = 0
+    nlen = len(payload)
+    dst_off = 0
+
+    for _y in range(height):
+        if pos + hb > nlen:
+            raise ValueError("Truncated S5RV row header")
+        hdr = payload[pos:pos + hb]
+        pos += hb
+        acc = 0
+        nbits = 0
+
+        for b in range(nb):
+            x0 = b * 16
+            z = min(16, width - x0)
+            h = (hdr[b >> 1] >> 4) if (b & 1) else (hdr[b >> 1] & 0x0F)
+            vals = [0] * z
+
+            if h == 15:
+                mask = max_code
+                for i in range(z):
+                    while nbits < bits:
+                        if pos >= nlen:
+                            raise ValueError("Truncated S5RV raw block")
+                        acc |= payload[pos] << nbits
+                        pos += 1
+                        nbits += 8
+                    vals[i] = acc & mask
+                    acc >>= bits
+                    nbits -= bits
+            else:
+                if h > bits + 1:
+                    raise ValueError(f"Invalid S5RV residual width k={h}")
+                mask_b = max_code
+                for i in range(2):
+                    while nbits < bits:
+                        if pos >= nlen:
+                            raise ValueError("Truncated S5RV literal")
+                        acc |= payload[pos] << nbits
+                        pos += 1
+                        nbits += 8
+                    vals[i] = acc & mask_b
+                    acc >>= bits
+                    nbits -= bits
+                if h == 0:
+                    for i in range(2, z):
+                        vals[i] = vals[i - 2]
+                else:
+                    mask_k = (1 << h) - 1
+                    for i in range(2, z):
+                        while nbits < h:
+                            if pos >= nlen:
+                                raise ValueError("Truncated S5RV residual")
+                            acc |= payload[pos] << nbits
+                            pos += 1
+                            nbits += 8
+                        u = acc & mask_k
+                        acc >>= h
+                        nbits -= h
+                        d = (u >> 1) ^ (-(u & 1))
+                        s = vals[i - 2] + d
+                        if s < 0 or s > max_code:
+                            raise ValueError(f"S5RV DPCM sample out of range: {s}")
+                        vals[i] = s
+
+            if lut is not None:
+                for i in range(z):
+                    struct.pack_into("<H", out, dst_off, (lut[vals[i]] << 4) & 0xFFFF)
+                    dst_off += 2
+            else:
+                for i in range(z):
+                    struct.pack_into("<H", out, dst_off, (vals[i] << 4) & 0xFFFF)
+                    dst_off += 2
+
+        # Row byte-alignment (rewind any unused whole prefetched bytes)
+        drop = nbits & 7
+        acc >>= drop
+        nbits -= drop
+        pos -= (nbits >> 3)
+
+    if pos != nlen:
+        raise ValueError(f"S5RV trailing payload bytes: pos={pos} != len={nlen}")
+    return bytes(out)
+
+
+def parse_s5rv_clip(data: bytes) -> Dict[str, Any]:
+    """Parse an S5RV v1 .BIN clip with header/payload CRC checks & graceful stop at S5EN."""
+    if len(data) < 64:
+        raise ValueError("File smaller than 64-byte S5RV header")
+    hdr_fields = struct.unpack_from("<IHHIIHHBBBBIIIIQ3II", data, 0)
+    magic, ver, hsz, w, h, bits_in, black, cfa, codec_id, rec_mode, crop_id, hz, p2m_ctl, p2m_ofs, flags, start_ticks = hdr_fields[:16]
+    hdr_crc = hdr_fields[19]
+    if magic != S5RV_FILE_MAGIC or ver != 1 or hsz != 64:
+        raise ValueError(f"Invalid S5RV header magic=0x{magic:08x} ver={ver} hsz={hsz}")
+    calc_crc = zlib.crc32(data[:60]) & 0xFFFFFFFF
+    if calc_crc != hdr_crc:
+        raise ValueError(f"S5RV file header CRC mismatch: 0x{calc_crc:08x} != 0x{hdr_crc:08x}")
+
+    frames: List[Dict[str, Any]] = []
+    pos = 64
+    end_footer: Optional[Dict[str, Any]] = None
+    truncated = False
+
+    while pos + 32 <= len(data):
+        m = struct.unpack_from("<I", data, pos)[0]
+        if m == S5RV_END_MAGIC:
+            ef = struct.unpack_from("<IIQQII", data, pos)
+            if (zlib.crc32(data[pos:pos + 28]) & 0xFFFFFFFF) == ef[5]:
+                end_footer = {
+                    "frame_count": ef[1],
+                    "total_bytes": ef[2],
+                    "end_ticks": ef[3],
+                    "dropped": ef[4],
+                }
+            break
+        if m != S5RV_FRAME_MAGIC:
+            truncated = True
+            break
+        f_magic, seq, ticks, plen, pcrc, enc_us, fflags, fcrc = struct.unpack_from("<IIQIIHHI", data, pos)
+        if (zlib.crc32(data[pos:pos + 28]) & 0xFFFFFFFF) != fcrc:
+            truncated = True
+            break
+        pos += 32
+        if pos + plen > len(data):
+            truncated = True
+            break
+        payload = data[pos:pos + plen]
+        pos += plen
+        if (fflags & 1) and ((zlib.crc32(payload) & 0xFFFFFFFF) != pcrc):
+            raise ValueError(f"Frame {seq} payload CRC mismatch")
+        frames.append({
+            "seq": seq,
+            "ticks": ticks,
+            "payload_bytes": plen,
+            "encode_us": enc_us,
+            "flags": fflags,
+            "payload": payload,
+        })
+
+    return {
+        "width": w,
+        "height": h,
+        "bits_in": bits_in,
+        "black_level": black,
+        "cfa_phase": cfa,
+        "cfa": S5RV_CFA_NAMES.get(cfa, "RGGB"),
+        "codec_id": codec_id,
+        "codec": S5RV_CODEC_NAMES.get(codec_id, f"ID{codec_id}"),
+        "rec_mode": rec_mode,
+        "crop_id": crop_id,
+        "cntvct_hz": hz,
+        "p2m_ctl": p2m_ctl,
+        "p2m_ofs": p2m_ofs,
+        "start_ticks": start_ticks,
+        "frames": frames,
+        "end_footer": end_footer,
+        "truncated": truncated,
+    }
 
 
 def write_dng_16bit(
@@ -661,6 +891,59 @@ def cmd_grab(args: argparse.Namespace) -> int:
         bus.close()
 
 
+def cmd_unpack_clip(args: argparse.Namespace) -> int:
+    clip_path = Path(args.file)
+    parsed = parse_s5rv_clip(clip_path.read_bytes())
+    w, h = parsed["width"], parsed["height"]
+    cfa_bytes = CFA_PATTERNS[parsed["cfa"]]
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    frames = parsed["frames"]
+    if args.max_frames > 0:
+        frames = frames[:args.max_frames]
+
+    fps = 0.0
+    if len(frames) >= 2 and frames[-1]["ticks"] > frames[0]["ticks"]:
+        dt = (frames[-1]["ticks"] - frames[0]["ticks"]) / float(parsed["cntvct_hz"] or 24000000)
+        if dt > 0:
+            fps = (len(frames) - 1) / dt
+
+    print(f"=== Unpacking S5RV Clip: {clip_path.name} ===")
+    print(f"  Geometry: {w}x{h} | Codec: {parsed['codec']} | CFA: {parsed['cfa']} | Black: {parsed['black_level']}")
+    print(f"  Frames:   {len(frames)} (total={len(parsed['frames'])}, fps={fps:.2f}, footer={'OK' if parsed['end_footer'] else 'MISSING/RECOVERED'})")
+
+    manifest_frames = []
+    for fr in frames:
+        pix16 = decode_s5rv_payload(parsed["codec_id"], fr["payload"], w, h)
+        dng_path = out_dir / f"frame_{fr['seq']:06d}.dng"
+        write_dng_16bit(dng_path, pix16, w, h, bits=16, cfa_pattern=cfa_bytes, black_level=parsed["black_level"])
+        manifest_frames.append({
+            "seq": fr["seq"],
+            "ticks": fr["ticks"],
+            "payload_bytes": fr["payload_bytes"],
+            "encode_us": fr["encode_us"],
+            "file": dng_path.name,
+        })
+
+    manifest = {
+        "source": str(clip_path),
+        "width": w,
+        "height": h,
+        "bits_out": 16,
+        "black_level": parsed["black_level"],
+        "cfa": parsed["cfa"],
+        "codec": parsed["codec"],
+        "fps_measured": round(fps, 3),
+        "frame_count": len(manifest_frames),
+        "truncated": parsed["truncated"],
+        "frames": manifest_frames,
+    }
+    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    print(f"  Wrote {len(manifest_frames)} CinemaDNG 1.4 frames + manifest.json -> {out_dir}")
+    return 0
+
+
 def cmd_plan(_args: argparse.Namespace) -> int:
     print("=== S5 II Direct Internal Bayer RAW Video Roadmap (100% Volatile RAM) ===")
     print("  Gate G1 [READY NOW]:  Workbench -> 4:RAW LAB -> RAW HW Probe (\\DATA\\RAWPROBE.TXT)")
@@ -702,6 +985,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_unpack.add_argument("--cfa", choices=["RGGB", "GRBG", "GBRG", "BGGR"], default="RGGB", help="CFA Bayer phase")
     p_unpack.add_argument("--black", type=int, default=256, help="DNG BlackLevel (default: 256)")
     p_unpack.add_argument("--out", required=True, help="Output .dng path")
+    p_clip = sub.add_parser("unpack-clip", help="Decode an S5RV v1 multi-frame RAW clip (.BIN) to CinemaDNG 1.4 sequence")
+    p_clip.add_argument("file", help="Path to \\DATA\\RAWnnn.BIN clip")
+    p_clip.add_argument("--out-dir", required=True, help="Output directory for frame_XXXXXX.dng + manifest.json")
+    p_clip.add_argument("--max-frames", type=int, default=0, help="Optional limit on number of frames to extract (0=all)")
     sub.add_parser("plan", help="Print the Direct Internal Bayer RAW roadmap & hardware gates")
 
     args = ap.parse_args(argv)
@@ -710,6 +997,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "grab": cmd_grab,
         "parse-probe": cmd_parse_probe,
         "unpack-raw": cmd_unpack_raw,
+        "unpack-clip": cmd_unpack_clip,
         "plan": cmd_plan,
     }[args.cmd](args)
 

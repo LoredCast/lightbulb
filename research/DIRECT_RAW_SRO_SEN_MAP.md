@@ -104,4 +104,30 @@ From on-camera `\DATA\RAWPROBE.TXT` (Movie live view, `drv=0x05` `2020×1352` 2K
   - `256 KiB` chunks: **`23.8 MB/s`** (`33..66 ms/MiB`)
   - `1 MiB` chunks: **`25.6 MB/s`** (`26..62 ms/MiB`)
   - **`4 MiB` chunks: `39.6 MB/s`** (`99..110 ms / 4 MiB`, **2.55× faster**, zero stalls — exceeds V30 rating!)
-  - Confirms `dfs_write` accepts 4 MiB buffers directly with massive throughput gains; ready to test UHS-II V60/V90 + continuous multi-bank `SRO0_PWCH0/1` ring capture (`PWSAA[0..3]`) + `NRF2` 2:1 lossless/near-lossless compression (`research/raw_encoder/`).
+  - Confirms `dfs_write` accepts 4 MiB buffers directly with massive throughput gains.
+
+---
+
+## 4. Direct RAW Video Recorder (`S5RV` v1, V30-Ready, Offline-Verified on Real `RAWTEST.BIN`)
+
+Implemented in `s5ii_os/include/lantern_raw.h`, `s5ii_os/kernel/kern_raw_codec.c`, `s5ii_os/kernel/kern_raw_rec.c`, `s5ii_os/kernel/kern_broker.c` (async 4 MiB OSAL write), `s5ii_os/modules/mod_workbench.c` (`4:RAW LAB`), and `s5ii_os/tools/raw_lab.py` (`unpack-clip`).
+
+- **Expanded DMA Capture Ring (`lantern_mem.h`):** `LANTERN_FRAME_POOL` expanded from `36 MiB` → **`76 MiB`** (`0x1C8D60000..0x1CD960000`, strictly inside proven idle video ring `0x1C27E0000..0x1CDBE0000`, verified by `_Static_assert` + `verify_layout.py`).
+  - Partitioned dynamically: `2 × 4 MiB` async ping-pong SD write staging buffers + single-frame encode scratch + `56–64 MiB` contiguous DMA Bayer banks.
+- **Pure-Integer ARM64 Codecs (`0` FP/NEON, `0` LSE, `-mstrict-align` safe, C==Python bit-exact verified on real S5 II `RAWTEST.BIN`):**
+
+| Raster (real `RAWTEST.BIN` pixels) | Codec | Frame Size | @ 24p | PSNR vs 12-bit | V30 (`39.6 MB/s`) |
+|---|---|---:|---:|---:|---|
+| **2K Open Gate (`2008×1344`)** | `LOG8_DPCM` (12→8b PWL) | `1.37 MB` | **`32.9 MB/s`** | `71.2 dB` | **YES (20% headroom)** |
+| **2K Open Gate (`2008×1344`)** | `LOG9_DPCM` (1:1 shadows) | `1.68 MB` | `40.4 MB/s` | `76.8 dB` | Tight / 16:9 fits (`33.6 MB/s`) |
+| **2K Open Gate (`2008×1344`)** | `LOSSLESS12` (bit-exact) | `2.01 MB` | `48.3 MB/s` | `∞ dB` | Burst / V60 |
+| **2K 2.39:1 Scope (`2008×840`)** | `LOSSLESS12` (bit-exact) | `1.27 MB` | **`30.4 MB/s`** | `∞ dB` | **YES (30% headroom)** |
+| **2K 2.39:1 Scope (`2008×840`)** | `LOG9_DPCM` (1:1 shadows) | `1.05 MB` | **`25.3 MB/s`** | `76.6 dB` | **YES (56% headroom)** |
+| **2K 2.39:1 Scope (`2008×840`)** | `LOG8_DPCM` (12→8b PWL) | `0.86 MB` | **`20.6 MB/s`** | `70.9 dB` | **YES (92% headroom)** |
+| **3K Open Gate (`2984×1992`)** | `LOG8_DPCM` / `LOSSLESS12` | `3.01 / 4.35 MB` | `72.2 / 104.4 MB/s` | `69.8 / ∞ dB` | **BURST mode (DDR ring)** |
+
+- **Hardware Packing Probe (`RAWFMT.TXT`):** Self-restoring 1-second test of `SRO0_P2M0/1` with `P2MCTL=0x300` (16-bit baseline), `0x200 + PBSFT=4` (`PWDW=1` and `PWDW=0`, 12-bit packed candidates), and `0x000 + PBSFT=8` (8-bit candidate), saving the first working 12-bit packed frame to `\DATA\RAW12P.BIN`.
+- **Two Capture Modes in `Workbench -> 4:RAW LAB`:**
+  1. **`STREAM` (Default):** Ping-pong `SRO0` DMA banks (`< 5 µs` re-arm on `PWF`) + pure-integer ARM64 encoding on Core A + non-blocking async `4 MiB` `dfs_write()` on OSAL Broker Core B → `\DATA\RAWnnn.BIN` + `\DATA\RAWnnn.TXT` until `SET`/`DISP`.
+  2. **`BURST`:** Captures consecutive frames at max native FPS into the `56–64 MiB` DDR ring with zero SD/CPU overhead during capture, immediately restores `SRO0`, then encodes & flushes to `\DATA\RAWnnn.BIN` in `4 MiB` chunks.
+- **PC Unpacker (`raw_lab.py unpack-clip`):** Parses `S5RV` v1 (stops cleanly at `S5EN` ignoring any stale FAT overwrite tail; recovers complete frames if truncated), decodes all 5 codecs bit-identically to C, and exports a **CinemaDNG 1.4 sequence** (`frame_000000.dng`, ...) + `manifest.json`.

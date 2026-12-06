@@ -110,6 +110,10 @@ int      kern_broker_file_open(const char *path, uint32_t mode,
 int      kern_broker_file_write_fd(int fd, const void *src, size_t bytes, size_t *out_written);
 int      kern_broker_file_write_fd_chunk(int fd, const void *src, size_t bytes,
                                          uint32_t dfs_chunk_bytes, size_t *out_written);
+int      kern_broker_file_write_fd_async_start(int fd, const void *src, size_t bytes,
+                                               uint32_t dfs_chunk_bytes);
+bool     kern_broker_file_write_fd_async_busy(void);
+int      kern_broker_file_write_fd_async_wait(size_t *out_written);
 int      kern_broker_file_seek(int fd, uint64_t offset);
 int      kern_broker_file_sync(int fd);
 int      kern_broker_file_close(int fd);
@@ -137,6 +141,11 @@ int      kern_inst_frame_probe(lantern_frame_probe_t *out);
 int      kern_inst_raw_probe_export(lantern_raw_probe_summary_t *out);
 int      kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out);
 int      kern_inst_raw_tap_1frame(lantern_raw_tap_result_t *out);
+void     kern_raw_rec_init(void *frame_pool, size_t frame_pool_bytes,
+                           void *export_mem, size_t export_bytes);
+int      kern_raw_fmt_probe(lantern_raw_fmt_result_t *out);
+int      kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *out,
+                         lantern_raw_rec_cb_t cb, void *cb_ctx);
 const uint8_t *kern_inst_frame_pool_ptr(size_t *out_bytes);
 size_t   kern_inst_format_regs_csv(char *buf, size_t cap, uint32_t snap_a, uint32_t snap_b);
 /* A3/A4: Async job generation & late-completion isolation */
