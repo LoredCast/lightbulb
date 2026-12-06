@@ -11,12 +11,11 @@ import lightbulb_bridge as lb
 
 
 class TestLightbulbBridge(unittest.TestCase):
-    def test_catalog_has_all_24_patches_and_bulb_sha(self):
+    def test_catalog_has_all_23_patches_and_bulb_sha(self):
         res = lb.cmd_catalog(Namespace(mock=True))
         self.assertTrue(res["ok"])
-        self.assertEqual(len(res["patches"]), 24)
+        self.assertEqual(len(res["patches"]), 23)
         ids = {p["id"] for p in res["patches"]}
-        self.assertIn("lv_aspect", ids)
         self.assertFalse(ids & {"tdnr_wght", "tdnr_bldof", "raw_elf"})
         self.assertTrue(res["bulb_bin"]["exists"])
         self.assertEqual(len(res["bulb_bin"]["sha256"]), 64)

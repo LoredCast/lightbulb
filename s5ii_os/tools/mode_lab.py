@@ -727,6 +727,9 @@ def _xpan48_ops(
         *[op for va in ISP_CROP_XPAN_16_9_VAS for op in _crop_pair(va, *crop_uhd)],
         *[op for va in ISP_CROP_XPAN_C4K_VAS for op in _crop_pair(va, *crop_c4k)],
         *[op for va in ISP_CROP_FF_16_9_VAS for op in _crop_pair(va, *crop_uhd)],
+        # APS-C crop getter 0x11D2AC3C0 bypasses ISP_CROP[grp=5][4] for C4K (0x0094) with hardcoded 4128x2176 (B25)!
+        {"kind": "code32", "addr": 0x11D2AC41C, "stock": 0x52820400, "val": _enc_movz_w0(crop_c4k[0])},
+        {"kind": "code32", "addr": 0x11D2AC424, "stock": 0x52811000, "val": _enc_movz_w0(crop_c4k[1])},
         *_lv_aspect_ops(asp_uhd[0], asp_uhd[1], c4k_w=asp_c4k[0], c4k_h=asp_c4k[1], route_xpan=True),
         {"kind": "code32", "addr": 0x11CE59EC0, "stock": 0x52810E00, "val": _enc_movz_w0(h_c4k)},
         {"kind": "code32", "addr": 0x11CE59E58, "stock": 0x52810E00, "val": _enc_movz_w0(h_uhd)},
@@ -1146,7 +1149,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
     all_qids: List[int] = [0x00B8]
     for op in modes["6k_xpan_48p"]["ops"]:
         # Keep only the 4K (3840x1600) subset from 6k_xpan_48p to avoid C4K overlap
-        if op["addr"] not in (0x11CE59EC0, 0x11D153D44, 0x11D153D54, 0x11D2ACAEC):
+        if op["addr"] not in (0x11CE59EC0, 0x11D153D44, 0x11D153D54, 0x11D2AC41C, 0x11D2AC424, 0x11D2ACAEC):
             all_ops_map[(op["kind"], op["addr"])] = op
     for k in ("full_height_48p", "3k_og_24p", "3k_scope_hfr"):
         for q in modes[k]["append_qids"]:
@@ -1240,6 +1243,7 @@ def _addr_allowed(kind: str, addr: int) -> bool:
             (0x11D15AF40, 0x11D15AF60),
             (0x11D15BC20, 0x11D15BC50),
             (0x11D253010, 0x11D253050),
+            (0x11D2AC41C, 0x11D2AC428),
             (0x11D2ACA20, 0x11D2ACE00),
             (0x11D2AEA10, 0x11D2AEA50),
             (0x11D2AEE70, 0x11D2AEE90),
@@ -1352,6 +1356,7 @@ class _MockBus:
             0x11D153DA4: 0x5280F000, 0x11D153DAC: 0x52808700,
             0x11D157B34: 0x52810E00, 0x11D157B38: 0x5281E001,
             0x11D15AF50: 0x52810E00, 0x11D15AF54: 0x5281E001,
+            0x11D2AC41C: 0x52820400, 0x11D2AC424: 0x52811000,
             0x11D2ACA28: 0x5281A000, 0x11D2ACA30: 0x52813800,
             0x11D2ACAEC: 0x52810E17, 0x11D2ACAF0: 0x52820013,
             0x11D2ACC34: 0x5281E000, 0x11D2ACC3C: 0x52810E00,
