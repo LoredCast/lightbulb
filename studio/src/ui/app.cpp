@@ -241,8 +241,12 @@ void App::frame() {
   if (!jobs_.busy()) {
     bool need_sd = tab_ == TabSd || tab_ == TabRaw || (tab_ == TabPatches && patch_target_ == 1) || (tab_ == TabDiag && diag_tab_ == 1);
     if (need_sd && !scanning_ && now - last_scan_ > 2s) scan_cards(true);
-    auto period = !cam_connected_ ? 5s : (tab_ == TabPatches ? 4s : 2s);
-    if (tab_ != TabSd && tab_ != TabRaw && !polling_ && now - last_poll_ > period) poll_camera();
+    bool live_raw_busy = cam_.os_running && cam_.raw_live.valid &&
+                         (cam_.raw_live.state == 1 || cam_.raw_live.state == 2 || cam_.raw_live.state == 5);
+    auto period = !cam_connected_ ? 5s
+                : (tab_ == TabRaw && live_raw_busy) ? 500ms
+                : (tab_ == TabPatches ? 4s : 2s);
+    if (tab_ != TabSd && !polling_ && now - last_poll_ > period) poll_camera();
   }
 
   if (settings_.auto_update && !opt_.force_demo && !checking_updates_ && (!updates_checked_ || now - last_update_check_ > 6h))
@@ -1058,6 +1062,101 @@ void App::export_raw_clip(const RawClipInfo& clip, const RawExportOptions& opt) 
           ctx.post([&a, rep] { a.last_raw_export_ = rep; });
           return {};
         });
+  });
+}
+
+namespace {
+uint8_t remote_codec_id(int idx) {
+  static constexpr uint8_t kMap[7] = {7, 8, 3, 5, 6, 2, 4};  // LOG7, LOG6, LOG8, LOG8_RAW, HW12P, LOSSLESS12, LOG9
+  return (idx >= 0 && idx < 7) ? kMap[idx] : 7;
+}
+uint8_t remote_crop_id(int idx) {
+  static constexpr uint8_t kMap[4] = {3, 2, 1, 0};  // 1080P, 2.39:1, 16:9, FULL
+  return (idx >= 0 && idx < 4) ? kMap[idx] : 3;
+}
+}  // namespace
+
+void App::raw_remote_start() {
+  uint8_t codec = remote_codec_id(remote_codec_idx_);
+  uint8_t crop  = remote_crop_id(remote_crop_idx_);
+  uint8_t mode  = static_cast<uint8_t>(remote_mode_idx_ == 1 ? 1 : 0);
+  remote_msg_.clear();
+  jobs_.submit("Starting Headless RAW Recording", [this, w = worker_, codec, crop, mode](JobContext& ctx) -> Status {
+    if (!w->cam) return err("No camera connected over USB");
+    ctx.progress("Checking camera daemon", 0.1f);
+    auto st = w->cam->status();
+    if (!st) return err(st.error());
+    if (!st->os_running) {
+      ctx.progress("Starting silent headless RAW daemon", 0.3f);
+      auto b = w->cam->start_headless_raw([&](const std::string& s, float f) { ctx.progress(s, 0.25f + 0.5f * f); });
+      if (!b) return err(b.error());
+      if (!b->ok) return err(b->err.empty() ? "Could not start headless RAW daemon" : b->err);
+      std::this_thread::sleep_for(std::chrono::milliseconds(450));
+    }
+    ctx.progress("Sending RAW start command", 0.85f);
+    auto r = w->cam->raw_rec_start(codec, crop, mode, 0);
+    if (!r) return err(r.error());
+    if (r->rc != 0) return err("Camera refused RAW start (rc=" + std::to_string(r->rc) + ")");
+    ctx.post([this] {
+      remote_msg_ok_ = true;
+      remote_msg_ = "Recording started on camera (headless).";
+      poll_camera();
+    });
+    return {};
+  });
+}
+
+void App::raw_remote_stop() {
+  remote_msg_.clear();
+  jobs_.submit("Stopping RAW Recording", [this, w = worker_](JobContext& ctx) -> Status {
+    if (!w->cam) return err("No camera connected over USB");
+    auto r = w->cam->raw_rec_stop();
+    if (!r) return err(r.error());
+    ctx.post([this] {
+      remote_msg_ok_ = true;
+      remote_msg_ = "Stop requested — clip finalizing to SD card.";
+      poll_camera();
+    });
+    return {};
+  });
+}
+
+void App::raw_remote_sdbench() {
+  remote_msg_.clear();
+  jobs_.submit("Starting 64M SD Card Endurance Test", [this, w = worker_](JobContext& ctx) -> Status {
+    if (!w->cam) return err("No camera connected over USB");
+    auto st = w->cam->status();
+    if (!st) return err(st.error());
+    if (!st->os_running) {
+      ctx.progress("Starting silent headless RAW daemon", 0.3f);
+      auto b = w->cam->start_headless_raw([&](const std::string& s, float f) { ctx.progress(s, 0.25f + 0.5f * f); });
+      if (!b) return err(b.error());
+      if (!b->ok) return err(b->err.empty() ? "Could not start headless RAW daemon" : b->err);
+      std::this_thread::sleep_for(std::chrono::milliseconds(450));
+    }
+    auto r = w->cam->raw_sd_bench();
+    if (!r) return err(r.error());
+    ctx.post([this] {
+      remote_msg_ok_ = true;
+      remote_msg_ = "64 MiB SD speed & endurance test running on camera (~5 s)...";
+      poll_camera();
+    });
+    return {};
+  });
+}
+
+void App::raw_remote_unload() {
+  remote_msg_.clear();
+  jobs_.submit("Unloading Headless Daemon", [this, w = worker_](JobContext& ctx) -> Status {
+    if (!w->cam) return err("No camera connected over USB");
+    auto r = w->cam->rig(RigAction::Quit);
+    if (!r) return err(r.error());
+    ctx.post([this] {
+      remote_msg_ok_ = true;
+      remote_msg_ = "Headless daemon unloaded cleanly — camera is 100% stock.";
+      poll_camera();
+    });
+    return {};
   });
 }
 

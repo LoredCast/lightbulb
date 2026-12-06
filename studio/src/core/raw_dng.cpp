@@ -1,6 +1,7 @@
 // Direct Internal Bayer RAW (S5RV v1) decoder, DaVinci Resolve CinemaDNG 1.4
 // exporter, and user-friendly SD card write speed report parser.
 #include "core/raw_dng.h"
+#include "core/card_io.h"
 
 #include <algorithm>
 #include <array>
@@ -305,6 +306,20 @@ SdBenchReport parse_sdbench_text(const std::string& text) {
 }
 
 std::optional<SdBenchReport> read_sd_bench(const fs::path& sd_root) {
+  if (auto* b = card_backend(sd_root)) {
+    for (const char* rel : {"DATA/SDBENCH.TXT", "SDBENCH.TXT"}) {
+      fs::path p = sd_root / rel;
+      if (auto bytes = b->read(p.generic_string(), 64 * 1024)) {
+        std::string txt(bytes->begin(), bytes->end());
+        auto rep = parse_sdbench_text(txt);
+        if (rep.exists) {
+          rep.path = p;
+          return rep;
+        }
+      }
+    }
+    return std::nullopt;
+  }
   std::error_code ec;
   fs::path p = sd_root / "DATA" / "SDBENCH.TXT";
   if (!fs::is_regular_file(p, ec)) {

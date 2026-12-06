@@ -31,6 +31,44 @@ static uint8_t *g_raw_pool     = NULL;
 static size_t   g_raw_pool_cap = 0;
 static char    *g_raw_txt      = NULL;
 static size_t   g_raw_txt_cap  = 0;
+static uint64_t g_last_keepalive_tick = 0;
+
+void kern_raw_keepalive_tick(void)
+{
+#ifndef LANTERN_HOST_TEST
+    if (!kern_os_is_visible()) return;
+    uint64_t now = lantern_cntvct();
+    if (now >= g_last_keepalive_tick + 4ULL * S5II_TICKS_PER_MS) {
+        g_last_keepalive_tick = now;
+        kern_disp_anti_clear_tick();
+    }
+#endif
+}
+
+static void raw_live_set(uint32_t state, uint32_t frames, uint32_t dropped,
+                         uint32_t fps_x10, uint32_t sd_mbps_x10, uint32_t enc_us,
+                         uint32_t elapsed_ms, uint64_t bytes,
+                         uint16_t width, uint16_t height,
+                         uint8_t codec_id, uint8_t crop_id, uint8_t rec_mode, uint8_t stop_reason)
+{
+    lantern_raw_live_t *lv = kern_raw_live_ptr();
+    if (!lv) return;
+    lv->magic       = LANTERN_RAW_LIVE_MAGIC;
+    lv->state       = state;
+    lv->frames      = frames;
+    lv->dropped     = dropped;
+    lv->fps_x10     = fps_x10;
+    lv->sd_mbps_x10 = sd_mbps_x10;
+    lv->enc_us      = enc_us;
+    lv->elapsed_ms  = elapsed_ms;
+    lv->bytes       = bytes;
+    lv->width       = width;
+    lv->height      = height;
+    lv->codec_id    = codec_id;
+    lv->crop_id     = crop_id;
+    lv->rec_mode    = rec_mode;
+    lv->stop_reason = stop_reason;
+}
 
 void kern_raw_rec_init(void *frame_pool, size_t frame_pool_bytes,
                        void *export_mem, size_t export_bytes)
@@ -272,32 +310,55 @@ static inline void sro_arm_bank(uint64_t pa0, uint32_t row_stride)
     lantern_mmio_write32(p2m1  + 0x00UL, 1U);
 }
 
-static bool sro_wait_pwf(uint32_t timeout_ms, uint32_t *iflg0_out, uint32_t *iflg1_out,
-                         uint32_t *bresp_out, uint64_t *done_ticks_out)
+static inline void sro_stop_pair(void)
+{
+    uintptr_t p2m0  = S5II_IMPRO_SRO0_P2M0_BASE;
+    uintptr_t pwch0 = S5II_IMPRO_SRO0_PWCH0_BASE;
+    lantern_mmio_write32(p2m0  + 0x00UL, 2U);
+    lantern_mmio_write32(p2m0  + 0x100UL, 2U);
+    lantern_mmio_write32(pwch0 + 0x00UL, 2U);
+    lantern_mmio_write32(pwch0 + 0x100UL, 2U);
+}
+
+static bool sro_wait_pwf_sync(uint32_t timeout_ms, bool require_fresh_edge,
+                              uint32_t *overrun_out,
+                              uint32_t *iflg0_out, uint32_t *iflg1_out,
+                              uint32_t *bresp_out, uint64_t *done_ticks_out)
 {
     uintptr_t pwch0 = S5II_IMPRO_SRO0_PWCH0_BASE;
     uintptr_t pwch1 = pwch0 + 0x100UL;
-    uint64_t deadline = lantern_cntvct() + (uint64_t)timeout_ms * S5II_TICKS_PER_MS;
     uint32_t f0 = 0, f1 = 0;
 
 #ifndef LANTERN_HOST_TEST
-    uint64_t next_disp_tick = lantern_cntvct() + 12ULL * S5II_TICKS_PER_MS;
+    /* ZERO-TEAR GUARANTEE: SRO0_PWCH runs continuously while TRG=1. If PWF is
+     * ALREADY set at entry (because CPU encode exceeded 1 frame period), the
+     * bank is currently being overwritten mid-scanout! Clear stale PWF (W1C)
+     * and wait for the NEXT fresh 0->1 V-blank completion edge so every frame
+     * is 100% locked to V-blank with zero horizontal tearing. */
+    if (require_fresh_edge) {
+        uint32_t init0 = lantern_mmio_read32(pwch0 + 0x20UL);
+        uint32_t init1 = lantern_mmio_read32(pwch1 + 0x20UL);
+        if (((init0 | init1) & 1U) != 0U) {
+            if (overrun_out) (*overrun_out)++;
+            lantern_mmio_write32(pwch0 + 0x20UL, 0x111U);
+            lantern_mmio_write32(pwch1 + 0x20UL, 0x111U);
+        }
+    }
+
+    uint64_t deadline = lantern_cntvct() + (uint64_t)timeout_ms * S5II_TICKS_PER_MS;
     while (lantern_cntvct() < deadline) {
         f0 = lantern_mmio_read32(pwch0 + 0x20UL);
         f1 = lantern_mmio_read32(pwch1 + 0x20UL);
         /* Wait until BOTH even (ch0) and odd (ch1) channels report PWF (or any error flag) */
         if (((f0 & 1U) != 0U && (f1 & 1U) != 0U) || (((f0 | f1) & 0x110U) != 0U))
             break;
-        uint64_t now_t = lantern_cntvct();
-        if (now_t >= next_disp_tick) {
-            /* Keep transparent Live-View Cinema REC HUD rock-solid against ~2 Hz clearer */
-            kern_disp_anti_clear_tick();
-            next_disp_tick = now_t + 12ULL * S5II_TICKS_PER_MS;
-        }
+        kern_raw_keepalive_tick();
         kern_sleep_ms(1);
     }
 #else
-    (void)deadline;
+    (void)timeout_ms;
+    (void)require_fresh_edge;
+    (void)overrun_out;
     f0 = lantern_mmio_read32(pwch0 + 0x20UL) & 1U;
     f1 = lantern_mmio_read32(pwch1 + 0x20UL) & 1U;
     host_hal_advance_ms(41U);
@@ -309,6 +370,12 @@ static bool sro_wait_pwf(uint32_t timeout_ms, uint32_t *iflg0_out, uint32_t *ifl
     if (bresp_out)      *bresp_out = br;
     if (done_ticks_out) *done_ticks_out = t_done;
     return ((f0 & 1U) != 0U && (f1 & 1U) != 0U && ((f0 | f1) & 0x110U) == 0U);
+}
+
+static bool sro_wait_pwf(uint32_t timeout_ms, uint32_t *iflg0_out, uint32_t *iflg1_out,
+                         uint32_t *bresp_out, uint64_t *done_ticks_out)
+{
+    return sro_wait_pwf_sync(timeout_ms, false, NULL, iflg0_out, iflg1_out, bresp_out, done_ticks_out);
 }
 
 /* ============================================================================
@@ -545,6 +612,8 @@ static uint32_t pick_next_clip_index(void)
 
 static bool poll_user_stop_btn(void)
 {
+    if (kern_poll_raw_stop_cmd()) return true;
+    if (!kern_os_is_visible()) return false; /* Headless USB mode: don't intercept camera buttons! */
     kern_input_poll_hw();
     lantern_input_ev_t ev;
     while (kern_input_pop(&ev)) {
@@ -738,9 +807,14 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     uint32_t max_enc_us = 0;
     uint32_t frames     = 0;
     uint32_t dropped    = 0;
+    uint32_t overruns   = 0;
     uint64_t first_frame_ticks = 0;
     uint64_t last_frame_ticks  = 0;
     uint64_t logical_bytes     = sizeof(fhdr);
+
+    raw_live_set(1U, 0U, 0U, 0U, 0U, 0U, 0U, logical_bytes,
+                 (uint16_t)g.w_px, (uint16_t)height,
+                 cfg->codec_id, cfg->crop_id, cfg->rec_mode, 0U);
 
     if (cfg->rec_mode == S5RV_REC_BURST) {
         /* ==================== BURST MODE (DDR Max-FPS) ==================== */
@@ -750,6 +824,11 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         uint64_t bank_ticks[64];
 
         sro_configure_regs(&g, va_to_dma_pa(ring));
+#ifndef LANTERN_HOST_TEST
+        /* Align Frame 0 cleanly to V-blank so even the first burst frame is 100% tear-free */
+        sro_arm_bank(va_to_dma_pa(ring), g.row_stride);
+        (void)sro_wait_pwf_sync(180U, false, NULL, NULL, NULL, NULL, NULL);
+#endif
         for (uint32_t i = 0; i < target; i++) {
             uint8_t *bptr = ring + (size_t)i * bank_bytes;
             uint64_t bpa  = va_to_dma_pa(bptr);
@@ -757,7 +836,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
 
             uint32_t f0 = 0, f1 = 0, br = 0;
             uint64_t t_done = 0;
-            bool ok = sro_wait_pwf(180U, &f0, &f1, &br, &t_done);
+            bool ok = sro_wait_pwf_sync(220U, true, &overruns, &f0, &f1, &br, &t_done);
             if (br != 0U) {
                 res.stop_reason = 2U;
                 break;
@@ -774,6 +853,10 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             if (frames == 0U) first_frame_ticks = t_done;
             last_frame_ticks = t_done;
             frames++;
+            raw_live_set(1U, frames, dropped, 240U, 0U, 0U,
+                         (uint32_t)((t_done - t_rec_start) / S5II_TICKS_PER_MS),
+                         logical_bytes, (uint16_t)g.w_px, (uint16_t)height,
+                         cfg->codec_id, cfg->crop_id, cfg->rec_mode, 0U);
             if (poll_user_stop_btn()) break;
         }
 
@@ -814,12 +897,16 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             }
             logical_bytes += sizeof(fr) + plen;
 
+            uint32_t el_ms = (uint32_t)((lantern_cntvct() - t_rec_start) / S5II_TICKS_PER_MS);
+            raw_live_set(2U, i + 1U, dropped, 0U, 0U, enc_us, el_ms, logical_bytes,
+                         (uint16_t)g.w_px, (uint16_t)height,
+                         cfg->codec_id, cfg->crop_id, cfg->rec_mode, 0U);
             if (cb && ((i & 3U) == 0U || i + 1U == frames)) {
                 lantern_raw_rec_progress_t prog;
                 memset(&prog, 0, sizeof(prog));
                 prog.frames        = i + 1U;
                 prog.dropped       = dropped;
-                prog.elapsed_ms    = (uint32_t)((lantern_cntvct() - t_rec_start) / S5II_TICKS_PER_MS);
+                prog.elapsed_ms    = el_ms;
                 prog.last_enc_us   = enc_us;
                 prog.bytes_written = logical_bytes;
                 prog.phase         = 1U; /* FLUSHING */
@@ -827,7 +914,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             }
         }
     } else {
-        /* ==================== STREAM MODE (Continuous V30!) ==================== */
+        /* ==================== STREAM MODE (Zero-Tear V-Blank Locked!) ==================== */
         uint8_t *banks[2] = { ring, ring + bank_bytes };
         uint64_t bpas[2]  = { va_to_dma_pa(banks[0]), va_to_dma_pa(banks[1]) };
         uint32_t cur = 0U;
@@ -835,11 +922,16 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
 
         sro_configure_regs(&g, bpas[0]);
         sro_arm_bank(bpas[0], g.row_stride);
+#ifndef LANTERN_HOST_TEST
+        /* Discard 1 initial warmup V-blank so Frame 0 starts cleanly at V-blank! */
+        (void)sro_wait_pwf_sync(180U, false, NULL, NULL, NULL, NULL, NULL);
+        sro_arm_bank(bpas[0], g.row_stride);
+#endif
 
         while (max_f == 0U || frames < max_f) {
             uint32_t f0 = 0, f1 = 0, br = 0;
             uint64_t t_done = 0;
-            bool ok = sro_wait_pwf(180U, &f0, &f1, &br, &t_done);
+            bool ok = sro_wait_pwf_sync(220U, true, &overruns, &f0, &f1, &br, &t_done);
             if (br != 0U) {
                 res.stop_reason = 2U;
                 break;
@@ -854,19 +946,23 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 continue;
             }
 
-            /* Check stop button before re-arming next bank */
+            /* Check stop button / USB stop before re-arming next bank */
             bool user_stop = poll_user_stop_btn();
             bool will_cont = !user_stop && (max_f == 0U || (frames + 1U) < max_f);
 
-            /* Immediately re-arm SRO0 onto the OTHER ping-pong bank (< 5 us!)
-             * so hardware captures frame N+1 while CPU encodes frame N! */
+            /* Immediately switch DMA to OTHER bank (or stop cleanly if finishing!)
+             * at exact V-blank (< 5 us!) so banks[cur] is 100% frozen & tear-free! */
             uint32_t next = cur ^ 1U;
             if (will_cont) {
                 sro_arm_bank(bpas[next], g.row_stride);
+            } else {
+                sro_stop_pair();
             }
 
 #ifndef LANTERN_HOST_TEST
+            kern_raw_keepalive_tick();
             lantern_dc_ivac_range((uintptr_t)banks[cur], bank_bytes);
+            kern_raw_keepalive_tick();
 #else
             synth_host_bayer(banks[cur], g.w_px, height, g.row_stride, frames, cfg->codec_id == S5RV_CODEC_HW12P);
 #endif
@@ -904,24 +1000,29 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             frames++;
             cur = next;
 
+            uint64_t now = lantern_cntvct();
+            uint64_t dt  = (now > t_rec_start) ? (now - t_rec_start) : 1ULL;
+            uint32_t el_ms   = (uint32_t)(dt / S5II_TICKS_PER_MS);
+            uint32_t fps10   = (uint32_t)(((uint64_t)frames * S5II_CNTVCT_HZ * 10ULL) / dt);
+            uint32_t mbps10  = (uint32_t)((logical_bytes * 240ULL) / dt);
+            raw_live_set(1U, frames, dropped, fps10, mbps10, enc_us, el_ms, logical_bytes,
+                         (uint16_t)g.w_px, (uint16_t)height,
+                         cfg->codec_id, cfg->crop_id, cfg->rec_mode, 0U);
+
             if (cb && ((frames <= 2U) || (frames % 3U) == 0U || !will_cont)) {
-                uint64_t now = lantern_cntvct();
-                uint64_t dt  = (now > t_rec_start) ? (now - t_rec_start) : 1ULL;
                 lantern_raw_rec_progress_t prog;
                 memset(&prog, 0, sizeof(prog));
                 prog.frames        = frames;
                 prog.dropped       = dropped;
-                prog.elapsed_ms    = (uint32_t)(dt / S5II_TICKS_PER_MS);
-                prog.fps_x10       = (uint32_t)(((uint64_t)frames * S5II_CNTVCT_HZ * 10ULL) / dt);
+                prog.elapsed_ms    = el_ms;
+                prog.fps_x10       = fps10;
                 prog.last_enc_us   = enc_us;
-                prog.sd_mbps_x10   = (uint32_t)((logical_bytes * 240ULL) / dt);
+                prog.sd_mbps_x10   = mbps10;
                 prog.bytes_written = logical_bytes;
                 prog.phase         = 0U;
                 if (!cb(&prog, cb_ctx)) break;
             }
-#ifndef LANTERN_HOST_TEST
-            kern_disp_anti_clear_tick();
-#endif
+            kern_raw_keepalive_tick();
             if (!will_cont) break;
         }
 
@@ -985,6 +1086,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         "TOTAL_BYTES=%lu\n"
         "AVG_SD_MBPS=%u.%u\n"
         "SD_WAIT_MS=%u\n"
+        "VSYNC_OVERRUNS=%u\n"
         "STOP_REASON=%u\n",
         LANTERN_FW_ID_STR, res.clip_path,
         s5rv_rec_mode_name((s5rv_rec_mode_t)cfg->rec_mode),
@@ -997,12 +1099,17 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         (unsigned)res.avg_enc_us, (unsigned)res.max_enc_us,
         (unsigned long)res.total_bytes,
         (unsigned)(res.sd_mbps_x10 / 10U), (unsigned)(res.sd_mbps_x10 % 10U),
-        (unsigned)res.sd_wait_ms, (unsigned)res.stop_reason);
+        (unsigned)res.sd_wait_ms, (unsigned)overruns, (unsigned)res.stop_reason);
 
     char actual_txt[64];
     actual_txt[0] = '\0';
     (void)kern_broker_file_write(txt_req, g_raw_txt, pos, actual_txt, sizeof(actual_txt));
-    strncpy(res.txt_path, actual_txt[0] ? actual_txt : txt_req, sizeof(res.txt_path) - 1);
+    strncpy(res.txt_path, actual_txt[0] ? actual_txt : txt_req, sizeof(actual_txt) - 1);
+
+    raw_live_set(frc == 0 ? 3U : 4U, res.frames_recorded, res.frames_dropped,
+                 res.fps_x10, res.sd_mbps_x10, res.avg_enc_us, res.duration_ms,
+                 res.total_bytes, (uint16_t)res.width_px, (uint16_t)res.height_lines,
+                 res.codec_id, res.crop_id, res.rec_mode, res.stop_reason);
 
     snprintf(res.detail, sizeof(res.detail), "%s %uF %u.%ufps enc=%ums %u.%uMB/s -> RAW%03u",
              s5rv_codec_name((s5rv_codec_t)cfg->codec_id),

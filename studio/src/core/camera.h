@@ -33,9 +33,23 @@ struct CameraStatus {
   // Lightbulb OS status page
   uint32_t status_magic = 0, heartbeat = 0, uptime_ms = 0, active_mod_id = 0, log_len = 0, loaded_size = 0;
   bool os_running = false;
+  bool headless = false;
   enum class OsState { NotLoaded, Running, CleanExit, Error } os_state = OsState::NotLoaded;
   uint32_t err_count = 0, active_mod_state = 0;
   int32_t last_cmd_rc = 0;
+  struct RawLive {
+    bool valid = false;
+    uint32_t state = 0;       // 0=idle, 1=recording, 2=flushing, 3=done, 4=error, 5=sdbench
+    uint32_t frames = 0;
+    uint32_t dropped = 0;
+    uint32_t fps_x10 = 0;
+    uint32_t sd_mbps_x10 = 0;
+    uint32_t enc_us = 0;
+    uint32_t elapsed_ms = 0;
+    uint64_t bytes = 0;
+    uint16_t width = 0, height = 0;
+    uint8_t codec_id = 0, crop_id = 0, rec_mode = 0, stop_reason = 0;
+  } raw_live{};
   // AF-ON + DISP button boot hook breadcrumbs
   uint32_t btn[7] = {};
   bool boot_hook_armed = false;
@@ -119,6 +133,12 @@ class Camera {
   Result<ToolOutput> rig(RigAction a);
   // Back to REC, keep patches, arm AF-ON + DISP SD reboot.
   Result<uint32_t> unload_to_rec();
+  // Headless USB RAW remote control (operates without full on-camera OS UI!)
+  Result<ToolOutput> start_headless_raw(const StepProgress& progress = {});
+  Result<RigReply> raw_rec_start(uint8_t codec_id, uint8_t crop_id, uint8_t rec_mode, uint32_t max_frames = 0);
+  Result<RigReply> raw_rec_stop();
+  Result<RigReply> raw_sd_bench();
+  Result<CameraStatus::RawLive> read_raw_live();
   bool has_backup_cells() const { return !backup_.cells().empty(); }
 
  private:

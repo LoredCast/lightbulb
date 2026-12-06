@@ -70,6 +70,7 @@ void kern_disp_release(void)
 }
 
 bool kern_disp_is_full_mode(void)       { return g_force_full; }
+void kern_disp_set_force_full(bool f)   { g_force_full = f; }
 void kern_disp_set_game_owner(bool act) { g_game_owner = act; }
 bool kern_disp_is_game_owner(void)      { return g_game_owner; }
 const uint8_t *kern_disp_get_backbuf(void) { return g_backbuf; }

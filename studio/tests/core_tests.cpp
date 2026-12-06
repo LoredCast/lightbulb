@@ -748,6 +748,28 @@ static void test_document_card() {
   CHECK(lb::write_bulbcfg("/saf/1", {{"patch.rec_cs6k", 1}}).ok());
   CHECK(lb::read_bulbcfg("/saf/1")->values.at("patch.rec_cs6k") == 1);
   CHECK(lb::list_sd_logs("/saf/1").size() == 1);
+  {
+    const std::string sb_txt =
+        "# LIGHTBULB SDBENCH\n"
+        "SCHEMA=sdbench-v3\n"
+        "SWEEP 4M 4194304 16777216 474 35.3 107 118 145 0\n"
+        "SUSTAINED_64M_MBPS=33.5\n"
+        "SUSTAINED_TAIL_MBPS=34.8\n"
+        "SUSTAINED_MIN_CHUNK_MBPS=15.9\n"
+        "SUSTAINED_MAX_MS=263\n"
+        "BEST_CHUNK_KIB=4096\n"
+        "SUSTAINED_MBPS=33.5\n"
+        "MAX_CHUNK_MS=263\n"
+        "# END_SDBENCH\n";
+    b.files["/saf/1/DATA/SDBENCH.TXT"] = {sb_txt.begin(), sb_txt.end()};
+    auto sb = lb::read_sd_bench("/saf/1");
+    CHECK(sb.has_value() && sb->exists && sb->has_64m_endurance);
+    if (sb) {
+      CHECK(sb->sustained_64m_mbps > 33.4 && sb->sustained_64m_mbps < 33.6);
+      CHECK(sb->sustained_tail_mbps > 34.7 && sb->sustained_tail_mbps < 34.9);
+      CHECK(sb->sustained_max_ms == 263 && sb->grade == SdCardGrade::GoodV30);
+    }
+  }
   lb::set_card_backend(nullptr);
 }
 
@@ -1624,6 +1646,41 @@ static void test_raw_dng() {
   opt.end_frame = 2;
   auto exp2 = export_s5rv_to_cinemadng(clip_path, sd.p / "exports_trim", nullptr, opt);
   CHECK(exp2.ok() && exp2->frames_exported == 1 && exp2->fps_num == 30000 && exp2->fps_den == 1001);
+
+  // 6) Headless RAW daemon status + live REC telemetry (LANTERN_RAW_LIVE @ 0x4C8C0F0A0)
+  {
+    TempDir htd;
+    auto link = std::make_unique<MockLink>();
+    auto* raw = link.get();
+    // Simulate headless boot: sitea_stock stays true, status page has PARAM_HEADLESS (1<<27) + heartbeat
+    (void)raw->write32(0x4C8C0F000, 0x4C424F01U);         // STATUS_RUNNING ("LBO\x01")
+    (void)raw->write32(0x4C8C0F004, 42U);                 // heartbeat
+    (void)raw->write32(0x4C8C0F028, (1U << 18) | (1U << 27));  // param0 with PARAM_HEADLESS
+    // Populate lantern_raw_live_t at 0x4C8C0F0A0
+    (void)raw->write32(0x4C8C0F0A0, 0x5241574CU);         // "RAWL"
+    (void)raw->write32(0x4C8C0F0A4, 1U);                  // state = RECORDING
+    (void)raw->write32(0x4C8C0F0A8, 120U);                // frames
+    (void)raw->write32(0x4C8C0F0AC, 0U);                  // dropped
+    (void)raw->write32(0x4C8C0F0B0, 240U);                // fps_x10 = 24.0
+    (void)raw->write32(0x4C8C0F0B4, 335U);                // sd_mbps_x10 = 33.5
+    (void)raw->write32(0x4C8C0F0B8, 29600U);              // enc_us
+    (void)raw->write32(0x4C8C0F0BC, 5000U);               // elapsed_ms
+    (void)raw->write32(0x4C8C0F0C0, 12345678U);           // bytes_lo
+    (void)raw->write32(0x4C8C0F0C4, 0U);                  // bytes_hi
+    (void)raw->write32(0x4C8C0F0C8, (1080U << 16) | 1920U);  // width=1920, height=1080
+    (void)raw->write32(0x4C8C0F0CC, 7U | (3U << 8) | (1U << 16));  // codec=7, crop=3, mode=1
+    Camera cam(std::move(link), htd.p / "bk.json");
+    auto st = cam.status();
+    CHECK(st.ok());
+    if (st.ok()) {
+      CHECK(st->headless && st->os_running);
+      CHECK(st->raw_live.valid && st->raw_live.state == 1);
+      CHECK(st->raw_live.frames == 120 && st->raw_live.fps_x10 == 240 && st->raw_live.sd_mbps_x10 == 335);
+      CHECK(st->raw_live.enc_us == 29600 && st->raw_live.elapsed_ms == 5000 && st->raw_live.bytes == 12345678ULL);
+      CHECK(st->raw_live.width == 1920 && st->raw_live.height == 1080);
+      CHECK(st->raw_live.codec_id == 7 && st->raw_live.crop_id == 3 && st->raw_live.rec_mode == 1);
+    }
+  }
 }
 
 int main() {

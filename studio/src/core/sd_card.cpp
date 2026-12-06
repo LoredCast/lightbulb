@@ -185,8 +185,10 @@ std::vector<SdCard> scan_cards(const std::vector<fs::path>& manual_paths, bool r
     auto* b = card_backend(v.mount);
     if (!b) {
       if (!fs::is_directory(v.mount, ec) || ec) return;
+#ifndef __ANDROID__
       (void)fs::space(v.mount, ec);
       if (ec) return;  // unmounted or unresponsive mountpoint
+#endif
     }
     auto canon = b ? v.mount.string() : fs::weakly_canonical(v.mount, ec).string();
     if (!seen.insert(canon).second) return;
@@ -201,7 +203,8 @@ std::vector<SdCard> scan_cards(const std::vector<fs::path>& manual_paths, bool r
   for (auto& p : manual_paths) {
     std::error_code ec;
     auto* b = card_backend(p);
-    if (b ? !b->stat(p.generic_string()).dir : (!fs::is_directory(p, ec) || is_stale_mountpoint_dir(p))) continue;
+    if (b ? (!b->stat(p.generic_string()).dir && b->list(p.generic_string()).empty())
+          : (!fs::is_directory(p, ec) || is_stale_mountpoint_dir(p))) continue;
     platform::Volume v;
     v.mount = p;
     v.label = b ? b->label(p.generic_string()) : p.filename().string();
