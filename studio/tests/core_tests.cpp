@@ -1364,12 +1364,26 @@ static void test_raw_dng() {
   CHECK(rep.stalls_ok);
   CHECK(rep.grade == SdCardGrade::GoodV30);
   CHECK(rep.modes.size() == 6);
-  CHECK(rep.modes[0].continuous_ok);   // 2K 2.39:1 LOG8 (21 MB/s)
-  CHECK(rep.modes[1].continuous_ok);   // 2K 2.39:1 Lossless (30.5 MB/s)
-  CHECK(rep.modes[2].continuous_ok);   // 2K OG LOG8 (33 MB/s)
-  CHECK(!rep.modes[3].continuous_ok);  // 2K OG Lossless (49 MB/s)
-  CHECK(!rep.modes[4].continuous_ok);  // 3K OG LOG8 (73 MB/s)
-  CHECK(!rep.modes[5].continuous_ok);  // 3K OG Lossless (105 MB/s)
+  CHECK(rep.modes[0].continuous_ok);   // 1080p LOG6/LOG7 (21 MB/s)
+  CHECK(rep.modes[1].continuous_ok);   // 2K OG LOG6/LOG7 (27 MB/s)
+  CHECK(rep.modes[2].continuous_ok);   // 3K 2.39:1 LOG6 6:1 (30 MB/s)
+  CHECK(rep.modes[3].continuous_ok);   // 3K 2.39:1 LOG7 5:1 (37 MB/s)
+  CHECK(!rep.modes[4].continuous_ok);  // 2K OG Lossless (49 MB/s)
+  CHECK(!rep.modes[5].continuous_ok);  // 3K OG LOG6/LOG7 (59 MB/s)
+
+  // 64 MiB endurance pass + SLC cache drop detection
+  const std::string slc_txt =
+      "SWEEP 4M 4194304 16777216 400 41.9 95 100 110 0\n"
+      "SUSTAINED_64M_MBPS=31.0\n"
+      "SUSTAINED_TAIL_MBPS=28.5\n"
+      "SUSTAINED_MIN_CHUNK_MBPS=24.2\n"
+      "SUSTAINED_MAX_MS=173\n"
+      "SUSTAINED_MBPS=28.5\n"
+      "# END_SDBENCH\n";
+  auto slc = parse_sdbench_text(slc_txt);
+  CHECK(slc.has_64m_endurance && slc.slc_drop_detected);
+  CHECK(slc.grade == SdCardGrade::FairBasic);
+  CHECK(slc.sustained_max_ms == 173 && slc.stalls_ok);
 
   CHECK(parse_sdbench_text("SUSTAINED_MBPS=14.2\nMAX_CHUNK_MS=500\n").grade == SdCardGrade::TooSlow);
   CHECK(!parse_sdbench_text("SUSTAINED_MBPS=14.2\nMAX_CHUNK_MS=500\n").stalls_ok);
@@ -1561,6 +1575,55 @@ static void test_raw_dng() {
   CHECK(has_framerate && has_cm1 && has_cm2 && has_active_area);
   CHECK(dng.find("Panasonic") != std::string::npos);
   CHECK(dng.find("DC-S5M2") != std::string::npos);
+
+  // 5) Detailed inspector, random-access decode, Bayer preview demosaic & trimmed FPS-override export
+  auto det = inspect_s5rv_clip_detailed(clip_path);
+  CHECK(det.ok() && det->frames.size() == 2);
+  if (det.ok()) {
+    CHECK(det->frames[1].dt_ms > 41.0f && det->frames[1].dt_ms < 42.5f);
+    CHECK(det->compression_ratio > 1.3 && det->compression_ratio < 1.4);
+    auto f1 = decode_s5rv_frame_at(*det, 1);
+    CHECK(f1.ok() && f1->size() == N);
+    if (f1.ok()) {
+      auto prev = demosaic_bayer_preview(f1->data(), W, H, 512, 0, 0.5f, 2);
+      CHECK(prev.width == W / 2 && prev.height == H / 2);
+      CHECK(prev.rgba.size() == (W / 2) * (H / 2) * 4);
+      uint32_t hsum = 0;
+      for (uint32_t c : prev.hist_luma) hsum += c;
+      CHECK(hsum == prev.width * prev.height);
+    }
+  }
+
+  // LOG7_DPCM (7) & LOG6_DPCM (8) h=0 constant-row decode checks
+  std::vector<uint8_t> d7;
+  // 2 rows of 16 px, h=0 -> 1 byte hdr + 14 bits (2 bytes) per row = 3 bytes/row
+  for (int r = 0; r < 2; ++r) {
+    d7.push_back(0x00);
+    uint32_t pair = 12U | (40U << 7);
+    d7.push_back(static_cast<uint8_t>(pair & 0xFFU));
+    d7.push_back(static_cast<uint8_t>((pair >> 8) & 0xFFU));
+  }
+  auto dec7 = decode_s5rv_payload(7, d7.data(), d7.size(), 16, 2);
+  CHECK(dec7.ok() && dec7->size() == 32 && (*dec7)[0] == (*dec7)[14] && (*dec7)[1] > (*dec7)[0]);
+
+  std::vector<uint8_t> d6;
+  for (int r = 0; r < 2; ++r) {
+    d6.push_back(0x00);
+    uint32_t pair = 6U | (20U << 6);
+    d6.push_back(static_cast<uint8_t>(pair & 0xFFU));
+    d6.push_back(static_cast<uint8_t>((pair >> 8) & 0xFFU));
+  }
+  auto dec6 = decode_s5rv_payload(8, d6.data(), d6.size(), 16, 2);
+  CHECK(dec6.ok() && dec6->size() == 32 && (*dec6)[0] == (*dec6)[14] && (*dec6)[1] > (*dec6)[0]);
+
+  // Trimmed 1-frame export with explicit 30000/1001 FPS override
+  RawExportOptions opt;
+  opt.fps_num = 30000;
+  opt.fps_den = 1001;
+  opt.start_frame = 1;
+  opt.end_frame = 2;
+  auto exp2 = export_s5rv_to_cinemadng(clip_path, sd.p / "exports_trim", nullptr, opt);
+  CHECK(exp2.ok() && exp2->frames_exported == 1 && exp2->fps_num == 30000 && exp2->fps_den == 1001);
 }
 
 int main() {

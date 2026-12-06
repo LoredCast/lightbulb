@@ -357,9 +357,13 @@ typedef struct {
     uint32_t chunk_bytes;
     uint32_t chunks_written;
     uint32_t total_ms;
-    uint32_t mbps_x10;           /* Best decimal MB/s * 10 (no FP/NEON in kernel!) */
+    uint32_t mbps_x10;           /* Honest sustained MB/s * 10 (no FP/NEON in kernel!) */
     uint32_t best_chunk_kib;     /* Winning dfs_write chunk size in KiB (64/256/1024/4096) */
     uint32_t sweep_mbps_x10[4];  /* Per-size MB/s * 10 for [64K, 256K, 1M, 4M] */
+    uint32_t sustained_64m_mbps_x10;     /* 64 MiB sustained 4M endurance pass overall MB/s * 10 */
+    uint32_t sustained_tail_mbps_x10;    /* Last 48 MiB (post-SLC cache) MB/s * 10 */
+    uint32_t sustained_min_chunk_mbps_x10; /* Slowest single 4 MiB chunk MB/s * 10 */
+    uint32_t sustained_max_ms;           /* Worst 4 MiB chunk stall (ms) during 64 MiB pass */
     uint32_t min_chunk_ms;
     uint32_t avg_chunk_ms;
     uint32_t max_chunk_ms;

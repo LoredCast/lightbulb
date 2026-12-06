@@ -82,6 +82,50 @@ const std::array<uint16_t, 256>& lut_8to12() {
   return t;
 }
 
+const std::array<uint16_t, 128>& lut_7to12() {
+  static const auto t = [] {
+    std::array<uint16_t, 128> lut{};
+    lut.fill(4095);
+    constexpr std::pair<uint32_t, uint32_t> segs[5] = {
+        {64, 2}, {256, 3}, {512, 4}, {1536, 5}, {4096, 6}};
+    uint32_t code = 0, pos = 0;
+    for (auto [end, sh] : segs) {
+      uint32_t step = 1U << sh;
+      uint32_t n = (end - pos) >> sh;
+      for (uint32_t i = 0; i < n; ++i) {
+        uint32_t rec = pos + i * step + (step > 1 ? (step >> 1) : 0);
+        lut[code + i] = static_cast<uint16_t>(std::min<uint32_t>(4095, rec));
+      }
+      code += n;
+      pos = end;
+    }
+    return lut;
+  }();
+  return t;
+}
+
+const std::array<uint16_t, 64>& lut_6to12() {
+  static const auto t = [] {
+    std::array<uint16_t, 64> lut{};
+    lut.fill(4095);
+    constexpr std::pair<uint32_t, uint32_t> segs[5] = {
+        {64, 3}, {256, 4}, {512, 5}, {1536, 6}, {4096, 7}};
+    uint32_t code = 0, pos = 0;
+    for (auto [end, sh] : segs) {
+      uint32_t step = 1U << sh;
+      uint32_t n = (end - pos) >> sh;
+      for (uint32_t i = 0; i < n; ++i) {
+        uint32_t rec = pos + i * step + (step > 1 ? (step >> 1) : 0);
+        lut[code + i] = static_cast<uint16_t>(std::min<uint32_t>(4095, rec));
+      }
+      code += n;
+      pos = end;
+    }
+    return lut;
+  }();
+  return t;
+}
+
 const std::array<uint16_t, 512>& lut_9to12() {
   static const auto t = [] {
     std::array<uint16_t, 512> lut{};
@@ -113,6 +157,8 @@ const char* codec_name_str(uint8_t id) {
     case 4: return "LOG9_DPCM";
     case 5: return "LOG8_RAW";
     case 6: return "HW12P";
+    case 7: return "LOG7_DPCM";
+    case 8: return "LOG6_DPCM";
     default: return "UNKNOWN";
   }
 }
@@ -191,6 +237,14 @@ SdBenchReport parse_sdbench_text(const std::string& text) {
       try { r.best_chunk_kib = static_cast<uint32_t>(std::stoul(v)); } catch (...) {}
     } else if (k == "MAX_CHUNK_MS") {
       try { r.max_stall_ms = static_cast<uint32_t>(std::stoul(v)); } catch (...) {}
+    } else if (k == "SUSTAINED_64M_MBPS") {
+      try { r.sustained_64m_mbps = std::stod(v); r.has_64m_endurance = (r.sustained_64m_mbps > 0.0); } catch (...) {}
+    } else if (k == "SUSTAINED_TAIL_MBPS") {
+      try { r.sustained_tail_mbps = std::stod(v); } catch (...) {}
+    } else if (k == "SUSTAINED_MIN_CHUNK_MBPS") {
+      try { r.sustained_min_chunk_mbps = std::stod(v); } catch (...) {}
+    } else if (k == "SUSTAINED_MAX_MS") {
+      try { r.sustained_max_ms = static_cast<uint32_t>(std::stoul(v)); } catch (...) {}
     }
   }
 
@@ -198,6 +252,10 @@ SdBenchReport parse_sdbench_text(const std::string& text) {
     r.best_mbps = sweep_best;
     r.best_chunk_kib = sweep_best_kib;
   }
+  if (r.has_64m_endurance && r.sustained_tail_mbps > 0.0 && sweep_best > 0.0) {
+    r.slc_drop_detected = (sweep_best > r.sustained_tail_mbps * 1.18);
+  }
+  if (r.sustained_max_ms > r.max_stall_ms) r.max_stall_ms = r.sustained_max_ms;
   if (r.max_stall_ms == 0 && best_stall > 0) r.max_stall_ms = best_stall;
   r.exists = (r.best_mbps > 0.0 || !r.sweeps.empty());
   if (!r.exists) return r;
@@ -213,32 +271,35 @@ SdBenchReport parse_sdbench_text(const std::string& text) {
   } else if (r.best_mbps >= 50.0) {
     r.grade = SdCardGrade::GreatV60;
     r.grade_badge = "Great (V60+)";
-    r.headline = "Card is ready for continuous 2K Open Gate Lossless RAW";
-    r.advice = "Great sustained speed. Use STREAM mode for 2K Lossless/Log-RAW, and BURST mode for 3K Open Gate.";
+    r.headline = "Card is ready for continuous 3K Lossy & 2K Lossless RAW";
+    r.advice = "Great sustained speed. Use STREAM mode for 3K LOG6/LOG7 or 2K Lossless, and BURST for 3K HW12P.";
   } else if (r.best_mbps >= 32.0) {
     r.grade = SdCardGrade::GoodV30;
     r.grade_badge = "Good (V30 OK)";
-    r.headline = "Card is OK for continuous 2K RAW + 3K Open Gate bursts";
-    r.advice = "Beats V30 spec with 4 MiB writes! Use 2K 2.39:1 Lossless, 2K Open Gate LOG8_DPCM, or 3K BURST mode.";
+    r.headline = "Card is OK for continuous 1080p / 2K / 3K Scope Lossy RAW + 3K bursts";
+    r.advice = "Solid V30 speed with 4 MiB writes! Use 1080p or 2.39:1 Scope with LOG7 (5:1) / LOG6 (6:1) for smooth 24p.";
   } else if (r.best_mbps >= 20.0) {
     r.grade = SdCardGrade::FairBasic;
     r.grade_badge = "Fair (Basic)";
-    r.headline = "Card can record 2K 2.39:1 RAW and DDR bursts";
-    r.advice = "Use 2K 2.39:1 Scope with LOG8_DPCM for continuous clips, or BURST mode for full Open Gate.";
+    r.headline = "Card can record 1080p / 2K Compact Lossy RAW and DDR bursts";
+    r.advice = "Use 1080p or 2K 2.39:1 Scope with LOG6 (6:1) for continuous clips, or BURST mode for full Open Gate.";
   } else {
     r.grade = SdCardGrade::TooSlow;
     r.grade_badge = "Too slow";
     r.headline = "Card is too slow for continuous RAW streaming";
     r.advice = "DDR BURST mode still works on any card, or switch to a UHS-I V30 / UHS-II V60+ card for continuous RAW.";
   }
+  if (r.slc_drop_detected) {
+    r.advice += " Note: SLC cache drop detected during 64 MiB endurance test — rating uses honest post-cache speed.";
+  }
 
   r.modes = {
-      {"2K 2.39:1 Scope LOG8 24p (21 MB/s)",         21.0, r.best_mbps >= 21.0},
-      {"2K 2.39:1 Scope Lossless 12-bit 24p (30 MB/s)", 30.5, r.best_mbps >= 30.5},
-      {"2K Open Gate LOG8 24p (33 MB/s)",            33.0, r.best_mbps >= 33.0},
-      {"2K Open Gate Lossless 12-bit 24p (48 MB/s)", 49.0, r.best_mbps >= 49.0},
-      {"3K Open Gate LOG8 24p (72 MB/s)",            73.0, r.best_mbps >= 73.0},
-      {"3K Open Gate Lossless 12-bit 24p (104 MB/s)", 105.0, r.best_mbps >= 105.0},
+      {"1080p LOG6 6:1 / LOG7 5:1 24p (17-21 MB/s)",    21.0, r.best_mbps >= 21.0},
+      {"2K Open Gate LOG6 6:1 / LOG7 5:1 24p (22-27 MB/s)", 27.0, r.best_mbps >= 27.0},
+      {"3K 2.39:1 Scope LOG6 6:1 24p (30 MB/s)",        30.0, r.best_mbps >= 30.0},
+      {"3K 2.39:1 Scope LOG7 5:1 24p (37 MB/s)",        37.0, r.best_mbps >= 37.0},
+      {"2K Open Gate Lossless 12-bit 24p (49 MB/s)",    49.0, r.best_mbps >= 49.0},
+      {"3K Open Gate LOG6 / LOG7 24p (48-59 MB/s)",     59.0, r.best_mbps >= 59.0},
   };
   return r;
 }
@@ -420,15 +481,20 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
     return out;
   }
 
-  if (codec_id != 2 && codec_id != 3 && codec_id != 4) {
+  if (codec_id != 2 && codec_id != 3 && codec_id != 4 && codec_id != 7 && codec_id != 8) {
     return err("Unsupported S5RV codec ID " + std::to_string(codec_id));
   }
 
-  const uint32_t bits = (codec_id == 3) ? 8U : ((codec_id == 4) ? 9U : 12U);
+  const uint32_t bits = (codec_id == 3) ? 8U :
+                        ((codec_id == 4) ? 9U :
+                        ((codec_id == 7) ? 7U :
+                        ((codec_id == 8) ? 6U : 12U)));
   const uint32_t max_code = (1U << bits) - 1U;
   const uint32_t nb = (width + 15U) / 16U;
   const uint32_t hb = (nb + 1U) / 2U;
   const auto& l8 = lut_8to12();
+  const auto& l7 = lut_7to12();
+  const auto& l6 = lut_6to12();
   const auto& l9 = lut_9to12();
 
   size_t pos = 0;
@@ -482,6 +548,10 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
 
       if (codec_id == 3) {
         for (uint32_t i = 0; i < z; ++i) row[x0 + i] = static_cast<uint16_t>(l8[v[i] & 0xFFU] << 4);
+      } else if (codec_id == 7) {
+        for (uint32_t i = 0; i < z; ++i) row[x0 + i] = static_cast<uint16_t>(l7[v[i] & 0x7FU] << 4);
+      } else if (codec_id == 8) {
+        for (uint32_t i = 0; i < z; ++i) row[x0 + i] = static_cast<uint16_t>(l6[v[i] & 0x3FU] << 4);
       } else if (codec_id == 4) {
         for (uint32_t i = 0; i < z; ++i) row[x0 + i] = static_cast<uint16_t>(l9[v[i] & 0x1FFU] << 4);
       } else {
@@ -639,12 +709,221 @@ Status write_cinemadng_16bit(const fs::path& path,
   return {};
 }
 
+Result<RawClipDetail> inspect_s5rv_clip_detailed(const fs::path& clip_path) {
+  auto base = inspect_s5rv_clip(clip_path);
+  if (!base) return err(base.error());
+
+  std::ifstream f(clip_path, std::ios::binary);
+  if (!f) return err("Could not open " + clip_path.string());
+
+  RawClipDetail det;
+  det.info = *base;
+  det.frames.reserve(base->frame_count);
+
+  uint64_t pos = 64;
+  uint64_t prev_ticks = 0;
+  uint64_t total_payload = 0;
+  double sum_enc_us = 0.0;
+  uint32_t max_enc_us = 0;
+  uint8_t rec[32];
+
+  while (pos + 32 <= base->file_bytes) {
+    f.seekg(static_cast<std::streamoff>(pos));
+    if (!f.read(reinterpret_cast<char*>(rec), 32)) break;
+    uint32_t m = rd_u32(rec);
+    if (m != kS5rvFrameMagic || crc32_iso(rec, 28) != rd_u32(rec + 28)) break;
+
+    RawFrameEntry fe;
+    fe.seq            = rd_u32(rec + 4);
+    fe.ticks          = rd_u64(rec + 8);
+    fe.payload_bytes  = rd_u32(rec + 16);
+    fe.payload_crc32  = rd_u32(rec + 20);
+    fe.encode_us      = rd_u16(rec + 24);
+    fe.flags          = rd_u16(rec + 26);
+    fe.payload_offset = pos + 32;
+    if (fe.payload_offset + fe.payload_bytes > base->file_bytes) break;
+
+    if (!det.frames.empty() && fe.ticks > prev_ticks) {
+      fe.dt_ms = static_cast<float>(static_cast<double>(fe.ticks - prev_ticks) * 1000.0 /
+                                    static_cast<double>(base->cntvct_hz));
+    }
+    prev_ticks = fe.ticks;
+    total_payload += fe.payload_bytes;
+    sum_enc_us += static_cast<double>(fe.encode_us);
+    if (fe.encode_us > max_enc_us) max_enc_us = fe.encode_us;
+
+    det.frames.push_back(fe);
+    pos = fe.payload_offset + fe.payload_bytes;
+  }
+
+  if (!det.frames.empty()) {
+    det.avg_encode_ms = (sum_enc_us / static_cast<double>(det.frames.size())) / 1000.0;
+    det.max_encode_ms = static_cast<double>(max_enc_us) / 1000.0;
+    double raw16_total = static_cast<double>(base->width) * static_cast<double>(base->height) * 2.0 *
+                         static_cast<double>(det.frames.size());
+    if (total_payload > 0) det.compression_ratio = raw16_total / static_cast<double>(total_payload);
+    if (det.frames.size() >= 2 && det.frames.back().ticks > det.frames.front().ticks) {
+      double dur_s = static_cast<double>(det.frames.back().ticks - det.frames.front().ticks) /
+                     static_cast<double>(base->cntvct_hz);
+      if (dur_s > 0.0) det.avg_mbps = (static_cast<double>(total_payload) / 1e6) / dur_s;
+    }
+  }
+
+  // Load optional sidecar RAWnnn.TXT if present alongside RAWnnn.BIN
+  fs::path txt_path = clip_path;
+  txt_path.replace_extension(".TXT");
+  std::error_code ec;
+  if (!fs::is_regular_file(txt_path, ec)) {
+    txt_path = clip_path;
+    txt_path.replace_extension(".txt");
+  }
+  if (fs::is_regular_file(txt_path, ec)) {
+    if (auto txt = read_text_file(txt_path, 32 * 1024)) det.sidecar_txt = *txt;
+  }
+  return det;
+}
+
+Result<std::vector<uint16_t>> decode_s5rv_frame_at(const RawClipDetail& clip, size_t frame_idx) {
+  if (frame_idx >= clip.frames.size()) return err("Frame index out of range");
+  const auto& fe = clip.frames[frame_idx];
+  std::ifstream f(clip.info.path, std::ios::binary);
+  if (!f) return err("Could not open " + clip.info.path.string());
+  f.seekg(static_cast<std::streamoff>(fe.payload_offset));
+  std::vector<uint8_t> payload(fe.payload_bytes);
+  if (!f.read(reinterpret_cast<char*>(payload.data()), static_cast<std::streamsize>(fe.payload_bytes))) {
+    return err("Could not read frame payload");
+  }
+  if ((fe.flags & 1U) && crc32_iso(payload.data(), payload.size()) != fe.payload_crc32) {
+    return err("Frame payload CRC mismatch");
+  }
+  return decode_s5rv_payload(clip.info.codec_id, payload.data(), payload.size(),
+                             clip.info.width, clip.info.height);
+}
+
+RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
+                                       uint32_t width, uint32_t height,
+                                       uint16_t black_level,
+                                       uint8_t cfa_phase,
+                                       float exposure_ev,
+                                       int wb_preset) {
+  RawPreviewImage img;
+  if (!pixels_u16le || width < 4 || height < 4) return img;
+  uint32_t pw = width / 2U;
+  uint32_t ph = height / 2U;
+  img.width = pw;
+  img.height = ph;
+  img.rgba.resize(static_cast<size_t>(pw) * ph * 4U);
+
+  const float blk = static_cast<float>(black_level);
+  const float inv_range = 1.0f / std::max(1.0f, 65535.0f - blk);
+
+  // CFA channel index inside a 2x2 Bayer cell [tl, tr, bl, br]: 0=R, 1=G, 2=B
+  auto pat = cfa_pattern_bytes(cfa_phase);
+  int r_idx = 0, g0_idx = 1, g1_idx = 2, b_idx = 3;
+  bool found_g0 = false;
+  for (int k = 0; k < 4; ++k) {
+    if (pat[k] == 0) r_idx = k;
+    else if (pat[k] == 2) b_idx = k;
+    else if (!found_g0) { g0_idx = k; found_g0 = true; }
+    else g1_idx = k;
+  }
+
+  float wb_r = 2.05f, wb_g = 1.0f, wb_b = 1.60f;  // Daylight D65 (IMX410)
+  if (wb_preset == 1) {  // Tungsten 3200K
+    wb_r = 1.38f; wb_g = 1.0f; wb_b = 2.35f;
+  } else if (wb_preset == 2) {  // Auto Gray-World sampled on a 16x16 grid
+    double sr = 1e-3, sg = 1e-3, sb = 1e-3;
+    uint32_t sy_step = std::max<uint32_t>(1U, ph / 32U);
+    uint32_t sx_step = std::max<uint32_t>(1U, pw / 32U);
+    for (uint32_t y = 0; y < ph; y += sy_step) {
+      const uint16_t* r0 = pixels_u16le + static_cast<size_t>(y * 2U) * width;
+      const uint16_t* r1 = r0 + width;
+      for (uint32_t x = 0; x < pw; x += sx_step) {
+        float c[4] = {
+            std::max(0.0f, static_cast<float>(r0[x * 2U]) - blk),
+            std::max(0.0f, static_cast<float>(r0[x * 2U + 1U]) - blk),
+            std::max(0.0f, static_cast<float>(r1[x * 2U]) - blk),
+            std::max(0.0f, static_cast<float>(r1[x * 2U + 1U]) - blk),
+        };
+        sr += c[r_idx];
+        sg += 0.5 * (c[g0_idx] + c[g1_idx]);
+        sb += c[b_idx];
+      }
+    }
+    wb_r = std::clamp(static_cast<float>(sg / sr), 0.7f, 3.2f);
+    wb_b = std::clamp(static_cast<float>(sg / sb), 0.7f, 3.2f);
+  }
+
+  const float gain = std::pow(2.0f, exposure_ev) * inv_range;
+  // Precomputed sRGB gamma LUT (4096 entries) for ultra-fast preview rendering
+  static const auto srgb_lut = [] {
+    std::array<uint8_t, 4096> t{};
+    for (size_t i = 0; i < 4096; ++i) {
+      float v = static_cast<float>(i) / 4095.0f;
+      // Gentle filmic shoulder above 0.85 so highlights roll off smoothly like Resolve
+      if (v > 0.85f) v = 0.85f + 0.15f * std::tanh((v - 0.85f) / 0.15f);
+      float s = (v <= 0.0031308f) ? (12.92f * v) : (1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f);
+      t[i] = static_cast<uint8_t>(std::clamp(s * 255.0f + 0.5f, 0.0f, 255.0f));
+    }
+    return t;
+  }();
+
+  // Panasonic DC-S5M2 approximate Camera RGB -> Linear sRGB matrix (D65)
+  constexpr float m00 =  1.58f, m01 = -0.48f, m02 = -0.10f;
+  constexpr float m10 = -0.22f, m11 =  1.38f, m12 = -0.16f;
+  constexpr float m20 =  0.02f, m21 = -0.44f, m22 =  1.42f;
+
+  uint64_t clipped = 0;
+  uint8_t* dst = img.rgba.data();
+  for (uint32_t y = 0; y < ph; ++y) {
+    const uint16_t* r0 = pixels_u16le + static_cast<size_t>(y * 2U) * width;
+    const uint16_t* r1 = r0 + width;
+    for (uint32_t x = 0; x < pw; ++x) {
+      uint16_t p0 = r0[x * 2U], p1 = r0[x * 2U + 1U], p2 = r1[x * 2U], p3 = r1[x * 2U + 1U];
+      if (p0 >= 64800U || p1 >= 64800U || p2 >= 64800U || p3 >= 64800U) ++clipped;
+      float c[4] = {
+          std::max(0.0f, static_cast<float>(p0) - blk) * gain,
+          std::max(0.0f, static_cast<float>(p1) - blk) * gain,
+          std::max(0.0f, static_cast<float>(p2) - blk) * gain,
+          std::max(0.0f, static_cast<float>(p3) - blk) * gain,
+      };
+      float cr = c[r_idx] * wb_r;
+      float cg = 0.5f * (c[g0_idx] + c[g1_idx]) * wb_g;
+      float cb = c[b_idx] * wb_b;
+
+      float sr = std::clamp(m00 * cr + m01 * cg + m02 * cb, 0.0f, 1.0f);
+      float sg = std::clamp(m10 * cr + m11 * cg + m12 * cb, 0.0f, 1.0f);
+      float sb = std::clamp(m20 * cr + m21 * cg + m22 * cb, 0.0f, 1.0f);
+
+      uint8_t R = srgb_lut[static_cast<size_t>(sr * 4095.0f)];
+      uint8_t G = srgb_lut[static_cast<size_t>(sg * 4095.0f)];
+      uint8_t B = srgb_lut[static_cast<size_t>(sb * 4095.0f)];
+      dst[0] = R; dst[1] = G; dst[2] = B; dst[3] = 255;
+      dst += 4;
+
+      uint32_t luma = (77U * R + 150U * G + 29U * B) >> 8;
+      img.hist_luma[std::min<size_t>(63U, luma >> 2)]++;
+    }
+  }
+  img.clipped_pct = 100.0f * static_cast<float>(clipped) / static_cast<float>(static_cast<size_t>(pw) * ph);
+  return img;
+}
+
 Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
                                                  const fs::path& out_parent_dir,
-                                                 const Progress& progress) {
+                                                 const Progress& progress,
+                                                 const RawExportOptions& opt) {
   auto info = inspect_s5rv_clip(clip_path);
   if (!info) return err(info.error());
   if (info->frame_count == 0) return err("Clip contains 0 valid frames");
+
+  uint32_t start_f = std::min(opt.start_frame, info->frame_count - 1U);
+  uint32_t end_f   = (opt.end_frame > 0 && opt.end_frame <= info->frame_count) ? opt.end_frame : info->frame_count;
+  if (end_f <= start_f) end_f = info->frame_count;
+  uint32_t total_out = end_f - start_f;
+
+  int32_t use_fps_num = (opt.fps_num > 0 && opt.fps_den > 0) ? opt.fps_num : info->fps_num;
+  int32_t use_fps_den = (opt.fps_num > 0 && opt.fps_den > 0) ? opt.fps_den : info->fps_den;
 
   fs::path seq_dir = out_parent_dir / (info->stem + "_CinemaDNG");
   std::error_code ec;
@@ -659,21 +938,15 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
   rep.out_dir    = seq_dir;
   rep.width      = info->width;
   rep.height     = info->height;
-  rep.fps_num    = info->fps_num;
-  rep.fps_den    = info->fps_den;
+  rep.fps_num    = use_fps_num;
+  rep.fps_den    = use_fps_den;
   rep.codec_name = info->codec_name;
 
   nlohmann::json j_frames = nlohmann::json::array();
   std::vector<uint8_t> payload;
   uint8_t rec[32];
 
-  for (uint32_t i = 0; i < info->frame_count; ++i) {
-    if (progress) {
-      std::string st = "Exporting frame " + std::to_string(i + 1) + " of " + std::to_string(info->frame_count);
-      if (!progress(st, static_cast<float>(i) / static_cast<float>(info->frame_count))) {
-        return err("Export cancelled");
-      }
-    }
+  for (uint32_t i = 0; i < end_f; ++i) {
     if (!f.read(reinterpret_cast<char*>(rec), 32)) break;
     uint32_t m = rd_u32(rec);
     if (m != kS5rvFrameMagic || crc32_iso(rec, 28) != rd_u32(rec + 28)) break;
@@ -683,6 +956,19 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     uint32_t plen  = rd_u32(rec + 16);
     uint32_t pcrc  = rd_u32(rec + 20);
     uint16_t flgs  = rd_u16(rec + 26);
+
+    if (i < start_f) {
+      f.seekg(static_cast<std::streamoff>(plen), std::ios::cur);
+      continue;
+    }
+
+    uint32_t out_idx = i - start_f;
+    if (progress) {
+      std::string st = "Exporting frame " + std::to_string(out_idx + 1) + " of " + std::to_string(total_out);
+      if (!progress(st, static_cast<float>(out_idx) / static_cast<float>(total_out))) {
+        return err("Export cancelled");
+      }
+    }
 
     payload.resize(plen);
     if (!f.read(reinterpret_cast<char*>(payload.data()), static_cast<std::streamsize>(plen))) {
@@ -696,15 +982,15 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     if (!pix) return err(pix.error());
 
     char fname[64];
-    std::snprintf(fname, sizeof(fname), "%s_%06u.dng", info->stem.c_str(), static_cast<unsigned>(seq));
+    std::snprintf(fname, sizeof(fname), "%s_%06u.dng", info->stem.c_str(), static_cast<unsigned>(out_idx));
     fs::path dng_path = seq_dir / fname;
     auto st = write_cinemadng_16bit(dng_path, pix->data(), info->width, info->height,
-                                    info->black_level, info->cfa_phase, info->fps_num, info->fps_den);
+                                    info->black_level, info->cfa_phase, use_fps_num, use_fps_den);
     if (!st) return err(st.error());
 
     rep.frames_exported++;
     rep.bytes_written += fs::file_size(dng_path, ec);
-    j_frames.push_back({{"seq", seq}, {"ticks", ticks}, {"payload_bytes", plen}, {"file", fname}});
+    j_frames.push_back({{"seq", out_idx}, {"source_seq", seq}, {"ticks", ticks}, {"payload_bytes", plen}, {"file", fname}});
   }
 
   nlohmann::json manifest = {
@@ -715,8 +1001,8 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
       {"black_level", info->black_level},
       {"cfa", info->cfa_name},
       {"codec", info->codec_name},
-      {"fps_num", info->fps_num},
-      {"fps_den", info->fps_den},
+      {"fps_num", use_fps_num},
+      {"fps_den", use_fps_den},
       {"fps_measured", info->fps_measured},
       {"frame_count", rep.frames_exported},
       {"frames", j_frames},

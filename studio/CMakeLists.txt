@@ -195,6 +195,7 @@ set(LB_APP_SOURCES
   src/ui/tab_sd.cpp
   src/ui/tab_start.cpp
   src/ui/tab_patches.cpp
+  src/ui/tab_raw.cpp
   src/ui/screenshot.cpp)
 
 if(ANDROID)

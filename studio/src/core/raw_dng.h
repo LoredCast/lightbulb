@@ -1,7 +1,8 @@
 // Direct Internal Bayer RAW (S5RV v1) decoder, DaVinci Resolve CinemaDNG 1.4
-// exporter, and user-friendly SD card write speed report parser.
+// exporter, fast Bayer preview demosaicker, and SD card speed/endurance parser.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -16,15 +17,15 @@
 namespace lb {
 
 // ---------------------------------------------------------------------------
-// SD Card Write Speed Benchmark (DATA/SDBENCH.TXT) & User-Friendly Card Grade
+// SD Card Write Speed & 64 MiB Endurance Benchmark (DATA/SDBENCH.TXT)
 // ---------------------------------------------------------------------------
 enum class SdCardGrade {
   Unknown = 0,
   TooSlow,     // < 20 MB/s: burst only / upgrade card
-  FairBasic,   // 20..31.9 MB/s: 2K 2.39:1 continuous + DDR burst
-  GoodV30,     // 32..49.9 MB/s: 2K Open Gate Log-RAW continuous + 3K burst
-  GreatV60,    // 50..104.9 MB/s: 2K Open Gate Lossless 12-bit continuous
-  ExcellentV90 // >= 105 MB/s: 3K & 2K continuous RAW ready
+  FairBasic,   // 20..31.9 MB/s: 1080p/2K Scope Lossy continuous + DDR burst
+  GoodV30,     // 32..49.9 MB/s: 3K 2.39:1 / 2K OG Lossy continuous + 3K burst
+  GreatV60,    // 50..104.9 MB/s: 3K OG Lossy & 2K OG Lossless continuous
+  ExcellentV90 // >= 105 MB/s: 3K & 2K Lossless continuous RAW ready
 };
 
 struct SdBenchSweep {
@@ -49,6 +50,13 @@ struct SdBenchReport {
   uint32_t best_chunk_kib = 0;
   uint32_t max_stall_ms = 0;
   bool stalls_ok = true;
+  // Pass 5: 64 MiB Sustained Endurance Stress Test (post-SLC cache verification)
+  bool has_64m_endurance = false;
+  double sustained_64m_mbps = 0.0;
+  double sustained_tail_mbps = 0.0;
+  double sustained_min_chunk_mbps = 0.0;
+  uint32_t sustained_max_ms = 0;
+  bool slc_drop_detected = false;
   std::vector<SdBenchSweep> sweeps;
   SdCardGrade grade = SdCardGrade::Unknown;
   std::string grade_badge;     // e.g. "Good (V30 OK)"
@@ -61,18 +69,18 @@ SdBenchReport parse_sdbench_text(const std::string& text);
 std::optional<SdBenchReport> read_sd_bench(const std::filesystem::path& sd_root);
 
 // ---------------------------------------------------------------------------
-// S5RV v1 Direct Bayer RAW Clip Inspector & DaVinci Resolve CinemaDNG Export
+// S5RV v1 Direct Bayer RAW Clip Inspector, Player & CinemaDNG 1.4 Exporter
 // ---------------------------------------------------------------------------
 struct RawClipInfo {
   std::filesystem::path path;
-  std::string name;            // e.g. "RAW001.BIN"
-  std::string stem;            // e.g. "RAW001"
+  std::string name;            // e.g. "RAW002.BIN"
+  std::string stem;            // e.g. "RAW002"
   uint64_t file_bytes = 0;
   uint32_t width = 0, height = 0;
   uint16_t bits_in = 16;
   uint16_t black_level = 512;
   uint8_t cfa_phase = 0;       // 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR
-  uint8_t codec_id = 0;        // 0..6
+  uint8_t codec_id = 0;        // 0..8
   uint8_t rec_mode = 0;        // 0=STREAM, 1=BURST
   uint8_t crop_id = 0;
   uint32_t cntvct_hz = 24000000;
@@ -87,6 +95,41 @@ struct RawClipInfo {
   std::string mode_name;
 };
 
+struct RawFrameEntry {
+  uint32_t seq = 0;
+  uint64_t ticks = 0;
+  uint64_t payload_offset = 0;  // byte offset of compressed payload in .BIN
+  uint32_t payload_bytes = 0;
+  uint32_t payload_crc32 = 0;
+  uint16_t encode_us = 0;
+  uint16_t flags = 0;
+  float dt_ms = 0.0f;           // interval from previous frame (ms)
+};
+
+struct RawClipDetail {
+  RawClipInfo info;
+  std::vector<RawFrameEntry> frames;
+  double avg_encode_ms = 0.0;
+  double max_encode_ms = 0.0;
+  double avg_mbps = 0.0;
+  double compression_ratio = 1.0;  // vs 16-bit uncompressed
+  std::string sidecar_txt;
+};
+
+struct RawPreviewImage {
+  uint32_t width = 0, height = 0;
+  std::vector<uint8_t> rgba;       // width * height * 4 (RGBA8 sRGB)
+  std::array<uint32_t, 64> hist_luma{};
+  float clipped_pct = 0.0f;
+};
+
+struct RawExportOptions {
+  int32_t fps_num = 0;          // 0 = use auto-snapped clip FPS
+  int32_t fps_den = 1;
+  uint32_t start_frame = 0;     // inclusive
+  uint32_t end_frame = 0;       // 0 = export through last frame (exclusive if > 0)
+};
+
 struct RawExportReport {
   std::filesystem::path out_dir;
   uint32_t frames_exported = 0;
@@ -98,12 +141,25 @@ struct RawExportReport {
 
 std::pair<int32_t, int32_t> snap_cinema_fps(double fps);
 Result<RawClipInfo> inspect_s5rv_clip(const std::filesystem::path& clip_path);
+Result<RawClipDetail> inspect_s5rv_clip_detailed(const std::filesystem::path& clip_path);
 std::vector<RawClipInfo> scan_sd_raw_clips(const std::filesystem::path& sd_root);
 
-// Decode a single S5RV compressed frame payload into tightly-packed 16-bit LE Bayer pixels.
+// Decode a single S5RV compressed frame payload (codecs 0..8) into 16-bit LE Bayer pixels.
 Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
                                                   const uint8_t* payload, size_t len,
                                                   uint32_t width, uint32_t height);
+
+// Fast random-access decode of one frame from an inspected S5RV clip.
+Result<std::vector<uint16_t>> decode_s5rv_frame_at(const RawClipDetail& clip, size_t frame_idx);
+
+// Fast 2x2 Bayer superpixel demosaic -> RGBA8 sRGB preview + 64-bin luma histogram.
+// wb_preset: 0=Daylight (D65), 1=Tungsten (3200K), 2=Auto Gray-World.
+RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
+                                       uint32_t width, uint32_t height,
+                                       uint16_t black_level,
+                                       uint8_t cfa_phase,
+                                       float exposure_ev = 0.0f,
+                                       int wb_preset = 0);
 
 // Write a single DaVinci Resolve-ready Adobe CinemaDNG 1.1 / DNG 1.4 16-bit CFA file.
 Status write_cinemadng_16bit(const std::filesystem::path& path,
@@ -113,9 +169,10 @@ Status write_cinemadng_16bit(const std::filesystem::path& path,
                              uint8_t cfa_phase,
                              int32_t fps_num, int32_t fps_den);
 
-// Export an entire S5RV .BIN clip into <out_dir>/<STEM>_CinemaDNG/<STEM>_000000.dng ... + manifest.json
+// Export an S5RV .BIN clip into <out_dir>/<STEM>_CinemaDNG/<STEM>_000000.dng ... + manifest.json
 Result<RawExportReport> export_s5rv_to_cinemadng(const std::filesystem::path& clip_path,
                                                  const std::filesystem::path& out_parent_dir,
-                                                 const Progress& progress = nullptr);
+                                                 const Progress& progress = nullptr,
+                                                 const RawExportOptions& opt = {});
 
 }  // namespace lb

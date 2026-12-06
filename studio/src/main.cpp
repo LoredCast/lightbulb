@@ -54,7 +54,11 @@ Args parse(int argc, char** argv) {
     else if (s == "--activity") a.app.show_activity = true;
     else if (s == "--tab") {
       std::string t = next();
-      a.app.initial_tab = t == "start" || t == "camera" ? lb::ui::TabStart : t == "diagnostics" ? lb::ui::TabDiag : t == "patches" ? lb::ui::TabPatches : lb::ui::TabSd;
+      a.app.initial_tab = t == "start" || t == "camera" ? lb::ui::TabStart
+                        : t == "patches"                ? lb::ui::TabPatches
+                        : t == "raw"                    ? lb::ui::TabRaw
+                        : t == "diagnostics"            ? lb::ui::TabDiag
+                                                        : lb::ui::TabSd;
     } else if (s == "--screenshot") a.screenshot = next();
     else if (s == "--size") std::sscanf(next().c_str(), "%dx%d", &a.width, &a.height);
     else if (s == "--scale") a.scale = std::stof(next());
@@ -63,7 +67,7 @@ Args parse(int argc, char** argv) {
       std::printf("Lightbulb Studio %s\n", LB_VERSION);
       std::exit(0);
     } else if (s == "--help" || s == "-h") {
-      std::printf("lightbulb-studio [--demo] [--tab sd|camera|patches|diagnostics] [--screenshot out.png --size WxH --scale F]\n");
+      std::printf("lightbulb-studio [--demo] [--tab sd|camera|patches|raw|diagnostics] [--screenshot out.png --size WxH --scale F]\n");
       std::exit(0);
     }
   }

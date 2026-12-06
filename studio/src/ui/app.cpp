@@ -77,6 +77,7 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
 }
 
 App::~App() {
+  release_raw_texture();
   {
     std::lock_guard lk(dialog_link_->mu);
     dialog_link_->app = nullptr;  // a file dialog may still be open and answer later
@@ -168,7 +169,10 @@ void App::pick_build() {
 bool App::idle() const { return !jobs_.busy(); }
 
 bool App::animating() const {
-  return busy() || net_.view().user_work || (tab_ == TabSd && !cards_scanned_) || (tab_ == TabStart && !cam_checked_);
+  return busy() || net_.view().user_work ||
+         (tab_ == TabSd && !cards_scanned_) ||
+         (tab_ == TabRaw && raw_playing_) ||
+         (tab_ == TabStart && !cam_checked_);
 }
 
 fs::path App::helper_script() const {
@@ -235,10 +239,10 @@ void App::frame() {
   //  - Camera every 4 s on Patches (so idle polling doesn't contend with patch work), 2 s on Start/Diag, 5 s when disconnected
   auto now = Clock::now();
   if (!jobs_.busy()) {
-    bool need_sd = tab_ == TabSd || (tab_ == TabPatches && patch_target_ == 1) || (tab_ == TabDiag && diag_tab_ == 1);
+    bool need_sd = tab_ == TabSd || tab_ == TabRaw || (tab_ == TabPatches && patch_target_ == 1) || (tab_ == TabDiag && diag_tab_ == 1);
     if (need_sd && !scanning_ && now - last_scan_ > 2s) scan_cards(true);
     auto period = !cam_connected_ ? 5s : (tab_ == TabPatches ? 4s : 2s);
-    if (tab_ != TabSd && !polling_ && now - last_poll_ > period) poll_camera();
+    if (tab_ != TabSd && tab_ != TabRaw && !polling_ && now - last_poll_ > period) poll_camera();
   }
 
   if (settings_.auto_update && !opt_.force_demo && !checking_updates_ && (!updates_checked_ || now - last_update_check_ > 6h))
@@ -273,9 +277,9 @@ void App::frame() {
   ImGui::PopStyleVar();
   float sc = ImGui::GetStyle().FontScaleDpi;
 
-  // Ctrl+1..4 switches tabs, Ctrl+, opens Settings.
+  // Ctrl+1..5 switches tabs, Ctrl+, opens Settings.
   if (ImGui::GetIO().KeyCtrl && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 5; ++i)
       if (ImGui::IsKeyPressed(ImGuiKey(ImGuiKey_1 + i), false)) go_to_tab(i);
     if (ImGui::IsKeyPressed(ImGuiKey_Comma, false)) open_settings();
   }
@@ -301,6 +305,7 @@ void App::frame() {
     case TabSd: tab_sd(); break;
     case TabStart: tab_start(); break;
     case TabPatches: tab_patches(); break;
+    case TabRaw: tab_raw(); break;
     case TabDiag: tab_diagnostics(); break;
   }
   VSpace(24);
@@ -324,7 +329,7 @@ void App::draw_header() {
   ImVec2 p = ImGui::GetCursorScreenPos();
   float W = ImGui::GetContentRegionAvail().x;
   float h = 40 * sc;
-  std::vector<const char*> tabs{"SD card", "Camera", "Patches", compact_ ? "Debug" : "Diagnostics"};
+  std::vector<const char*> tabs{"SD card", "Camera", "Patches", compact_ ? "RAW" : "RAW Video", compact_ ? "Debug" : "Diagnostics"};
 
   // Measure everything first, then pick a layout that fits:
   //   wide   : [bulb Lightbulb] [tabs] .......... [dot status] [Settings]
@@ -1038,16 +1043,16 @@ void App::scan_cards(bool quiet) {
       quiet);
 }
 
-void App::export_raw_clip(const RawClipInfo& clip) {
-  folder_picked([clip](App& a, std::string out_dir) {
+void App::export_raw_clip(const RawClipInfo& clip, const RawExportOptions& opt) {
+  folder_picked([clip, opt](App& a, std::string out_dir) {
     a.last_raw_export_.reset();
     a.jobs_.submit(
         "Exporting CinemaDNG (" + clip.name + ")",
-        [&a, clip, dst = fs::path(out_dir)](JobContext& ctx) -> Status {
+        [&a, clip, opt, dst = fs::path(out_dir)](JobContext& ctx) -> Status {
           auto r = export_s5rv_to_cinemadng(clip.path, dst, [&](const std::string& st, float f) {
             ctx.progress(st, f);
             return !ctx.cancelled();
-          });
+          }, opt);
           if (!r) return err(r.error());
           auto rep = *r;
           ctx.post([&a, rep] { a.last_raw_export_ = rep; });
