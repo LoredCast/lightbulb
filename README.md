@@ -110,13 +110,15 @@ They add up: each mode you pick is added to the MOV list. Some modes need the sa
 
 | Mode | Size and speed | State |
 |---|---|---|
-| Full height 4:3 | 2560×1920, 48/50p | Records at 48p, but with an 8-pixel strip in the middle |
-| 6K XPan | 3840×1600, 50/60p | 60p records a few seconds, then the camera asks to be switched off and on. 50p not tested |
+| 6K XPan 2.40:1 crop | 3840×1600 and 4096×1728, 48p | Tested (~93% sensor width, true proportions) |
+| 6K XPan full width 8:3 | 3840×1440 and 4096×1536, 48p | Tested (full sensor width, true proportions) |
 | 3K Open Gate | 2880×1920, 50/60p | Tested at 60p |
 | 3K Open Gate | 2880×1920, 48p | Tested |
 | Full-frame 12-bit 4K | 3840×2160, 48p | Tested |
 | 2K Open Gate | 1920×1280, 100/120p | Tested at 120p |
-| 6K XPan | 3840×1600 and 4096×1728, 48p | Not tested |
+| Full height 4:3 | 2560×1920, 48/50p | Records at 48p, but with an 8-pixel strip in the middle |
+| 6K XPan 2.40:1 crop | 3840×1600, 50/60p | Not tested. 59.94p pixel rate may stop after seconds; try 50p |
+| 6K XPan full width 8:3 | 3840×1440, 50/60p | Not tested. 59.94p pixel rate may stop after seconds; try 50p |
 | 6K XPan | 5952×2304, 24p | Not tested |
 | 3K Open Gate | 2880×1920, 24p | Not tested |
 | 3K CinemaScope | 2880×1152, 100/120p | Not tested. Failed once, changed since |

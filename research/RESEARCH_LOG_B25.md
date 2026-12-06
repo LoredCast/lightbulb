@@ -188,5 +188,16 @@ Demosaic, defect-pixel correction and compression always stay on. RAW is the onl
 - **Root cause for C4K (`0x0094`) found in `rtdump.bin`:** the APS-C (`grp=5`) crop getter `0x1_1D2A_C3C0` (single caller `0x1_1D2A_CA88`) checks for C4K at `0x1_1D2A_C3E0..C3E8` and branches to hardcoded `0x1_1D2A_C41C: mov w0, #4128` / `0x1_1D2A_C424: mov w0, #2176`, completely bypassing `ISP_CROP[grp=5][4]` (`0x1_1EAB_F118`). `[PROVEN]`
   - `(4096/4128) / (1728/2176) = 1.250` (`+25%` H stretch, matches Clip 52's `+27%` + zoom-in).
   - `(4096/4128) / (1536/2176) = 1.406` (`+41%` H stretch, matches Clip 54's `+34%` ring / `+42%` cap + zoom-in).
-- **Fix:** `_xpan48_ops` now also patches `0x1_1D2A_C41C` (`crop_c4k[0]`: `5456` for 2.40:1, `5952` for 8:3) and `0x1_1D2A_C424` (`crop_c4k[1]`: `2304` for 2.40:1, `2232` for 8:3). Not tested on a camera yet. `[PROVEN]` in code, `[UNKNOWN]` on camera.
+- **Fix:** `_xpan48_ops` now also patches `0x1_1D2A_C41C` (`crop_c4k[0]`: `5456` for 2.40:1, `5952` for 8:3) and `0x1_1D2A_C424` (`crop_c4k[1]`: `2304` for 2.40:1, `2232` for 8:3).
 - **Live-view aspect patch (`lv_aspect`) removed:** overriding `0x1_1D2A_E4F0/518` & `0x1_1D2A_AA2C` (`aspect_to_wh`) had little visible effect on the LCD live-view image (that path mainly drives frame/guide overlays, while the live-view compositor uses a separate path). Removed so there is no extra separate live-view patch to toggle. `[PROVEN]` from camera test.
+
+## XPan 48p retest (`PS529057`–`PS529061`, 2026-12-06): all 4 variants confirmed neutral
+
+- Top-down circular reference (black cap, 3-frame ellipse mean, plus faint floor-ring cross-check `1.015 / 1.011 / 1.011` on clips 58/59/61): `[PROVEN]`
+  - Clip 57 (`5952×3968`, 6K Open Gate reference): `W/H = 0.9889` (`0.0%` baseline, unstretched within `1.1%`).
+  - Clip 58 (`6k_xpan240_48p`, UHD `3840×1600`): `W/H = 0.9940` (`+0.5%` vs OG, neutral).
+  - Clip 59 (`6k_xpan240_48p`, C4K `4096×1728`): `W/H = 0.9939` (`+0.5%` vs OG, fixed from `1.270`).
+  - Clip 60 (`6k_xpan83_48p`, UHD `3840×1440`): `W/H = 0.9955` (`+0.7%` vs OG, neutral).
+  - Clip 61 (`6k_xpan83_48p`, C4K `4096×1536`): `W/H = 0.9982` (`+0.9%` vs OG, fixed from `1.340`).
+- Checked all 6 code references to `ISP_CROP` (`0x1_1EAB_EFE0`) in `rtdump.bin` (`0x1_1D2A_C438`, `D010`, `D4B8`, `D610`, `E640`, `E6D8`): only the APS-C C4K (`0x0094`) path at `0x1_1D2A_C41C`/`C424` bypassed the table for video recording. All other recording modes (`6k_xpan_24p`, `3k_og_*`, `full_height_48p`, `ff_12bit_48p`, `2k_og_*`, `3k_scope_hfr`, `3k_ultra_hfr`) read `ISP_CROP` directly with matching crop-to-file ratios. `[PROVEN]`
+- Promoted `6k_xpan240_48p` and `6k_xpan83_48p` out of Experimental into Tested in Studio 2.4.0 / Lightbulb OS 1.7, and retired the obsolete 12%-stretched `6k_xpan_48p` and `6k_xpan_60p` from Studio/OS (`30` modes total). `6k_xpan240_60p` and `6k_xpan83_60p` stay in Experimental until 50p/59.94p stability is tested.

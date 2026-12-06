@@ -1,5 +1,16 @@
 # Changelog
 
+## Studio 2.4.0, OS 1.7
+
+**True-proportion 6K XPan 48p modes promoted to Tested** ([B25](research/RESEARCH_LOG_B25.md))
+- **6K XPan 2.40:1 crop, 48p** (`3840×1600` & `4096×1728`, cropping `5536×2304` / `5456×2304`, ~93% sensor width) and **6K XPan full width 8:3, 48p** (`3840×1440` & `4096×1536`, full `5952×2232` sensor width) are verified on camera within `< 1%` of 6K Open Gate proportions and move from Experimental to Tested in Studio and Lightbulb OS.
+- Fixed C4K (`4096`, `0x0094`) XPan 48p zoom/stretch: firmware `0x1_1D2A_C3C0` bypassed `ISP_CROP[grp=5][4]` with hardcoded `4128×2176` (`0x1_1D2A_C41C`/`C424`). Patching those two instructions fixed C4K `W/H` from `1.270`/`1.340` to `0.994`/`0.998`.
+- Retired the old 12%-stretched `6k_xpan_48p` and `6k_xpan_60p` modes from Studio and Lightbulb OS (now 30 extra recording modes). **6K XPan 2.40:1 crop, 50/60p** and **6K XPan full width 8:3, 50/60p** replace `6k_xpan_60p` in Experimental (same verified crop math; 59.94p pixel-rate caveat still applies, 50p untested).
+- Saved configs referencing removed mode IDs are safely ignored on load.
+
+**Nightly prereleases**
+- Added a `nightly` branch release workflow publishing prerelease builds (`BULB.TXT` + Linux/Windows/Android Studio) for testing fixes before `main` releases.
+
 ## Studio 2.3.4, OS 1.6.2
 
 **Sharpening (R2Y edge) no longer fails its read-back** ([B25](research/RESEARCH_LOG_B25.md))

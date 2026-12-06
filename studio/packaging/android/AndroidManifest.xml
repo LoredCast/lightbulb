@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.s5iiunlock.lightbulb" android:versionCode="8" android:versionName="2.3.4">
+    package="org.s5iiunlock.lightbulb" android:versionCode="9" android:versionName="2.4.0">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
     <!-- BULB.TXT goes in the top folder of the SD card; Android allows that only with this. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
