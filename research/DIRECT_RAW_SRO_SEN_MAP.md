@@ -95,6 +95,13 @@ From on-camera `\DATA\RAWPROBE.TXT` (Movie live view, `drv=0x05` `2020×1352` 2K
   - `SRO0_TOP` (`0x16100000`) has `clkstp=0`, `ctl1=0x100010`, `ctl2=0x300`, `ctl3=1` while **`SRO0_P2M0/1` & `SRO0_PWCH0/1` are idle** (`trg=0x2, paen=0`).
   - `SEN_P2M0..3` & `SEN_PWCH0..3` are also idle and retain Panasonic's last full-res still setup (`3008×2012` + `3016×2012`, `P2MCTL=0x300`, `P2MOFS=0x800`).
 - **Gate G3 Baseline (V30 card, 64 KiB `dfs_write` chunks):** `17.6 MB/s` (`32 MiB` in `1,898 ms`, `47–89 ms/MiB`). Upgraded `SDBENCH` to sweep **`64 KiB` / `256 KiB` / `1 MiB` / `4 MiB`** direct `dfs_write()` chunks (`kern_broker_file_write_fd_chunk`).
-- **Gate G2 (Next on-camera test in Workbench → `4:RAW LAB`):**
-  - Item **2**: Multi-chunk SD Write Bench (`64K / 256K / 1M / 4M` → `\DATA\SDBENCH.TXT`).
-  - Item **3**: Self-restoring 1-frame parallel Bayer tap (`SRO0_P2M0/1 + SRO0_PWCH0/1`, fallback `SEN_P2M0/1 + SEN_PWCH0/1` → `0x4C8D60000` → `\DATA\RAWTEST.BIN` + `\DATA\RAWTEST.TXT`), zero writes to `B2B0`/`SRO0_TOP`/`SENTOP`.
+- **Gate G2 PASSED (`2026-12-06`, First Live Direct Internal Bayer RAW Frame from Movie Pipeline!):**
+  - Captured on first attempt via idle **`SRO0_P2M0/1 → SRO0_PWCH0/1`** parallel tap (`B2B0`/`SRO0_TOP`/`SENTOP` completely untouched; zero live-view disruption; registers cleanly restored).
+  - Frame telemetry (`\DATA\RAWTEST.TXT`): `SOURCE=SRO0`, `GEOM=2984x1992` (3K Open Gate), `ROW_STRIDE=6656`, `PAIR_LSIZE=13312`, `FRAME_BYTES=13,258,752`, `NON_SENTINEL=11,866,282` (`iflg0=0x1, iflg1=0x1, bresp0=0, bresp1=0`, elapsed **`41 ms`**).
+  - Pixel format verified: **16-bit LE linear Bayer** (`P2MCTL=0x300`, `P2MOFS=0x200` → black level `512`, range `413..63,853`), CFA phase **`RGGB`** confirmed visually on unpacked DNG 1.4 (`rawtest_3k_og.dng`, `rawtest_preview_rggb.png` — sharp full-color frame with zero tearing or banding).
+- **Gate G3 Multi-Chunk DFS Sweep PASSED (`2026-12-06`, V30 SD card, 16 MiB/pass):**
+  - `64 KiB` chunks: **`15.5 MB/s`** (`50..90 ms/MiB`)
+  - `256 KiB` chunks: **`23.8 MB/s`** (`33..66 ms/MiB`)
+  - `1 MiB` chunks: **`25.6 MB/s`** (`26..62 ms/MiB`)
+  - **`4 MiB` chunks: `39.6 MB/s`** (`99..110 ms / 4 MiB`, **2.55× faster**, zero stalls — exceeds V30 rating!)
+  - Confirms `dfs_write` accepts 4 MiB buffers directly with massive throughput gains; ready to test UHS-II V60/V90 + continuous multi-bank `SRO0_PWCH0/1` ring capture (`PWSAA[0..3]`) + `NRF2` 2:1 lossless/near-lossless compression (`research/raw_encoder/`).
