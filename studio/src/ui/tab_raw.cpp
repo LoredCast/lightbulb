@@ -504,8 +504,10 @@ void App::draw_raw_fullscreen() {
     ImGui::PopFont();
     ImGui::SameLine(0, 14 * sc);
     ImGui::PushFont(fonts().mono, size::Small);
-    TextDim("%ux%u   %s   %.2f fps   F %04d/%04d",
-            info.width, info.height, info.codec_name.c_str(), info.fps_measured, raw_frame_idx_, max_idx);
+    TextDim("%ux%u   %s   %s   %.2f fps   F %04d/%04d",
+            info.width, info.height, info.codec_name.c_str(),
+            raw_view_mode_ == 1 ? "V-Log" : "LUT",
+            info.fps_measured, raw_frame_idx_, max_idx);
     ImGui::PopFont();
     ImGui::SameLine();
     float ex_w = ButtonWidth("Exit Fullscreen (Esc)");
@@ -567,7 +569,7 @@ void App::draw_raw_fullscreen() {
     else if (xp == 4) { raw_playing_ = false; raw_frame_idx_ = raw_trim_out_; }
 
     // Right: concise shortcuts hint
-    const char* hint = "Space Play   Left/Right Step   I/O Trim   F/Esc Exit";
+    const char* hint = "Space Play   Left/Right Step   L LUT/V-Log   I/O Trim   F/Esc Exit";
     ImGui::PushFont(fonts().body, size::Small);
     float hw = ImGui::CalcTextSize(hint).x;
     if (row_w > xp_w + hw * 2.0f + 40 * sc) {
@@ -593,9 +595,17 @@ void App::tab_raw() {
     if (bi != card_sdbench_.end() && bi->second.exists) sd_bench = &bi->second;
   }
 
-  // Auto-open newest clip on SD card if none open yet
-  if (!raw_clip_ && raw_clip_error_.empty() && sd_clips && !sd_clips->empty()) {
-    open_raw_clip(sd_clips->back().path);
+  // Auto-open newest clip on SD card (list is sorted newest-first), and auto-switch when
+  // a rescan discovers a newer recording on the card.
+  if (sd_clips && !sd_clips->empty()) {
+    const std::string newest_path = sd_clips->front().path.string();
+    if ((!raw_clip_ && raw_clip_error_.empty()) ||
+        (!raw_last_seen_newest_.empty() && newest_path != raw_last_seen_newest_)) {
+      raw_last_seen_newest_ = newest_path;
+      open_raw_clip(sd_clips->front().path);
+    } else if (raw_last_seen_newest_.empty()) {
+      raw_last_seen_newest_ = newest_path;
+    }
   }
 
   // Keyboard shortcuts when RAW player is active (and no popup/text box owns keyboard)
@@ -628,6 +638,9 @@ void App::tab_raw() {
       raw_trim_out_ = max_idx;
     } else if (ImGui::IsKeyPressed(ImGuiKey_F, false)) {
       raw_fullscreen_ = !raw_fullscreen_;
+    } else if (ImGui::IsKeyPressed(ImGuiKey_L, false)) {
+      raw_view_mode_ = (raw_view_mode_ == 0) ? 1 : 0;
+      raw_look_dirty_ = true;
     } else if (raw_fullscreen_ && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
       raw_fullscreen_ = false;
     } else if (sd_clips && sd_clips->size() > 1 &&
@@ -675,7 +688,7 @@ void App::tab_raw() {
       raw_preview_ = demosaic_bayer_preview(raw_frame_u16_.data(),
                                             raw_clip_->info.width, raw_clip_->info.height,
                                             raw_clip_->info.black_level, raw_clip_->info.cfa_phase,
-                                            raw_exposure_ev_, raw_wb_preset_);
+                                            raw_exposure_ev_, raw_wb_preset_, raw_view_mode_);
       upload_rgba_texture(raw_gl_tex_, raw_gl_w_, raw_gl_h_, raw_preview_);
       raw_hist_plot_.resize(raw_preview_.hist_luma.size());
       for (size_t i = 0; i < raw_preview_.hist_luma.size(); ++i) {
@@ -886,48 +899,101 @@ void App::tab_raw() {
     VSpace(6);
     draw_hairline();
 
-    // Clean Look & Scope Row: grouped EV steppers/drag + Reset | WB dropdown | Monochrome Histogram
+    // Clean Look & Scope Row: aligned EV steppers + LUT/V-Log toggle + WB dropdown | Monochrome Histogram
     if (ImGui::BeginTable("##look_row", narrow_ ? 1 : 2, ImGuiTableFlags_SizingStretchProp)) {
       if (!narrow_) {
-        ImGui::TableSetupColumn("ctrl", ImGuiTableColumnFlags_WidthStretch, 1.35f);
-        ImGui::TableSetupColumn("scope", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("ctrl", ImGuiTableColumnFlags_WidthStretch, 1.55f);
+        ImGui::TableSetupColumn("scope", ImGuiTableColumnFlags_WidthStretch, 0.90f);
       }
       ImGui::TableNextRow();
       ImGui::TableSetColumnIndex(0);
 
-      ImGui::AlignTextToFramePadding();
+      float ctrl_h = 28 * sc;
+      float row_y0 = ImGui::GetCursorPosY();
+      float lbl_th = ImGui::GetTextLineHeight();
+      float lbl_dy = (ctrl_h - lbl_th) * 0.5f;
+
+      // EV stepper group: compact centered '-' [DragFloat] '+' all sharing exact ctrl_h height
+      ImGui::SetCursorPosY(row_y0 + lbl_dy);
       TextSmallDim("EV");
       ImGui::SameLine(0, 6 * sc);
-      if (SecondaryButton("-##evminus", {28 * sc, 0})) {
+      ImGui::SetCursorPosY(row_y0);
+      StripCell ev_minus[1] = {{"-", 26 * sc, false, false, "Decrease preview exposure (-0.25 EV)"}};
+      if (draw_control_strip("##ev_minus", ev_minus, 1, ctrl_h, sc) == 0) {
         raw_exposure_ev_ = std::max(-3.0f, raw_exposure_ev_ - 0.25f);
         raw_look_dirty_ = true;
       }
       ImGui::SameLine(0, 3 * sc);
+      ImGui::SetCursorPosY(row_y0);
       ImGui::PushFont(fonts().mono, size::Small);
-      ImGui::SetNextItemWidth(74 * sc);
+      float ev_pad_y = std::max(1.0f, (ctrl_h - ImGui::GetTextLineHeight()) * 0.5f);
+      ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {6 * sc, ev_pad_y});
+      ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6 * sc);
+      ImGui::SetNextItemWidth(62 * sc);
       if (ImGui::DragFloat("##ev", &raw_exposure_ev_, 0.05f, -3.0f, 4.0f, "%+.2f")) {
         raw_look_dirty_ = true;
       }
+      ImGui::PopStyleVar(2);
       ImGui::PopFont();
-      if (ImGui::IsItemHovered()) Tooltip("Drag horizontally or use -/+ to adjust preview exposure");
+      if (ImGui::IsItemHovered()) Tooltip("Drag horizontally or click -/+ to adjust preview exposure");
       ImGui::SameLine(0, 3 * sc);
-      if (SecondaryButton("+##evplus", {28 * sc, 0})) {
+      ImGui::SetCursorPosY(row_y0);
+      StripCell ev_plus[1] = {{"+", 26 * sc, false, false, "Increase preview exposure (+0.25 EV)"}};
+      if (draw_control_strip("##ev_plus", ev_plus, 1, ctrl_h, sc) == 0) {
         raw_exposure_ev_ = std::min(4.0f, raw_exposure_ev_ + 0.25f);
         raw_look_dirty_ = true;
       }
       if (std::fabs(raw_exposure_ev_) > 0.01f) {
         ImGui::SameLine(0, 6 * sc);
-        if (LinkButton("Reset EV")) { raw_exposure_ev_ = 0.0f; raw_look_dirty_ = true; }
+        ImGui::SetCursorPosY(row_y0 + lbl_dy);
+        if (LinkButton("Reset")) { raw_exposure_ev_ = 0.0f; raw_look_dirty_ = true; }
       }
 
-      ImGui::SameLine(0, 14 * sc);
+      // View mode toggle: Rec.709 LUT vs Panasonic V-Log (keyboard shortcut: L)
+      float view_w = 96 * sc;
+      if (ImGui::GetContentRegionAvail().x > view_w + 18 * sc) {
+        ImGui::SameLine(0, 12 * sc);
+        ImGui::SetCursorPosY(row_y0);
+      } else {
+        VSpace(6);
+        row_y0 = ImGui::GetCursorPosY();
+      }
+      StripCell view_cells[2] = {
+          {"LUT",   42 * sc, raw_view_mode_ == 0, false, "Rec.709 filmic preview LUT (L)"},
+          {"V-Log", 54 * sc, raw_view_mode_ == 1, false, "Flat Panasonic V-Log view (L)"},
+      };
+      int vm = draw_control_strip("##view_mode", view_cells, 2, ctrl_h, sc);
+      if (vm == 0 || vm == 1) {
+        if (raw_view_mode_ != vm) {
+          raw_view_mode_ = vm;
+          raw_look_dirty_ = true;
+        }
+      }
+
+      // White balance selector (same ctrl_h height, wraps cleanly on narrow screens)
+      float wb_group_w = 124 * sc;
+      if (ImGui::GetContentRegionAvail().x > wb_group_w + 12 * sc) {
+        ImGui::SameLine(0, 12 * sc);
+        ImGui::SetCursorPosY(row_y0 + lbl_dy);
+      } else {
+        VSpace(6);
+        row_y0 = ImGui::GetCursorPosY();
+        ImGui::SetCursorPosY(row_y0 + lbl_dy);
+      }
       TextSmallDim("WB");
       ImGui::SameLine(0, 6 * sc);
-      ImGui::SetNextItemWidth(104 * sc);
+      ImGui::SetCursorPosY(row_y0);
+      ImGui::PushFont(fonts().body, size::Small);
+      float cb_pad_y = std::max(1.0f, (ctrl_h - ImGui::GetTextLineHeight()) * 0.5f);
+      ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {8 * sc, cb_pad_y});
+      ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6 * sc);
+      ImGui::SetNextItemWidth(96 * sc);
       static const char* kWbOpts[] = {"Daylight", "Tungsten", "Auto WB"};
       if (ImGui::Combo("##wb", &raw_wb_preset_, kWbOpts, 3)) {
         raw_look_dirty_ = true;
       }
+      ImGui::PopStyleVar(2);
+      ImGui::PopFont();
 
       if (!narrow_) ImGui::TableSetColumnIndex(1);
       else { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); VSpace(6); }

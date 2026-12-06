@@ -93,7 +93,9 @@ class App {
   Clock::time_point raw_last_step_{};
   float raw_exposure_ev_ = 0.0f;
   int raw_wb_preset_ = 0;      // 0=Daylight, 1=Tungsten, 2=Auto
+  int raw_view_mode_ = 0;      // 0=LUT (Rec.709), 1=V-Log
   bool raw_look_dirty_ = false;
+  std::string raw_last_seen_newest_;  // auto-select newly recorded clip on card rescan
   int raw_export_fps_idx_ = 0; // 0=Auto, 1=23.976, 2=24, 3=25, 4=29.97, 5=30
   int raw_trim_in_ = 0;
   int raw_trim_out_ = 0;       // inclusive in UI (0..N-1)

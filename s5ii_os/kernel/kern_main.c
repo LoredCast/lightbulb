@@ -828,6 +828,8 @@ static void finish_active_module(void)
         g_err_count++;
     } else if (st == MOD_DEGRADED || st == MOD_RUNNING || st == MOD_STOPPING) {
         g_runtime_degraded = true;
+        /* Crash-safe isolation: immediately close leaked SD handles & stop audio */
+        kern_broker_file_close_all();
         snprintf(g_mod_last_err[g_active_mod_idx], sizeof(g_mod_last_err[0]),
                  "DEGRADED: failed to settle on stop");
         home_ui_set_banner("Runtime DEGRADED: module failed settle deadline", kern_get_theme()->err);

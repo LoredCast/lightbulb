@@ -1540,11 +1540,17 @@ static void test_raw_dng() {
     std::ofstream f(clip_path, std::ios::binary);
     f.write(reinterpret_cast<const char*>(clip.data()), static_cast<std::streamsize>(clip.size()));
   }
+  fs::path clip_older = sd.p / "DATA" / "RAW002.BIN";
+  {
+    std::ofstream f(clip_older, std::ios::binary);
+    f.write(reinterpret_cast<const char*>(clip.data()), static_cast<std::streamsize>(clip.size()));
+  }
 
   auto clips = scan_sd_raw_clips(sd.p);
-  CHECK(clips.size() == 1);
-  if (clips.empty()) return;
-  CHECK(clips[0].name == "RAW007.BIN");
+  CHECK(clips.size() == 2);
+  if (clips.size() < 2) return;
+  CHECK(clips[0].name == "RAW007.BIN");  // newest recorded clip first!
+  CHECK(clips[1].name == "RAW002.BIN");
   CHECK(clips[0].width == W && clips[0].height == H);
   CHECK(clips[0].codec_id == 6 && clips[0].codec_name == "HW12P");
   CHECK(clips[0].frame_count == 2 && clips[0].has_footer && !clips[0].truncated);
@@ -1607,12 +1613,18 @@ static void test_raw_dng() {
     auto f1 = decode_s5rv_frame_at(*det, 1);
     CHECK(f1.ok() && f1->size() == N);
     if (f1.ok()) {
-      auto prev = demosaic_bayer_preview(f1->data(), W, H, 512, 0, 0.5f, 2);
+      auto prev = demosaic_bayer_preview(f1->data(), W, H, 512, 0, 0.5f, 2, 0);
       CHECK(prev.width == W / 2 && prev.height == H / 2);
       CHECK(prev.rgba.size() == (W / 2) * (H / 2) * 4);
       uint32_t hsum = 0;
       for (uint32_t c : prev.hist_luma) hsum += c;
       CHECK(hsum == prev.width * prev.height);
+
+      // Verify V-Log view mode lifts shadows to Panasonic V-Log 0.125 floor (>= 31/255) and differs from LUT
+      auto prev_vlog = demosaic_bayer_preview(f1->data(), W, H, 512, 0, 0.5f, 2, 1);
+      CHECK(prev_vlog.width == prev.width && prev_vlog.height == prev.height);
+      CHECK(prev_vlog.rgba[0] >= 31 && prev_vlog.rgba[1] >= 31 && prev_vlog.rgba[2] >= 31);
+      CHECK(prev_vlog.rgba != prev.rgba);
     }
   }
 

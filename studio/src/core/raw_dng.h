@@ -157,14 +157,16 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
 // Fast random-access decode of one frame from an inspected S5RV clip.
 Result<std::vector<uint16_t>> decode_s5rv_frame_at(const RawClipDetail& clip, size_t frame_idx);
 
-// Fast 2x2 Bayer superpixel demosaic -> RGBA8 sRGB preview + 64-bin luma histogram.
+// Fast 2x2 Bayer superpixel demosaic -> RGBA8 preview + 64-bin luma histogram.
 // wb_preset: 0=Daylight (D65), 1=Tungsten (3200K), 2=Auto Gray-World.
+// view_mode: 0=Rec.709 LUT (filmic sRGB), 1=Panasonic V-Log (flat wide-gamut log).
 RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
                                        uint32_t width, uint32_t height,
                                        uint16_t black_level,
                                        uint8_t cfa_phase,
                                        float exposure_ev = 0.0f,
-                                       int wb_preset = 0);
+                                       int wb_preset = 0,
+                                       int view_mode = 0);
 
 // Write a single DaVinci Resolve-ready Adobe CinemaDNG 1.1 / DNG 1.4 16-bit CFA file.
 Status write_cinemadng_16bit(const std::filesystem::path& path,

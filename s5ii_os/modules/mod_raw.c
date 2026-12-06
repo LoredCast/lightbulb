@@ -36,6 +36,7 @@ static bool g_show_sd_card   = false;
 static bool g_have_bench     = false;
 static bool g_have_rec       = false;
 static bool g_have_diag      = false;
+static uint8_t g_last_status_kind = 0; /* 0=tip, 1=rec, 2=diag, 3=bench */
 static lantern_sd_bench_result_t g_bench;
 static lantern_raw_rec_result_t  g_rec;
 static char g_diag_msg[96];
@@ -214,12 +215,13 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
     /* --- Bold Semi-Transparent Bottom Status Strip (y=446..480) + True-RAW Mini Histogram --- */
     g_svc->disp_fill_rect(0, 446, 720, 34, LCOL_SHADE50);
     g_svc->disp_fill_rect(0, 445, 720, 1, LCOL_DIM_GRAY);
-    char bot[40];
+    g_svc->disp_draw_text_ex(12, 455, "SET: STOP REC", LCOL_WHITE, LCOL_TRANSP, 2, 2);
+    char bot[32];
     uint32_t rem_m = rem_s / 60U;
-    snprintf(bot, sizeof(bot), "SET:STP %u.%uM E%u D%u R%um",
+    snprintf(bot, sizeof(bot), "%u.%uM/s R%um D%u",
              (unsigned)(mbps10 / 10U), (unsigned)(mbps10 % 10U),
-             (unsigned)enc_ms, (unsigned)dropped, (unsigned)rem_m);
-    g_svc->disp_draw_text_ex(12, 455, bot, dropped ? LCOL_ORANGE : LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
+             (unsigned)rem_m, (unsigned)dropped);
+    g_svc->disp_draw_text_ex(244, 455, bot, dropped ? LCOL_ORANGE : LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
 
     /* 16-bin live monochrome true-RAW histogram (x=594..708, y=450..474) */
     int hx = 594, hy = 450, hw = 114, hh = 24;
@@ -455,21 +457,27 @@ static void raw_render(void)
         g_svc->disp_draw_text_ex(32, y + 15, rows[i], rfg, LCOL_TRANSP, 2, 2);
     }
 
-    /* Single Clean Status Strip (y=376..424) */
+    /* Single Clean Status Strip (y=376..424) — ALWAYS shows most recent action! */
     g_svc->disp_fill_rect(18, 376, 684, 48, th->panel_bg);
     g_svc->disp_draw_rect(18, 376, 684, 48, th->border);
     char stat[44];
-    if (g_have_rec) {
+    uint8_t scol = th->accent;
+    if (g_last_status_kind == 2U && g_have_diag) {
+        snprintf(stat, sizeof(stat), "%.41s", g_diag_msg);
+        scol = (strstr(g_diag_msg, "ERR") || strstr(g_diag_msg, "FAIL")) ? th->err : th->ok;
+    } else if (g_last_status_kind == 1U && g_have_rec) {
         snprintf(stat, sizeof(stat), "LAST:%uF %u.%ufps %u.%uMB/s",
                  (unsigned)g_rec.frames_recorded,
                  (unsigned)(g_rec.fps_x10 / 10U), (unsigned)(g_rec.fps_x10 % 10U),
                  (unsigned)(g_rec.sd_mbps_x10 / 10U), (unsigned)(g_rec.sd_mbps_x10 % 10U));
+        scol = th->ok;
     } else if (g_have_diag) {
-        snprintf(stat, sizeof(stat), "%.40s", g_diag_msg);
+        snprintf(stat, sizeof(stat), "%.41s", g_diag_msg);
+        scol = th->ok;
     } else {
         snprintf(stat, sizeof(stat), "TIP: 1080P + LOG7 = TRUE 24p V30");
     }
-    g_svc->disp_draw_text_ex(30, 392, stat, g_have_rec ? th->ok : th->accent, LCOL_TRANSP, 2, 2);
+    g_svc->disp_draw_text_ex(30, 392, stat, scol, LCOL_TRANSP, 2, 2);
 
     /* Footer (y=434..480) */
     g_svc->disp_fill_rect(0, 434, 720, 46, th->header_bg);
@@ -496,6 +504,7 @@ static void raw_do_record(void)
     (void)g_svc->capture_raw_record(&cfg, &g_rec, raw_rec_progress_cb, NULL);
     kern_disp_set_force_full(true);
     g_have_rec = true;
+    g_last_status_kind = 1U;
     raw_refresh_summary();
 }
 
@@ -510,14 +519,21 @@ static void raw_do_sd_bench(void)
     } else {
         (void)g_svc->capture_sd_bench(16U, &g_bench);
     }
-    g_have_bench   = true;
-    g_show_sd_card = true;
+    g_have_bench       = true;
+    g_show_sd_card     = true;
+    g_last_status_kind = 3U;
     raw_refresh_summary();
 }
 
 static void raw_do_diag(void)
 {
     if (!g_svc) return;
+    /* Immediate on-screen feedback before running the diagnostic probe! */
+    snprintf(g_diag_msg, sizeof(g_diag_msg), "RUNNING PROBE...");
+    g_have_diag        = true;
+    g_last_status_kind = 2U;
+    raw_render();
+
     g_diag_msg[0] = '\0';
     if (g_diag_sel == 0 && g_svc->capture_raw_tap_1frame) {
         lantern_raw_tap_result_t r;
@@ -537,7 +553,9 @@ static void raw_do_diag(void)
     } else if (g_diag_sel == 3 && g_svc->capture_audio_in_probe) {
         (void)g_svc->capture_audio_in_probe(g_diag_msg, sizeof(g_diag_msg));
     }
-    g_have_diag = true;
+    if (!g_diag_msg[0]) snprintf(g_diag_msg, sizeof(g_diag_msg), "DIAG COMPLETE");
+    g_have_diag        = true;
+    g_last_status_kind = 2U;
 }
 
 static int raw_start(const lantern_svc_table_t *svc)

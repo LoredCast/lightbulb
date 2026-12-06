@@ -429,18 +429,36 @@ void kern_disp_anti_clear_tick(void)
 #endif
 }
 
+static int g_rec_sweep_y = 36;
+
 void kern_disp_anti_clear_rec_hud(void)
 {
     if (g_game_owner) return;
 #ifndef LANTERN_HOST_TEST
     if (!g_backbuf || !g_prev_valid) return;
-    /* Ultra-lightweight REC-mode HUD guard: ONLY inspect/repair the 36 top and
-     * 36 bottom HUD rows on the active Port-2 buffer (< 0.15 ms!) instead of
-     * running a 360-row 3-buffer bus sweep during real-time RAW encoding! */
+    /* 1) Repair top (0..36) & bottom (444..480) HUD strips on ALL 3 Port-2 buffers
+     *    so the ~2 Hz stock clearer can NEVER make the REC HUD flicker!
+     * 2) Rolling 140-row scrub of center live-view (36..444) across ALL 3 buffers
+     *    so stock yellow AF boxes drawn onto Port-2 GR0 are wiped within ~12 ms! */
     int active = get_active_port2_buf();
     uint8_t *b_act = (uint8_t *)(S5II_PORT2_BASE_A + (uintptr_t)active * S5II_PORT2_BUF_STRIDE);
+    uint8_t *b_n1  = (uint8_t *)(S5II_PORT2_BASE_A + (uintptr_t)((active + 1) % 3) * S5II_PORT2_BUF_STRIDE);
+    uint8_t *b_n2  = (uint8_t *)(S5II_PORT2_BASE_A + (uintptr_t)((active + 2) % 3) * S5II_PORT2_BUF_STRIDE);
+
     scrub_hist_band_batched(b_act, 0, 36);
     scrub_hist_band_batched(b_act, 444, S5II_PORT2_WIN_H);
+    scrub_hist_band_batched(b_n1,  0, 36);
+    scrub_hist_band_batched(b_n1,  444, S5II_PORT2_WIN_H);
+    scrub_hist_band_batched(b_n2,  0, 36);
+    scrub_hist_band_batched(b_n2,  444, S5II_PORT2_WIN_H);
+
+    int y0 = g_rec_sweep_y;
+    int y1 = y0 + 140;
+    if (y1 > 444) y1 = 444;
+    g_rec_sweep_y = (y1 >= 444) ? 36 : y1;
+    scrub_hist_band_batched(b_act, y0, y1);
+    scrub_hist_band_batched(b_n1,  y0, y1);
+    scrub_hist_band_batched(b_n2,  y0, y1);
 #endif
 }
 

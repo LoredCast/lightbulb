@@ -320,7 +320,7 @@ void App::tab_sd() {
       if (has_clips) {
         uint64_t total_b = 0;
         for (const auto& cl : clip_it->second) total_b += cl.file_bytes;
-        const auto& newest = clip_it->second.back();
+        const auto& newest = clip_it->second.front();
         ImGui::PushFont(fonts().bold, size::Body);
         ImGui::Text("%zu RAW clip%s (%s)", clip_it->second.size(),
                     clip_it->second.size() == 1 ? "" : "s", human_bytes(total_b).c_str());
