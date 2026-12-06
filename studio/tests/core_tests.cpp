@@ -65,9 +65,8 @@ static void test_sha256() {
 
 static void test_catalog() {
   auto& c = builtin_catalog();
-  CHECK(c.patches.size() == 24);
+  CHECK(c.patches.size() == 23);
   CHECK(c.find("tdnr_wght_max") && c.find("tdnr_wght_max")->choices.size() == 2);  // B25: code, not eep_fix
-  CHECK(c.find("lv_aspect") && c.find("lv_aspect")->choices.size() == 7);          // B25: pure-ratio live-view aspect [EXP]
   CHECK(!c.find("b2r_hpf"));     // MMIO @0x16220970 cannot be written over USB (already OFF in V-Log)
   CHECK(!c.find("tdnr_wght"));   // EEPROM mirror @0x10F883E7E removed
   CHECK(!c.find("tdnr_bldof"));  // EEPROM mirror @0x10F881BD8 removed
@@ -81,8 +80,8 @@ static void test_catalog() {
         ++ops;
         if (op.stock) ++with_stock;
       }
-  CHECK(ops == 748);
-  CHECK(with_stock == 745);
+  CHECK(ops == 712);
+  CHECK(with_stock == 709);
 }
 
 static void test_guardrails() {
@@ -101,12 +100,11 @@ static void test_guardrails() {
   CHECK(!addr_allowed(OpKind::Dram32, 0x11DD08856));  // misaligned
   // B25 code sites: exactly these words, not their neighbours.
   for (uint64_t a : {0x11DABF28Cull, 0x11DABFA9Cull, 0x11DAC02B8ull, 0x11DAC148Cull, 0x11D217654ull,
-                     0x11D2AE4F0ull, 0x11D2AE4F4ull, 0x11D2AE518ull, 0x11D2AE51Cull, 0x11D2AAA2Cull, 0x11D2AAA30ull})
+                     0x11D2AC41Cull, 0x11D2AC424ull})
     CHECK(addr_allowed(OpKind::Code32, a));
   CHECK(!addr_allowed(OpKind::Code32, 0x11D217650) && !addr_allowed(OpKind::Code32, 0x11D217658));
   CHECK(!addr_allowed(OpKind::Code32, 0x11DAC1488) && !addr_allowed(OpKind::Code32, 0x11DAC1490));
-  CHECK(!addr_allowed(OpKind::Code32, 0x11D2AE4EC) && !addr_allowed(OpKind::Code32, 0x11D2AE4F8));
-  CHECK(!addr_allowed(OpKind::Code32, 0x11D2AAA28) && !addr_allowed(OpKind::Code32, 0x11D2AAA34));
+  CHECK(!addr_allowed(OpKind::Code32, 0x11D2AC418) && !addr_allowed(OpKind::Code32, 0x11D2AC428));
   // B24: the RAM copies the camera can save to flash take no new write of any kind.
   int persistent_ok = 0;
   for (uint64_t a = 0x10F810000; a < 0x10F916400; a += 4)
@@ -167,7 +165,7 @@ static void test_apply_parity() {
       std::printf("  parity mismatch for %s\n", g["selections"].dump().c_str());
     }
   }
-  CHECK(cases == 49);
+  CHECK(cases == 43);
   CHECK(mismatched == 0);
 }
 
@@ -178,16 +176,8 @@ static void test_status_and_restore() {
   CHECK(st->pre.ok);
   CHECK(st->boot_hook_armed == false);  // sitea stock
   CHECK(!st->os_running);
-  CHECK(st->patch_states.size() == 24);
+  CHECK(st->patch_states.size() == 23);
   CHECK(st->patch_states["rec_cs6k"] == 0);
-
-  // Experimental lv_aspect: switch directly between non-stock choices, verify zero mode conflict, restore cleanly.
-  auto lv1 = cam.apply({{"lv_aspect", 1}}, false);
-  CHECK(lv1.ok() && lv1->caches_flushed && lv1->verify_failed.empty() && cam.status()->patch_states["lv_aspect"] == 1);
-  auto lv3 = cam.apply({{"lv_aspect", 3}}, false);  // 3:2 -> 8:3 directly without resetting to stock
-  CHECK(lv3.ok() && lv3->caches_flushed && lv3->skipped.empty() && cam.status()->patch_states["lv_aspect"] == 3);
-  CHECK(patch_mode_conflicts(builtin_modes(), *builtin_catalog().find("lv_aspect"), 3).empty());
-  CHECK(cam.apply({{"lv_aspect", 0}}, false).ok() && cam.status()->patch_states["lv_aspect"] == 0);
 
   auto rep = cam.apply({{"rec_cs6k", 1}, {"tdnr_alpha", 1}}, false);
   CHECK(rep.ok() && rep->has_code_writes && rep->caches_flushed);
@@ -827,7 +817,7 @@ static void test_updates() {
 // The numbers below come from running mode_lab.py (see the conflict table in its data).
 static void test_modes() {
   auto& c = builtin_modes();
-  CHECK(c.modes.size() == 32 && c.cells.size() == 824 && c.stub.size() == 496);
+  CHECK(c.modes.size() == 32 && c.cells.size() == 826 && c.stub.size() == 496);
   // The display aspect code (get_movie_aspect and its caller) stays stock: changing it to 3:2
   // made 3K Open Gate 50/60p crash the camera in live view.
   bool display_code = false;

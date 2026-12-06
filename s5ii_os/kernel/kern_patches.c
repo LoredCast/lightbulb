@@ -118,13 +118,6 @@ static void host_tdnr_ensure_init(void)
         host_code_seed(S5II_SW_R2Y_CSY_CFG_VA,      S5II_SW_R2Y_CSY_CFG_STOCK);
         host_code_seed(S5II_SW_TDNR_WGHT_VA,        S5II_SW_TDNR_WGHT_STOCK);
         host_code_seed(0x11CF7F9B4UL, 0x1A801294U);
-        /* Experimental live-view display ratio sites (aspect_to_wh + fn_11d2aaa10, B25) */
-        host_code_seed(0x11D2AE4F0UL, 0x52800122U); /* mov w2, #9 */
-        host_code_seed(0x11D2AE4F4UL, 0x52800203U); /* mov w3, #16 */
-        host_code_seed(0x11D2AE518UL, 0x528010E2U); /* mov w2, #135 */
-        host_code_seed(0x11D2AE51CUL, 0x52802003U); /* mov w3, #256 */
-        host_code_seed(0x11D2AAA2CUL, 0x528010E1U); /* mov w1, #135 */
-        host_code_seed(0x11D2AAA30UL, 0x52802000U); /* mov w0, #256 */
         /* MOVZ dimension sites for 5.9K/CS6K and 6K Open Gate */
         host_code_seed(0x11CE5A05CUL, 0x5282E000U); /* 5888 */
         host_code_seed(0x11CE5A064UL, 0x52819E00U); /* 3312 */
@@ -254,8 +247,8 @@ bool kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes
             { 0x1CB4A2A0U, 0x1CB4A2E0U }, { 0x1CE59DD0U, 0x1CE5A0D0U }, { 0x1D14E300U, 0x1D14E340U },
             { 0x1D14F800U, 0x1D14F840U }, { 0x1D153B70U, 0x1D153E00U }, { 0x1D157B20U, 0x1D157B50U },
             { 0x1D158420U, 0x1D158450U }, { 0x1D15AF40U, 0x1D15AF60U }, { 0x1D15BC20U, 0x1D15BC50U },
-            { 0x1D253010U, 0x1D253050U }, { 0x1D2AAA2CU, 0x1D2AAA34U }, { 0x1D2ACA20U, 0x1D2ACE00U },
-            { 0x1D2AE4F0U, 0x1D2AE4F8U }, { 0x1D2AE518U, 0x1D2AE520U }, { 0x1D2AEA10U, 0x1D2AEA50U },
+            { 0x1D253010U, 0x1D253050U }, { 0x1D2AC41CU, 0x1D2AC428U }, { 0x1D2ACA20U, 0x1D2ACE00U },
+            { 0x1D2AEA10U, 0x1D2AEA50U },
             { 0x1D2AEE70U, 0x1D2AEE90U }, { 0x1D2F5750U, 0x1D2F5780U }, { 0x1D3287E0U, 0x1D328820U },
             { 0x1F5372A0U, 0x1F5374D0U }, { 0x1F560AA0U, 0x1F560AB0U }, { 0x1F7A3388U, 0x1F7A3398U },
             { 0x1F8DCD58U, 0x1F8DCD68U },
@@ -1084,32 +1077,6 @@ static void register_builtin_patches(void)
         LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (30 MIN)");
     c = add_choice(p, "NO LIMIT (LIKE 4K)");
     add_code32(c, 0x11CF7F9B4UL, 0x1A801294U, 0xD503201FU);
-
-    /* Live View Aspect Ratio override (pure display W:H ratio in aspect_to_wh; leaves enum stock!) */
-    p = reg_patch(
-        "lv_aspect", "Live View Aspect [EXP]",
-        "Unstretches LCD/EVF live view for Open Gate / XPan / Scope",
-        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (16:9 / 17:9)");
-    {
-        static const struct { const char *lbl; uint16_t w, h; } k_lv[] = {
-            { "3:2 Open Gate",        3U, 2U },
-            { "2.40:1 XPan (12:5)",  12U, 5U },
-            { "8:3 XPan Full Width",  8U, 3U },
-            { "5:2 CinemaScope",      5U, 2U },
-            { "3:1 UltraScope",       9U, 3U },
-            { "4:3 Full Height",      4U, 3U },
-        };
-        for (uint32_t i = 0; i < sizeof(k_lv) / sizeof(k_lv[0]); i++) {
-            uint32_t w = k_lv[i].w, h = k_lv[i].h;
-            c = add_choice(p, k_lv[i].lbl);
-            add_code32(c, 0x11D2AE4F0UL, 0x52800122U, 0x52800002U | (h << 5));
-            add_code32(c, 0x11D2AE4F4UL, 0x52800203U, 0x52800003U | (w << 5));
-            add_code32(c, 0x11D2AE518UL, 0x528010E2U, 0x52800002U | (h << 5));
-            add_code32(c, 0x11D2AE51CUL, 0x52802003U, 0x52800003U | (w << 5));
-            add_code32(c, 0x11D2AAA2CUL, 0x528010E1U, 0x52800001U | (h << 5));
-            add_code32(c, 0x11D2AAA30UL, 0x52802000U, 0x52800000U | (w << 5));
-        }
-    }
 
     /* 20) IMX410 Sensor Aspect & High-Speed Readout Lab (experimental weird aspect ratios!) */
     p = reg_patch(
