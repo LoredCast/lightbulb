@@ -291,10 +291,21 @@ _Static_assert(LANTERN_FRAME_POOL_BASE + LANTERN_FRAME_POOL_SIZE <= LANTERN_RING
 #define S5II_GPIO_PMC_PORTS          8
 
 #define S5II_IMPRO_SENTOP_BASE       0x16000000UL
-#define S5II_IMPRO_P2M0_BASE         0x16006800UL  /* FW 3.7 P2M[0]; 0x16004000 is not P2M */
-#define S5II_IMPRO_PWCH0_BASE        0x16007000UL  /* FW 3.7 PWCH[0]; 0x16005800 is OBT0 */
-#define S5II_IMPRO_PWCH1_BASE        0x16007100UL  /* PWCH ch1 = ch0 + 0x100 */
-#define S5II_IMPRO_SROTOP_BASE       0x16800000UL
+#define S5II_IMPRO_P2M0_BASE         0x16006800UL  /* FW 3.7 SEN.P2M[0..7], stride 0x100 */
+#define S5II_IMPRO_PWCH0_BASE        0x16007000UL  /* FW 3.7 SEN.PWCH[0..7], stride 0x100 */
+#define S5II_IMPRO_PWCH1_BASE        0x16007100UL  /* SEN.PWCH[1] = PWCH0 + 0x100 */
+#define S5II_IMPRO_SROTOP_BASE       0x16100000UL  /* FW 3.7 SRO[0..2].SROTOP (verified dump_SRO_SROTOP) */
+#define S5II_IMPRO_SRO_STRIDE        0x00008000UL
+#define S5II_IMPRO_SRO0_P2M0_BASE    0x16103C00UL  /* FW 3.7 SRO[u].P2M[0..1], +u*0x8000 +ch*0x100 */
+#define S5II_IMPRO_SRO0_PWCH0_BASE   0x16103E00UL  /* FW 3.7 SRO[u].PWCH[0..1], +u*0x8000 +ch*0x100 */
+#define S5II_IMPRO_B2BTOP_BASE       0x16200000UL  /* FW 3.7 B2B[0..2].B2BTOP, +u*0x8000 */
+#define S5II_IMPRO_B2B_STRIDE        0x00008000UL
+#define S5II_IMPRO_B2B0_P2M0_BASE    0x16202500UL  /* FW 3.7 B2B[u].P2M[0..1], +u*0x8000 +ch*0x100 */
+#define S5II_IMPRO_B2B0_PWCH0_BASE   0x16202A00UL  /* FW 3.7 B2B[u].PWCH[0..1], +u*0x8000 +ch*0x100 */
+#define S5II_B2R_PIPE0_MMIO          0x16220A90UL  /* 64-bit B2R Pipe-0 DDR input addr */
+#define S5II_B2R_PIPE1_MMIO          0x16221A90UL  /* 64-bit B2R Pipe-1 DDR input addr */
+#define S5II_B2R_PIPE0_BSS           0x117D18BC0UL /* B2R Pipe-0 .bss shadow */
+#define S5II_B2R_PIPE1_BSS           0x117D18C18UL /* B2R Pipe-1 .bss shadow */
 
 /* ============================================================================
  * param0 Boot Control Bits (passed via cave 0x4_1FCF_0200)

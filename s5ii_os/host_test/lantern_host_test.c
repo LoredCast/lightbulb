@@ -39,6 +39,8 @@ extern uint32_t mod_workbench_base_id(void);
 extern uint32_t mod_workbench_follow_id(void);
 extern const lantern_regdiff_t *mod_workbench_last_diff(void);
 extern const char *mod_workbench_last_export_path(void);
+extern const lantern_raw_probe_summary_t *mod_workbench_last_raw_probe(void);
+extern const lantern_sd_bench_result_t *mod_workbench_last_sd_bench(void);
 extern uint32_t mod_inspector_samples(void);
 extern bool     mod_inspector_has_diff(void);
 extern uint32_t mod_doom_last_frames(void);
@@ -526,6 +528,36 @@ int main(int argc, char **argv)
     tap_btn(LBTN_DOWN); /* item 3: Export */
     tap_btn(LBTN_SET);
     CHECK(strstr(mod_workbench_last_export_path(), "PWCH00.TXT") != NULL, "Exported \\DATA\\PWCH00.TXT");
+
+    /* Tab 3 (4:RAW LAB): Gate G1 Read-Only RAW HW Probe + Gate G3 SD Write Benchmark */
+    host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL, 0x00000001U);
+    host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x80UL, 4548U);
+    tap_btn(LBTN_LEFT); /* wrap Tab 0 -> Tab 3 (4:RAW LAB) */
+    tap_btn(LBTN_SET);  /* Action 0: Read-Only RAW HW Probe -> \DATA\RAWPROBE.TXT */
+    const lantern_raw_probe_summary_t *rp = mod_workbench_last_raw_probe();
+    CHECK(rp != NULL && rp->bytes_written > 1024U && rp->sro_active_cnt >= 1U &&
+          strstr(rp->out_path, "RAWPROBE.TXT") != NULL,
+          "RAW LAB: Gate G1 Read-Only RAW HW Probe exported \\DATA\\RAWPROBE.TXT");
+    {
+        char rpath[512];
+        snprintf(rpath, sizeof(rpath), "%s/DATA/RAWPROBE.TXT", sd_dir);
+        FILE *rf = fopen(rpath, "rb");
+        char rbuf[8192];
+        size_t rn = rf ? fread(rbuf, 1, sizeof(rbuf) - 1, rf) : 0;
+        if (rf) fclose(rf);
+        rbuf[rn] = '\0';
+        CHECK(rn > 1024 && strstr(rbuf, "SCHEMA=rawprobe-v1") != NULL &&
+              strstr(rbuf, "TOP SENTOP") != NULL && strstr(rbuf, "TOP SRO0_TOP") != NULL &&
+              strstr(rbuf, "TOP B2B0_TOP") != NULL && strstr(rbuf, "PWCH SRO0_PWCH0") != NULL,
+              "RAW LAB: RAWPROBE.TXT contains SENTOP, SRO0_TOP, B2B0_TOP, and SRO0_PWCH0");
+    }
+    tap_btn(LBTN_DOWN); /* Action 1: SD Sustained Write Benchmark */
+    tap_btn(LBTN_SET);
+    const lantern_sd_bench_result_t *sb = mod_workbench_last_sd_bench();
+    CHECK(sb != NULL && sb->chunks_written == 4U && sb->total_bytes == 4U * 65536U &&
+          strstr(sb->out_path, "SDBENCH.TXT") != NULL,
+          "RAW LAB: Gate G3 SD Sustained Write Bench exported \\DATA\\SDBENCH.TXT");
+    tap_btn(LBTN_RIGHT); /* restore Workbench to Tab 0 */
 
     kern_input_inject(LBTN_HOME_CHORD, true);
     kern_step_once();

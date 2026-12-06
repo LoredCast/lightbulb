@@ -130,6 +130,8 @@ int      kern_inst_capture_regsnap(const char *label, uint32_t *out_job_id, uint
 int      kern_inst_capture_regdiff(uint32_t base_id, uint32_t follow_id, lantern_regdiff_t *out_diff);
 void     kern_inst_timing_sample(lantern_timing_sample_t *out);
 int      kern_inst_frame_probe(lantern_frame_probe_t *out);
+int      kern_inst_raw_probe_export(lantern_raw_probe_summary_t *out);
+int      kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out);
 const uint8_t *kern_inst_frame_pool_ptr(size_t *out_bytes);
 size_t   kern_inst_format_regs_csv(char *buf, size_t cap, uint32_t snap_a, uint32_t snap_b);
 /* A3/A4: Async job generation & late-completion isolation */

@@ -750,11 +750,13 @@ static void build_module_svc_table(lantern_svc_table_t *t, uint32_t mask, uint32
         t->file_append   = kern_broker_file_append;
     }
     if (mask & LANTERN_SVC_CAPTURE) {
-        t->capture_regsnap       = kern_inst_capture_regsnap;
-        t->capture_regdiff       = kern_inst_capture_regdiff;
-        t->capture_reg_table     = kern_inst_reg_table;
-        t->capture_timing_sample = kern_inst_timing_sample;
-        t->capture_frame_probe   = kern_inst_frame_probe;
+        t->capture_regsnap          = kern_inst_capture_regsnap;
+        t->capture_regdiff          = kern_inst_capture_regdiff;
+        t->capture_reg_table        = kern_inst_reg_table;
+        t->capture_timing_sample    = kern_inst_timing_sample;
+        t->capture_frame_probe      = kern_inst_frame_probe;
+        t->capture_raw_probe_export = kern_inst_raw_probe_export;
+        t->capture_sd_bench         = kern_inst_sd_bench;
     }
     if (mask & LANTERN_SVC_DATASET) {
         t->dataset_count       = kern_inst_dataset_count;

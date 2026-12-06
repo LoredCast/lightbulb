@@ -333,6 +333,34 @@ typedef struct {
     uint32_t disp_gr0_addr;
 } lantern_timing_sample_t;
 
+typedef struct {
+    uint64_t sensor_ptr;
+    uint64_t b2r0_addr;
+    uint64_t first_active_pwsa;
+    uint32_t first_active_stride;
+    uint32_t bytes_written;
+    uint8_t  sen_active_cnt;
+    uint8_t  sro_active_cnt;
+    uint8_t  b2b_active_cnt;
+    uint8_t  _pad;
+    char     first_active_name[20];
+    char     out_path[64];
+    char     detail[64];
+} lantern_raw_probe_summary_t;
+
+typedef struct {
+    uint32_t total_bytes;
+    uint32_t chunk_bytes;
+    uint32_t chunks_written;
+    uint32_t total_ms;
+    uint32_t mbps_x10;      /* Integer tenths of MB/s (no FP/NEON in kernel!) */
+    uint32_t min_chunk_ms;
+    uint32_t avg_chunk_ms;
+    uint32_t max_chunk_ms;
+    char     out_path[64];
+    char     detail[64];
+} lantern_sd_bench_result_t;
+
 typedef enum {
     LANTERN_JOB_QUEUED    = 0,
     LANTERN_JOB_RUNNING   = 1,
@@ -342,11 +370,13 @@ typedef enum {
 } lantern_job_state_t;
 
 typedef enum {
-    LANTERN_JOB_KIND_REGSNAP = 1,
-    LANTERN_JOB_KIND_EXPORT  = 2,
-    LANTERN_JOB_KIND_HEALTH  = 3,
-    LANTERN_JOB_KIND_FRAME   = 4,
-    LANTERN_JOB_KIND_RECIPE  = 5,
+    LANTERN_JOB_KIND_REGSNAP   = 1,
+    LANTERN_JOB_KIND_EXPORT    = 2,
+    LANTERN_JOB_KIND_HEALTH    = 3,
+    LANTERN_JOB_KIND_FRAME     = 4,
+    LANTERN_JOB_KIND_RECIPE    = 5,
+    LANTERN_JOB_KIND_RAW_PROBE = 6,
+    LANTERN_JOB_KIND_SD_BENCH  = 7,
 } lantern_job_kind_t;
 
 /* B8: First-class result vocabulary (unknown is NEVER zero!) */
@@ -462,6 +492,8 @@ typedef struct lantern_svc_table {
     const lantern_reg_desc_t *(*capture_reg_table)(size_t *out_count);
     void     (*capture_timing_sample)(lantern_timing_sample_t *out);
     int      (*capture_frame_probe)(lantern_frame_probe_t *out);
+    int      (*capture_raw_probe_export)(lantern_raw_probe_summary_t *out);
+    int      (*capture_sd_bench)(uint32_t total_mib, lantern_sd_bench_result_t *out);
 
     /* LANTERN_SVC_DATASET */
     uint32_t (*dataset_count)(void);

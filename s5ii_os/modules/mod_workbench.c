@@ -16,6 +16,7 @@ typedef enum {
     WB_TAB_WORKFLOW = 0,
     WB_TAB_DIFF     = 1,
     WB_TAB_DATASETS = 2,
+    WB_TAB_RAWLAB   = 3,
 } wb_tab_t;
 
 typedef enum {
@@ -29,16 +30,23 @@ static mod_status_t g_status       = MOD_IDLE;
 static wb_tab_t     g_tab          = WB_TAB_WORKFLOW;
 static wb_filter_t  g_filter       = WB_FILTER_ALL;
 static int          g_menu_sel     = 0;
+static int          g_raw_sel      = 0;
 static int          g_diff_scroll  = 0;
 static uint32_t     g_base_snap_id = 0;
 static uint32_t     g_foll_snap_id = 0;
 static uint32_t     g_last_exp_job = 0;
 static bool         g_have_diff    = false;
-static lantern_regdiff_t g_diff;
+static bool         g_have_raw     = false;
+static bool         g_have_bench   = false;
+static lantern_regdiff_t           g_diff;
+static lantern_raw_probe_summary_t g_raw_sum;
+static lantern_sd_bench_result_t   g_sd_bench;
 static char         g_last_export_path[64];
 static char         g_msg[96];
 static uint8_t      g_msg_col      = LCOL_CYAN;
 static char         g_summary[64]  = "PWCH-BASELINE ready";
+
+static void wb_render(void);
 
 static void wb_refresh_summary(void)
 {
@@ -139,6 +147,57 @@ static void wb_do_export(void)
     wb_refresh_summary();
 }
 
+static void wb_do_raw_probe(void)
+{
+    if (!g_svc || !g_svc->capture_raw_probe_export) return;
+    const lantern_theme_t *th = g_svc->get_theme();
+    snprintf(g_msg, sizeof(g_msg), "Scanning SEN/SRO/B2B/B2R (read-only)...");
+    g_msg_col = th->accent;
+    wb_render();
+
+    int rc = g_svc->capture_raw_probe_export(&g_raw_sum);
+    if (rc == 0) {
+        g_have_raw = true;
+        snprintf(g_msg, sizeof(g_msg), "RAWPROBE OK: %s", g_raw_sum.detail);
+        g_msg_col = th->ok;
+    } else {
+        snprintf(g_msg, sizeof(g_msg), "RAWPROBE FAILED rc=%d", rc);
+        g_msg_col = th->err;
+    }
+    wb_refresh_summary();
+}
+
+static void wb_do_sd_bench(void)
+{
+    if (!g_svc || !g_svc->capture_sd_bench) return;
+    const lantern_theme_t *th = g_svc->get_theme();
+    snprintf(g_msg, sizeof(g_msg), "Running 32 MiB SD Write Benchmark (please wait)...");
+    g_msg_col = th->warn;
+    wb_render();
+
+    int rc = g_svc->capture_sd_bench(32U, &g_sd_bench);
+    if (rc == 0) {
+        g_have_bench = true;
+        snprintf(g_msg, sizeof(g_msg), "SDBENCH OK: %s", g_sd_bench.detail);
+        g_msg_col = (g_sd_bench.mbps_x10 >= 550U) ? th->ok : th->warn;
+    } else {
+        snprintf(g_msg, sizeof(g_msg), "SDBENCH FAILED rc=%d", rc);
+        g_msg_col = th->err;
+    }
+    wb_refresh_summary();
+}
+
+static void wb_do_frame_probe(void)
+{
+    if (!g_svc || !g_svc->capture_frame_probe) return;
+    const lantern_theme_t *th = g_svc->get_theme();
+    lantern_frame_probe_t fp;
+    int rc = g_svc->capture_frame_probe(&fp);
+    snprintf(g_msg, sizeof(g_msg), "FRAME: %s", fp.detail);
+    g_msg_col = (rc == 0) ? th->ok : ((rc == 1) ? th->warn : th->err);
+    wb_refresh_summary();
+}
+
 static void wb_render(void)
 {
     if (!g_svc || !g_svc->disp_clear) return;
@@ -151,16 +210,16 @@ static void wb_render(void)
     /* Header */
     g_svc->disp_fill_rect(0, 0, 720, 46, th->header_bg);
     g_svc->disp_fill_rect(0, 46, 720, 2, th->accent);
-    g_svc->disp_draw_text_ex(16, 8, "WORKBENCH : PWCH-BASELINE", th->fg, LCOL_TRANSP, 2, 2);
+    g_svc->disp_draw_text_ex(16, 8, "WORKBENCH : PWCH & RAW LAB", th->fg, LCOL_TRANSP, 2, 2);
 
-    /* Tab bar */
-    const char *tabs[3] = { "1:WORKFLOW", "2:REGDIFF", "3:DATASETS" };
-    for (int i = 0; i < 3; i++) {
+    /* Tab bar (4 tabs across 720 px) */
+    const char *tabs[4] = { "1:WORKFLOW", "2:REGDIFF", "3:DATASETS", "4:RAW LAB" };
+    for (int i = 0; i < 4; i++) {
         bool act = ((int)g_tab == i);
-        int tx = 16 + i * 232;
-        g_svc->disp_fill_rect(tx, 54, 220, 30, act ? th->sel_bg : th->card_bg);
-        g_svc->disp_draw_rect(tx, 54, 220, 30, act ? th->sel_border : th->border);
-        g_svc->disp_draw_text_ex(tx + 18, 61, tabs[i],
+        int tx = 16 + i * 174;
+        g_svc->disp_fill_rect(tx, 54, 166, 30, act ? th->sel_bg : th->card_bg);
+        g_svc->disp_draw_rect(tx, 54, 166, 30, act ? th->sel_border : th->border);
+        g_svc->disp_draw_text_ex(tx + 12, 61, tabs[i],
                                  act ? th->sel_fg : th->fg, LCOL_TRANSP, 1, 2);
     }
 
@@ -253,7 +312,7 @@ static void wb_render(void)
                 shown++;
             }
         }
-    } else {
+    } else if (g_tab == WB_TAB_DATASETS) {
         uint32_t n = g_svc->dataset_count ? g_svc->dataset_count() : 0;
         g_svc->disp_draw_text_ex(20, 130, "ID  JOB  LABEL         UPTIME_MS  QUALITY   MISS",
                                  th->accent, LCOL_TRANSP, 1, 2);
@@ -271,6 +330,52 @@ static void wb_render(void)
             uint8_t col = (s->quality == LANTERN_CAP_COMPLETE) ? th->ok : th->warn;
             g_svc->disp_draw_text_ex(20, 158 + (int)i * row_h, line, col, LCOL_TRANSP, 1, sy_row);
         }
+    } else {
+        /* Tab 3: Direct Internal Bayer RAW Lab (Gates G1 & G3) */
+        const char *ritems[4] = {
+            "1. Read-Only RAW HW Probe -> \\DATA\\RAWPROBE.TXT",
+            "2. SD Sustained Write Bench (32 MiB) -> SDBENCH.TXT",
+            "3. Passive Frame Probe (Live PWCH0 + vdtime)",
+            "4. Return to Home",
+        };
+        for (int i = 0; i < 4; i++) {
+            bool sel = (g_raw_sel == i);
+            int y = 130 + i * 44;
+            g_svc->disp_fill_rect(20, y, 680, 38, sel ? th->sel_bg : th->card_bg);
+            g_svc->disp_draw_rect(20, y, 680, 38, sel ? th->sel_border : th->border);
+            g_svc->disp_draw_text_ex(34, y + 11, ritems[i],
+                                     sel ? th->sel_fg : th->fg, LCOL_TRANSP, 1, 2);
+        }
+
+        g_svc->disp_fill_rect(20, 314, 680, 108, th->panel_bg);
+        g_svc->disp_draw_rect(20, 314, 680, 108, th->border);
+
+        char l1[96], l2[96], l3[96];
+        if (g_have_raw) {
+            snprintf(l1, sizeof(l1), "G1 RAWPROBE: SEN=%u SRO=%u B2B=%u first=%s B2R0=0x%lx",
+                     (unsigned)g_raw_sum.sen_active_cnt, (unsigned)g_raw_sum.sro_active_cnt,
+                     (unsigned)g_raw_sum.b2b_active_cnt,
+                     g_raw_sum.first_active_name[0] ? g_raw_sum.first_active_name : "INLINE",
+                     (unsigned long)g_raw_sum.b2r0_addr);
+        } else {
+            snprintf(l1, sizeof(l1), "G1 RAWPROBE: (not run) - safe read-only SEN/SRO/B2B/B2R dump");
+        }
+        if (g_have_bench) {
+            snprintf(l2, sizeof(l2), "G3 SDBENCH : %u.%u MB/s | min=%u avg=%u max=%u ms (%u chks)",
+                     (unsigned)(g_sd_bench.mbps_x10 / 10U), (unsigned)(g_sd_bench.mbps_x10 % 10U),
+                     (unsigned)g_sd_bench.min_chunk_ms, (unsigned)g_sd_bench.avg_chunk_ms,
+                     (unsigned)g_sd_bench.max_chunk_ms, (unsigned)g_sd_bench.chunks_written);
+            snprintf(l3, sizeof(l3), "RAW 24p Fit: 2K-raw:%s  2K-2:1:%s  3K-2:1:%s",
+                     (g_sd_bench.mbps_x10 >= 1000U) ? "PASS" : "SLOW",
+                     (g_sd_bench.mbps_x10 >= 550U)  ? "PASS" : "SLOW",
+                     (g_sd_bench.mbps_x10 >= 1150U) ? "PASS" : "SLOW");
+        } else {
+            snprintf(l2, sizeof(l2), "G3 SDBENCH : (not run) - streams 32 MiB to \\DATA\\SDBENCH.BIN");
+            snprintf(l3, sizeof(l3), "Targets 24p: 2K-raw 98.3 MB/s | 2K-2:1 ~55 MB/s | 3K-2:1 ~115 MB/s");
+        }
+        g_svc->disp_draw_text_ex(30, 326, l1, g_have_raw ? th->ok : th->fg_dim, LCOL_TRANSP, 1, 2);
+        g_svc->disp_draw_text_ex(30, 356, l2, g_have_bench ? th->accent : th->fg_dim, LCOL_TRANSP, 1, 2);
+        g_svc->disp_draw_text_ex(30, 386, l3, g_have_bench ? th->ok : th->fg_dim, LCOL_TRANSP, 1, 2);
     }
 
     /* Footer */
@@ -316,17 +421,19 @@ static bool wb_tick(void)
         dirty = true;
         switch ((lantern_btn_t)ev.btn) {
             case LBTN_LEFT:
-                g_tab = (wb_tab_t)(((int)g_tab + 2) % 3);
+                g_tab = (wb_tab_t)(((int)g_tab + 3) % 4);
                 break;
             case LBTN_RIGHT:
-                g_tab = (wb_tab_t)(((int)g_tab + 1) % 3);
+                g_tab = (wb_tab_t)(((int)g_tab + 1) % 4);
                 break;
             case LBTN_UP:
                 if (g_tab == WB_TAB_WORKFLOW) g_menu_sel = (g_menu_sel + 4) % 5;
+                else if (g_tab == WB_TAB_RAWLAB) g_raw_sel = (g_raw_sel + 3) % 4;
                 else if (g_tab == WB_TAB_DIFF && g_diff_scroll > 0) g_diff_scroll--;
                 break;
             case LBTN_DOWN:
                 if (g_tab == WB_TAB_WORKFLOW) g_menu_sel = (g_menu_sel + 1) % 5;
+                else if (g_tab == WB_TAB_RAWLAB) g_raw_sel = (g_raw_sel + 1) % 4;
                 else if (g_tab == WB_TAB_DIFF) g_diff_scroll++;
                 break;
             case LBTN_PLAY:
@@ -344,6 +451,14 @@ static bool wb_tick(void)
                     else if (g_menu_sel == 3) wb_do_export();
                     else if (g_menu_sel == 4) {
                         g_status = g_have_diff ? MOD_RESULT_READY : MOD_IDLE;
+                        return false;
+                    }
+                } else if (g_tab == WB_TAB_RAWLAB) {
+                    if (g_raw_sel == 0) wb_do_raw_probe();
+                    else if (g_raw_sel == 1) wb_do_sd_bench();
+                    else if (g_raw_sel == 2) wb_do_frame_probe();
+                    else if (g_raw_sel == 3) {
+                        g_status = (g_have_diff || g_have_raw || g_have_bench) ? MOD_RESULT_READY : MOD_IDLE;
                         return false;
                     }
                 }
@@ -379,6 +494,8 @@ uint32_t mod_workbench_follow_id(void) { return g_foll_snap_id; }
 const lantern_regdiff_t *mod_workbench_last_diff(void) { return g_have_diff ? &g_diff : NULL; }
 const char *mod_workbench_last_export_path(void) { return g_last_export_path; }
 uint32_t mod_workbench_last_export_job(void) { return g_last_exp_job; }
+const lantern_raw_probe_summary_t *mod_workbench_last_raw_probe(void) { return g_have_raw ? &g_raw_sum : NULL; }
+const lantern_sd_bench_result_t *mod_workbench_last_sd_bench(void) { return g_have_bench ? &g_sd_bench : NULL; }
 
 const lantern_module_t g_mod_workbench = {
     .id            = 0,
