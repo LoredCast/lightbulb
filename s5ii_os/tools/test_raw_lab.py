@@ -56,6 +56,51 @@ class TestRawLab(unittest.TestCase):
         self.assertEqual(va3, 0x1A0000000)
         self.assertIsNone(warn3)
 
+    def test_parse_probe_and_unpack_raw_offline(self):
+        sample = "\n".join([
+            "# LUMIX LIGHTBULB OS — DIRECT BAYER RAW HW PROBE (READ-ONLY)",
+            "SCHEMA=rawprobe-v1",
+            "FW_ID=MC8223-FW3.7",
+            "SENSOR_PTR=0x11ead9db0",
+            "B2R_PIPE0_MMIO=0x1a0000000",
+            "B2R_PIPE1_MMIO=0x00fc00000",
+            "TOP SENTOP base=0x16000000 sr=0x0 clkstp=0x0 macro1=0x1 ctl1_0=0x10 chout=0x0",
+            "TOP SRO0_TOP base=0x16100000 sr=0x0 clkstp=0x0 ctl1=0x0000000101000001 chout=0x0",
+            "P2M SRO0_P2M0 base=0x16103c00 trg=0x1 paen=0x1 ctl=0x00000120 ofs=0x0 crop=0,0 size=3032x2012",
+            "PWCH SRO0_PWCH0 base=0x16103e00 act=1 trg=0x1 paen=0x1 lsize=4548 dw=1 bmoni=0x1 sa0=0x1a0000000 sa1=0x1a1000000",
+        ])
+        parsed = rl.parse_rawprobe_text(sample)
+        self.assertEqual(parsed["schema"], "rawprobe-v1")
+        self.assertEqual(parsed["drv_id"], 0x07)
+        self.assertEqual((parsed["width"], parsed["height"]), (3032, 2012))
+        self.assertEqual(len(parsed["active_pwch"]), 1)
+        self.assertEqual(parsed["active_pwch"][0]["name"], "SRO0_PWCH0")
+        self.assertIn("p2m0=1", rl.decode_srotop_ctl1(0x0000000101000001))
+
+        with tempfile.TemporaryDirectory() as td:
+            pfile = Path(td) / "RAWPROBE.TXT"
+            pfile.write_text(sample)
+            self.assertEqual(rl.cmd_parse_probe(Namespace(file=str(pfile))), 0)
+
+            raw_bin = Path(td) / "frame.bin"
+            raw_bin.write_bytes(bytes((i * 7) & 0xFF for i in range(64 * 16 * 3 // 2)))
+            dng_out = Path(td) / "unpacked.dng"
+            rc = rl.cmd_unpack_raw(
+                Namespace(
+                    file=str(raw_bin),
+                    width=64,
+                    height=16,
+                    stride=0,
+                    packing="12p",
+                    bits=12,
+                    cfa="RGGB",
+                    black=256,
+                    out=str(dng_out),
+                )
+            )
+            self.assertEqual(rc, 0)
+            self.assertGreater(dng_out.stat().st_size, 64 * 16 * 2)
+
     def test_rtdump_verifies_b2r_and_sro_pwch_mmio_anchors(self):
         dump_dir = rl.ml.RTDUMP_DIR
         if not (dump_dir / "rtdump.bin").is_file():
@@ -75,6 +120,8 @@ class TestRawLab(unittest.TestCase):
             self.assertEqual(r64(0x11DA64C18), 0x16220000)
             # Verify IM_PRO_SRO_PWCH base 0x16000000 in IM_PRO_SRO_PWCH_Ctrl_Bank
             self.assertEqual(r64(0x11DAAFE88), 0x16000000)
+            # Verify IM_PRO_SROTOP_Ctrl base 0x16000000 (+ 0x100000 = 0x16100000)
+            self.assertEqual(r64(0x11DAACEA8), 0x16000000)
 
 
 if __name__ == "__main__":

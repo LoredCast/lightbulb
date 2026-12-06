@@ -210,3 +210,12 @@ Demosaic, defect-pixel correction and compression always stay on. RAW is the onl
 - Bundled both candidates into `_lv_aspect_ops()` on `nightly` (applied automatically with each XPan / Open Gate / Scope mode; `get_movie_aspect` stays stock):
   1. `0x1_1D36_3B5C/64/B4/BC` (4 `code32` words): sets monitor-IPC `16:9` and `256:135` outputs to `(asp_w, asp_h)` / `(c4k_w, c4k_h)`.
   2. `0x1_1D32_5444..5474` (13 `code32` words in-place inside `disp_letterbox_wrapper`'s dead `{0,0}` check): remaps incoming `x2 == (9<<32)|16` and `(135<<32)|256` to the mode's aspect ratio before branching to `0x1_1D32_54B4` (`bl 0x11d325370`). Both ranges marked soft in `soft_cell()`.
+
+### 2026-12-06 — Direct Internal Bayer RAW (`IO_PRO` SEN/SRO/B2B Map + Workbench `4:RAW LAB`)
+- Deprioritized ProRes RAW (`0x0158`) in favor of Direct Internal Bayer RAW (`SEN`/`SRO`/`B2B` → `P2M`/`PWCH` → DDR → SD).
+- Verified exact FW 3.7 MMIO bases and offsets from embedded `dump_SEN_SENTOP`, `dump_SEN_P2M0`, `dump_SEN_PWCH0`, `dump_SRO_SROTOP`, `dump_SRO_P2M0`, `dump_SRO_PWCH0`, `dump_B2B_B2BTOP`, `IM_PRO_SROTOP_Ctrl` (`0x11DAACDC0`), and `IM_PRO_SENTOP_Ctrl` (`0x11DAA7888`) — documented in `research/DIRECT_RAW_SRO_SEN_MAP.md`.
+- Fixed wrong `S5II_IMPRO_SROTOP_BASE` (`0x16800000` → verified `0x16100000`) in `s5ii_os/include/lantern_mem.h` and register offset bugs (`P2MCTL +0x08`, `PWCHTRG +0x00`) in `s5ii_os/tools/raw_lab.py`.
+- Added on-camera **Workbench → `4:RAW LAB`** tab in Lightbulb OS with:
+  1. **Gate G1 Read-Only RAW HW Probe (`\DATA\RAWPROBE.TXT`)** — full read-only snapshot of `IMX410`, `SENTOP`, `SRO0..2_TOP`, `B2B0..2_TOP`, all `SEN`/`SRO`/`B2B` `P2M`/`PWCH` channels, and `B2R_PIPE0..1`.
+  2. **Gate G3 Sustained DFS SD Write Benchmark (`\DATA\SDBENCH.TXT`)** — streams 32 MiB of non-compressible pseudo-random data via `kern_broker` timed at 24 MHz `CNTVCT_EL0` (integer-only math, zero FP/NEON), reporting sustained MB/s, worst chunk stall ms, and 2K/3K 24p RAW feasibility verdicts.
+- Added `raw_lab.py parse-probe <RAWPROBE.TXT>` and `raw_lab.py unpack-raw <frame.bin> --out <frame.dng>` offline converters.
