@@ -1336,6 +1336,8 @@ void kern_log_flush_sd(bool force)
         g_logf_done  += n;
         g_logf_bytes += (uint32_t)n;
     }
+    /* Close after each flush so no DFS handle stays dangling open if power is cut unexpectedly. */
+    logf_close();
 }
 
 bool kern_step_once(void)
