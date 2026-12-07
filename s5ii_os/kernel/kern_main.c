@@ -452,7 +452,13 @@ int kern_settings_save_sd(void)
         "doom_keymap=%u\n"
         "wad_keep_cached=%u\n"
         "auto_shutdown_min=%u\n"
-        "show_experimental=%u\n",
+        "show_experimental=%u\n"
+        "raw_codec=%u\n"
+        "raw_crop=%u\n"
+        "raw_mode=%u\n"
+        "raw_audio=%u\n"
+        "raw_split=%u\n"
+        "raw_hud=%u\n",
         (unsigned)g_settings.audio_enabled,
         (unsigned)g_settings.speaker_vol,
         (unsigned)g_settings.hide_gr1,
@@ -470,7 +476,13 @@ int kern_settings_save_sd(void)
         (unsigned)g_settings.doom_keymap,
         (unsigned)g_settings.wad_keep_cached,
         (unsigned)g_settings.auto_shutdown_min,
-        (unsigned)g_settings.show_experimental);
+        (unsigned)g_settings.show_experimental,
+        (unsigned)g_settings.raw_codec,
+        (unsigned)g_settings.raw_crop,
+        (unsigned)g_settings.raw_mode,
+        (unsigned)g_settings.raw_audio,
+        (unsigned)g_settings.raw_split,
+        (unsigned)g_settings.raw_hud);
     if (n <= 0 || (size_t)n >= CFG_BUF_BYTES) return -1;
 
     /* Dynamically persist every registered built-in & SD-loaded patch choice */
@@ -553,6 +565,12 @@ int kern_settings_load_sd(void)
         else if (strcmp(k, "tdnr_keep_on_exit") == 0)        s.tdnr_keep_on_exit        = v ? 1U : 0U;
         else if (strcmp(k, "keep_boot_hook") == 0)           s.keep_boot_hook           = 0U; /* disabled for safe clean unload */
         else if (strcmp(k, "show_isp_bar") == 0)             s.show_isp_bar             = v ? 1U : 0U;
+        else if (strcmp(k, "raw_codec") == 0)                s.raw_codec                = (uint8_t)v;
+        else if (strcmp(k, "raw_crop") == 0)                 s.raw_crop                 = (uint8_t)v;
+        else if (strcmp(k, "raw_mode") == 0)                 s.raw_mode                 = (uint8_t)v;
+        else if (strcmp(k, "raw_audio") == 0)                s.raw_audio                = v ? 1U : 0U;
+        else if (strcmp(k, "raw_split") == 0)                s.raw_split                = v ? 1U : 0U;
+        else if (strcmp(k, "raw_hud") == 0)                  s.raw_hud                  = (uint8_t)(v & LRAW_HUD_DEFAULT);
         else if (strcmp(k, "patch_tdnr_alpha_bypass") == 0)  s.patch_tdnr_alpha_bypass  = v ? 1U : 0U;
         else if (strcmp(k, "patch_r2y_ynr_off") == 0)        s.patch_r2y_ynr_off        = v ? 1U : 0U;
         else if (strcmp(k, "patch_r2y_edge_off") == 0)       s.patch_r2y_edge_off       = v ? 1U : 0U;
@@ -602,6 +620,10 @@ int kern_apply_settings(const lantern_settings_t *next)
     if (s.tdnr_preset >= LTDNR_COUNT) s.tdnr_preset = LTDNR_STOCK;
     if (s.home_chord_mode >= LCHORD_COUNT) s.home_chord_mode = 0U;
     if (s.doom_keymap > 1U) s.doom_keymap = 0U;
+    if (s.raw_codec >= S5RV_CODEC_COUNT) s.raw_codec = S5RV_CODEC_LOG7_DPCM;
+    if (s.raw_crop >= S5RV_CROP_COUNT) s.raw_crop = S5RV_CROP_1080P;
+    if (s.raw_mode >= S5RV_REC_COUNT) s.raw_mode = S5RV_REC_STREAM;
+    s.raw_hud &= LRAW_HUD_DEFAULT;
     s.keep_boot_hook = 0U; /* always clean-unload; never re-arm boot hook */
 
     bool gr1_changed  = (s.hide_gr1 != g_settings.hide_gr1);
@@ -1211,9 +1233,109 @@ static void poll_usb_rig_cmd(void)
 }
 
 /* ---------- Single Cooperative Shell/Kernel Step ---------- */
+/* ---------- Session log on the card ----------
+ * Each boot writes \DATA\LBLOGn.TXT (n = 0..9, kept in \DATA\LBLOG.SEQ), so the
+ * last ten sessions survive, including one that ended in a crash: new log text
+ * is appended every 3 s from the main loop (never during a RAW take, whose loop
+ * does not return here; each take also saves RAWnnn.LOG). */
+#define LOG_FILE_MAX_BYTES  (2U * 1024U * 1024U)
+#define LOG_FLUSH_TICKS     (3ULL * S5II_CNTVCT_HZ)
+static char     g_logf_path[24];
+static char     g_logf_buf[8192];
+static uint64_t g_logf_done   = 0;   /* log bytes (since boot) already on the card */
+static uint64_t g_logf_last_t = 0;
+static uint32_t g_logf_bytes  = 0;
+static uint8_t  g_logf_errors = 0;
+static int      g_logf_fd     = -1;  /* own handle: the broker's append cache serves modules */
+
+static int logf_append(const void *src, size_t n)
+{
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (g_logf_fd < 1) {
+            g_logf_fd = kern_broker_file_open(g_logf_path, LANTERN_FMODE_APPEND, NULL, 0);
+            if (g_logf_fd < 1) { g_logf_fd = -1; return -5; }
+        }
+        size_t wrote = 0;
+        int rc = kern_broker_file_write_fd(g_logf_fd, src, n, &wrote);
+        if (rc == 0 && wrote == n) return kern_broker_file_sync(g_logf_fd);
+        /* The handle may have been closed under us (close_all): reopen once. */
+        (void)kern_broker_file_close(g_logf_fd);
+        g_logf_fd = -1;
+    }
+    return -6;
+}
+
+static void logf_close(void)
+{
+    if (g_logf_fd >= 1) (void)kern_broker_file_close(g_logf_fd);
+    g_logf_fd = -1;
+}
+
+void kern_log_open_sd(void)
+{
+    char seq_txt[8] = { 0 };
+    size_t got = 0;
+    uint32_t seq = 0;
+    if (kern_broker_file_read("\\DATA\\LBLOG.SEQ", seq_txt, sizeof(seq_txt) - 1U, &got) == 0 && got > 0U) {
+        seq_txt[got] = '\0';
+        seq = (parse_u32_simple(seq_txt) + 1U) % 10U;
+    }
+    snprintf(seq_txt, sizeof(seq_txt), "%u\n", (unsigned)seq);
+    (void)kern_broker_file_write("\\DATA\\LBLOG.SEQ", seq_txt, strlen(seq_txt), NULL, 0);
+
+    snprintf(g_logf_path, sizeof(g_logf_path), "\\DATA\\LBLOG%u.TXT", (unsigned)seq);
+    int n = snprintf(g_logf_buf, sizeof(g_logf_buf), "=== %s session log %u ===\n",
+                     LANTERN_VERSION_STR, (unsigned)seq);
+    /* A fresh file (write truncates); later text is appended. */
+    if (kern_broker_file_write(g_logf_path, g_logf_buf, (size_t)n, NULL, 0) != 0) {
+        g_logf_path[0] = '\0';
+        return;
+    }
+    g_logf_bytes  = (uint32_t)n;
+    g_logf_done   = 0;
+    g_logf_errors = 0;
+    lantern_log_printf("LOG: this session is saved to %s\n", g_logf_path);
+    kern_log_flush_sd(true);
+}
+
+void kern_log_flush_sd(bool force)
+{
+    if (!g_logf_path[0]) return;
+    uint64_t now = lantern_cntvct();
+    if (!force && now - g_logf_last_t < LOG_FLUSH_TICKS) return;
+    g_logf_last_t = now;
+    for (int i = 0; i < 64; i++) {
+        uint64_t skipped = 0;
+        size_t n = lantern_log_copy_since(g_logf_done, g_logf_buf, sizeof(g_logf_buf), &skipped);
+        if (skipped > 0ULL) {
+            char note[80];
+            int m = snprintf(note, sizeof(note), "\n[%llu B of log left RAM before reaching the card]\n",
+                             (unsigned long long)skipped);
+            (void)logf_append(note, (size_t)m);
+            g_logf_done += skipped;
+        }
+        if (n == 0U) break;
+        if (g_logf_bytes + n > LOG_FILE_MAX_BYTES) {
+            static const char k_full[] = "\n[session log reached 2 MiB: stopped here]\n";
+            (void)logf_append(k_full, sizeof(k_full) - 1U);
+            logf_close();
+            g_logf_path[0] = '\0';
+            return;
+        }
+        if (logf_append(g_logf_buf, n) != 0) {
+            if (++g_logf_errors >= 3U) { logf_close(); g_logf_path[0] = '\0'; } /* card gone: stop trying */
+            return;
+        }
+        g_logf_errors = 0;
+        g_logf_done  += n;
+        g_logf_bytes += (uint32_t)n;
+    }
+}
+
 bool kern_step_once(void)
 {
     g_heartbeat++;
+    kern_log_flush_sd(false);
     kern_input_poll_hw();
     poll_usb_rig_cmd();
 
@@ -1349,6 +1471,12 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     g_settings.tdnr_keep_on_exit = 0U;                /* Restore stock on full exit */
     g_settings.keep_boot_hook    = 0U;                /* Safe mode: ALWAYS cleanly unload & unhook on exit */
     g_settings.show_isp_bar      = 1U;
+    g_settings.raw_codec         = S5RV_CODEC_LOG7_DPCM;
+    g_settings.raw_crop          = S5RV_CROP_1080P;
+    g_settings.raw_mode          = S5RV_REC_STREAM;
+    g_settings.raw_audio         = 1U;
+    g_settings.raw_split         = 0U;               /* one file per take (exFAT) */
+    g_settings.raw_hud           = LRAW_HUD_DEFAULT;
     rebuild_active_theme();
 
     uint32_t dur_sec = (uint32_t)(param0 & LANTERN_PARAM_DUR_MASK);
@@ -1428,6 +1556,7 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     /* Auto-load saved user config from \DATA\BULBCFG.TXT if present on SD card */
     uint32_t boot_problems0 = kern_patches_problem_count();
     (void)kern_settings_load_sd();
+    kern_log_open_sd();
     home_ui_init();
     if (kern_patches_problem_count() != boot_problems0) {
         char note[96];
@@ -1477,6 +1606,8 @@ void lantern_kernel_teardown_common(bool is_bg_task)
     }
     lantern_log_printf("KERN: clean shutdown complete (uptime=%u ms)\n",
                        (unsigned)kern_time_ms());
+    kern_log_flush_sd(true);
+    logf_close();
 }
 
 #ifndef LANTERN_HOST_TEST

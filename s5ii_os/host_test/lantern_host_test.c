@@ -671,10 +671,49 @@ int main(int argc, char **argv)
               sres.sensor_hz_x100 >= 2300U && sres.fps_num == 24U && sres.fps_den == 1U &&
               sres.segments_written == 1U &&
               sres.audio_enabled == 1U && sres.audio_bytes == 6U * 4096U &&
-              sres.audio_cb_hits == 6U && strstr(sres.wav_path, "RAW001.WAV") != NULL &&
+              sres.audio_cb_hits == 6U && sres.wav_path[0] == '\0' &&
               strstr(sres.clip_path, "RAW001.BIN") != NULL &&
               lantern_mmio_read32(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL) == 2U,
-              "RAW LAB: STREAM recorder captured 6 LOG8_DPCM frames + synced 48kHz WAV -> RAW001.BIN/.WAV");
+              "RAW LAB: STREAM recorder captured 6 LOG8_DPCM frames + 48kHz audio in the clip -> RAW001.BIN");
+
+        /* Walk RAW001.BIN: every chunk is a frame or an S5AU audio chunk with a valid
+         * header CRC, the audio samples are contiguous and add up to what was captured. */
+        {
+            static uint8_t clip[4U * 1048576U];
+            size_t got = 0;
+            int rrc = host_hal_file_read("\\DATA\\RAW001.BIN", clip, sizeof(clip), &got);
+            const s5rv_file_hdr_t *fh = (const s5rv_file_hdr_t *)clip;
+            bool walk_ok = rrc == 0 && got > sizeof(*fh) && fh->magic == S5RV_FILE_MAGIC &&
+                           (fh->flags & S5RV_FLAG_AUDIO_CHUNKS) != 0U;
+            size_t pos = sizeof(*fh);
+            uint32_t nfr = 0, nau = 0, next_sample = 0, pcm = 0;
+            bool footer = false;
+            while (walk_ok && pos + 32U <= got && !footer) {
+                uint32_t magic;
+                memcpy(&magic, clip + pos, 4);
+                if (magic == S5RV_FRAME_MAGIC) {
+                    s5rv_frame_hdr_t h;
+                    memcpy(&h, clip + pos, sizeof(h));
+                    pos += sizeof(h) + h.payload_bytes;
+                    nfr++;
+                } else if (magic == S5RV_AUDIO_MAGIC) {
+                    s5rv_audio_hdr_t a;
+                    memcpy(&a, clip + pos, sizeof(a));
+                    walk_ok = a.header_crc32 == s5rv_crc32(&a, offsetof(s5rv_audio_hdr_t, header_crc32)) &&
+                              a.first_sample == next_sample && (a.payload_bytes % 4U) == 0U &&
+                              a.block_frames == 1024U && a.start_ticks != 0ULL;
+                    next_sample += a.payload_bytes / 4U;
+                    pcm += a.payload_bytes;
+                    pos += sizeof(a) + a.payload_bytes;
+                    nau++;
+                } else {
+                    footer = magic == S5RV_END_MAGIC;
+                    walk_ok = footer;
+                }
+            }
+            CHECK(walk_ok && footer && nfr == 6U && nau >= 1U && pcm == 6U * 4096U,
+                  "RAW LAB: RAW001.BIN interleaves frames and CRC-checked S5AU audio chunks, samples contiguous");
+        }
 
         /* Seamless automatic segment splitting + read-only Audio-In probe */
         lantern_raw_rec_cfg_t split_cfg = { S5RV_CODEC_RAW16, S5RV_CROP_FULL, S5RV_REC_STREAM, 0U, 6U, 20000ULL };
@@ -719,20 +758,19 @@ int main(int argc, char **argv)
      * ====================================================================== */
     printf("\n--- Step 1C: Settings Page ---\n");
     CHECK(kern_launch_module(3) == 0, "Settings launched cleanly");
-    /* Row 0 = Audio, Row 1 = Vol (6->1->6), Row 2 = GR1, Row 4 = Theme */
-    tap_btn(LBTN_DOWN); /* row 1: Speaker Vol */
-    tap_btn(LBTN_LEFT); /* 6 -> 5 */
-    CHECK(kern_get_settings()->speaker_vol == 5, "Settings changed Speaker Volume 6 -> 5");
-    tap_btn(LBTN_DOWN); /* row 2: GR1 HUD */
-    tap_btn(LBTN_SET);  /* toggle GR1 visible */
+    /* Camera rows first, look rows next, Doom rows last (Row 0 = Camera OSD,
+     * Row 4 = Font, Row 5 = Theme, Row 11 = Doom Volume). */
+    tap_btn(LBTN_SET);  /* row 0: Camera OSD -> shown */
     CHECK(!kern_broker_is_gr1_hidden(), "Settings restored GR1 HUD live");
     tap_btn(LBTN_SET);  /* toggle GR1 hidden back */
     CHECK(kern_broker_is_gr1_hidden(), "Settings re-hid GR1 HUD live");
-    tap_btn(LBTN_DOWN); /* row 3: Font */
-    tap_btn(LBTN_DOWN); /* row 4: Theme */
+    for (int i = 0; i < 5; i++) tap_btn(LBTN_DOWN); /* row 5: Theme */
     CHECK(kern_get_settings()->theme_id == LTHEME_SLATE_MONO, "Default theme is MONOCHROME (SLATE_MONO)");
     tap_btn(LBTN_RIGHT);/* MONOCHROME -> CRIMSON_DARK */
     CHECK(kern_get_settings()->theme_id == LTHEME_CRIMSON_DARK, "Settings switched theme MONOCHROME -> CRIMSON_DARK");
+    for (int i = 0; i < 6; i++) tap_btn(LBTN_DOWN); /* row 11: Doom Volume */
+    tap_btn(LBTN_LEFT); /* 6 -> 5 */
+    CHECK(kern_get_settings()->speaker_vol == 5, "Settings changed Speaker Volume 6 -> 5");
     tap_btn(LBTN_Q);    /* Q exits Settings back to Home */
     CHECK(kern_module_status(3) == MOD_IDLE, "Settings returned cleanly to Home");
 
@@ -861,6 +899,23 @@ int main(int argc, char **argv)
      * STEP 1F: P0 Streaming/Append File Service & Resumable 63-Chunk Dump
      * ====================================================================== */
     printf("\n--- Step 1F: P0 Streaming File Service & Resumable Dump ---\n");
+    {
+        /* Session log: the boot opened \DATA\LBLOGn.TXT (n from LBLOG.SEQ) and new
+         * lines reach it on a flush, alongside module appends to other files. */
+        lantern_log_printf("HOSTTEST: session log marker\n");
+        kern_log_flush_sd(true);
+        char seq_txt[8] = { 0 }, lpath[32];
+        size_t sgot = 0;
+        static char logf[65536];
+        size_t lgot = 0;
+        bool seq_ok = kern_broker_file_read("\\DATA\\LBLOG.SEQ", seq_txt, sizeof(seq_txt) - 1, &sgot) == 0 && sgot > 0;
+        snprintf(lpath, sizeof(lpath), "\\DATA\\LBLOG%c.TXT", seq_ok ? seq_txt[0] : '0');
+        bool log_ok = seq_ok && kern_broker_file_read(lpath, logf, sizeof(logf) - 1, &lgot) == 0;
+        logf[lgot] = '\0';
+        CHECK(log_ok && strstr(logf, "session log") && strstr(logf, "HOSTTEST: session log marker") &&
+              strstr(logf, "LOG: this session is saved to"),
+              "Session log: boot opened \\DATA\\LBLOGn.TXT and flushed new lines to it");
+    }
     {
         /* 1) Open-once file_append: 10 appends -> exactly 1 open! */
         host_hal_file_reset_stats();

@@ -121,6 +121,26 @@ _Static_assert(LANTERN_FRAME_POOL_BASE + LANTERN_FRAME_POOL_SIZE <= LANTERN_RING
 #define S5II_DISP_MASK_GR2           0x00000020U
 #define S5II_DISP_MASK_HUD_OVERLAY   (S5II_DISP_MASK_GR1 | S5II_DISP_MASK_GR2)
 
+/* Panasonic's per-display layer vote table (FW 3.7, research 2026-12-07).
+ * set_mask (above) has a single caller, 0x11CE2F270, and that is reached only
+ * through the vote setter 0x11CE2F6C0(disp, slot, vote, cb) (167 call sites):
+ * it stores votes[disp*20 + slot] = vote, ANDs the 20 slots and calls set_mask
+ * when the result changes. A layer is shown only if every slot allows it.
+ * Vote bit 3 -> mask 0x10 (GR1), bit 2 -> 0x20 (GR2), bit 0 -> 0x04 (GR0, the
+ * Port-2 OSD Lightbulb draws in). Slot 19 is never named by FW 3.7 code, so a
+ * vote there keeps GR1/GR2 off through every later Panasonic layer change
+ * instead of re-hiding after each one. Display index == DISP pipe (0..3). */
+#define S5II_DISP_LAYER_VOTE_VA      0x11CE2F6C0UL
+#define S5II_DISP_LAYER_VOTE_SIG0    0xA9BD53F3U   /* stp x19, x20, [sp, #-0x30]! */
+#define S5II_DISP_LAYER_VOTE_SIG3    0x12001C55U   /* and w21, w2, #0xff */
+#define S5II_DISP_LAYER_VOTE_TBL_LIT 0x11CE2F688UL /* literal holding the table address */
+#define S5II_DISP_LAYER_VOTES_VA     0x115CF2870UL /* 4 displays x 20 slots, u8 */
+#define S5II_DISP_LAYER_DISPLAYS     4U
+#define S5II_DISP_LAYER_SLOTS        20U
+#define S5II_DISP_LAYER_VOTE_SLOT    19U
+#define S5II_DISP_VOTE_ALLOW_ALL     0xFFU
+#define S5II_DISP_VOTE_HIDE_GR1_GR2  0xF3U
+
 /* Proven MC8223 FW 3.7 body/FW identity & live ISP/IMX410 anchors (B18-B22) */
 #define S5II_MODEL_VA                0x10F93601CUL
 #define S5II_FW_VA                   0x10F936008UL

@@ -172,7 +172,24 @@ typedef struct {
     uint8_t patch_b2r_hpf_off;        /* 1 = B2R Demosaic HPF (+0x970) bit 0 = 0 */
     uint8_t keep_boot_hook;           /* 1 = arm volatile AF-ON+DISP SD boot hook on OS exit */
     uint8_t show_experimental;        /* 0 = hide experimental patches until enabled in Settings */
+    /* RAW VIDEO choices, kept across boots in BULBCFG.TXT */
+    uint8_t raw_codec;                /* s5rv_codec_t */
+    uint8_t raw_crop;                 /* s5rv_crop_t */
+    uint8_t raw_mode;                 /* s5rv_rec_mode_t */
+    uint8_t raw_audio;                /* 1 = record mic audio into the clip */
+    uint8_t raw_split;                /* 0 = one file per take, 1 = new file every 3.5 GB (~4 min) */
+    uint8_t raw_hud;                  /* LRAW_HUD_* bits shown on the REC HUD */
 } lantern_settings_t;
+
+/* REC HUD items (lantern_settings_t.raw_hud) */
+#define LRAW_HUD_TIMECODE   (1U << 0) /* HH:MM:SS:FF record-run timecode (else MM:SS) */
+#define LRAW_HUD_CLIPNAME   (1U << 1) /* RAWnnn being written */
+#define LRAW_HUD_AUDIO      (1U << 2) /* L/R level meters */
+#define LRAW_HUD_HISTOGRAM  (1U << 3) /* 16-bin RAW histogram */
+#define LRAW_HUD_TECH       (1U << 4) /* fps, MB/s, encode ms */
+#define LRAW_HUD_GUIDES     (1U << 5) /* crop frame lines */
+#define LRAW_HUD_COUNT      6U
+#define LRAW_HUD_DEFAULT    0x3FU
 
 typedef struct {
     uint16_t tdnr_nr0_word;    /* live 0x1_0F88_3E7E */
@@ -407,8 +424,8 @@ typedef struct {
     uint8_t  rec_mode;           /* s5rv_rec_mode_t (0=STREAM, 1=BURST) */
     uint8_t  enable_payload_crc; /* 1=CRC32 each frame payload (BURST default), 0=skip for speed */
     uint32_t max_frames;         /* 0 = unlimited in STREAM (until SET/DISP), or max banks in BURST */
-    uint64_t split_bytes;        /* 0 = default 3.5 GiB automatic FAT32 segment split */
-    uint8_t  enable_audio;       /* 1=record synced 48kHz 16-bit stereo WAV sidecar (\DATA\RAWnnn.WAV) */
+    uint64_t split_bytes;        /* 0 = one file per take; else roll over at this size (3.5 GiB ~ 4 min) */
+    uint8_t  enable_audio;       /* 1=record 48kHz 16-bit stereo as S5AU chunks inside the clip */
     uint8_t  _pad_cfg[7];
 } lantern_raw_rec_cfg_t;
 
@@ -432,6 +449,9 @@ typedef struct {
     uint8_t  _pad_prog;
     uint16_t audio_rem_sec;      /* seconds of audio buffer left (0xFFFF = not known yet) */
     uint32_t overruns;           /* frames lost because encode+write took longer than a frame */
+    uint8_t  audio_peak_r_pct;   /* 0..100 right-channel peak (audio_peak_pct is left) */
+    uint8_t  split_on;           /* 1 = rem_sec counts down to the next file split */
+    uint16_t clip_idx;           /* nnn of the RAWnnn.BIN being written */
 } lantern_raw_rec_progress_t;
 
 typedef bool (*lantern_raw_rec_cb_t)(const lantern_raw_rec_progress_t *prog, void *ctx);

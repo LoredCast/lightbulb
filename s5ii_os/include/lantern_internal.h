@@ -41,6 +41,12 @@ void     lantern_doom_arena_reset(void);
 uint32_t lantern_doom_arena_peak(void);
 uint32_t lantern_log_length(void);
 const char *lantern_log_text(void);   /* the kernel log so far (lantern_log_length bytes) */
+uint64_t lantern_log_total(void);     /* bytes logged since boot; RAM keeps only the newest */
+/* Copies log text starting at byte `from` (counted since boot). *skipped = bytes
+ * that already left RAM. Returns the bytes copied (0 = nothing new). */
+size_t   lantern_log_copy_since(uint64_t from, char *dst, size_t cap, uint64_t *skipped);
+void     kern_log_open_sd(void);          /* start \DATA\LBLOGn.TXT for this session */
+void     kern_log_flush_sd(bool force);   /* append new log text (rate-limited unless force) */
 void     lantern_set_exit_jmp(lantern_jmp_buf *env);
 int      lantern_last_exit_code(void);
 void     lantern_log_printf(const char *fmt, ...);

@@ -26,12 +26,51 @@ static const lantern_svc_table_t *g_svc = NULL;
 static mod_status_t g_status = MOD_IDLE;
 static char g_summary[96] = "Direct Bayer RAW: 5:1/6:1 Lossy, HW12P, Live HUD & 64M SD Test";
 
-static int     g_sel         = 0; /* 0=REC, 1=MODE, 2=CODEC, 3=CROP, 4=AUDIO, 5=SD_BENCH, 6=DIAG */
+enum { ROW_REC, ROW_MODE, ROW_CODEC, ROW_CROP, ROW_AUDIO, ROW_SPLIT, ROW_HUD, ROW_BENCH, ROW_DIAG, ROW_COUNT };
+static int     g_sel         = ROW_REC;
+/* Loaded from / saved to BULBCFG.TXT through the kernel settings (raw_*). */
 static uint8_t g_rec_mode    = S5RV_REC_STREAM;
 static uint8_t g_rec_codec   = S5RV_CODEC_LOG7_DPCM; /* Default: 5:1 Lossy HQ (fast + V30!) */
 static uint8_t g_rec_crop    = S5RV_CROP_1080P;      /* Default: 1080P (guaranteed 24p on V30!) */
-static uint8_t g_rec_audio   = 1U;                   /* Default: ON (synced 48 kHz 16-bit WAV) */
+static uint8_t g_rec_audio   = 1U;                   /* Default: ON (48 kHz audio inside the clip) */
+static uint8_t g_rec_split   = 0U;                   /* Default: one file per take */
+static uint8_t g_rec_hud     = LRAW_HUD_DEFAULT;
+static uint8_t g_hud_item    = 0U;                   /* HUD row: which item L/R points at */
+static bool    g_cfg_dirty   = false;
 static uint8_t g_diag_sel    = 0; /* 0=1-Frame Tap, 1=HW Packing Probe, 2=Sensor, 3=Audio-In */
+
+static const char *const k_hud_item_lbl[LRAW_HUD_COUNT] = {
+    "TIMECODE", "CLIP NAME", "AUDIO L/R", "HISTOGRAM", "TECH STATS", "FRAME LINES",
+};
+
+static void raw_load_settings(void)
+{
+    const lantern_settings_t *s = (g_svc && g_svc->get_settings) ? g_svc->get_settings() : NULL;
+    if (!s) return;
+    if (s->raw_codec < S5RV_CODEC_COUNT) g_rec_codec = s->raw_codec;
+    if (s->raw_crop < S5RV_CROP_COUNT)   g_rec_crop  = s->raw_crop;
+    if (s->raw_mode < S5RV_REC_COUNT)    g_rec_mode  = s->raw_mode;
+    g_rec_audio = s->raw_audio ? 1U : 0U;
+    g_rec_split = s->raw_split ? 1U : 0U;
+    g_rec_hud   = s->raw_hud & LRAW_HUD_DEFAULT;
+    g_cfg_dirty = false;
+}
+
+/* Saves the RAW choices to BULBCFG.TXT when they changed (before REC and when leaving). */
+static void raw_save_settings(void)
+{
+    if (!g_cfg_dirty || !g_svc || !g_svc->get_settings || !g_svc->settings_apply) return;
+    lantern_settings_t s = *g_svc->get_settings();
+    s.raw_codec = g_rec_codec;
+    s.raw_crop  = g_rec_crop;
+    s.raw_mode  = g_rec_mode;
+    s.raw_audio = g_rec_audio;
+    s.raw_split = g_rec_split;
+    s.raw_hud   = g_rec_hud;
+    (void)g_svc->settings_apply(&s);
+    if (g_svc->settings_save_sd) (void)g_svc->settings_save_sd();
+    g_cfg_dirty = false;
+}
 
 static bool g_show_sd_card   = false;
 static bool g_have_bench     = false;
@@ -144,41 +183,50 @@ static void raw_refresh_summary(void)
  * Flicker-Free Transparent Live-View Cinema REC HUD
  * Center (y=44..436) is LCOL_TRANSP (0xFA) so camera live view is 100% clear!
  * ============================================================================ */
+static void raw_draw_level_bar(int x, int y, int w, int h, uint8_t pct)
+{
+    g_svc->disp_fill_rect(x, y, w, h, LCOL_BLACK);
+    int fill = ((int)pct * w) / 100;
+    if (fill > w) fill = w;
+    if (fill <= 0) return;
+    /* green to -12 dBFS (77%), yellow to -6 dBFS (88%), red above */
+    int g_end = (77 * w) / 100, y_end = (88 * w) / 100;
+    g_svc->disp_fill_rect(x, y, fill < g_end ? fill : g_end, h, LCOL_GREEN);
+    if (fill > g_end) g_svc->disp_fill_rect(x + g_end, y, (fill < y_end ? fill : y_end) - g_end, h, LCOL_YELLOW);
+    if (fill > y_end) g_svc->disp_fill_rect(x + y_end, y, fill - y_end, h, LCOL_RED);
+}
+
 static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_clear)
 {
     if (!g_svc) return;
+    const uint8_t hud = g_rec_hud;
     if (init_clear) {
         /* Make the entire live-view window transparent ONCE!
          * Open Gate (FULL) has NO black bars — full 3:2 live view visible edge-to-edge! */
         kern_disp_set_force_full(true);
         g_svc->disp_clear(LCOL_TRANSP);
-        if (g_rec_crop == S5RV_CROP_239) {
-            g_svc->disp_fill_rect(0, 90, 720, 1, LCOL_DIM_GRAY);
-            g_svc->disp_fill_rect(0, 390, 720, 1, LCOL_DIM_GRAY);
-        } else if (g_rec_crop == S5RV_CROP_16_9) {
-            g_svc->disp_fill_rect(0, 38, 720, 1, LCOL_DIM_GRAY);
-            g_svc->disp_fill_rect(0, 442, 720, 1, LCOL_DIM_GRAY);
+        if (hud & LRAW_HUD_GUIDES) {
+            if (g_rec_crop == S5RV_CROP_239) {
+                g_svc->disp_fill_rect(0, 90, 720, 1, LCOL_DIM_GRAY);
+                g_svc->disp_fill_rect(0, 390, 720, 1, LCOL_DIM_GRAY);
+            } else if (g_rec_crop == S5RV_CROP_16_9) {
+                g_svc->disp_fill_rect(0, 38, 720, 1, LCOL_DIM_GRAY);
+                g_svc->disp_fill_rect(0, 442, 720, 1, LCOL_DIM_GRAY);
+            }
         }
     }
 
-    uint32_t frames  = prog ? prog->frames : 0U;
     /* Frames lost either way: no frame in time (dropped) or a frame skipped while encoding (overrun). */
     uint32_t dropped = prog ? prog->dropped + prog->overruns : 0U;
     uint32_t ms      = prog ? prog->elapsed_ms : 0U;
     uint32_t fps10   = prog ? prog->fps_x10 : 0U;
-    uint32_t enc_ms  = prog ? (prog->last_enc_us / 1000U) : 0U;
     uint32_t mbps10  = prog ? prog->sd_mbps_x10 : 0U;
     uint32_t sen_hz  = prog ? prog->sensor_hz_x100 : 0U;
     uint16_t clip10  = prog ? prog->clip_pct_x10 : 0U;
     uint16_t rem_s   = prog ? prog->rem_sec : 0U;
-    uint8_t  seg_i   = prog ? prog->segment_idx : 0U;
     bool     flush   = (prog && prog->phase == 1U);
 
-    uint32_t sec = ms / 1000U;
-    uint32_t mm  = (sec / 60U) % 100U;
-    uint32_t ss  = sec % 60U;
-
-    /* --- Bold Semi-Transparent Top Cinema Strip (y=0..34, 50% dark tint so Open Gate stays visible!) --- */
+    /* --- Top strip (y=0..34): REC, time, clip, levels, highlight clipping --- */
     g_svc->disp_fill_rect(0, 0, 720, 34, LCOL_SHADE50);
     g_svc->disp_fill_rect(0, 34, 720, 1, flush ? LCOL_YELLOW : LCOL_RED);
 
@@ -191,83 +239,95 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
         g_svc->disp_draw_text_ex(34, 9, "REC", LCOL_RED, LCOL_TRANSP, 2, 2);
     }
 
-    char top_mid[40];
-    if (seg_i > 0U) {
-        snprintf(top_mid, sizeof(top_mid), "%02u:%02u %u.%uF S%u %u.%uHz",
-                 (unsigned)mm, (unsigned)ss,
-                 (unsigned)(fps10 / 10U), (unsigned)(fps10 % 10U),
-                 (unsigned)(seg_i + 1U),
-                 (unsigned)(sen_hz / 100U), (unsigned)((sen_hz % 100U) / 10U));
+    /* Record-run timecode, non-drop, frame base = nominal rate (23.976 -> 24). */
+    char tbuf[16];
+    int x = 94;
+    if (hud & LRAW_HUD_TIMECODE) {
+        uint32_t hz100 = sen_hz ? sen_hz : 2400U;
+        uint32_t base  = (hz100 + 50U) / 100U;
+        if (base == 0U) base = 24U;
+        uint64_t tc_frames = ((uint64_t)ms * hz100) / 100000ULL;
+        uint32_t ff = (uint32_t)(tc_frames % base);
+        uint64_t tsec = tc_frames / base;
+        snprintf(tbuf, sizeof(tbuf), "%02u:%02u:%02u:%02u",
+                 (unsigned)((tsec / 3600U) % 100U), (unsigned)((tsec / 60U) % 60U),
+                 (unsigned)(tsec % 60U), (unsigned)ff);
     } else {
-        snprintf(top_mid, sizeof(top_mid), "%02u:%02u F%04u %u.%ufps",
-                 (unsigned)mm, (unsigned)ss, (unsigned)frames,
-                 (unsigned)(fps10 / 10U), (unsigned)(fps10 % 10U));
+        uint32_t sec = ms / 1000U;
+        snprintf(tbuf, sizeof(tbuf), "%02u:%02u", (unsigned)((sec / 60U) % 100U), (unsigned)(sec % 60U));
     }
-    uint8_t fps_col = (fps10 == 0U) ? LCOL_WHITE :
-                      (fps10 >= 230U) ? LCOL_GREEN :
-                      (fps10 >= 150U) ? LCOL_YELLOW : LCOL_ORANGE;
-    g_svc->disp_draw_text_ex(94, 9, top_mid, fps_col, LCOL_TRANSP, 2, 2);
+    g_svc->disp_draw_text_ex(x, 9, tbuf, LCOL_WHITE, LCOL_TRANSP, 2, 2);
+    x += (int)strlen(tbuf) * 16 + 14;
 
-    /* Live Internal/Ext Mic VU Meter (top-middle-right, x=416..534, log-dBFS -54..0 dB) */
-    if (prog && prog->audio_active && prog->audio_full) {
-        /* The WAV stopped here: the video goes on without sound. */
-        g_svc->disp_fill_rect(416, 9, 118, 16, LCOL_SHADE50);
-        g_svc->disp_draw_text_ex(416, 9, "M:FULL", LCOL_RED, LCOL_TRANSP, 2, 2);
-    } else if ((prog && prog->audio_active) || (!prog && g_rec_audio)) {
-        uint8_t vpct = prog ? prog->audio_peak_pct : 0U;
-        /* M turns yellow in the last 30 s of audio buffer. */
-        bool aud_low = prog && prog->audio_rem_sec != 0xFFFFU && prog->audio_rem_sec < 30U;
-        g_svc->disp_draw_text_ex(416, 9, "M", aud_low ? LCOL_YELLOW : LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
-        int vx = 438, vy = 10, vw = 96, vh = 14;
-        g_svc->disp_fill_rect(vx, vy, vw, vh, LCOL_BLACK);
-        g_svc->disp_draw_rect(vx, vy, vw, vh, LCOL_DIM_GRAY);
-        int fill = ((int)vpct * (vw - 4)) / 100;
-        if (fill > vw - 4) fill = vw - 4;
-        if (fill > 0) {
-            uint8_t vcol = (vpct >= 88U) ? LCOL_RED :
-                           (vpct >= 72U) ? LCOL_YELLOW : LCOL_GREEN;
-            g_svc->disp_fill_rect(vx + 2, vy + 2, fill, vh - 4, vcol);
+    if ((hud & LRAW_HUD_CLIPNAME) && prog) {
+        char cbuf[12];
+        snprintf(cbuf, sizeof(cbuf), "RAW%03u", (unsigned)(prog->clip_idx % 1000U));
+        g_svc->disp_draw_text_ex(x, 9, cbuf, LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
+    }
+
+    /* L/R levels (x=400..534), log-dBFS -54..0 dB. */
+    if (hud & LRAW_HUD_AUDIO) {
+        if (prog && prog->audio_active && prog->audio_full) {
+            /* The card stalled long enough that some audio was lost (gaps are marked in the clip). */
+            g_svc->disp_draw_text_ex(400, 9, "A:LOST", LCOL_RED, LCOL_TRANSP, 2, 2);
+        } else if ((prog && prog->audio_active) || (!prog && g_rec_audio)) {
+            raw_draw_level_bar(400, 9, 134, 7, prog ? prog->audio_peak_pct : 0U);
+            raw_draw_level_bar(400, 19, 134, 7, prog ? prog->audio_peak_r_pct : 0U);
+        } else if (g_rec_audio) {
+            g_svc->disp_draw_text_ex(400, 9, "A:---", LCOL_DIM_GRAY, LCOL_TRANSP, 2, 2);
         }
-    } else if (g_rec_audio) {
-        g_svc->disp_draw_text_ex(432, 9, "M:---", LCOL_DIM_GRAY, LCOL_TRANSP, 2, 2);
     }
 
-    /* True-RAW Highlight Clip Indicator (top-right) */
+    /* True-RAW highlight clipping (always shown: it is the exposure warning). */
     char clip_s[16];
     snprintf(clip_s, sizeof(clip_s), "CLP:%u.%u%%", (unsigned)(clip10 / 10U), (unsigned)(clip10 % 10U));
     uint8_t clip_col = (clip10 >= 20U) ? LCOL_RED : (clip10 >= 5U) ? LCOL_YELLOW : LCOL_OFFWHITE;
     g_svc->disp_draw_text_ex(548, 9, clip_s, clip_col, LCOL_TRANSP, 2, 2);
 
-    /* --- Bold Semi-Transparent Bottom Status Strip (y=446..480) + True-RAW Mini Histogram --- */
+    /* --- Bottom strip (y=446..480): stop hint, stats, storage, drops, histogram --- */
     g_svc->disp_fill_rect(0, 446, 720, 34, LCOL_SHADE50);
     g_svc->disp_fill_rect(0, 445, 720, 1, LCOL_DIM_GRAY);
-    g_svc->disp_draw_text_ex(12, 455, "SET: STOP REC", LCOL_WHITE, LCOL_TRANSP, 2, 2);
-    char rem_buf[12];
-    if (!prog || rem_s == 0xFFFFU) {
-        snprintf(rem_buf, sizeof(rem_buf), "--:--");
-    } else if (rem_s >= 6000U) {
-        snprintf(rem_buf, sizeof(rem_buf), ">99m");
-    } else {
-        snprintf(rem_buf, sizeof(rem_buf), "-%02u:%02u",
-                 (unsigned)(rem_s / 60U), (unsigned)(rem_s % 60U));
+    g_svc->disp_draw_text_ex(12, 455, "SET:STOP", LCOL_WHITE, LCOL_TRANSP, 2, 2);
+
+    char bot[40];
+    size_t n = 0;
+    bot[0] = '\0';
+    if (hud & LRAW_HUD_TECH) {
+        n += (size_t)snprintf(bot + n, sizeof(bot) - n, "%u.%ufps %u.%uM/s ",
+                              (unsigned)(fps10 / 10U), (unsigned)(fps10 % 10U),
+                              (unsigned)(mbps10 / 10U), (unsigned)(mbps10 % 10U));
     }
-    char bot[32];
-    snprintf(bot, sizeof(bot), "%u.%uM/s %s D%u",
-             (unsigned)(mbps10 / 10U), (unsigned)(mbps10 % 10U),
-             rem_buf, (unsigned)dropped);
-    g_svc->disp_draw_text_ex(240, 455, bot, dropped ? LCOL_ORANGE : LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
+    if (n < sizeof(bot)) {
+        if (prog && prog->split_on) {
+            /* Time to the next file split. */
+            if (rem_s == 0xFFFFU)  n += (size_t)snprintf(bot + n, sizeof(bot) - n, "--:--");
+            else if (rem_s >= 6000U) n += (size_t)snprintf(bot + n, sizeof(bot) - n, ">99m");
+            else n += (size_t)snprintf(bot + n, sizeof(bot) - n, "-%02u:%02u",
+                                       (unsigned)(rem_s / 60U), (unsigned)(rem_s % 60U));
+        } else {
+            /* Size of this take so far. */
+            uint64_t mb = prog ? (prog->bytes_written >> 20) : 0ULL;
+            n += (size_t)snprintf(bot + n, sizeof(bot) - n, "%u.%uGB",
+                                  (unsigned)(mb / 1024U), (unsigned)(((mb % 1024U) * 10U) / 1024U));
+        }
+    }
+    if (dropped > 0U && n < sizeof(bot))
+        (void)snprintf(bot + n, sizeof(bot) - n, " D%u", (unsigned)dropped);
+    g_svc->disp_draw_text_ex(152, 455, bot, dropped ? LCOL_ORANGE : LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
 
     /* 16-bin live monochrome true-RAW histogram (x=594..708, y=450..474) */
-    int hx = 594, hy = 450, hw = 114, hh = 24;
-    g_svc->disp_fill_rect(hx, hy, hw, hh, LCOL_BLACK);
-    g_svc->disp_draw_rect(hx, hy, hw, hh, LCOL_DIM_GRAY);
-    if (prog) {
-        for (int b = 0; b < 16; b++) {
-            int bh = (int)prog->hist16[b];
-            if (bh > 22) bh = 22;
-            if (bh > 0) {
-                uint8_t bcol = (b >= 14 && clip10 >= 5U) ? LCOL_RED : LCOL_OFFWHITE;
-                g_svc->disp_fill_rect(hx + 2 + b * 7, hy + 23 - bh, 5, bh, bcol);
+    if (hud & LRAW_HUD_HISTOGRAM) {
+        int hx = 594, hy = 450, hw = 114, hh = 24;
+        g_svc->disp_fill_rect(hx, hy, hw, hh, LCOL_BLACK);
+        g_svc->disp_draw_rect(hx, hy, hw, hh, LCOL_DIM_GRAY);
+        if (prog) {
+            for (int b = 0; b < 16; b++) {
+                int bh = (int)prog->hist16[b];
+                if (bh > 22) bh = 22;
+                if (bh > 0) {
+                    uint8_t bcol = (b >= 14 && clip10 >= 5U) ? LCOL_RED : LCOL_OFFWHITE;
+                    g_svc->disp_fill_rect(hx + 2 + b * 7, hy + 23 - bh, 5, bh, bcol);
+                }
             }
         }
     }
@@ -462,51 +522,58 @@ static void raw_render(void)
         "AUDIO-IN PROBE",
     };
 
-    char rows[7][44];
-    snprintf(rows[0], sizeof(rows[0]), "START RAW RECORDING");
-    snprintf(rows[1], sizeof(rows[1]), "MODE : < %s >",
+    char rows[ROW_COUNT][44];
+    snprintf(rows[ROW_REC], sizeof(rows[0]), "START RAW RECORDING");
+    snprintf(rows[ROW_MODE], sizeof(rows[0]), "MODE : < %s >",
              g_rec_mode == S5RV_REC_STREAM ? "STREAM (SD)" : "BURST (DDR)");
-    snprintf(rows[2], sizeof(rows[2]), "CODEC: < %s >", codec_friendly_label(g_rec_codec));
-    snprintf(rows[3], sizeof(rows[3]), "CROP : < %s >", crop_friendly_label(g_rec_crop));
-    snprintf(rows[4], sizeof(rows[4]), "AUDIO: < %s >",
-             g_rec_audio ? "ON (48k WAV)" : "OFF");
+    snprintf(rows[ROW_CODEC], sizeof(rows[0]), "CODEC: < %s >", codec_friendly_label(g_rec_codec));
+    snprintf(rows[ROW_CROP], sizeof(rows[0]), "CROP : < %s >", crop_friendly_label(g_rec_crop));
+    snprintf(rows[ROW_AUDIO], sizeof(rows[0]), "AUDIO: < %s >",
+             g_rec_audio ? "ON (48K IN CLIP)" : "OFF");
+    snprintf(rows[ROW_SPLIT], sizeof(rows[0]), "SPLIT: < %s >",
+             g_rec_split ? "3.5 GB (~4 MIN)" : "OFF (ONE FILE)");
+    snprintf(rows[ROW_HUD], sizeof(rows[0]), "HUD  : < %s: %s >", k_hud_item_lbl[g_hud_item],
+             (g_rec_hud & (1U << g_hud_item)) ? "ON" : "OFF");
     if (g_have_bench) {
-        snprintf(rows[5], sizeof(rows[5]), "SD SPEED: %u.%u MB/s (SET)",
+        snprintf(rows[ROW_BENCH], sizeof(rows[0]), "SD SPEED: %u.%u MB/s (SET)",
                  (unsigned)(g_bench.mbps_x10 / 10U), (unsigned)(g_bench.mbps_x10 % 10U));
     } else {
-        snprintf(rows[5], sizeof(rows[5]), "SD CARD SPEED TEST (64M)");
+        snprintf(rows[ROW_BENCH], sizeof(rows[0]), "SD CARD SPEED TEST (64M)");
     }
-    snprintf(rows[6], sizeof(rows[6]), "DIAG : < %s >", k_diag_lbl[g_diag_sel]);
+    snprintf(rows[ROW_DIAG], sizeof(rows[0]), "DIAG : < %s >", k_diag_lbl[g_diag_sel]);
 
-    /* 7 Clean Bold 16x16 Rows (y=56..364, 40px tall each, 4px gap) */
-    for (int i = 0; i < 7; i++) {
-        int y = 56 + i * 44;
+    /* 9 bold 16x16 rows (y=56..380, 32px tall each, 4px gap) */
+    for (int i = 0; i < ROW_COUNT; i++) {
+        int y = 56 + i * 36;
         bool sel = (i == g_sel);
         uint8_t rbg = sel ? ((i == 0) ? LCOL_CRIMSON : th->sel_bg) :
                             ((i == 0) ? LCOL_WINE : th->card_bg);
         uint8_t rfg = sel ? ((i == 0) ? LCOL_WHITE : th->sel_fg) :
                             ((i == 0) ? LCOL_WHITE : th->fg);
         uint8_t rbr = sel ? th->sel_border : ((i == 0) ? LCOL_RED : th->border);
-        g_svc->disp_fill_rect(18, y, 684, 40, rbg);
-        g_svc->disp_draw_rect(18, y, 684, 40, rbr);
-        if (sel) g_svc->disp_draw_rect(19, y + 1, 682, 38, rbr);
-        g_svc->disp_draw_text_ex(32, y + 12, rows[i], rfg, LCOL_TRANSP, 2, 2);
+        g_svc->disp_fill_rect(18, y, 684, 32, rbg);
+        g_svc->disp_draw_rect(18, y, 684, 32, rbr);
+        if (sel) g_svc->disp_draw_rect(19, y + 1, 682, 30, rbr);
+        g_svc->disp_draw_text_ex(32, y + 8, rows[i], rfg, LCOL_TRANSP, 2, 2);
     }
 
-    /* Single Clean Status Strip (y=372..424) — ALWAYS shows most recent action! */
-    g_svc->disp_fill_rect(18, 372, 684, 52, th->panel_bg);
-    g_svc->disp_draw_rect(18, 372, 684, 52, th->border);
+    /* Single Clean Status Strip (y=384..428) — ALWAYS shows most recent action! */
+    g_svc->disp_fill_rect(18, 384, 684, 44, th->panel_bg);
+    g_svc->disp_draw_rect(18, 384, 684, 44, th->border);
     char stat[44];
     uint8_t scol = th->accent;
     if (g_last_status_kind == 2U && g_have_diag) {
         snprintf(stat, sizeof(stat), "%.41s", g_diag_msg);
         scol = (strstr(g_diag_msg, "ERR") || strstr(g_diag_msg, "FAIL")) ? th->err : th->ok;
+    } else if (g_last_status_kind == 1U && g_have_rec && g_rec.stop_reason == 3U) {
+        snprintf(stat, sizeof(stat), "%.41s", g_rec.detail);
+        scol = th->err;
     } else if (g_last_status_kind == 1U && g_have_rec) {
         snprintf(stat, sizeof(stat), "LAST:%uF %u.%ufps %u.%uM%s",
                  (unsigned)g_rec.frames_recorded,
                  (unsigned)(g_rec.fps_x10 / 10U), (unsigned)(g_rec.fps_x10 % 10U),
                  (unsigned)(g_rec.sd_mbps_x10 / 10U), (unsigned)(g_rec.sd_mbps_x10 % 10U),
-                 g_rec.audio_bytes > 0U ? " +WAV" : "");
+                 g_rec.audio_bytes > 0U ? " +AUDIO" : "");
         scol = th->ok;
     } else if (g_have_diag) {
         snprintf(stat, sizeof(stat), "%.41s", g_diag_msg);
@@ -514,18 +581,21 @@ static void raw_render(void)
     } else {
         snprintf(stat, sizeof(stat), "TIP: 1080P + LOG6/7 = 24p V30");
     }
-    g_svc->disp_draw_text_ex(30, 390, stat, scol, LCOL_TRANSP, 2, 2);
+    g_svc->disp_draw_text_ex(30, 398, stat, scol, LCOL_TRANSP, 2, 2);
 
     /* Footer (y=434..480) */
     g_svc->disp_fill_rect(0, 434, 720, 46, th->header_bg);
     g_svc->disp_fill_rect(0, 434, 720, 2, th->border);
-    g_svc->disp_draw_text_ex(18, 449, "U/D:Sel L/R:Opt SET:Go Q:Home", th->fg_dim, LCOL_TRANSP, 2, 2);
+    g_svc->disp_draw_text_ex(18, 449, g_sel == ROW_HUD ? "U/D:Sel L/R:Item SET:On/Off Q:Home"
+                                                       : "U/D:Sel L/R:Opt SET:Go Q:Home",
+                             th->fg_dim, LCOL_TRANSP, 2, 2);
     g_svc->disp_commit();
 }
 
 static void raw_do_record(void)
 {
     if (!g_svc || !g_svc->capture_raw_record) return;
+    raw_save_settings();
     /* Switch immediately to the flicker-free transparent Live-View REC HUD! */
     raw_draw_rec_hud(NULL, true);
 
@@ -537,6 +607,7 @@ static void raw_do_record(void)
     cfg.enable_payload_crc = (g_rec_mode == S5RV_REC_BURST) ? 1U : 0U;
     cfg.enable_audio       = g_rec_audio;
     cfg.max_frames         = 0U;
+    cfg.split_bytes        = g_rec_split ? S5RV_DEFAULT_SPLIT_BYTES : 0ULL;
 
     memset(&g_rec, 0, sizeof(g_rec));
     (void)g_svc->capture_raw_record(&cfg, &g_rec, raw_rec_progress_cb, NULL);
@@ -606,6 +677,7 @@ static int raw_start(const lantern_svc_table_t *svc)
     g_svc->disp_acquire(NULL, NULL);
     g_status = MOD_RUNNING;
     g_show_sd_card = false;
+    raw_load_settings();
     raw_refresh_summary();
     raw_render();
     return 0;
@@ -613,17 +685,26 @@ static int raw_start(const lantern_svc_table_t *svc)
 
 static void cycle_option(int dir)
 {
-    if (g_sel == 1) {
+    if (g_sel == ROW_MODE) {
         g_rec_mode = (uint8_t)((g_rec_mode + S5RV_REC_COUNT + (uint32_t)dir) % S5RV_REC_COUNT);
-    } else if (g_sel == 2) {
+        g_cfg_dirty = true;
+    } else if (g_sel == ROW_CODEC) {
         uint32_t idx = codec_order_idx(g_rec_codec);
         idx = (idx + S5RV_CODEC_COUNT + (uint32_t)dir) % S5RV_CODEC_COUNT;
         g_rec_codec = k_codec_order[idx];
-    } else if (g_sel == 3) {
+        g_cfg_dirty = true;
+    } else if (g_sel == ROW_CROP) {
         g_rec_crop = (uint8_t)((g_rec_crop + S5RV_CROP_COUNT + (uint32_t)dir) % S5RV_CROP_COUNT);
-    } else if (g_sel == 4) {
+        g_cfg_dirty = true;
+    } else if (g_sel == ROW_AUDIO) {
         g_rec_audio = g_rec_audio ? 0U : 1U;
-    } else if (g_sel == 6) {
+        g_cfg_dirty = true;
+    } else if (g_sel == ROW_SPLIT) {
+        g_rec_split = g_rec_split ? 0U : 1U;
+        g_cfg_dirty = true;
+    } else if (g_sel == ROW_HUD) {
+        g_hud_item = (uint8_t)((g_hud_item + LRAW_HUD_COUNT + (uint32_t)dir) % LRAW_HUD_COUNT);
+    } else if (g_sel == ROW_DIAG) {
         g_diag_sel = (uint8_t)((g_diag_sel + 4U + (uint32_t)dir) % 4U);
     }
     raw_refresh_summary();
@@ -644,10 +725,10 @@ static bool raw_tick(void)
         }
         switch ((lantern_btn_t)ev.btn) {
             case LBTN_UP:
-                g_sel = (g_sel + 6) % 7;
+                g_sel = (g_sel + ROW_COUNT - 1) % ROW_COUNT;
                 break;
             case LBTN_DOWN:
-                g_sel = (g_sel + 1) % 7;
+                g_sel = (g_sel + 1) % ROW_COUNT;
                 break;
             case LBTN_LEFT:
                 cycle_option(-1);
@@ -657,13 +738,18 @@ static bool raw_tick(void)
                 break;
             case LBTN_Q:
             case LBTN_PLAY:
+                raw_save_settings();
                 g_status = g_have_rec ? MOD_RESULT_READY : MOD_IDLE;
                 return false;
             case LBTN_SET:
             case LBTN_JOY_PRESS:
-                if (g_sel == 0) raw_do_record();
-                else if (g_sel == 5) raw_do_sd_bench();
-                else if (g_sel == 6) raw_do_diag();
+                if (g_sel == ROW_REC) raw_do_record();
+                else if (g_sel == ROW_BENCH) raw_do_sd_bench();
+                else if (g_sel == ROW_DIAG) raw_do_diag();
+                else if (g_sel == ROW_HUD) {
+                    g_rec_hud ^= (uint8_t)(1U << g_hud_item);
+                    g_cfg_dirty = true;
+                }
                 else cycle_option(1);
                 break;
             default:
@@ -677,6 +763,7 @@ static bool raw_tick(void)
 
 static int raw_request_stop(void)
 {
+    raw_save_settings();
     g_status = g_have_rec ? MOD_RESULT_READY : MOD_IDLE;
     return 0;
 }
@@ -699,7 +786,7 @@ const lantern_module_t g_mod_raw = {
     .min_abi_major = 0,
     .min_abi_minor = 2,
     .svc_mask      = LANTERN_SVC_DISP | LANTERN_SVC_INPUT | LANTERN_SVC_FILE_WRITE |
-                     LANTERN_SVC_CAPTURE | LANTERN_SVC_JOBS,
+                     LANTERN_SVC_CAPTURE | LANTERN_SVC_JOBS | LANTERN_SVC_SETTINGS,
     .start         = raw_start,
     .tick          = raw_tick,
     .request_stop  = raw_request_stop,
