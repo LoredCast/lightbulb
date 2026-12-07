@@ -6,7 +6,8 @@ Everything learned about the S5 II (firmware 3.7) so far.
 2. [RESEARCH_LOG_B16_B22.md](RESEARCH_LOG_B16_B22.md): stages B16 to B22
 3. [RESEARCH_LOG_B23.md](RESEARCH_LOG_B23.md): sensor timing, processing, All-Intra, ProRes, recording time
 4. [RESEARCH_LOG_B24.md](RESEARCH_LOG_B24.md): what is safe to write, USB reading speed
-5. [RESEARCH_LOG_B25.md](RESEARCH_LOG_B25.md): noise reduction and sharpening checked against the dump, setup-path and 3DNR weight patches (latest)
+5. [RESEARCH_LOG_B25.md](RESEARCH_LOG_B25.md): noise reduction and sharpening checked against the dump, setup-path and 3DNR weight patches
+6. [RESEARCH_LOG_B26_FLASH_BURST.md](RESEARCH_LOG_B26_FLASH_BURST.md): flash-coupled burst interval and release lag, external report, QEMU-verified, not measured here (latest)
 
 | Folder | What's inside |
 |---|---|
