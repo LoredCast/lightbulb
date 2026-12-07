@@ -127,6 +127,20 @@ SdCard inspect_card(const platform::Volume& v, bool reuse_hashes) {
         }
     }
     c.looks_like_camera_card = c.has_dcim || c.has_bulb || c.has_data;
+    if (!c.looks_like_camera_card) {
+      // If Android OEM blocked root selection and the user picked DATA directly, still recognize it.
+      for (const auto& ent : b->list(v.mount.generic_string())) {
+        if (ent.dir) continue;
+        std::string up = ent.name;
+        for (auto& ch : up) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+        if (up == "BULBCFG.TXT" || up == "SDBENCH.TXT" ||
+            (up.rfind("RAW", 0) == 0 && up.size() >= 8 && up.substr(up.size() - 4) == ".BIN")) {
+          c.has_data = true;
+          c.looks_like_camera_card = true;
+          break;
+        }
+      }
+    }
     (void)b->space(v.mount.generic_string(), &c.free_bytes, &c.total_bytes);
     return c;
   }
@@ -443,10 +457,15 @@ std::vector<LogFile> list_sd_logs(const fs::path& sd_root) {
     return ext == ".TXT" || ext == ".LOG" || ext == ".JSON" || ext == ".CSV";
   };
   if (auto* b = card_backend(sd_root)) {
-    auto files = b->list(data.generic_string());
+    fs::path dir = data;
+    auto files = b->list(dir.generic_string());
+    if (files.empty()) {
+      dir = sd_root;
+      files = b->list(dir.generic_string());
+    }
     std::sort(files.begin(), files.end(), [](auto& x, auto& y) { return x.mtime_ms > y.mtime_ms; });
     for (auto& e : files)
-      if (!e.dir && is_log(fs::path(e.name).extension().string())) out.push_back({data / e.name, e.name, e.size, time_text(e.mtime_ms)});
+      if (!e.dir && is_log(fs::path(e.name).extension().string())) out.push_back({dir / e.name, e.name, e.size, time_text(e.mtime_ms)});
     return out;
   }
   if (!fs::is_directory(data, ec)) return out;

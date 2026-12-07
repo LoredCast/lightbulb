@@ -121,15 +121,24 @@ void App::tab_sd() {
     Title("No SD card found");
     if (phone) {
 #ifdef __ANDROID__
-      if (platform::android_needs_card_permission()) {
-        TextWrappedDim("Android blocks the card's top folder, where BULB.TXT must go. Turn on \"All files access\" for this app; "
-                       "it is only used for the camera's card.");
+      std::string blocked_vol = platform::android_unreadable_volume();
+      if (!blocked_vol.empty()) {
+        TextWrappedDim("Android detected \"%s\", but restricts direct card access. Tap Choose card and press \"Use this folder\" to grant access.",
+                       blocked_vol.c_str());
+        if (PrimaryButton("Choose card")) add_folder_dialog();
+        if (platform::android_needs_card_permission()) {
+          Flow(ButtonWidth("Allow all files access"));
+          if (SecondaryButton("Allow all files access")) platform::android_ask_card_permission();
+        }
+      } else if (platform::android_needs_card_permission()) {
+        TextWrappedDim("Android blocks the card's top folder, where BULB.TXT must go. Turn on \"All files access\" or choose the card folder directly.");
         if (PrimaryButton("Allow card access")) platform::android_ask_card_permission();
+        Flow(ButtonWidth("Choose card"));
+        if (SecondaryButton("Choose card")) add_folder_dialog();
       } else {
-        TextWrappedDim("Insert the card. It shows up here by itself.");
+        TextWrappedDim("Insert the card (or USB card reader). If Android doesn't expose it automatically, choose the card folder below.");
+        if (PrimaryButton("Choose card")) add_folder_dialog();
       }
-      TextSmallWrappedDim("Using a USB card reader and nothing shows up? Pick the card's top folder by hand.");
-      if (SecondaryButton("Choose card by hand")) add_folder_dialog();
 #endif
     } else {
       TextWrappedDim("Insert the card (a USB card reader works too). It shows up here automatically. "

@@ -6,6 +6,7 @@
 #include <mutex>
 
 #include "core/card_io.h"
+#include "core/log.h"
 #include "platform/platform.h"
 #include "platform/platform_android.h"
 #include "platform/usb/usb.h"
@@ -237,6 +238,22 @@ bool android_needs_card_permission() {
   return !e->ExceptionCheck() && r == 2;
 }
 void android_ask_card_permission() { call_void("askAllFiles"); }
+std::string android_unreadable_volume() {
+  JNIEnv* e = env();
+  if (!e) return {};
+  Frame f(e);
+  auto r = e->CallStaticObjectMethod(g_cls, method(e, "unreadableVolume", "()Ljava/lang/String;"));
+  if (e->ExceptionCheck()) return {};
+  return str(e, r);
+}
+int android_open_content_fd(const std::string& uri) {
+  JNIEnv* e = env();
+  if (!e) return -1;
+  Frame f(e);
+  jint fd = e->CallStaticIntMethod(g_cls, method(e, "openContentFd", "(Ljava/lang/String;)I"),
+                                   e->NewStringUTF(uri.c_str()));
+  return e->ExceptionCheck() ? -1 : fd;
+}
 Status eject_volume(const Volume&) { call_void("openStorageSettings"); return {}; }
 bool can_eject() { return false; }
 fs::path config_dir() { return app_dir(); }
@@ -308,4 +325,12 @@ extern "C" JNIEXPORT void JNICALL Java_org_s5iiunlock_lightbulb_MainActivity_nat
     lb::platform::g_pick = nullptr;
   }
   if (fn) fn("/saf/" + lb::platform::hex_text(lb::platform::str(e, uri)));
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_s5iiunlock_lightbulb_MainActivity_nativeLog(JNIEnv* e, jclass, jint level, jstring msg) {
+  std::string s = lb::platform::str(e, msg);
+  if (s.empty()) return;
+  if (level >= 2) lb::log_error(s);
+  else if (level == 1) lb::log_warn(s);
+  else lb::log_info(s);
 }
