@@ -162,7 +162,8 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
     }
 
     uint32_t frames  = prog ? prog->frames : 0U;
-    uint32_t dropped = prog ? prog->dropped : 0U;
+    /* Frames lost either way: no frame in time (dropped) or a frame skipped while encoding (overrun). */
+    uint32_t dropped = prog ? prog->dropped + prog->overruns : 0U;
     uint32_t ms      = prog ? prog->elapsed_ms : 0U;
     uint32_t fps10   = prog ? prog->fps_x10 : 0U;
     uint32_t enc_ms  = prog ? (prog->last_enc_us / 1000U) : 0U;
@@ -208,9 +209,15 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
     g_svc->disp_draw_text_ex(94, 9, top_mid, fps_col, LCOL_TRANSP, 2, 2);
 
     /* Live Internal/Ext Mic VU Meter (top-middle-right, x=416..534, log-dBFS -54..0 dB) */
-    if ((prog && prog->audio_active) || (!prog && g_rec_audio)) {
+    if (prog && prog->audio_active && prog->audio_full) {
+        /* The WAV stopped here: the video goes on without sound. */
+        g_svc->disp_fill_rect(416, 9, 118, 16, LCOL_SHADE50);
+        g_svc->disp_draw_text_ex(416, 9, "M:FULL", LCOL_RED, LCOL_TRANSP, 2, 2);
+    } else if ((prog && prog->audio_active) || (!prog && g_rec_audio)) {
         uint8_t vpct = prog ? prog->audio_peak_pct : 0U;
-        g_svc->disp_draw_text_ex(416, 9, "M", LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
+        /* M turns yellow in the last 30 s of audio buffer. */
+        bool aud_low = prog && prog->audio_rem_sec != 0xFFFFU && prog->audio_rem_sec < 30U;
+        g_svc->disp_draw_text_ex(416, 9, "M", aud_low ? LCOL_YELLOW : LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
         int vx = 438, vy = 10, vw = 96, vh = 14;
         g_svc->disp_fill_rect(vx, vy, vw, vh, LCOL_BLACK);
         g_svc->disp_draw_rect(vx, vy, vw, vh, LCOL_DIM_GRAY);

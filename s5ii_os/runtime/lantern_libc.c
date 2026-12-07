@@ -197,6 +197,7 @@ void lantern_doom_arena_reset(void)
 
 uint32_t lantern_doom_arena_peak(void) { return g_doom_arena.peak; }
 uint32_t lantern_log_length(void)      { return g_log_pos; }
+const char *lantern_log_text(void)     { return (const char *)g_log_buf; }
 void lantern_set_exit_jmp(lantern_jmp_buf *env) { g_exit_jmp = env; }
 int  lantern_last_exit_code(void)      { return g_exit_code; }
 
@@ -983,6 +984,7 @@ uint32_t lantern_kheap_used(void) { return g_host_kheap_used; }
 void lantern_doom_arena_reset(void) {}
 uint32_t lantern_doom_arena_peak(void) { return 16U * 1024U * 1024U; }
 uint32_t lantern_log_length(void) { return g_host_log_len; }
+const char *lantern_log_text(void) { return g_host_log; }
 void lantern_set_exit_jmp(lantern_jmp_buf *env) { g_host_exit_jmp = env; }
 int  lantern_last_exit_code(void) { return g_host_exit_code; }
 
