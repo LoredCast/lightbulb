@@ -57,6 +57,7 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
     raw_prefetch_ = std::make_unique<RawFramePrefetch>(workers, wake);
   }
   if (opt_.force_demo) settings_.demo_mode = true;
+  if (opt_.initial_tab == TabDev) settings_.show_stability_testing = true;
   raw_export_audio_ = settings_.raw_export_audio;
   raw_export_fill_gaps_ = settings_.raw_export_fill_gaps;
   tab_ = opt_.initial_tab;
@@ -293,9 +294,10 @@ void App::frame() {
   ImGui::PopStyleVar();
   float sc = ImGui::GetStyle().FontScaleDpi;
 
-  // Ctrl+1..6 switches tabs, Ctrl+, opens Settings.
+  // Ctrl+1..5 (or 1..6 when Stability testing is enabled) switches tabs, Ctrl+, opens Settings.
   if (ImGui::GetIO().KeyCtrl && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
-    for (int i = 0; i < 6; ++i)
+    int max_tabs = settings_.show_stability_testing ? 6 : 5;
+    for (int i = 0; i < max_tabs; ++i)
       if (ImGui::IsKeyPressed(ImGuiKey(ImGuiKey_1 + i), false)) go_to_tab(i);
     if (ImGui::IsKeyPressed(ImGuiKey_Comma, false)) open_settings();
   }
@@ -354,7 +356,8 @@ void App::draw_header() {
   ImVec2 p = ImGui::GetCursorScreenPos();
   float W = ImGui::GetContentRegionAvail().x;
   float h = narrow_ ? 34 * sc : 40 * sc;
-  std::vector<const char*> tabs{"SD card", "Camera", "Patches", "RAW", "Diagnostics", "Developer"};
+  std::vector<const char*> tabs{"SD card", "Camera", "Patches", "RAW", "Diagnostics"};
+  if (settings_.show_stability_testing) tabs.push_back("Stability testing");
 
   // Measure everything first, then pick a layout that fits WITHOUT leaving an unlabeled orphan dot:
   //   wide   : [bulb Lightbulb] [tabs] .......... [dot status] [Settings]   [x]
@@ -440,13 +443,16 @@ void App::draw_header() {
   float row2 = one_row ? 0 : h + (narrow_ ? 10 * sc : 6 * sc);
   if (!one_row) {
     float n_gaps = float(tabs.size() - 1);
+    if (tabs.size() == 6 && tab_text_w() + n_gaps * 12 * sc > W) {
+      tabs[5] = "Testing";
+    }
     if (tab_text_w() + n_gaps * 12 * sc > W) {
       tabs[4] = "Diag";
-      tabs[5] = "Dev";
     }
-    if (tab_text_w() + n_gaps * 8 * sc > W) {
+    if (tabs.size() == 6 && tab_text_w() + n_gaps * 8 * sc > W) {
       tabs[0] = "SD";
       tabs[1] = "Cam";
+      tabs[5] = "Test";
     }
     tab_gap = std::clamp((W - tab_text_w()) / n_gaps, 6 * sc, 28 * sc);
   }
@@ -803,6 +809,14 @@ void App::draw_settings() {
 
     if (ImGui::CollapsingHeader("Developer")) {
       VSpace(4);
+      bool show_st = settings_.show_stability_testing;
+      if (Check("Show Stability testing tab", &show_st)) {
+        settings_.show_stability_testing = show_st;
+        if (!show_st && tab_ == TabDev) go_to_tab(TabSd);
+        save_settings();
+      }
+      TextSmallWrappedDim("Adds the Stability testing tab for guided bench verification and report export.");
+      VSpace(8);
       ImGui::TextUnformatted("BULB.TXT override");
       TextSmallWrappedDim("Leave empty to use your own build in s5ii_os/build, or else the newest release from GitHub.");
       ImGui::SetNextItemWidth(-1);

@@ -58,7 +58,7 @@ Args parse(int argc, char** argv) {
                         : t == "patches"                ? lb::ui::TabPatches
                         : t == "raw"                    ? lb::ui::TabRaw
                         : t == "diagnostics"            ? lb::ui::TabDiag
-                        : t == "dev" || t == "developer"? lb::ui::TabDev
+                        : t == "testing" || t == "stability" || t == "dev" ? lb::ui::TabDev
                                                         : lb::ui::TabSd;
     } else if (s == "--screenshot") a.screenshot = next();
     else if (s == "--size") std::sscanf(next().c_str(), "%dx%d", &a.width, &a.height);
