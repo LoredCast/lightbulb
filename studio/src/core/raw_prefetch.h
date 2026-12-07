@@ -52,7 +52,7 @@ class RawFramePrefetch {
   uint64_t gen_ = 0;  // bumps on clip or look change
   RawLook look_;
   std::vector<int> queue_;
-  std::set<int> busy_;
+  std::set<std::pair<uint64_t, int>> busy_;
   std::map<int, RawPreviewImage> done_;
   std::string error_;
 };

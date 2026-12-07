@@ -28,6 +28,7 @@
 #include "core/sha256.h"
 #include "core/updates.h"
 #include "core/settings.h"
+#include "core/test_harness.h"
 #include "platform/platform.h"
 #include "lb_assets.h"
 #include "nlohmann/json.hpp"
@@ -1820,6 +1821,151 @@ static void test_raw_dng() {
   CHECK(exp2.ok() && exp2->frames_exported == 1 && exp2->fps_num == 30000 && exp2->fps_den == 1001);
 }
 
+static void test_harness_suite() {
+  // 1. Embedded test plan loads cleanly and validates 100% of patch variants, modes, and conflict orders.
+  const TestPlan& plan = builtin_test_plan();
+  CHECK(plan.schema == "lightbulb-test-plan-v1");
+  CHECK(plan.cases.size() >= 150);
+  auto errs = plan.validate(builtin_catalog(), builtin_modes());
+  CHECK(errs.empty());
+
+  const TestCaseDef* c_patch = plan.find("PE-PATCH-rec_cs6k-c1");
+  const TestCaseDef* c_other = plan.find("PE-PATCH-tdnr_alpha-c1");
+  const TestCaseDef* c_conf  = plan.find("INT-CONFLICT-6k_xpan240_48p-then-3k_og_60p");
+  CHECK(c_patch && c_other && c_conf);
+
+  TempDir td;
+  fs::path sess_path = td.p / "session.json";
+  BenchConditions cond;
+  cond.card_model = "TestCard V90 256GB";
+  cond.studio_version = "test";
+
+  // 2. Full progression on simulated camera (MockLink): auto-tagged Simulated, missing evidence cannot pass!
+  {
+    auto link = std::make_unique<MockLink>();
+    Camera cam(std::move(link), td.p / "bk1.json");
+    TestSession s = TestSession::create_new(plan, cond, EvidenceTier::Physical, sess_path);
+
+    // Before baseline verification, dependent cases are Blocked because camera_trust == Unknown.
+    CHECK(s.camera_trust == CameraTrust::Unknown);
+    CHECK(s.effective_outcome(*c_patch) == CaseOutcome::Blocked);
+
+    CHECK(s.verify_stock_baseline(cam, c_patch).ok());
+    CHECK(s.camera_trust == CameraTrust::VerifiedStock);
+    CHECK(s.tier == EvidenceTier::Simulated);  // MockLink forces Simulated tier!
+    CHECK(s.effective_outcome(*c_patch) == CaseOutcome::NotRun);
+
+    // Apply & live readback verification
+    CHECK(s.apply_case(cam, *c_patch).ok());
+    CHECK(s.camera_trust == CameraTrust::VerifiedPatched);
+    CHECK(s.state_for(*c_patch).readback_verified);
+
+    // Restore stock & verify live readback
+    CHECK(s.restore_stock(cam, c_patch).ok());
+    CHECK(s.camera_trust == CameraTrust::VerifiedStock);
+    CHECK(s.state_for(*c_patch).restored_verified);
+
+    // Missing clip evidence -> mark_pass MUST fail!
+    std::string why;
+    CHECK(!s.can_mark_pass(*c_patch, false, &why) && why.find("clip") != std::string::npos);
+    CHECK(!s.mark_pass(*c_patch, false).ok());
+
+    // Attach verified clip evidence, still missing manual checks -> mark_pass MUST fail!
+    ClipEvidence good_clip;
+    good_clip.filename = "P1000001.MOV";
+    good_clip.sha256 = "0123456789abcdef";
+    good_clip.probe_ran = true;
+    good_clip.probe_ok = true;
+    good_clip.full_decode_ran = true;
+    good_clip.full_decode_ok = true;
+    s.state_for(*c_patch).clips.push_back(good_clip);
+    CHECK(!s.can_mark_pass(*c_patch, true, &why) && why.find("manual") != std::string::npos);
+    CHECK(!s.mark_pass(*c_patch, true).ok());
+
+    // Complete all required manual checks -> mark_pass succeeds!
+    for (const auto& m : c_patch->required_manual_checks) {
+      s.set_manual_check(*c_patch, m, ManualCheckVal::Pass);
+    }
+    CHECK(s.mark_pass(*c_patch, true).ok());
+    CHECK(s.effective_outcome(*c_patch) == CaseOutcome::Pass);
+
+    // 3. Conflict interaction order test: guard rejects conflicting second mode while preserving first.
+    CHECK(s.apply_case(cam, *c_conf).ok());
+    CHECK(s.state_for(*c_conf).conflict_verified);
+    CHECK(s.restore_stock(cam, c_conf).ok());
+    for (const auto& m : c_conf->required_manual_checks) {
+      s.set_manual_check(*c_conf, m, ManualCheckVal::Pass);
+    }
+    CHECK(s.mark_pass(*c_conf, false).ok());
+
+    // 4. Crash / restart resume from per-step saved session JSON preserves every field!
+    auto resumed = TestSession::load(sess_path);
+    CHECK(resumed.ok());
+    CHECK(resumed->session_id == s.session_id);
+    CHECK(resumed->tier == EvidenceTier::Simulated);
+    CHECK(resumed->camera_trust == CameraTrust::VerifiedStock);
+    CHECK(resumed->conditions.card_model == "TestCard V90 256GB");
+    CHECK(resumed->effective_outcome(*c_patch) == CaseOutcome::Pass);
+    CHECK(resumed->effective_outcome(*c_conf) == CaseOutcome::Pass);
+
+    // 5. Export report & verify simulated passes NEVER qualify as physical verification!
+    fs::path runs_dir = td.p / "runs";
+    fs::path sim_rep = runs_dir / "sim_run.json";
+    CHECK(resumed->export_report(plan, sim_rep).ok());
+    auto pub_sim = load_public_test_status(plan, runs_dir);
+    CHECK(pub_sim[c_patch->id].status == "Experimental");
+    CHECK(pub_sim[c_patch->id].physical_passes == 0);
+
+    // Promote a genuine physical report -> status becomes Tested; physical failure surfaces explicitly!
+    TestSession phys = *resumed;
+    phys.tier = EvidenceTier::Physical;
+    phys.mark_fail(*c_other, "Observed banding on V90 card");
+    CHECK(phys.export_report(plan, runs_dir / "phys_run.json").ok());
+    auto pub_phys = load_public_test_status(plan, runs_dir);
+    CHECK(pub_phys[c_patch->id].status == "Tested");
+    CHECK(pub_phys[c_patch->id].physical_passes == 1);
+    CHECK(pub_phys[c_other->id].status == "Experimental (known failure)");
+    CHECK(pub_phys[c_other->id].physical_fails == 1);
+  }
+
+  // 6. Partial apply & failed restore via FaultLink -> camera_trust becomes Unknown, blocks dependent cases,
+  //    and recovery re-establishes stock baseline cleanly!
+  {
+    auto link = std::make_unique<FaultLink>();
+    FaultLink* raw = link.get();
+    Camera cam(std::move(link), td.p / "bk2.json");
+    TestSession s = TestSession::create_new(plan, cond, EvidenceTier::Physical, td.p / "sess_fault.json");
+    CHECK(s.verify_stock_baseline(cam, c_patch).ok());
+    CHECK(s.camera_trust == CameraTrust::VerifiedStock);
+
+    // Inject partial apply (drop write to 0x11DD08858): apply fails -> camera_trust == Unknown -> blocks other cases!
+    raw->ignore_write_va = 0x11DD08858;
+    CHECK(!s.apply_case(cam, *c_patch).ok());
+    CHECK(s.camera_trust == CameraTrust::Unknown);
+    CHECK(s.effective_outcome(*c_other) == CaseOutcome::Blocked);
+    CHECK(!s.apply_case(cam, *c_other).ok());  // refuses apply while Unknown!
+
+    // Clear fault & recover -> restores stock & unblocks queue!
+    raw->ignore_write_va = 0;
+    CHECK(s.run_recovery(cam).ok());
+    CHECK(s.camera_trust == CameraTrust::VerifiedStock);
+    CHECK(s.effective_outcome(*c_other) == CaseOutcome::NotRun);
+
+    // Apply cleanly, then inject restore failure -> camera_trust MUST stay Unknown (never trusts ACK)!
+    CHECK(s.apply_case(cam, *c_patch).ok());
+    raw->ignore_write_va = 0x11DD08858;
+    CHECK(!s.restore_stock(cam, c_patch).ok());
+    CHECK(s.camera_trust == CameraTrust::Unknown);
+    CHECK(s.effective_outcome(*c_other) == CaseOutcome::Blocked);
+
+    // Recover after fault clears -> verified stock restored!
+    raw->ignore_write_va = 0;
+    CHECK(s.run_recovery(cam).ok());
+    CHECK(s.camera_trust == CameraTrust::VerifiedStock);
+    CHECK(s.effective_outcome(*c_other) == CaseOutcome::NotRun);
+  }
+}
+
 int main() {
   struct { const char* name; void (*fn)(); } tests[] = {
       {"activity log file and job details", test_log_and_jobs},
@@ -1850,6 +1996,7 @@ int main() {
       {"native USB: a lost reply does not restart a block write", test_write_block_resumes},
       {"commit program read back once per USB session", test_commit_program_once_per_session},
       {"direct RAW CinemaDNG 1.4 & SD speed benchmark", test_raw_dng},
+      {"bench test harness (plan, faults, recovery, resume, evidence)", test_harness_suite},
   };
   for (auto& t : tests) {
     int before = g_fail;

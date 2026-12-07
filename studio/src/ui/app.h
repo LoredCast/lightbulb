@@ -21,6 +21,7 @@
 #include "core/raw_prefetch.h"
 #include "core/sd_card.h"
 #include "core/settings.h"
+#include "core/test_harness.h"
 #include "core/updates.h"
 #include "nlohmann/json.hpp"
 
@@ -29,7 +30,7 @@ struct SDL_AudioStream;
 
 namespace lb::ui {
 
-enum Tab { TabSd = 0, TabStart = 1, TabPatches = 2, TabRaw = 3, TabDiag = 4 };
+enum Tab { TabSd = 0, TabStart = 1, TabPatches = 2, TabRaw = 3, TabDiag = 4, TabDev = 5 };
 
 struct AppOptions {
   bool force_demo = false;   // --demo: demo mode, settings are not saved
@@ -197,6 +198,19 @@ class App {
   struct Confirm { std::string title, text, button; std::function<void()> action, cancel = {}; };
   std::optional<Confirm> confirm_;
 
+  // Developer Test Harness tab
+  bool test_plan_loaded_ = false;
+  TestPlan test_plan_;
+  std::vector<std::string> test_plan_errors_;
+  std::optional<TestSession> test_session_;
+  std::vector<std::filesystem::path> dev_saved_sessions_;
+  std::filesystem::path dev_last_report_;
+  int dev_kind_filter_ = 0;
+  int dev_group_filter_ = 0;
+  bool dev_full_decode_ = true;
+  char dev_card_buf_[128] = {}, dev_fs_buf_[32] = {}, dev_temp_buf_[32] = {}, dev_notes_buf_[256] = {};
+  char dev_case_notes_buf_[512] = {}, dev_fail_buf_[256] = {};
+
   // Updates (GitHub releases)
   enum class AppUpdate { None, Available, Installing, Ready };
   AppUpdate app_update_ = AppUpdate::None;
@@ -241,6 +255,10 @@ class App {
   void tab_patches();
   void tab_raw();
   void tab_diagnostics();
+  void tab_dev();
+  void ensure_test_session();
+  void dev_run_camera_op(const std::string& title,
+                         std::function<Status(Camera&, TestSession&)> fn);
   void open_raw_clip(const std::filesystem::path& clip_path);
   void pick_raw_clip();
   void release_raw_texture();

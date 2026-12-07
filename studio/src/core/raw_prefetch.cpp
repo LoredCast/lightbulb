@@ -40,7 +40,7 @@ void RawFramePrefetch::want(const std::vector<int>& frames, const RawLook& look)
     std::erase_if(done_, [&](const auto& kv) { return !keep.count(kv.first); });
     queue_.clear();
     for (int f : frames)
-      if (!done_.count(f) && !busy_.count(f)) queue_.push_back(f);
+      if (!done_.count(f) && !busy_.count({gen_, f})) queue_.push_back(f);
   }
   cv_.notify_all();
 }
@@ -69,11 +69,11 @@ void RawFramePrefetch::run() {
     if (stop_) return;
     int f = queue_.front();
     queue_.erase(queue_.begin());
-    if (done_.count(f) || busy_.count(f)) continue;
+    if (done_.count(f) || busy_.count({gen_, f})) continue;
     auto clip = clip_;
     auto look = look_;
     uint64_t gen = gen_;
-    busy_.insert(f);
+    busy_.insert({gen, f});
     lk.unlock();
 
     std::string fail;
@@ -102,7 +102,7 @@ void RawFramePrefetch::run() {
     }
 
     lk.lock();
-    busy_.erase(f);
+    busy_.erase({gen, f});
     if (gen == gen_) {
       if (img) done_[f] = std::move(*img);
       else if (!fail.empty()) error_ = fail;

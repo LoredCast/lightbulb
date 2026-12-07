@@ -57,6 +57,8 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
     raw_prefetch_ = std::make_unique<RawFramePrefetch>(workers, wake);
   }
   if (opt_.force_demo) settings_.demo_mode = true;
+  raw_export_audio_ = settings_.raw_export_audio;
+  raw_export_fill_gaps_ = settings_.raw_export_fill_gaps;
   tab_ = opt_.initial_tab;
   sel_ = settings_.patch_selection;
   for (auto& p : builtin_catalog().patches)
@@ -291,9 +293,9 @@ void App::frame() {
   ImGui::PopStyleVar();
   float sc = ImGui::GetStyle().FontScaleDpi;
 
-  // Ctrl+1..5 switches tabs, Ctrl+, opens Settings.
+  // Ctrl+1..6 switches tabs, Ctrl+, opens Settings.
   if (ImGui::GetIO().KeyCtrl && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
       if (ImGui::IsKeyPressed(ImGuiKey(ImGuiKey_1 + i), false)) go_to_tab(i);
     if (ImGui::IsKeyPressed(ImGuiKey_Comma, false)) open_settings();
   }
@@ -323,6 +325,7 @@ void App::frame() {
     case TabPatches: tab_patches(); break;
     case TabRaw: tab_raw(); break;
     case TabDiag: tab_diagnostics(); break;
+    case TabDev: tab_dev(); break;
   }
   VSpace(24);
   ImGui::EndChild();
@@ -351,7 +354,7 @@ void App::draw_header() {
   ImVec2 p = ImGui::GetCursorScreenPos();
   float W = ImGui::GetContentRegionAvail().x;
   float h = narrow_ ? 34 * sc : 40 * sc;
-  std::vector<const char*> tabs{"SD card", "Camera", "Patches", "RAW", "Diagnostics"};
+  std::vector<const char*> tabs{"SD card", "Camera", "Patches", "RAW", "Diagnostics", "Developer"};
 
   // Measure everything first, then pick a layout that fits WITHOUT leaving an unlabeled orphan dot:
   //   wide   : [bulb Lightbulb] [tabs] .......... [dot status] [Settings]   [x]
@@ -433,12 +436,19 @@ void App::draw_header() {
 
   // Tabs: inline when they fit with full status label, otherwise a second row. On a narrow phone
   // the second row closes up its gaps, and "Diagnostics" becomes "Diag" when even that is too wide.
-  float row2_h = one_row ? h : (narrow_ ? 30 * sc : 36 * sc);
-  float row2 = one_row ? 0 : h + 2 * sc;
+  float row2_h = one_row ? h : (narrow_ ? 32 * sc : 36 * sc);
+  float row2 = one_row ? 0 : h + (narrow_ ? 10 * sc : 6 * sc);
   if (!one_row) {
     float n_gaps = float(tabs.size() - 1);
-    if (tab_text_w() + n_gaps * 12 * sc > W) tabs.back() = "Diag";
-    tab_gap = std::clamp((W - tab_text_w()) / n_gaps, 8 * sc, 28 * sc);
+    if (tab_text_w() + n_gaps * 12 * sc > W) {
+      tabs[4] = "Diag";
+      tabs[5] = "Dev";
+    }
+    if (tab_text_w() + n_gaps * 8 * sc > W) {
+      tabs[0] = "SD";
+      tabs[1] = "Cam";
+    }
+    tab_gap = std::clamp((W - tab_text_w()) / n_gaps, 6 * sc, 28 * sc);
   }
   ImGui::SetCursorScreenPos({one_row ? p.x + wordmark_w + gap : p.x, p.y + row2});
   int t = tab_;
@@ -446,11 +456,11 @@ void App::draw_header() {
     go_to_tab(t);
   }
 
-  ImGui::SetCursorScreenPos({p.x, p.y + row2 + row2_h + (narrow_ ? 4 * sc : 8 * sc)});
+  ImGui::SetCursorScreenPos({p.x, p.y + row2 + row2_h + (narrow_ ? 6 * sc : 8 * sc)});
   float ly = ImGui::GetCursorScreenPos().y;
   ImVec2 wp = ImGui::GetWindowPos();
   dl->AddLine({wp.x, ly}, {wp.x + ImGui::GetWindowWidth(), ly}, col::Line);
-  VSpace(narrow_ ? 4 : 12);
+  VSpace(narrow_ ? 8 : 12);
 }
 
 void App::draw_demo_banner() {

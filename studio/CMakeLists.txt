@@ -62,12 +62,13 @@ endif()
 lb_embed_files(lb_assets
   NAMESPACE lb::assets
   FILES
-    catalog_json  ${CMAKE_CURRENT_SOURCE_DIR}/assets/catalog/patches.json
-    modes_json    ${CMAKE_CURRENT_SOURCE_DIR}/assets/catalog/modes.json
-    loader        ${CMAKE_CURRENT_SOURCE_DIR}/assets/loader/lantern_loader_payload.bin
-    font_ui       ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Inter-Medium.otf
-    font_ui_bold  ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Inter-SemiBold.otf
-    font_mono     ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/JetBrainsMono-Regular.ttf)
+    catalog_json    ${CMAKE_CURRENT_SOURCE_DIR}/assets/catalog/patches.json
+    modes_json      ${CMAKE_CURRENT_SOURCE_DIR}/assets/catalog/modes.json
+    test_plan_json  ${CMAKE_CURRENT_SOURCE_DIR}/../docs/testing/plan.json
+    loader          ${CMAKE_CURRENT_SOURCE_DIR}/assets/loader/lantern_loader_payload.bin
+    font_ui         ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Inter-Medium.otf
+    font_ui_bold    ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Inter-SemiBold.otf
+    font_mono       ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/JetBrainsMono-Regular.ttf)
 
 # ---------------------------------------------------------------------------
 # Platform layer: the ONLY place with OS-specific code.
@@ -104,6 +105,7 @@ add_library(lb_core STATIC
   src/core/bulbcfg.cpp
   src/core/sha256.cpp
   src/core/support_bundle.cpp
+  src/core/test_harness.cpp
   src/core/settings.cpp
   src/core/updates.cpp
   src/core/jobs.cpp
@@ -197,6 +199,7 @@ set(LB_APP_SOURCES
   src/ui/tab_start.cpp
   src/ui/tab_patches.cpp
   src/ui/tab_raw.cpp
+  src/ui/tab_dev.cpp
   src/ui/screenshot.cpp)
 
 if(ANDROID)
