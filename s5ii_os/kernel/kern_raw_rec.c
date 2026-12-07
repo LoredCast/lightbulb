@@ -501,7 +501,109 @@ int kern_raw_fmt_probe(lantern_raw_fmt_result_t *out)
 
 /* ============================================================================
  * 2. Multi-Frame Direct Internal Bayer RAW Recorder (STREAM & BURST)
+ *    + Synced Internal 48 kHz 16-bit Stereo WAV Audio Capture
  * ============================================================================ */
+static uint8_t         *g_aud_pcm_buf  = NULL;
+static size_t           g_aud_pcm_cap  = 0;
+static volatile size_t  g_aud_pcm_len  = 0;
+static volatile uint32_t g_aud_cb_hits = 0;
+static volatile uint8_t  g_aud_peak_pct = 0;
+
+static void raw_audrec_cb(const int16_t *pcm_s16, uint32_t frames, uint32_t sample_rate)
+{
+    (void)sample_rate;
+    if (!pcm_s16 || frames == 0U) return;
+    size_t bytes = (size_t)frames * 4U; /* 16-bit stereo = 4 B/frame */
+
+    /* Integer peak VU (0..100, zero FP/NEON, sampled every 4th sample -> <1 us) */
+    uint32_t peak = 0U;
+    uint32_t nsamp = frames * 2U;
+    for (uint32_t i = 0; i < nsamp; i += 4U) {
+        int32_t v = (int32_t)pcm_s16[i];
+        uint32_t a = (v < 0) ? (uint32_t)(-v) : (uint32_t)v;
+        if (a > peak) peak = a;
+    }
+    uint32_t pct = (peak * 100U) / 32767U;
+    if (pct > 100U) pct = 100U;
+    __atomic_store_n(&g_aud_peak_pct, (uint8_t)pct, __ATOMIC_RELAXED);
+
+    uint8_t *dst = g_aud_pcm_buf;
+    size_t   cap = g_aud_pcm_cap;
+    size_t   cur = __atomic_load_n(&g_aud_pcm_len, __ATOMIC_RELAXED);
+    if (dst && cur + bytes <= cap) {
+        memcpy(dst + cur, pcm_s16, bytes);
+        __atomic_store_n(&g_aud_pcm_len, cur + bytes, __ATOMIC_RELEASE);
+    }
+    __atomic_fetch_add(&g_aud_cb_hits, 1U, __ATOMIC_RELAXED);
+}
+
+static void put_le16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFU);
+    p[1] = (uint8_t)((v >> 8) & 0xFFU);
+}
+
+static void put_le32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFU);
+    p[1] = (uint8_t)((v >> 8) & 0xFFU);
+    p[2] = (uint8_t)((v >> 16) & 0xFFU);
+    p[3] = (uint8_t)((v >> 24) & 0xFFU);
+}
+
+static int write_wav_sidecar(const char *wav_req, const uint8_t *pcm, size_t pcm_bytes,
+                             char *actual_out, size_t actual_cap)
+{
+    if (!wav_req || !pcm || pcm_bytes == 0U) return -1;
+    uint32_t data_sz = (pcm_bytes > 0x7FFFFF00U) ? 0x7FFFFF00U : (uint32_t)pcm_bytes;
+
+    uint8_t hdr[44];
+    memcpy(hdr + 0,  "RIFF", 4);
+    put_le32(hdr + 4, 36U + data_sz);
+    memcpy(hdr + 8,  "WAVE", 4);
+    memcpy(hdr + 12, "fmt ", 4);
+    put_le32(hdr + 16, 16U);       /* PCM fmt chunk size */
+    put_le16(hdr + 20, 1U);        /* AudioFormat = 1 (PCM) */
+    put_le16(hdr + 22, 2U);        /* NumChannels = 2 (Stereo) */
+    put_le32(hdr + 24, 48000U);    /* SampleRate = 48000 Hz */
+    put_le32(hdr + 28, 192000U);   /* ByteRate = 48000 * 2 * 2 */
+    put_le16(hdr + 32, 4U);        /* BlockAlign = 2 * 2 */
+    put_le16(hdr + 34, 16U);       /* BitsPerSample = 16 */
+    memcpy(hdr + 36, "data", 4);
+    put_le32(hdr + 40, data_sz);
+
+    char actual[64];
+    actual[0] = '\0';
+    int wfd = kern_broker_file_open(wav_req, LANTERN_FMODE_WRITE, actual, sizeof(actual));
+    if (wfd < 1) return wfd ? wfd : -5;
+
+    size_t wrote = 0;
+    int rc = kern_broker_file_write_fd_chunk(wfd, hdr, sizeof(hdr), 4096U, &wrote);
+    if (rc == 0 && wrote == sizeof(hdr)) {
+        size_t off = 0;
+        while (off < data_sz) {
+            size_t rem = data_sz - off;
+            size_t blk = (rem > 1048576U) ? 1048576U : rem;
+            size_t got = 0;
+            rc = kern_broker_file_write_fd_chunk(wfd, pcm + off, blk, 1048576U, &got);
+            if (rc != 0 || got == 0U) {
+                if (rc == 0) rc = -6;
+                break;
+            }
+            off += got;
+        }
+    } else if (rc == 0) {
+        rc = -6;
+    }
+    int crc = kern_broker_file_close(wfd);
+    if (rc == 0 && crc != 0) rc = crc;
+    if (rc == 0 && actual_out && actual_cap > 0U) {
+        strncpy(actual_out, actual[0] ? actual : wav_req, actual_cap - 1U);
+        actual_out[actual_cap - 1U] = '\0';
+    }
+    return rc;
+}
+
 typedef struct {
     int      fd;
     uint8_t *stage[2];
@@ -677,6 +779,7 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
                                    uint16_t clip_pct_x10, uint8_t seg_idx,
                                    uint64_t t_start, uint64_t t_first, uint64_t t_end,
                                    uint8_t stop_reason,
+                                   const char *wav_path, uint32_t audio_bytes, uint32_t audio_cb_hits,
                                    char *txt_path_out, size_t txt_path_cap)
 {
     if (!g_raw_txt || g_raw_txt_cap < 1024U) return;
@@ -708,7 +811,10 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
         "CNTVCT_START=%lu\n"
         "CNTVCT_FIRST_FRAME=%lu\n"
         "CNTVCT_END=%lu\n"
-        "STOP_REASON=%u\n",
+        "STOP_REASON=%u\n"
+        "AUDIO_WAV=%s\n"
+        "AUDIO_BYTES=%u\n"
+        "AUDIO_CB_HITS=%u\n",
         LANTERN_FW_ID_STR, clip_path, (unsigned)seg_idx,
         s5rv_rec_mode_name((s5rv_rec_mode_t)cfg->rec_mode),
         s5rv_codec_name((s5rv_codec_t)cfg->codec_id),
@@ -726,7 +832,9 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
         (unsigned)sd_wait_ms, (unsigned)overruns,
         (unsigned long)S5II_CNTVCT_HZ,
         (unsigned long)t_start, (unsigned long)t_first, (unsigned long)t_end,
-        (unsigned)stop_reason);
+        (unsigned)stop_reason,
+        (wav_path && wav_path[0]) ? wav_path : "NONE",
+        (unsigned)audio_bytes, (unsigned)audio_cb_hits);
 
     char actual_txt[64];
     actual_txt[0] = '\0';
@@ -873,14 +981,30 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         return -12;
     }
 
+    /* Optional synced 48 kHz 16-bit stereo PCM staging buffer carved from pool tail:
+     * 16 MiB in STREAM (~87 s zero-SD-overhead audio), 4 MiB in BURST (~21 s), 64 KiB on host test. */
+    size_t aud_cap = 0U;
+    if (cfg->enable_audio) {
+        if (g_raw_pool_cap >= 48U * 1048576U) {
+            aud_cap = (cfg->rec_mode == S5RV_REC_BURST) ? (4U * 1048576U) : (16U * 1048576U);
+        } else if (g_raw_pool_cap >= 64U * 1024U) {
+            aud_cap = 32768U;
+        }
+    }
+
     uint8_t *stage0   = g_raw_pool;
     uint8_t *stage1   = g_raw_pool + stage_cap;
     uint8_t *scratch  = g_raw_pool + 2U * stage_cap;
     size_t   ring_off = align_up_sz(2U * stage_cap + scratch_cap, 4096U);
     uint8_t *ring     = g_raw_pool + ring_off;
-    size_t   ring_cap = (ring_off < g_raw_pool_cap) ? (g_raw_pool_cap - ring_off) : 0U;
+    size_t   pool_rem = (ring_off < g_raw_pool_cap) ? (g_raw_pool_cap - ring_off) : 0U;
+    size_t   bank_bytes = align_up_sz((size_t)g.pair_lsize * (size_t)g.h_half, 4096U);
+    if (aud_cap > 0U && pool_rem < (2U * bank_bytes + aud_cap)) {
+        aud_cap = 0U; /* Always guarantee >= 2 video DMA banks first */
+    }
+    size_t   ring_cap = pool_rem - aud_cap;
+    uint8_t *aud_buf  = (aud_cap > 0U) ? (g_raw_pool + g_raw_pool_cap - aud_cap) : NULL;
 
-    size_t bank_bytes = align_up_sz((size_t)g.pair_lsize * (size_t)g.h_half, 4096U);
     uint32_t max_banks = (bank_bytes > 0U) ? (uint32_t)(ring_cap / bank_bytes) : 0U;
     if (max_banks < 2U) {
         snprintf(res.detail, sizeof(res.detail), "Need >=2 DMA banks (%u B each, have %u B)",
@@ -924,13 +1048,32 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
 
     uint64_t split_limit = (cfg->split_bytes >= 16384ULL) ? cfg->split_bytes : S5RV_DEFAULT_SPLIT_BYTES;
     uint32_t clip_idx = pick_next_clip_index();
-    char bin_req[32], txt_req[32], actual_bin[64];
+    char bin_req[32], txt_req[32], wav_req[32], actual_bin[64];
     snprintf(bin_req, sizeof(bin_req), "\\DATA\\RAW%03u.BIN", (unsigned)clip_idx);
     snprintf(txt_req, sizeof(txt_req), "\\DATA\\RAW%03u.TXT", (unsigned)clip_idx);
+    snprintf(wav_req, sizeof(wav_req), "\\DATA\\RAW%03u.WAV", (unsigned)clip_idx);
     actual_bin[0] = '\0';
+
+    /* Start synced 48 kHz 16-bit stereo audio capture right before recording (graceful fallback on error!) */
+    bool audio_started = false;
+    g_aud_pcm_buf  = aud_buf;
+    g_aud_pcm_cap  = aud_cap;
+    __atomic_store_n(&g_aud_pcm_len,  0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_aud_cb_hits,  0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_aud_peak_pct, 0U, __ATOMIC_RELEASE);
+    if (cfg->enable_audio && aud_buf && aud_cap >= 4096U) {
+        int arc = kern_broker_audrec_start(raw_audrec_cb);
+        if (arc == 0) {
+            audio_started = true;
+            res.audio_enabled = 1U;
+        } else {
+            lantern_log_printf("RAWREC: audio capture skipped rc=%d (video-only)\n", arc);
+        }
+    }
 
     int fd = kern_broker_file_open(bin_req, LANTERN_FMODE_WRITE, actual_bin, sizeof(actual_bin));
     if (fd < 1) {
+        if (audio_started) kern_broker_audrec_stop();
         sro_restore_ch(p2m0, pwch0, &sv0);
         sro_restore_ch(p2m0 + 0x100UL, pwch0 + 0x100UL, &sv1);
         res.stop_reason = 3U;
@@ -975,6 +1118,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     fhdr.header_crc32 = s5rv_crc32(&fhdr, offsetof(s5rv_file_hdr_t, header_crc32));
 
     if (aw_append(&aw, &fhdr, sizeof(fhdr)) != 0) {
+        if (audio_started) kern_broker_audrec_stop();
         (void)kern_broker_file_close(fd);
         sro_restore_ch(p2m0, pwch0, &sv0);
         sro_restore_ch(p2m0 + 0x100UL, pwch0 + 0x100UL, &sv1);
@@ -1136,6 +1280,15 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             kern_raw_keepalive_tick();
 #else
             synth_host_bayer(banks[cur], g.w_px, height, g.row_stride, frames, cfg->codec_id == S5RV_CODEC_HW12P);
+            if (audio_started) {
+                int16_t spcm[2048];
+                for (uint32_t k = 0; k < 1024U; k++) {
+                    int16_t s = (int16_t)(((k * 64U) & 0x3FFFU) - 8192);
+                    spcm[k * 2U + 0U] = s;
+                    spcm[k * 2U + 1U] = s;
+                }
+                raw_audrec_cb(spcm, 1024U, 48000U);
+            }
 #endif
             s5rv_exposure_stats_t exp_st;
             uint64_t e0 = lantern_cntvct();
@@ -1222,6 +1375,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                                        (uint32_t)(aw.sd_wait_ticks / S5II_TICKS_PER_MS), overruns,
                                        last_clip_pct_x10, seg_idx,
                                        t_seg_start, seg_first_ticks, now, 0U,
+                                       NULL, 0U, 0U,
                                        res.txt_path, sizeof(res.txt_path));
 
                 if (s_frc != 0 || s_crc != 0) {
@@ -1280,6 +1434,8 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 prog.rem_sec        = rem_sec;
                 prog.segment_idx    = seg_idx;
                 prog.phase          = 0U;
+                prog.audio_active   = audio_started ? 1U : 0U;
+                prog.audio_peak_pct = audio_started ? __atomic_load_n(&g_aud_peak_pct, __ATOMIC_RELAXED) : 0U;
                 memcpy(prog.hist16, last_hist16, sizeof(prog.hist16));
                 if (!cb(&prog, cb_ctx)) break;
             }
@@ -1290,6 +1446,11 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         /* Unconditionally stop & restore SRO0 registers! */
         sro_restore_ch(p2m0, pwch0, &sv0);
         sro_restore_ch(p2m0 + 0x100UL, pwch0 + 0x100UL, &sv1);
+    }
+
+    /* Unconditionally stop audio capture BEFORE writing WAV sidecar! */
+    if (audio_started) {
+        kern_broker_audrec_stop();
     }
 
     /* Append S5EN end-of-clip footer and flush remaining bytes */
@@ -1315,6 +1476,23 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         total_all_bytes += aw.total_written;
     }
     if (frc != 0 && res.stop_reason == 0U) res.stop_reason = 3U;
+
+    /* Finalize synced 48 kHz 16-bit stereo WAV sidecar (\DATA\RAWnnn.WAV) */
+    size_t   pcm_len = __atomic_load_n(&g_aud_pcm_len, __ATOMIC_ACQUIRE);
+    uint32_t ahits   = __atomic_load_n(&g_aud_cb_hits, __ATOMIC_ACQUIRE);
+    g_aud_pcm_buf    = NULL;
+    g_aud_pcm_cap    = 0U;
+    res.audio_cb_hits = ahits;
+    if (audio_started && aud_buf && pcm_len > 0U) {
+        int wrc = write_wav_sidecar(wav_req, aud_buf, pcm_len, res.wav_path, sizeof(res.wav_path));
+        if (wrc == 0) {
+            res.audio_bytes = (uint32_t)pcm_len;
+            lantern_log_printf("RAWREC: wrote %s (%u B, %u blocks)\n",
+                               res.wav_path, (unsigned)res.audio_bytes, (unsigned)ahits);
+        } else {
+            lantern_log_printf("RAWREC: WAV write %s FAILED rc=%d\n", wav_req, wrc);
+        }
+    }
 
     uint64_t total_ticks = (t_rec_end > t_rec_start) ? (t_rec_end - t_rec_start) : 1ULL;
     uint64_t cap_ticks   = (frames >= 2U && last_frame_ticks > first_frame_ticks)
@@ -1344,6 +1522,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                            res.sd_wait_ms, overruns,
                            last_clip_pct_x10, seg_idx,
                            t_seg_start, seg_first_ticks, t_rec_end, res.stop_reason,
+                           res.wav_path, res.audio_bytes, res.audio_cb_hits,
                            res.txt_path, sizeof(res.txt_path));
 
     snprintf(res.detail, sizeof(res.detail), "%s %uF %u.%ufps %u.%uMB/s S%u -> RAW%03u",

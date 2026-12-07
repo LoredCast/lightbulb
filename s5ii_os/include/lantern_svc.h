@@ -408,6 +408,8 @@ typedef struct {
     uint8_t  enable_payload_crc; /* 1=CRC32 each frame payload (BURST default), 0=skip for speed */
     uint32_t max_frames;         /* 0 = unlimited in STREAM (until SET/DISP), or max banks in BURST */
     uint64_t split_bytes;        /* 0 = default 3.5 GiB automatic FAT32 segment split */
+    uint8_t  enable_audio;       /* 1=record synced 48kHz 16-bit stereo WAV sidecar (\DATA\RAWnnn.WAV) */
+    uint8_t  _pad_cfg[7];
 } lantern_raw_rec_cfg_t;
 
 typedef struct {
@@ -424,7 +426,8 @@ typedef struct {
     uint8_t  phase;              /* 0=CAPTURING, 1=FLUSHING */
     uint8_t  segment_idx;        /* 0-based seamless auto-split segment index */
     uint8_t  hist16[16];         /* normalized 0..24 bar heights for 16-bin RAW histogram */
-    uint8_t  _pad[2];
+    uint8_t  audio_active;       /* 1=internal/ext mic 48kHz PCM DMA active */
+    uint8_t  audio_peak_pct;     /* 0..100 live mic peak level for HUD meter */
 } lantern_raw_rec_progress_t;
 
 typedef bool (*lantern_raw_rec_cb_t)(const lantern_raw_rec_progress_t *prog, void *ctx);
@@ -444,14 +447,17 @@ typedef struct {
     uint32_t sensor_hz_x100;
     uint32_t fps_num;
     uint32_t fps_den;
+    uint32_t audio_bytes;        /* PCM bytes written to RAWnnn.WAV (0 if audio off/failed) */
+    uint32_t audio_cb_hits;      /* DMA audio capture blocks received */
     uint16_t clip_pct_x10;
     uint8_t  segments_written;
     uint8_t  codec_id;
     uint8_t  crop_id;
     uint8_t  rec_mode;
     uint8_t  stop_reason;        /* 0=user/max_frames, 1=timeout, 2=bresp, 3=io_err, 4=busy */
-    uint8_t  _pad_r;
+    uint8_t  audio_enabled;      /* 1 if audio capture ran */
     char     clip_path[64];
+    char     wav_path[64];
     char     txt_path[64];
     char     detail[64];
 } lantern_raw_rec_result_t;

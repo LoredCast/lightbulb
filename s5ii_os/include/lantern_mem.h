@@ -279,6 +279,13 @@ _Static_assert(LANTERN_FRAME_POOL_BASE + LANTERN_FRAME_POOL_SIZE <= LANTERN_RING
 #define S5II_AUD_MGR_CB0_VA          0x117D02E28UL
 #define S5II_AUD_CH0_STATE_VA        0x10FA6F808UL
 
+/* Panasonic OSAL Audio Recording API (verified FW 3.7 disassembly) */
+#define S5II_AUD_REC_INIT_VA         0x11CE18200UL  /* AVIO_AUDIO_Rec_Init(fs, bits, fil, fade) */
+#define S5II_AUD_REC_START_VA        0x11CE18300UL  /* AVIO_AUDIO_Rec_Start(base, buf, page, cb, fil) */
+#define S5II_AUD_REC_STOP_VA         0x11CE18390UL  /* AVIO_AUDIO_Rec_Stop(fil) */
+#define S5II_AUD_REC_CB_VA           0x117D02EB8UL  /* Manager Rec DMA cb slot (0 when idle) */
+#define S5II_AUD_AIF_FLAGS_VA        0x10FAABDD0UL  /* AIF state flags (0x40001 ready, 0x20000 active) */
+
 /* Cirrus CS47L35 RO register read API */
 #define S5II_CRUS_BUS_LOCK_VA        0x11D16A3B0UL
 #define S5II_CRUS_REG_READ_VA        0x11D16A600UL
