@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/card_io.h"
 #include "core/helper_transport.h"
 #include "core/log.h"
 #include "core/mock_transport.h"
@@ -60,6 +61,8 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
   if (opt_.initial_tab == TabDev) settings_.show_stability_testing = true;
   raw_export_audio_ = settings_.raw_export_audio;
   raw_export_fill_gaps_ = settings_.raw_export_fill_gaps;
+  raw_export_dng_bits_ = settings_.raw_export_dng_bits;
+  raw_deband_ = settings_.raw_deband;
   tab_ = opt_.initial_tab;
   sel_ = settings_.patch_selection;
   for (auto& p : builtin_catalog().patches)
@@ -1200,8 +1203,8 @@ void App::scan_cards(bool quiet) {
       quiet);
 }
 
-void App::export_raw_clip(const RawClipInfo& clip, const RawExportOptions& opt) {
-  folder_picked([clip, opt](App& a, std::string out_dir) {
+void App::export_raw_clip(const RawClipInfo& clip, const RawExportOptions& opt, std::string to) {
+  auto run = [clip, opt](App& a, std::string out_dir) {
     a.last_raw_export_.reset();
     a.jobs_.submit(
         "Exporting CinemaDNG (" + clip.name + ")",
@@ -1217,12 +1220,36 @@ void App::export_raw_clip(const RawClipInfo& clip, const RawExportOptions& opt) 
           return {};
         },
         false, true);
+  };
+  if (!to.empty()) run(*this, to);
+  else folder_picked(std::move(run));
+}
+
+void App::save_bulb_to_downloads() {
+#ifdef __ANDROID__
+  fs::path src = build_.path;
+  bulb_download_note_.clear();
+  jobs_.submit("Saving BULB.TXT to Downloads", [this, src](JobContext& ctx) -> Status {
+    std::ifstream f(src, std::ios::binary);
+    std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(f)), {});
+    if (bytes.empty()) return err("No BULB.TXT to save yet.");
+    auto* b = card_backend("/downloads/Lightbulb/BULB.TXT");
+    if (!b) return err("Not available on this system.");
+    if (auto s = b->write("/downloads/Lightbulb/BULB.TXT", bytes); !s) return s;
+    std::string where = platform::android_last_download();
+    log_ok("BULB.TXT saved to " + where);
+    ctx.post([this, where] {
+      bulb_download_note_ = "Saved to " + where + ". Copy it to the top folder of the camera's card with "
+                            "a file manager (Files, or your phone's own), named exactly BULB.TXT.";
+    });
+    return {};
   });
+#endif
 }
 
 void App::deploy() {
   const SdCard* c = selected_card();
-  if (!c) return;
+  if (!c || c->vol.folder_only) return;  // BULB.TXT only works in the card's top folder
   fs::path src = build_.path, dst = c->vol.mount;
   std::string label = c->vol.label;
   ejected_label_.clear();

@@ -205,7 +205,7 @@ set(LB_APP_SOURCES
 if(ANDROID)
   # SDL's Android Java activity loads libmain.so
   add_library(main SHARED ${LB_APP_SOURCES} src/platform/android/platform_android.cpp src/platform/android/vsync_android.cpp)
-  target_link_libraries(main PRIVATE android)  # sources are here so its JNI functions are exported
+  target_link_libraries(main PRIVATE android log)  # sources are here so its JNI functions are exported
   set(LB_APP_TARGET main)
 else()
   add_executable(lightbulb-studio WIN32 ${LB_APP_SOURCES})

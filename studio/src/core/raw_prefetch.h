@@ -21,6 +21,7 @@ struct RawLook {
   float ev = 0.0f;
   int wb = 0;
   int view = 0;
+  bool deband = false;
   bool operator==(const RawLook&) const = default;
 };
 

@@ -2,6 +2,8 @@ package org.s5iiunlock.lightbulb;
 
 import android.app.PendingIntent;
 import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
@@ -17,6 +19,7 @@ import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
+import android.provider.MediaStore;
 import android.system.Os;
 import android.system.StructStatVfs;
 import java.io.ByteArrayOutputStream;
@@ -200,8 +203,15 @@ public class MainActivity extends SDLActivity {
                             }
                         }
                         if (mounted.size() == 1) {
-                            i = mounted.get(0).createOpenDocumentTreeIntent();
-                            logNative(0, "Android picker: opening directly on removable volume " + mounted.get(0).getDescription(self));
+                            StorageVolume v = mounted.get(0);
+                            i = v.createOpenDocumentTreeIntent();
+                            // Android 11+ will not hand out the card's top folder; start in DATA,
+                            // where the camera keeps its clips, so "Use this folder" just works.
+                            if (Build.VERSION.SDK_INT >= 30 && v.getUuid() != null) {
+                                i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(
+                                        "com.android.externalstorage.documents", v.getUuid() + ":DATA"));
+                            }
+                            logNative(0, "Android picker: opening directly on removable volume " + v.getDescription(self));
                         }
                     }
                 } catch (Exception e) {
@@ -325,7 +335,8 @@ public class MainActivity extends SDLActivity {
                 if (chosen != null) {
                     String p = chosen.getPath();
                     boolean effRo = ro || !chosen.canWrite();
-                    if (seen.add(p)) out.add(p + "\t" + desc + "\t" + (effRo ? 1 : 0));
+                    if (seen.add(p)) out.add(p + "\t" + desc + "\t" + (effRo ? 1 : 0) + "\t0");
+                    if (v.getUuid() != null) seen.add("uuid:" + v.getUuid());
                     diag.append("posix:").append(p).append(' ');
                 } else {
                     if (detectedUnreadable.isEmpty()) detectedUnreadable = desc;
@@ -348,7 +359,8 @@ public class MainActivity extends SDLActivity {
                         if (isReadableDir(root)) {
                             String p = root.getPath();
                             if (seen.add(p)) {
-                                out.add(p + "\tSD card (" + root.getName() + ")\t" + (root.canWrite() ? 0 : 1));
+                                seen.add("uuid:" + root.getName());
+                                out.add(p + "\tSD card (" + root.getName() + ")\t" + (root.canWrite() ? 0 : 1) + "\t0");
                                 diag.append("ext:").append(p).append(' ');
                             }
                         }
@@ -364,7 +376,8 @@ public class MainActivity extends SDLActivity {
                     if (n.equals("emulated") || n.equals("self") || !isReadableDir(f)) continue;
                     String p = f.getPath();
                     if (seen.add(p)) {
-                        out.add(p + "\tSD card (" + n + ")\t" + (f.canWrite() ? 0 : 1));
+                        seen.add("uuid:" + n);
+                        out.add(p + "\tSD card (" + n + ")\t" + (f.canWrite() ? 0 : 1) + "\t0");
                         diag.append("scan:").append(p).append(' ');
                     }
                 }
@@ -387,10 +400,17 @@ public class MainActivity extends SDLActivity {
         }
         for (java.util.Map.Entry<String, Boolean> ent : safTrees.entrySet()) {
             String t = ent.getKey();
+            // "<uuid>:" is the card's top folder, "<uuid>:DATA" a folder in it
+            String docId = "";
+            try { docId = rootId(Uri.parse(t)); } catch (Exception ignored) {}
+            int colon = docId.indexOf(':');
+            String uuid = colon > 0 ? docId.substring(0, colon) : docId;
+            boolean sub = colon >= 0 && colon + 1 < docId.length();
+            if (!uuid.isEmpty() && seen.contains("uuid:" + uuid)) continue;  // the whole card is open already
             if (cardStat(t, "")[0] != 2) continue;
             String safPath = "/saf/" + toHex(t);
             if (seen.add(safPath)) {
-                out.add(safPath + "\t" + cardLabel(t) + "\t" + (ent.getValue() ? 0 : 1));
+                out.add(safPath + "\t" + cardLabel(t) + "\t" + (ent.getValue() ? 0 : 1) + "\t" + (sub ? 1 : 0));
                 diag.append("saf:").append(cardLabel(t)).append(' ');
             }
         }
@@ -594,6 +614,66 @@ public class MainActivity extends SDLActivity {
                 return new long[] {s.f_bavail * s.f_frsize, s.f_blocks * s.f_frsize};
             }
         } catch (Exception e) { return null; }
+    }
+
+    // ------------------------------------------------------------ Downloads
+    /** Where the last downloadsOpenFd went, e.g. "Download/Lightbulb/BULB.TXT". */
+    private static volatile String lastDownload = "";
+    public static String lastDownload() { return lastDownload; }
+
+    /**
+     * A write-only descriptor for Download/<sub>/<name> (the caller owns it), or -1. Our own earlier
+     * copy is overwritten; Android renames the file if another app's file has that name.
+     * Works without any permission on Android 10+, so files reach the card through a file manager
+     * even where the card itself cannot be opened.
+     */
+    public static int downloadsOpenFd(String sub, String name) {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentResolver r = cr();
+                Uri coll = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                String rel = Environment.DIRECTORY_DOWNLOADS + "/" + sub + "/";
+                try (Cursor c = r.query(coll, new String[] {MediaStore.MediaColumns._ID},
+                        MediaStore.MediaColumns.RELATIVE_PATH + "=? AND " + MediaStore.MediaColumns.DISPLAY_NAME + "=?",
+                        new String[] {rel, name}, null)) {
+                    if (c != null && c.moveToFirst()) {
+                        ParcelFileDescriptor fd = r.openFileDescriptor(ContentUris.withAppendedId(coll, c.getLong(0)), "wt");
+                        if (fd != null) { lastDownload = rel + name; return fd.detachFd(); }
+                    }
+                }
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                cv.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");  // keeps the name, stays out of the gallery
+                cv.put(MediaStore.MediaColumns.RELATIVE_PATH, rel);
+                Uri u = r.insert(coll, cv);
+                if (u == null) return -1;
+                String real = name;
+                try (Cursor c = r.query(u, new String[] {MediaStore.MediaColumns.DISPLAY_NAME}, null, null, null)) {
+                    if (c != null && c.moveToFirst() && !c.isNull(0)) real = c.getString(0);
+                }
+                ParcelFileDescriptor fd = r.openFileDescriptor(u, "wt");
+                if (fd == null) return -1;
+                lastDownload = rel + real;
+                return fd.detachFd();
+            }
+            if (self.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                self.runOnUiThread(() -> self.requestPermissions(
+                        new String[] {android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 0x4C43));
+                return -1;
+            }
+            java.io.File dir = new java.io.File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), sub);
+            if (!dir.isDirectory() && !dir.mkdirs()) return -1;
+            java.io.File f = new java.io.File(dir, name);
+            ParcelFileDescriptor fd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_WRITE_ONLY
+                    | ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_TRUNCATE);
+            lastDownload = Environment.DIRECTORY_DOWNLOADS + "/" + sub + "/" + name;
+            return fd.detachFd();
+        } catch (Exception e) {
+            logNative(2, "Saving " + name + " to Downloads failed: " + e.getMessage());
+            return -1;
+        }
     }
 
     public static String cardLabel(String t) {

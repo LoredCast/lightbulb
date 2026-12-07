@@ -22,7 +22,8 @@ void App::draw_card_row(const SdCard& c) {
   // status badge text first: it decides whether it fits beside the name or goes below
   const char* badge;
   ImU32 bc;
-  if (c.vol.read_only) { badge = "Read-only"; bc = col::Bad; }
+  if (c.vol.folder_only) { badge = "Clips only"; bc = col::TextDim; }
+  else if (c.vol.read_only) { badge = "Read-only"; bc = col::Bad; }
   else if (!c.has_bulb) { badge = c.looks_like_camera_card ? "Not installed" : "Not a camera card?"; bc = col::TextDim; }
   else if (build_.exists && c.bulb_sha256 == build_.sha256) { badge = "Up to date"; bc = col::Ok; }
   else if (build_.exists) { badge = "Update available"; bc = col::Accent; }
@@ -123,7 +124,9 @@ void App::tab_sd() {
 #ifdef __ANDROID__
       std::string blocked_vol = platform::android_unreadable_volume();
       if (!blocked_vol.empty()) {
-        TextWrappedDim("Android detected \"%s\", but restricts direct card access. Tap Choose card and press \"Use this folder\" to grant access.",
+        TextWrappedDim("Android sees \"%s\" but keeps apps out of it. To watch clips, tap Choose card and press "
+                       "\"Use this folder\" in DATA (Android will not hand out the card's top folder). To install "
+                       "Lightbulb, allow all files access, or save BULB.TXT to Downloads and copy it over.",
                        blocked_vol.c_str());
         if (PrimaryButton("Choose card")) add_folder_dialog();
         if (platform::android_needs_card_permission()) {
@@ -207,6 +210,20 @@ void App::tab_sd() {
   } else if (!c) {
     Title("Pick a card");
     TextWrappedDim("Select the SD card above to install or update Lightbulb.");
+  } else if (c->vol.folder_only) {
+    // Android 11+ only hands out folders inside the card through its picker, never the top
+    // folder where BULB.TXT must go (writing it into DATA would do nothing).
+    Title("Clips only");
+    TextWrappedDim("Android gave Lightbulb this folder of the card, not its top folder, where BULB.TXT must go. "
+                   "Clips play in the RAW tab. To install Lightbulb, allow all files access, or save BULB.TXT "
+                   "to Downloads and copy it to the top folder of the card with a file manager.");
+    VSpace(6);
+#ifdef __ANDROID__
+    if (platform::android_needs_card_permission()) {
+      if (PrimaryButton("Allow all files access", {narrow_ ? ImGui::GetContentRegionAvail().x : 0, 48 * sc}))
+        platform::android_ask_card_permission();
+    }
+#endif
   } else {
     bool up_to_date = c->has_bulb && build_.exists && c->bulb_sha256 == build_.sha256;
     const char* action = !c->has_bulb ? "Install Lightbulb" : up_to_date ? "Reinstall" : "Update Lightbulb";
@@ -253,6 +270,15 @@ void App::tab_sd() {
     }
     if (why) TextSmallWrappedDim("%s", why);
   }
+#ifdef __ANDROID__
+  // Where the card cannot be opened from the app, the file can still get there by hand.
+  if (build_.exists) {
+    VSpace(8);
+    if (LinkButton("Save BULB.TXT to Downloads instead")) save_bulb_to_downloads();
+    if (ImGui::IsItemHovered()) Tooltip("Then copy it to the top folder of the card with a file manager");
+    if (!bulb_download_note_.empty()) TextSmallWrappedDim("%s", bulb_download_note_.c_str());
+  }
+#endif
   EndCard();
   draw_tool_out();
   VSpace(8);

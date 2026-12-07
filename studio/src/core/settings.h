@@ -34,6 +34,8 @@ struct Settings {
   float ui_scale = 0.f;                        // 0 => follow the display
   bool raw_export_audio = true;                // write <STEM>.wav next to exported DNGs
   bool raw_export_fill_gaps = true;            // repeat previous frame over dropped-frame gaps
+  int raw_export_dng_bits = 16;                // 16, 12 (packed) or 8 (LOG codes + table)
+  bool raw_deband = true;                      // smooth LOG7/LOG6 steps in preview and export
   bool show_stability_testing = false;         // opt-in Stability testing tab (off by default)
 
   std::filesystem::path bulb_path() const;

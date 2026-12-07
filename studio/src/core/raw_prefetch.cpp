@@ -92,8 +92,11 @@ void RawFramePrefetch::run() {
       if (reader) {
         auto pix = decode_s5rv_frame_at(*clip, static_cast<size_t>(f), reader.get());
         if (pix) {
+          const uint8_t codec = s5rv_frame_codec(clip->info, clip->frames[static_cast<size_t>(f)].flags);
+          if (look.deband) s5rv_deband(pix->data(), codec, clip->info.width, clip->info.height);
           img = demosaic_bayer_preview(pix->data(), clip->info.width, clip->info.height, clip->info.black_level,
-                                       clip->info.cfa_phase, look.ev, look.wb, look.view);
+                                       clip->info.cfa_phase, look.ev, look.wb, look.view,
+                                       s5rv_white_level(codec));
         } else {
           fail = pix.error();
           reader.reset();  // reopen next time (card may have been reinserted)
