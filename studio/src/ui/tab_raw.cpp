@@ -1460,8 +1460,8 @@ void App::tab_raw() {
   // =========================================================================
   // 2. BALANCED 2-COLUMN WORKSPACE: CLIP LIBRARY (LEFT) + DAVINCI EXPORT (RIGHT)
   // =========================================================================
-  // Fixed height avoids AutoResizeY <-> ScrollY feedback flicker completely!
-  float mid_card_h = narrow_ ? 0.0f : 262.0f * sc;
+  // Auto-resize cards vertically (internal clip table has fixed height when scrolling)
+  // so export options and checkboxes NEVER overflow or get clipped!
   if (ImGui::BeginTable("##raw_mid", narrow_ ? 1 : 2, ImGuiTableFlags_SizingStretchProp)) {
     if (!narrow_) {
       ImGui::TableSetupColumn("lib", ImGuiTableColumnFlags_WidthStretch, 1.38f);
@@ -1471,7 +1471,7 @@ void App::tab_raw() {
     ImGui::TableSetColumnIndex(0);
 
     SectionLabel("CLIP LIBRARY");
-    BeginCard("raw_lib", {0, mid_card_h});
+    BeginCard("raw_lib", {0, 0});
     if (SecondaryButton("Open .BIN...", {0, 0}, !busy())) pick_raw_clip();
     ImGui::SameLine(0, 8 * sc);
     if (SecondaryButton(user_scan_ ? "Scanning" : "Rescan", {ButtonWidth("Scanning"), 0}, !user_scan_)) scan_cards(false);
@@ -1541,7 +1541,7 @@ void App::tab_raw() {
     else { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); VSpace(10); }
 
     SectionLabel("DAVINCI RESOLVE CINEMADNG 1.4");
-    BeginCard("raw_exp", {0, mid_card_h});
+    BeginCard("raw_exp", {0, 0});
     if (raw_clip_) {
       const auto& info = raw_clip_->info;
       int n_sel = std::max(1, raw_trim_out_ - raw_trim_in_ + 1);
@@ -1604,12 +1604,12 @@ void App::tab_raw() {
       }
 
       VSpace(4);
-      if (ImGui::Checkbox("Write audio (.wav)", &raw_export_audio_)) {
+      if (Check("Write audio (.wav)", &raw_export_audio_)) {
         settings_.raw_export_audio = raw_export_audio_;
         save_settings();
       }
       if (ImGui::IsItemHovered()) Tooltip("Cut to the exported frames, sample-aligned to the first one");
-      if (ImGui::Checkbox("Fill dropped frames", &raw_export_fill_gaps_)) {
+      if (Check("Fill dropped frames", &raw_export_fill_gaps_)) {
         settings_.raw_export_fill_gaps = raw_export_fill_gaps_;
         save_settings();
       }

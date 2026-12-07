@@ -1,6 +1,6 @@
-// Guided Developer Tab: evidence-backed bench test harness reusing production
-// Camera apply, readback, and restore paths, per-step crash-safe persistence,
-// ffprobe/ffmpeg clip verification, and structured report export.
+// Guided Stability Testing tab: evidence-backed bench verification reusing
+// production Studio apply, readback, and restore paths, per-step crash-safe
+// persistence, ffprobe/ffmpeg clip checks, and structured report export.
 #include "ui/app.h"
 
 #include <algorithm>
@@ -28,19 +28,135 @@ ImU32 outcome_color(CaseOutcome o) {
   return col::TextDim;
 }
 
-const char* outcome_tag(CaseOutcome o) {
+const char* outcome_label(CaseOutcome o) {
   switch (o) {
-    case CaseOutcome::Pass:    return "PASS";
-    case CaseOutcome::Fail:    return "FAIL";
-    case CaseOutcome::Blocked: return "BLCK";
-    case CaseOutcome::NotRun:  return " -- ";
+    case CaseOutcome::Pass:    return "Pass";
+    case CaseOutcome::Fail:    return "Fail";
+    case CaseOutcome::Blocked: return "Blocked";
+    case CaseOutcome::NotRun:  return "Not run";
   }
-  return " -- ";
+  return "Not run";
+}
+
+const char* kind_label(CaseKind k) {
+  switch (k) {
+    case CaseKind::PatchEffect:       return "Patch effect";
+    case CaseKind::Interaction:       return "Interaction";
+    case CaseKind::RecordingWorkflow: return "Workflow";
+    case CaseKind::FailureRecovery:   return "Failure / recovery";
+  }
+  return "Patch effect";
 }
 
 void copy_str(char* dst, size_t n, const std::string& s) {
   std::strncpy(dst, s.c_str(), n - 1);
   dst[n - 1] = '\0';
+}
+
+void draw_divider(float sc) {
+  VSpace(8);
+  auto* dl = ImGui::GetWindowDrawList();
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  float w = ImGui::GetContentRegionAvail().x;
+  dl->AddLine(p, {p.x + w, p.y}, col::Line, 1.0f);
+  ImGui::Dummy({0, 8 * sc});
+}
+
+// Clean full-width disclosure row with generous vertical & horizontal padding.
+bool disclosure_row(const char* id, const char* label, bool* open, float sc) {
+  float w = ImGui::GetContentRegionAvail().x;
+  float h = 34 * sc;
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  bool hit = ImGui::InvisibleButton(id, {w, h});
+  if (hit) *open = !*open;
+  bool hov = ImGui::IsItemHovered();
+  auto* dl = ImGui::GetWindowDrawList();
+  if (hov || *open) {
+    dl->AddRectFilled(p, {p.x + w, p.y + h},
+                      hov ? IM_COL32(32, 32, 32, 255) : IM_COL32(22, 22, 22, 255), 8 * sc);
+  }
+  // Crisp chevron
+  ImVec2 c{p.x + 16 * sc, p.y + h * 0.5f};
+  float r = 3.5f * sc;
+  if (*open) {
+    ImVec2 pts[3] = {{c.x - r, c.y - r * 0.5f}, {c.x, c.y + r * 0.7f}, {c.x + r, c.y - r * 0.5f}};
+    dl->AddPolyline(pts, 3, col::TextDim, 0, 1.6f * sc);
+  } else {
+    ImVec2 pts[3] = {{c.x - r * 0.5f, c.y - r}, {c.x + r * 0.7f, c.y}, {c.x - r * 0.5f, c.y + r}};
+    dl->AddPolyline(pts, 3, col::TextDim, 0, 1.6f * sc);
+  }
+  ImGui::PushFont(fonts().bold, size::Small);
+  float th = ImGui::GetTextLineHeight();
+  dl->AddText({p.x + 30 * sc, p.y + (h - th) * 0.5f}, hov ? col::Text : col::TextDim, label);
+  ImGui::PopFont();
+  if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+  return *open;
+}
+
+// Simple inline status indicator (subtle dot + plain text, zero colored pill background).
+void status_item(ImU32 color, const char* text, float sc) {
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  ImGui::PushFont(fonts().bold, size::Small);
+  ImVec2 ts = ImGui::CalcTextSize(text);
+  float h = std::max(ts.y, 18 * sc);
+  float r = 3.8f * sc;
+  float total_w = r * 2.f + 7 * sc + ts.x;
+  auto* dl = ImGui::GetWindowDrawList();
+  dl->AddCircleFilled({p.x + r, p.y + h * 0.5f}, r, color);
+  dl->AddText({p.x + r * 2.f + 7 * sc, p.y + (h - ts.y) * 0.5f}, color, text);
+  ImGui::Dummy({total_w, h});
+  ImGui::PopFont();
+}
+
+// Clean flat 3-option segmented control for manual observations (Pass | Fail | Not run).
+int segmented_tri_state(const char* id, int active_idx, float sc) {
+  static const char* kLabels[3] = {"Pass", "Fail", "Not run"};
+  const float widths[3] = {54 * sc, 50 * sc, 66 * sc};
+  const float h = 28 * sc;
+  const float total_w = widths[0] + widths[1] + widths[2];
+  const float rad = 7 * sc;
+
+  ImGui::PushID(id);
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  auto* dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled(p, {p.x + total_w, p.y + h}, IM_COL32(16, 16, 16, 255), rad);
+
+  int clicked = -1;
+  float x = p.x;
+  ImGui::PushFont(fonts().body, size::Small);
+  for (int i = 0; i < 3; ++i) {
+    float cw = widths[i];
+    ImGui::SetCursorScreenPos({x, p.y});
+    ImGui::PushID(i);
+    bool hit = ImGui::InvisibleButton("##seg", {cw, h});
+    bool hov = ImGui::IsItemHovered();
+    ImGui::PopID();
+
+    bool on = (active_idx == i);
+    if (on) {
+      dl->AddRectFilled({x + 2, p.y + 2}, {x + cw - 2, p.y + h - 2},
+                        hov ? IM_COL32(56, 56, 56, 255) : IM_COL32(42, 42, 42, 255), 5 * sc);
+      ImU32 ring = (i == 0) ? col::Ok : (i == 1) ? col::Bad : accent_alpha(120);
+      dl->AddRect({x + 2, p.y + 2}, {x + cw - 2, p.y + h - 2}, ring, 5 * sc, 0, 1.0f);
+    } else if (hov) {
+      dl->AddRectFilled({x + 1, p.y + 1}, {x + cw - 1, p.y + h - 1}, IM_COL32(28, 28, 28, 255), 5 * sc);
+    }
+    if (i > 0) {
+      dl->AddLine({x, p.y + 5 * sc}, {x, p.y + h - 5 * sc}, IM_COL32(42, 42, 42, 255), 1.0f);
+    }
+    ImVec2 ts = ImGui::CalcTextSize(kLabels[i]);
+    ImU32 fg = on ? ((i == 0) ? col::Ok : (i == 1) ? col::Bad : col::Text)
+                  : (hov ? col::Text : col::TextDim);
+    dl->AddText({x + (cw - ts.x) * 0.5f, p.y + (h - ts.y) * 0.5f}, fg, kLabels[i]);
+    if (hit) clicked = i;
+    x += cw;
+  }
+  ImGui::PopFont();
+  dl->AddRect(p, {p.x + total_w, p.y + h}, IM_COL32(46, 46, 46, 255), rad, 0, 1.0f);
+  ImGui::SetCursorScreenPos(p);
+  ImGui::Dummy({total_w, h});
+  ImGui::PopID();
+  return clicked;
 }
 
 }  // namespace
@@ -58,7 +174,6 @@ void App::ensure_test_session() {
     dev_saved_sessions_ = TestSession::list_saved_sessions();
   }
   if (!test_session_) {
-    // Auto-resume most recent saved session if available, else create a fresh one.
     if (!dev_saved_sessions_.empty()) {
       if (auto loaded = TestSession::load(dev_saved_sessions_.front())) {
         test_session_ = std::move(*loaded);
@@ -88,12 +203,9 @@ void App::dev_run_camera_op(const std::string& title,
   if (!test_session_) return;
   auto w = worker_;
   TestSession snap = *test_session_;
-  auto env_settings = settings_;
-  auto env_helper = helper_script();
   jobs_.submit(
       title,
-      [this, w, snap, fn, env_settings, env_helper](JobContext& ctx) mutable -> Status {
-        // Reuse the exact production camera connection + transport path!
+      [this, w, snap, fn](JobContext& ctx) mutable -> Status {
         if (!w->cam) {
           ctx.progress("Connecting to camera...", -1.f);
           poll_camera();
@@ -120,9 +232,9 @@ void App::tab_dev() {
   float sc = ImGui::GetStyle().FontScaleDpi;
   const bool b = busy();
 
-  Hero("Developer Test Harness");
-  TextWrappedDim("Guided bench verification using production Studio apply, readback, and restore paths. "
-                 "Progress saves atomically after every step; missing evidence cannot pass.");
+  Hero("Stability testing");
+  TextWrappedDim("Guided bench verification using production apply, readback, and restore paths. "
+                 "Progress saves after every step; missing evidence cannot pass.");
   VSpace(8);
 
   if (!test_plan_errors_.empty()) {
@@ -136,31 +248,41 @@ void App::tab_dev() {
   }
 
   auto& sess = *test_session_;
-  // Keep build metadata synced with local BULB.TXT
   if (build_.exists && sess.conditions.bulb_sha256 != build_.sha256) {
     sess.conditions.bulb_sha256 = build_.sha256;
   }
   if (sess.conditions.studio_version.empty()) sess.conditions.studio_version = LB_VERSION;
 
   // =========================================================================
-  // 1. SESSION STATUS, CAMERA TRUST & BENCH CONDITIONS
+  // 1. SESSION BAR & BENCH CONDITIONS (zero pill badges, wraps cleanly on phones)
   // =========================================================================
   ImU32 trust_col = sess.camera_trust == CameraTrust::VerifiedStock   ? col::Ok
                   : sess.camera_trust == CameraTrust::VerifiedPatched ? col::Accent
                                                                       : col::Bad;
-  const char* trust_lbl = sess.camera_trust == CameraTrust::VerifiedStock   ? "CAMERA: VERIFIED STOCK"
-                        : sess.camera_trust == CameraTrust::VerifiedPatched ? "CAMERA: VERIFIED PATCHED"
-                                                                            : "CAMERA: UNKNOWN (BLOCKED)";
+  const char* trust_lbl = sess.camera_trust == CameraTrust::VerifiedStock   ? "Camera: Verified stock"
+                        : sess.camera_trust == CameraTrust::VerifiedPatched ? "Camera: Verified patched"
+                                                                            : "Camera: Unknown (blocked)";
+  const char* tier_lbl = sess.tier == EvidenceTier::Physical ? "Physical bench" : "Simulated (not physical proof)";
+  ImU32 tier_col = sess.tier == EvidenceTier::Physical ? col::Ok : col::Warn;
 
   BeginCard("##dev_header", {0, 0}, sess.camera_trust == CameraTrust::Unknown);
-  Badge(trust_lbl, trust_col);
-  ImGui::SameLine(0, 8 * sc);
-  Badge(sess.tier == EvidenceTier::Physical ? "PHYSICAL BENCH" : "SIMULATED (NOT PHYSICAL PROOF)",
-        sess.tier == EvidenceTier::Physical ? col::Ok : col::Warn);
-  ImGui::SameLine(0, 10 * sc);
-  ImGui::AlignTextToFramePadding();
+  // Wrapping status strip (never clips or overflows on 360 dp phones!)
+  status_item(trust_col, trust_lbl, sc);
+  ImGui::PushFont(fonts().bold, size::Small);
+  float tier_w = 18 * sc + ImGui::CalcTextSize(tier_lbl).x;
+  ImGui::PopFont();
+  Flow(tier_w + 8 * sc);
+  status_item(tier_col, tier_lbl, sc);
+
+  char sess_meta[96];
+  std::snprintf(sess_meta, sizeof sess_meta, "Plan v%s   %s",
+                test_plan_.plan_version.c_str(), sess.session_id.c_str());
   ImGui::PushFont(fonts().mono, size::Small);
-  TextSmallDim("Plan v%s   %s", test_plan_.plan_version.c_str(), sess.session_id.c_str());
+  float sm_w = ImGui::CalcTextSize(sess_meta).x;
+  ImGui::PopFont();
+  Flow(sm_w + 8 * sc);
+  ImGui::PushFont(fonts().mono, size::Small);
+  TextSmallDim("%s", sess_meta);
   ImGui::PopFont();
 
   if (!sess.trust_note.empty()) {
@@ -168,25 +290,26 @@ void App::tab_dev() {
     TextSmallWrappedDim("%s", sess.trust_note.c_str());
   }
 
-  VSpace(6);
+  VSpace(8);
+  // Responsive action bar (wraps cleanly with Flow on narrow screens)
   if (sess.camera_trust == CameraTrust::Unknown) {
-    if (PrimaryButton("Run Recovery & Verify Stock", {0, 0}, !b && cam_connected_,
+    const char* rl = "Run recovery & verify stock";
+    if (PrimaryButton(rl, {0, 0}, !b && cam_connected_,
                       cam_connected_ ? "Busy" : "Connect camera first")) {
       dev_run_camera_op("Recovering camera & verifying stock", [](Camera& cam, TestSession& s) {
         return s.run_recovery(cam);
       });
     }
-    ImGui::SameLine(0, 8 * sc);
   } else {
-    if (SecondaryButton("Verify Stock Baseline", {0, 0}, !b && cam_connected_,
+    if (SecondaryButton("Verify stock baseline", {0, 0}, !b && cam_connected_,
                         cam_connected_ ? "Busy" : "Connect camera first")) {
       dev_run_camera_op("Verifying stock baseline", [](Camera& cam, TestSession& s) {
         return s.verify_stock_baseline(cam, nullptr);
       });
     }
-    ImGui::SameLine(0, 8 * sc);
   }
-  if (SecondaryButton("New Session", {0, 0}, !b)) {
+  Flow(ButtonWidth("New session"));
+  if (SecondaryButton("New session", {0, 0}, !b)) {
     BenchConditions cond = sess.conditions;
     cond.studio_version = LB_VERSION;
     cond.bulb_sha256 = build_.exists ? build_.sha256 : "";
@@ -195,22 +318,22 @@ void App::tab_dev() {
     (void)test_session_->save();
     dev_saved_sessions_ = TestSession::list_saved_sessions();
   }
-  ImGui::SameLine(0, 8 * sc);
-  if (SecondaryButton("Export Report JSON...", {0, 0}, !b)) {
+  Flow(ButtonWidth("Export report..."));
+  if (SecondaryButton("Export report...", {0, 0}, !b)) {
     folder_picked([](App& a, std::string out_dir) {
       if (!a.test_session_ || out_dir.empty()) return;
       fs::path out_file = fs::path(out_dir) / (a.test_session_->session_id + "-report.json");
       auto st = a.test_session_->export_report(a.test_plan_, out_file);
       if (st) {
         a.dev_last_report_ = out_file;
-        log_ok("Exported bench test report to " + out_file.string());
+        log_ok("Exported stability report to " + out_file.string());
       } else {
         log_error("Report export failed: " + st.error());
       }
     });
   }
-  if (!dev_saved_sessions_.empty() && dev_saved_sessions_.size() > 1) {
-    ImGui::SameLine(0, 8 * sc);
+  if (dev_saved_sessions_.size() > 1) {
+    Flow(175 * sc);
     ImGui::SetNextItemWidth(175 * sc);
     if (ImGui::BeginCombo("##resume_sess", "Resume saved...")) {
       for (const auto& sp : dev_saved_sessions_) {
@@ -236,20 +359,41 @@ void App::tab_dev() {
     if (LinkButton("Copy path")) copy_text(dev_last_report_.string(), "report path");
   }
 
-  // Collapsible bench conditions (card model, media FS, ambient temp, notes)
-  VSpace(4);
-  if (ImGui::TreeNode("Bench Conditions & Build Info")) {
+  VSpace(8);
+  if (disclosure_row("##bench_cond_hdr", "Bench conditions & build info", &dev_cond_open_, sc)) {
+    VSpace(6);
     bool cond_changed = false;
-    ImGui::SetNextItemWidth(220 * sc);
-    cond_changed |= ImGui::InputText("Card / SSD model", dev_card_buf_, sizeof dev_card_buf_);
-    ImGui::SameLine(0, 12 * sc);
-    ImGui::SetNextItemWidth(90 * sc);
-    cond_changed |= ImGui::InputText("FS", dev_fs_buf_, sizeof dev_fs_buf_);
-    ImGui::SameLine(0, 12 * sc);
-    ImGui::SetNextItemWidth(80 * sc);
-    cond_changed |= ImGui::InputText("Ambient", dev_temp_buf_, sizeof dev_temp_buf_);
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-    cond_changed |= ImGui::InputText("Bench notes", dev_notes_buf_, sizeof dev_notes_buf_);
+    // Clean stacked labels above full-width inputs: ZERO right-edge overflow!
+    if (ImGui::BeginTable("##cond_grid", narrow_ ? 1 : 3, ImGuiTableFlags_SizingStretchProp)) {
+      if (!narrow_) {
+        ImGui::TableSetupColumn("c0", ImGuiTableColumnFlags_WidthStretch, 2.2f);
+        ImGui::TableSetupColumn("c1", ImGuiTableColumnFlags_WidthStretch, 0.9f);
+        ImGui::TableSetupColumn("c2", ImGuiTableColumnFlags_WidthStretch, 0.9f);
+      }
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      TextSmallDim("Card / SSD model");
+      ImGui::SetNextItemWidth(-1);
+      cond_changed |= ImGui::InputTextWithHint("##card_model", "e.g. Angelbird V90 256GB", dev_card_buf_, sizeof dev_card_buf_);
+
+      if (!narrow_) ImGui::TableSetColumnIndex(1);
+      else { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); VSpace(4); }
+      TextSmallDim("Filesystem");
+      ImGui::SetNextItemWidth(-1);
+      cond_changed |= ImGui::InputTextWithHint("##media_fs", "exFAT", dev_fs_buf_, sizeof dev_fs_buf_);
+
+      if (!narrow_) ImGui::TableSetColumnIndex(2);
+      else { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); VSpace(4); }
+      TextSmallDim("Ambient temp");
+      ImGui::SetNextItemWidth(-1);
+      cond_changed |= ImGui::InputTextWithHint("##ambient_c", "22C", dev_temp_buf_, sizeof dev_temp_buf_);
+      ImGui::EndTable();
+    }
+    VSpace(6);
+    TextSmallDim("Bench notes");
+    ImGui::SetNextItemWidth(-1);
+    cond_changed |= ImGui::InputTextWithHint("##bench_notes", "Lens, power source, thermal fan setting...",
+                                             dev_notes_buf_, sizeof dev_notes_buf_);
     if (cond_changed) {
       sess.conditions.card_model = dev_card_buf_;
       sess.conditions.media_fs = dev_fs_buf_;
@@ -257,25 +401,22 @@ void App::tab_dev() {
       sess.conditions.notes = dev_notes_buf_;
       (void)sess.save();
     }
+    VSpace(4);
     ImGui::PushFont(fonts().mono, size::Small);
-    TextSmallDim("Studio %s   BULB %.12s   Camera %s %s",
-                 sess.conditions.studio_version.c_str(),
-                 sess.conditions.bulb_sha256.empty() ? "(none)" : sess.conditions.bulb_sha256.c_str(),
-                 sess.conditions.camera_model.empty() ? "(unverified)" : sess.conditions.camera_model.c_str(),
-                 sess.conditions.camera_fw.c_str());
+    TextSmallWrappedDim("Studio %s   BULB %.12s   Camera %s %s",
+                        sess.conditions.studio_version.c_str(),
+                        sess.conditions.bulb_sha256.empty() ? "(none)" : sess.conditions.bulb_sha256.c_str(),
+                        sess.conditions.camera_model.empty() ? "(unverified)" : sess.conditions.camera_model.c_str(),
+                        sess.conditions.camera_fw.c_str());
     ImGui::PopFont();
-    ImGui::TreePop();
   }
   EndCard();
-  VSpace(8);
+  VSpace(10);
 
-  // =========================================================================
-  // 2. SUMMARY COUNTERS & FILTERS
-  // =========================================================================
+  // Build filtered case list & summary counts
   int n_pass = 0, n_fail = 0, n_blocked = 0, n_not_run = 0;
   std::vector<const TestCaseDef*> filtered;
   auto groups = test_plan_.setup_groups();
-
   for (const auto& c : test_plan_.cases) {
     CaseOutcome eff = sess.effective_outcome(c);
     if (eff == CaseOutcome::Pass) ++n_pass;
@@ -289,6 +430,294 @@ void App::tab_dev() {
     filtered.push_back(&c);
   }
 
+  const TestCaseDef* active = test_plan_.find(sess.active_case_id);
+  if (!active && !filtered.empty()) {
+    active = filtered.front();
+    sess.active_case_id = active->id;
+  }
+
+  // =========================================================================
+  // 2. ACTIVE CASE ON TOP (structured bands, full width, crisp alignments)
+  // =========================================================================
+  SectionLabel("ACTIVE CASE");
+  BeginCard("##dev_runner", {0, 0});
+  if (!active) {
+    TextWrappedDim("Select a case from the table below.");
+  } else {
+    const TestCaseDef& c = *active;
+    auto& cs = sess.state_for(c);
+    std::string why_blocked;
+    CaseOutcome eff = sess.effective_outcome(c, &why_blocked);
+
+    // --- Band A: Case Header & Boundaries ---
+    Title(c.title.c_str());
+    VSpace(2);
+    status_item(outcome_color(eff), outcome_label(eff), sc);
+    char case_meta[160];
+    std::snprintf(case_meta, sizeof case_meta, "%s   %s   %s%s",
+                  c.id.c_str(), kind_label(c.kind), c.setup_group.c_str(),
+                  c.preserves_order ? "   (order fixed)" : "");
+    ImGui::PushFont(fonts().mono, size::Small);
+    float cm_w = ImGui::CalcTextSize(case_meta).x;
+    ImGui::PopFont();
+    Flow(cm_w + 10 * sc);
+    ImGui::PushFont(fonts().mono, size::Small);
+    TextSmallWrappedDim("%s", case_meta);
+    ImGui::PopFont();
+
+    if (!c.claim_boundary.empty()) {
+      VSpace(4);
+      TextSmallWrappedDim("Scope boundary: %s", c.claim_boundary.c_str());
+    }
+    if (!c.known_stock_impact.empty()) {
+      VSpace(2);
+      TextColored(col::Warn, "Stock impact: %s", c.known_stock_impact.c_str());
+    }
+    if (eff == CaseOutcome::Blocked && !why_blocked.empty()) {
+      VSpace(4);
+      TextColored(col::Warn, "Blocked: %s", why_blocked.c_str());
+    }
+    if (!cs.fail_reason.empty()) {
+      VSpace(4);
+      TextColored(col::Bad, "Failure: %s", cs.fail_reason.c_str());
+    }
+
+    draw_divider(sc);
+
+    // --- Band B: Structured 4-Step Camera Pipeline ---
+    SectionLabel("CAMERA STEPS");
+    VSpace(4);
+    const bool can_cam = !b && cam_connected_;
+    const char* cam_why = b ? "Busy" : (!cam_connected_ ? "Connect camera first" : nullptr);
+    const bool can_apply = can_cam && sess.camera_trust != CameraTrust::Unknown;
+    const char* apply_why = !can_cam ? cam_why : (sess.camera_trust == CameraTrust::Unknown ? "Camera state unknown — run recovery first" : nullptr);
+
+    int pipe_cols = narrow_ ? 2 : 4;
+    if (ImGui::BeginTable("##cam_pipe", pipe_cols, ImGuiTableFlags_SizingStretchSame)) {
+      auto step_cell = [&](int col_i, const char* lbl, bool primary, bool enabled, const char* why,
+                           bool done, const std::function<void()>& on_click) {
+        if (col_i % pipe_cols == 0) ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(col_i % pipe_cols);
+        float cw = ImGui::GetContentRegionAvail().x;
+        bool clicked = primary ? PrimaryButton(lbl, {cw, 0}, enabled, why)
+                               : SecondaryButton(lbl, {cw, 0}, enabled, why);
+        if (clicked) on_click();
+        ImGui::PushFont(fonts().mono, size::Small);
+        const char* st_txt = done ? "Verified" : "Pending";
+        float tw = ImGui::CalcTextSize(st_txt).x;
+        if (cw > tw) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (cw - tw) * 0.5f);
+        ImGui::PushStyleColor(ImGuiCol_Text, done ? col::Ok : col::TextFaint);
+        ImGui::TextUnformatted(st_txt);
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+        if (narrow_ && col_i < 2) VSpace(4);
+      };
+
+      step_cell(0, "1. Verify stock", false, can_cam, cam_why, cs.baseline_verified, [&] {
+        dev_run_camera_op("Verify stock baseline (" + c.id + ")", [c](Camera& cam, TestSession& s) {
+          return s.verify_stock_baseline(cam, &c);
+        });
+      });
+      step_cell(1, "2. Apply & verify", true, can_apply, apply_why, cs.applied_ok, [&] {
+        dev_run_camera_op("Apply & verify (" + c.id + ")", [c](Camera& cam, TestSession& s) {
+          return s.apply_case(cam, c);
+        });
+      });
+      step_cell(2, "3. Re-read state", false, can_cam, cam_why, cs.readback_verified, [&] {
+        dev_run_camera_op("Read back (" + c.id + ")", [c](Camera& cam, TestSession& s) {
+          return s.readback_verify(cam, c);
+        });
+      });
+      step_cell(3, "4. Restore stock", false, can_cam, cam_why, cs.restored_verified, [&] {
+        dev_run_camera_op("Restore stock (" + c.id + ")", [c](Camera& cam, TestSession& s) {
+          return s.restore_stock(cam, &c);
+        });
+      });
+      ImGui::EndTable();
+    }
+
+    VSpace(6);
+    if (disclosure_row("##proc_steps_hdr", "Procedure steps", &dev_steps_open_, sc)) {
+      VSpace(4);
+      if (ImGui::BeginTable("##steps_tbl", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("who", ImGuiTableColumnFlags_WidthFixed, 92 * sc);
+        ImGui::TableSetupColumn("desc", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        for (size_t i = 0; i < c.steps.size(); ++i) {
+          auto it = test_plan_.step_templates.find(c.steps[i]);
+          bool is_auto = (it != test_plan_.step_templates.end() && it->second.automated);
+          const char* lbl = (it != test_plan_.step_templates.end()) ? it->second.label.c_str() : c.steps[i].c_str();
+          ImGui::TableNextRow();
+          ImGui::TableSetColumnIndex(0);
+          ImGui::PushFont(fonts().mono, size::Small);
+          TextColored(is_auto ? col::TextDim : col::Accent, "%zu. %s", i + 1, is_auto ? "Auto" : "Tester");
+          ImGui::PopFont();
+          ImGui::TableSetColumnIndex(1);
+          TextSmallWrappedDim("%s", lbl);
+        }
+        ImGui::EndTable();
+      }
+    }
+
+    draw_divider(sc);
+
+    // --- Band C: Clip Verification & Manual Observations ---
+    SectionLabel("CLIP EVIDENCE (FFPROBE / FFMPEG)");
+    VSpace(4);
+    if (SecondaryButton("Attach & verify clip...", {0, 0}, !b)) {
+      bool do_full = dev_full_decode_;
+      TestCaseDef c_copy = c;
+      show_dialog(false, [c_copy, do_full](App& a, std::string picked) {
+        if (picked.empty() || !a.test_session_) return;
+        TestSession snap = *a.test_session_;
+        a.jobs_.submit(
+            "Verifying clip (" + c_copy.id + ")",
+            [&a, snap, c_copy, p = fs::path(picked), do_full](JobContext& ctx) mutable -> Status {
+              ctx.progress("Hashing SHA-256 & running ffprobe...", -1.f);
+              auto res = snap.attach_and_verify_clip(c_copy, p, do_full);
+              if (!res) return err(res.error());
+              ctx.post([&a, snap = std::move(snap)]() mutable {
+                a.test_session_ = std::move(snap);
+              });
+              return {};
+            },
+            false, false);
+      });
+    }
+    Flow(CheckWidth("Full ffmpeg decode (for promotion)"));
+    Check("Full ffmpeg decode (for promotion)", &dev_full_decode_);
+
+    VSpace(4);
+    if (cs.clips.empty()) {
+      TextSmallDim(c.clip_required ? "No clip attached yet (required to pass)."
+                                   : "No clip attached (optional for this case).");
+    } else if (ImGui::BeginTable("##clips_ev_tbl", narrow_ ? 2 : 4,
+                                 ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+      ImGui::TableSetupColumn("File", ImGuiTableColumnFlags_WidthStretch, 1.3f);
+      ImGui::TableSetupColumn("Stream", ImGuiTableColumnFlags_WidthStretch, 1.5f);
+      if (!narrow_) {
+        ImGui::TableSetupColumn("SHA-256", ImGuiTableColumnFlags_WidthStretch, 1.1f);
+        ImGui::TableSetupColumn("Check", ImGuiTableColumnFlags_WidthFixed, 88 * sc);
+      }
+      ImGui::TableHeadersRow();
+      for (const auto& cl : cs.clips) {
+        bool cl_ok = cl.probe_ok && cl.failed_checks.empty() && (!cl.full_decode_ran || cl.full_decode_ok);
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::PushFont(fonts().mono, size::Small);
+        ImGui::TextUnformatted(cl.filename.c_str());
+        ImGui::PopFont();
+        ImGui::TableSetColumnIndex(1);
+        ImGui::PushFont(fonts().mono, size::Small);
+        TextSmallDim("%ux%u  %.2ffps  %.1fs  %s", cl.width, cl.height, cl.fps, cl.duration_s, cl.codec.c_str());
+        ImGui::PopFont();
+        if (!narrow_) {
+          ImGui::TableSetColumnIndex(2);
+          ImGui::PushFont(fonts().mono, size::Small);
+          TextSmallDim("%.12s...", cl.sha256.c_str());
+          ImGui::PopFont();
+          ImGui::TableSetColumnIndex(3);
+          ImGui::PushFont(fonts().mono, size::Small);
+          TextColored(cl_ok ? col::Ok : col::Bad, "%s",
+                      cl_ok ? (cl.full_decode_ran ? "Probe+Dec" : "Probe OK") : "Failed");
+          ImGui::PopFont();
+        }
+      }
+      ImGui::EndTable();
+    }
+
+    draw_divider(sc);
+
+    SectionLabel("MANUAL OBSERVATIONS");
+    VSpace(4);
+    if (!c.required_manual_checks.empty() &&
+        ImGui::BeginTable("##man_obs_tbl", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+      ImGui::TableSetupColumn("obs", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+      ImGui::TableSetupColumn("ctrl", ImGuiTableColumnFlags_WidthFixed, 178 * sc);
+      for (const auto& mname : c.required_manual_checks) {
+        ManualCheckVal mv = cs.manual_checks.count(mname) ? cs.manual_checks[mname] : ManualCheckVal::NotRun;
+        int cur_idx = (mv == ManualCheckVal::Pass) ? 0 : (mv == ManualCheckVal::Fail) ? 1 : 2;
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        float row_y = ImGui::GetCursorPosY();
+        ImGui::SetCursorPosY(row_y + (28 * sc - ImGui::GetTextLineHeight()) * 0.5f);
+        ImGui::TextUnformatted(mname.c_str());
+        ImGui::TableSetColumnIndex(1);
+        int picked = segmented_tri_state(mname.c_str(), cur_idx, sc);
+        if (picked == 0) sess.set_manual_check(c, mname, ManualCheckVal::Pass);
+        else if (picked == 1) sess.set_manual_check(c, mname, ManualCheckVal::Fail);
+        else if (picked == 2) sess.set_manual_check(c, mname, ManualCheckVal::NotRun);
+      }
+      ImGui::EndTable();
+    }
+    VSpace(6);
+    TextSmallDim("Observation notes");
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::InputTextWithHint("##man_notes", "Geometry, visual artifacts, audio sync, processing change...",
+                                 dev_case_notes_buf_, sizeof dev_case_notes_buf_)) {
+      cs.manual_notes = dev_case_notes_buf_;
+      (void)sess.save();
+    }
+
+    draw_divider(sc);
+
+    // --- Band D: Verdict Controls ---
+    SectionLabel("VERDICT");
+    VSpace(4);
+    TextSmallDim("Fail or blocked reason (optional)");
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##fail_reason", "Describe failure or blocking condition...",
+                             dev_fail_buf_, sizeof dev_fail_buf_);
+    VSpace(8);
+
+    std::string why_not;
+    bool pass_ok = sess.can_mark_pass(c, dev_full_decode_, &why_not);
+    if (PrimaryButton("Mark Pass", {0, 0}, pass_ok, why_not.c_str())) {
+      (void)sess.mark_pass(c, dev_full_decode_);
+    }
+    Flow(ButtonWidth("Mark Fail"));
+    if (DangerButton("Mark Fail", {0, 0}, true)) {
+      std::string r = dev_fail_buf_[0] ? std::string(dev_fail_buf_) : std::string("Failed on bench");
+      sess.mark_fail(c, r);
+    }
+    Flow(ButtonWidth("Mark Blocked"));
+    if (SecondaryButton("Mark Blocked", {0, 0}, true)) {
+      std::string r = dev_fail_buf_[0] ? std::string(dev_fail_buf_) : std::string("Blocked by setup/prerequisite");
+      sess.mark_blocked(c, r);
+    }
+    float next_w = ButtonWidth("Next case");
+    if (!narrow_ && ImGui::GetContentRegionAvail().x > next_w + 16 * sc) {
+      ImGui::SameLine();
+      RightAlign(next_w);
+    } else {
+      Flow(next_w);
+    }
+    if (SecondaryButton("Next case", {next_w, 0}, !filtered.empty())) {
+      for (size_t i = 0; i < filtered.size(); ++i) {
+        if (filtered[i]->id == c.id && i + 1 < filtered.size()) {
+          sess.active_case_id = filtered[i + 1]->id;
+          const auto* nst = sess.find_state(sess.active_case_id);
+          copy_str(dev_case_notes_buf_, sizeof dev_case_notes_buf_, nst ? nst->manual_notes : "");
+          copy_str(dev_fail_buf_, sizeof dev_fail_buf_, nst ? nst->fail_reason : "");
+          (void)sess.save();
+          break;
+        }
+      }
+    }
+    if (!pass_ok) {
+      VSpace(4);
+      TextSmallWrappedDim("Cannot mark Pass yet: %s", why_not.c_str());
+    }
+  }
+  EndCard();
+  VSpace(12);
+
+  // =========================================================================
+  // 3. TEST CASE TABLE BELOW (flush 50/50 filters + full-width table)
+  // =========================================================================
+  SectionLabel("TEST CASES");
+  BeginCard("##dev_table_card", {0, 0});
+
+  // Compact wrapping summary counts
   ImGui::PushFont(fonts().mono, size::Small);
   TextColored(col::Ok, "Pass %d", n_pass);
   ImGui::SameLine(0, 14 * sc);
@@ -296,284 +725,86 @@ void App::tab_dev() {
   ImGui::SameLine(0, 14 * sc);
   TextColored(n_blocked ? col::Warn : col::TextDim, "Blocked %d", n_blocked);
   ImGui::SameLine(0, 14 * sc);
-  TextDim("Not run %d   (showing %zu / %zu)", n_not_run, filtered.size(), test_plan_.cases.size());
+  TextDim("Not run %d   (%zu / %zu)", n_not_run, filtered.size(), test_plan_.cases.size());
   ImGui::PopFont();
-  VSpace(4);
+  VSpace(6);
 
+  // Flush full-width filter dropdowns (50/50 split on desktop, full width stacked on narrow!)
   static const char* kKindOpts[] = {"All kinds", "Patch effect", "Interactions", "Recording workflow", "Failure & recovery"};
-  ImGui::SetNextItemWidth(170 * sc);
-  ImGui::Combo("##dev_kind", &dev_kind_filter_, kKindOpts, 5);
-  ImGui::SameLine(0, 8 * sc);
-  ImGui::SetNextItemWidth(190 * sc);
   const char* cur_grp = (dev_group_filter_ == 0 || dev_group_filter_ > static_cast<int>(groups.size()))
                             ? "All setups"
                             : groups[static_cast<size_t>(dev_group_filter_ - 1)].c_str();
-  if (ImGui::BeginCombo("##dev_grp", cur_grp)) {
-    if (ImGui::Selectable("All setups", dev_group_filter_ == 0)) dev_group_filter_ = 0;
-    for (size_t i = 0; i < groups.size(); ++i) {
-      bool sel = (dev_group_filter_ == static_cast<int>(i + 1));
-      if (ImGui::Selectable(groups[i].c_str(), sel)) dev_group_filter_ = static_cast<int>(i + 1);
-    }
-    ImGui::EndCombo();
-  }
-  VSpace(6);
-
-  // =========================================================================
-  // 3. TWO-COLUMN WORKSPACE: CASE QUEUE (LEFT) + GUIDED CASE RUNNER (RIGHT)
-  // =========================================================================
-  const TestCaseDef* active = test_plan_.find(sess.active_case_id);
-  if (!active && !filtered.empty()) {
-    active = filtered.front();
-    sess.active_case_id = active->id;
-  }
-
-  if (ImGui::BeginTable("##dev_split", narrow_ ? 1 : 2, ImGuiTableFlags_SizingStretchProp)) {
-    if (!narrow_) {
-      ImGui::TableSetupColumn("queue", ImGuiTableColumnFlags_WidthStretch, 0.92f);
-      ImGui::TableSetupColumn("runner", ImGuiTableColumnFlags_WidthStretch, 1.38f);
-    }
+  if (ImGui::BeginTable("##dev_filters", narrow_ ? 1 : 2, ImGuiTableFlags_SizingStretchSame)) {
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
-
-    SectionLabel("TEST QUEUE");
-    BeginCard("##dev_queue", {0, narrow_ ? 240 * sc : 540 * sc});
-    if (ImGui::BeginChild("##q_scroll", {0, 0}, ImGuiChildFlags_None)) {
-      for (const TestCaseDef* cp : filtered) {
-        CaseOutcome eff = sess.effective_outcome(*cp);
-        bool is_sel = (active && active->id == cp->id);
-        ImGui::PushID(cp->id.c_str());
-        ImGui::PushFont(fonts().mono, size::Small);
-        ImGui::PushStyleColor(ImGuiCol_Text, outcome_color(eff));
-        ImGui::Text("[%s]", outcome_tag(eff));
-        ImGui::PopStyleColor();
-        ImGui::PopFont();
-        ImGui::SameLine(0, 6 * sc);
-        ImGui::PushFont(is_sel ? fonts().bold : fonts().body, size::Small);
-        if (ImGui::Selectable(cp->title.c_str(), is_sel)) {
-          sess.active_case_id = cp->id;
-          const auto* st = sess.find_state(cp->id);
-          copy_str(dev_case_notes_buf_, sizeof dev_case_notes_buf_, st ? st->manual_notes : "");
-          copy_str(dev_fail_buf_, sizeof dev_fail_buf_, st ? st->fail_reason : "");
-          (void)sess.save();
-          active = cp;
-        }
-        ImGui::PopFont();
-        ImGui::PopID();
-      }
-    }
-    ImGui::EndChild();
-    EndCard();
-
+    ImGui::SetNextItemWidth(-1);
+    ImGui::Combo("##dev_kind", &dev_kind_filter_, kKindOpts, 5);
     if (!narrow_) ImGui::TableSetColumnIndex(1);
-    else { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); VSpace(8); }
-
-    SectionLabel("ACTIVE CASE");
-    BeginCard("##dev_runner", {0, 0});
-    if (!active) {
-      TextWrappedDim("Select a case from the queue.");
-    } else {
-      const TestCaseDef& c = *active;
-      auto& cs = sess.state_for(c);
-      std::string why_blocked;
-      CaseOutcome eff = sess.effective_outcome(c, &why_blocked);
-
-      Title(c.title.c_str());
-      Badge(outcome_tag(eff), outcome_color(eff));
-      ImGui::SameLine(0, 8 * sc);
-      ImGui::AlignTextToFramePadding();
-      ImGui::PushFont(fonts().mono, size::Small);
-      TextSmallDim("%s   %s   %s%s", c.id.c_str(), to_string(c.kind), c.setup_group.c_str(),
-                   c.preserves_order ? "   [ORDER FIXED]" : "");
-      ImGui::PopFont();
-
-      if (!c.claim_boundary.empty()) {
-        VSpace(2);
-        TextSmallWrappedDim("Claim boundary: %s", c.claim_boundary.c_str());
+    else { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); VSpace(4); }
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##dev_grp", cur_grp)) {
+      if (ImGui::Selectable("All setups", dev_group_filter_ == 0)) dev_group_filter_ = 0;
+      for (size_t i = 0; i < groups.size(); ++i) {
+        bool sel = (dev_group_filter_ == static_cast<int>(i + 1));
+        if (ImGui::Selectable(groups[i].c_str(), sel)) dev_group_filter_ = static_cast<int>(i + 1);
       }
-      if (!c.known_stock_impact.empty()) {
-        TextColored(col::Warn, "Stock impact: %s", c.known_stock_impact.c_str());
-      }
-      if (eff == CaseOutcome::Blocked && !why_blocked.empty()) {
-        VSpace(2);
-        TextColored(col::Warn, "Blocked: %s", why_blocked.c_str());
-      }
-      if (!cs.fail_reason.empty()) {
-        VSpace(2);
-        TextColored(col::Bad, "Failure: %s", cs.fail_reason.c_str());
-      }
-
-      // Ordered Steps
-      VSpace(6);
-      SectionLabel("STEPS");
-      for (size_t i = 0; i < c.steps.size(); ++i) {
-        auto it = test_plan_.step_templates.find(c.steps[i]);
-        const char* tag = (it != test_plan_.step_templates.end() && it->second.automated) ? "AUTO" : "TESTER";
-        const char* lbl = (it != test_plan_.step_templates.end()) ? it->second.label.c_str() : c.steps[i].c_str();
-        ImGui::PushFont(fonts().mono, size::Small);
-        TextSmallDim("%zu. [%s]", i + 1, tag);
-        ImGui::PopFont();
-        ImGui::SameLine(0, 6 * sc);
-        TextSmallWrappedDim("%s", lbl);
-      }
-
-      // Production Camera Actions
-      VSpace(8);
-      SectionLabel("PRODUCTION CAMERA ACTIONS");
-      const bool can_cam = !b && cam_connected_;
-      const char* cam_why = b ? "Busy" : (!cam_connected_ ? "Connect camera first" : nullptr);
-
-      if (SecondaryButton("1. Stock Baseline", {0, 0}, can_cam, cam_why)) {
-        dev_run_camera_op("Verify stock baseline (" + c.id + ")", [c](Camera& cam, TestSession& s) {
-          return s.verify_stock_baseline(cam, &c);
-        });
-      }
-      ImGui::SameLine(0, 6 * sc);
-      const bool can_apply = can_cam && sess.camera_trust != CameraTrust::Unknown;
-      const char* apply_why = !can_cam ? cam_why : (sess.camera_trust == CameraTrust::Unknown ? "Camera state unknown — run Recovery first" : nullptr);
-      if (PrimaryButton("2. Apply & Verify", {0, 0}, can_apply, apply_why)) {
-        dev_run_camera_op("Apply & verify (" + c.id + ")", [c](Camera& cam, TestSession& s) {
-          return s.apply_case(cam, c);
-        });
-      }
-      ImGui::SameLine(0, 6 * sc);
-      if (SecondaryButton("3. Re-Read", {0, 0}, can_cam, cam_why)) {
-        dev_run_camera_op("Read back (" + c.id + ")", [c](Camera& cam, TestSession& s) {
-          return s.readback_verify(cam, c);
-        });
-      }
-      ImGui::SameLine(0, 6 * sc);
-      if (SecondaryButton("4. Restore Stock", {0, 0}, can_cam, cam_why)) {
-        dev_run_camera_op("Restore stock (" + c.id + ")", [c](Camera& cam, TestSession& s) {
-          return s.restore_stock(cam, &c);
-        });
-      }
-
-      VSpace(4);
-      ImGui::PushFont(fonts().mono, size::Small);
-      TextSmallDim("Baseline:%s   Applied:%s   Readback:%s   Restored:%s",
-                   cs.baseline_verified ? "OK" : "-",
-                   cs.applied_ok ? "OK" : "-",
-                   cs.readback_verified ? "OK" : "-",
-                   cs.restored_verified ? "OK" : "-");
-      ImGui::PopFont();
-
-      // Clip Verification Evidence
-      VSpace(8);
-      SectionLabel("CLIP EVIDENCE (FFPROBE / FFMPEG)");
-      ImGui::Checkbox("Full ffmpeg decode (required for promotion)", &dev_full_decode_);
-      if (SecondaryButton("Attach & Verify Clip...", {0, 0}, !b)) {
-        bool do_full = dev_full_decode_;
-        TestCaseDef c_copy = c;
-        show_dialog(false, [c_copy, do_full](App& a, std::string picked) {
-          if (picked.empty() || !a.test_session_) return;
-          TestSession snap = *a.test_session_;
-          a.jobs_.submit(
-              "Verifying clip (" + c_copy.id + ")",
-              [&a, snap, c_copy, p = fs::path(picked), do_full](JobContext& ctx) mutable -> Status {
-                ctx.progress("Hashing SHA-256 & running ffprobe...", -1.f);
-                auto res = snap.attach_and_verify_clip(c_copy, p, do_full);
-                if (!res) return err(res.error());
-                ctx.post([&a, snap = std::move(snap)]() mutable {
-                  a.test_session_ = std::move(snap);
-                });
-                return {};
-              },
-              false, false);
-        });
-      }
-      if (cs.clips.empty()) {
-        TextSmallDim(c.clip_required ? "No clip attached yet (required to pass)." : "No clip attached (optional for this case).");
-      } else {
-        for (const auto& cl : cs.clips) {
-          ImU32 cl_col = (cl.probe_ok && cl.failed_checks.empty() && (!cl.full_decode_ran || cl.full_decode_ok))
-                             ? col::Ok
-                             : col::Bad;
-          ImGui::PushFont(fonts().mono, size::Small);
-          TextColored(cl_col, "%s  %ux%u  %.2ffps  %.1fs  %.1fMbps  %s",
-                      cl.filename.c_str(), cl.width, cl.height, cl.fps, cl.duration_s, cl.bitrate_mbps, cl.codec.c_str());
-          TextSmallDim("  sha256 %.16s...  decode:%s",
-                       cl.sha256.c_str(),
-                       cl.full_decode_ran ? (cl.full_decode_ok ? "OK" : "FAIL") : "not run");
-          if (!cl.failed_checks.empty()) {
-            std::string fmsg;
-            for (const auto& fc : cl.failed_checks) { if (!fmsg.empty()) fmsg += ", "; fmsg += fc; }
-            TextColored(col::Bad, "  Failed checks: %s", fmsg.c_str());
-          }
-          ImGui::PopFont();
-        }
-      }
-
-      // Separate Manual Observations
-      VSpace(8);
-      SectionLabel("MANUAL OBSERVATIONS (RECORDED SEPARATELY)");
-      for (const auto& mname : c.required_manual_checks) {
-        ManualCheckVal mv = cs.manual_checks.count(mname) ? cs.manual_checks[mname] : ManualCheckVal::NotRun;
-        ImGui::PushID(mname.c_str());
-        ImGui::AlignTextToFramePadding();
-        TextSmallDim("%-22s", mname.c_str());
-        ImGui::SameLine(0, 8 * sc);
-        auto mbtn = [&](const char* lbl, ManualCheckVal target, ImU32 active_col) {
-          bool on = (mv == target);
-          if (on) ImGui::PushStyleColor(ImGuiCol_Button, (active_col & 0x00FFFFFF) | (90u << 24));
-          if (ImGui::SmallButton(lbl)) sess.set_manual_check(c, mname, target);
-          if (on) ImGui::PopStyleColor();
-        };
-        mbtn("Pass", ManualCheckVal::Pass, col::Ok);
-        ImGui::SameLine(0, 4 * sc);
-        mbtn("Fail", ManualCheckVal::Fail, col::Bad);
-        ImGui::SameLine(0, 4 * sc);
-        mbtn("Not run", ManualCheckVal::NotRun, col::TextDim);
-        ImGui::PopID();
-      }
-      ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-      if (ImGui::InputTextWithHint("##man_notes", "Manual observation notes (geometry, artifacts, sync)...",
-                                   dev_case_notes_buf_, sizeof dev_case_notes_buf_)) {
-        cs.manual_notes = dev_case_notes_buf_;
-        (void)sess.save();
-      }
-
-      // Verdict Controls (strictly gated by missing-evidence check!)
-      VSpace(8);
-      SectionLabel("CASE VERDICT");
-      std::string why_not;
-      bool pass_ok = sess.can_mark_pass(c, dev_full_decode_, &why_not);
-      if (PrimaryButton("Mark Pass", {0, 0}, pass_ok, why_not.c_str())) {
-        (void)sess.mark_pass(c, dev_full_decode_);
-      }
-      ImGui::SameLine(0, 8 * sc);
-      if (DangerButton("Mark Fail", {0, 0}, true)) {
-        std::string r = dev_fail_buf_[0] ? std::string(dev_fail_buf_) : std::string("Failed on bench");
-        sess.mark_fail(c, r);
-      }
-      ImGui::SameLine(0, 8 * sc);
-      if (SecondaryButton("Mark Blocked", {0, 0}, true)) {
-        std::string r = dev_fail_buf_[0] ? std::string(dev_fail_buf_) : std::string("Blocked by setup/prerequisite");
-        sess.mark_blocked(c, r);
-      }
-      ImGui::SameLine(0, 8 * sc);
-      if (SecondaryButton("Next Case ->", {0, 0}, !filtered.empty())) {
-        for (size_t i = 0; i < filtered.size(); ++i) {
-          if (filtered[i]->id == c.id && i + 1 < filtered.size()) {
-            sess.active_case_id = filtered[i + 1]->id;
-            const auto* nst = sess.find_state(sess.active_case_id);
-            copy_str(dev_case_notes_buf_, sizeof dev_case_notes_buf_, nst ? nst->manual_notes : "");
-            copy_str(dev_fail_buf_, sizeof dev_fail_buf_, nst ? nst->fail_reason : "");
-            (void)sess.save();
-            break;
-          }
-        }
-      }
-      if (!pass_ok) {
-        TextSmallWrappedDim("Cannot mark Pass yet: %s", why_not.c_str());
-      }
-      ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-      ImGui::InputTextWithHint("##fail_reason", "Fail / Blocked reason (optional)...",
-                               dev_fail_buf_, sizeof dev_fail_buf_);
+      ImGui::EndCombo();
     }
-    EndCard();
-
     ImGui::EndTable();
   }
+  VSpace(8);
+
+  ImGuiTableFlags kTbl = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                         ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_ScrollY;
+  int ncols = narrow_ ? 2 : 4;
+  if (ImGui::BeginTable("##cases_tbl", ncols, kTbl, {0, 320 * sc})) {
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 76 * sc);
+    ImGui::TableSetupColumn("Case",   ImGuiTableColumnFlags_WidthStretch, 2.4f);
+    if (!narrow_) {
+      ImGui::TableSetupColumn("Kind",  ImGuiTableColumnFlags_WidthStretch, 0.9f);
+      ImGui::TableSetupColumn("Setup", ImGuiTableColumnFlags_WidthStretch, 1.1f);
+    }
+    ImGui::TableHeadersRow();
+
+    for (const TestCaseDef* cp : filtered) {
+      CaseOutcome eff = sess.effective_outcome(*cp);
+      bool is_sel = (active && active->id == cp->id);
+      ImGui::TableNextRow();
+      if (is_sel) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, accent_alpha(28));
+      ImGui::PushID(cp->id.c_str());
+
+      ImGui::TableSetColumnIndex(0);
+      ImGui::PushFont(fonts().mono, size::Small);
+      ImGui::PushStyleColor(ImGuiCol_Text, outcome_color(eff));
+      if (ImGui::Selectable(outcome_label(eff), is_sel, ImGuiSelectableFlags_SpanAllColumns)) {
+        sess.active_case_id = cp->id;
+        const auto* st = sess.find_state(cp->id);
+        copy_str(dev_case_notes_buf_, sizeof dev_case_notes_buf_, st ? st->manual_notes : "");
+        copy_str(dev_fail_buf_, sizeof dev_fail_buf_, st ? st->fail_reason : "");
+        (void)sess.save();
+      }
+      ImGui::PopStyleColor();
+      ImGui::PopFont();
+
+      ImGui::TableSetColumnIndex(1);
+      ImGui::PushFont(is_sel ? fonts().bold : fonts().body, size::Small);
+      ImGui::TextUnformatted(cp->title.c_str());
+      ImGui::PopFont();
+
+      if (!narrow_) {
+        ImGui::TableSetColumnIndex(2);
+        TextSmallDim("%s", kind_label(cp->kind));
+        ImGui::TableSetColumnIndex(3);
+        ImGui::PushFont(fonts().mono, size::Small);
+        TextSmallDim("%s", cp->setup_group.c_str());
+        ImGui::PopFont();
+      }
+      ImGui::PopID();
+    }
+    ImGui::EndTable();
+  }
+  EndCard();
 }
 
 }  // namespace lb::ui

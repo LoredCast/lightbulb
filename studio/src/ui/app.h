@@ -208,6 +208,8 @@ class App {
   int dev_kind_filter_ = 0;
   int dev_group_filter_ = 0;
   bool dev_full_decode_ = true;
+  bool dev_cond_open_ = false;
+  bool dev_steps_open_ = true;
   char dev_card_buf_[128] = {}, dev_fs_buf_[32] = {}, dev_temp_buf_[32] = {}, dev_notes_buf_[256] = {};
   char dev_case_notes_buf_[512] = {}, dev_fail_buf_[256] = {};
 
