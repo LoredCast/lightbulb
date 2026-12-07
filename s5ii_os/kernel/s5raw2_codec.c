@@ -363,88 +363,74 @@ static inline int32_t iabs32(int32_t x)
     (nbits) -= 32U; \
 } while (0)
 
-static inline void blk16_pack_16_aligned(uint32_t bw, const uint32_t u[16],
-                                         uint8_t **wp_io, uint64_t *acc_io, uint32_t *nbits_io)
-{
-    if (bw == 0U) return;
-    uint8_t *wp    = *wp_io;
-    uint64_t acc   = *acc_io;
-    uint32_t nbits = *nbits_io;
-
-    if (bw == 1U) {
-        uint32_t v = (u[0])        | (u[1]  <<  1) | (u[2]  <<  2) | (u[3]  <<  3) |
-                     (u[4]  <<  4) | (u[5]  <<  5) | (u[6]  <<  6) | (u[7]  <<  7) |
-                     (u[8]  <<  8) | (u[9]  <<  9) | (u[10] << 10) | (u[11] << 11) |
-                     (u[12] << 12) | (u[13] << 13) | (u[14] << 14) | (u[15] << 15);
-        acc |= ((uint64_t)v << nbits);
-        nbits += 16U;
-        if (nbits >= 32U) BLK16_FLUSH32_A(wp, acc, nbits);
-    } else if (bw == 2U) {
-        uint32_t v = (u[0])        | (u[1]  <<  2) | (u[2]  <<  4) | (u[3]  <<  6) |
-                     (u[4]  <<  8) | (u[5]  << 10) | (u[6]  << 12) | (u[7]  << 14) |
-                     (u[8]  << 16) | (u[9]  << 18) | (u[10] << 20) | (u[11] << 22) |
-                     (u[12] << 24) | (u[13] << 26) | (u[14] << 28) | (u[15] << 30);
-        acc |= ((uint64_t)v << nbits);
-        nbits += 32U;
-        BLK16_FLUSH32_A(wp, acc, nbits);
-    } else if (bw == 3U) {
-        uint32_t lo = (u[0])       | (u[1]  <<  3) | (u[2]  <<  6) | (u[3]  <<  9) |
-                      (u[4] << 12) | (u[5]  << 15) | (u[6]  << 18) | (u[7]  << 21);
-        uint32_t hi = (u[8])       | (u[9]  <<  3) | (u[10] <<  6) | (u[11] <<  9) |
-                      (u[12]<< 12) | (u[13] << 15) | (u[14] << 18) | (u[15] << 21);
-        acc |= ((uint64_t)lo << nbits);
-        nbits += 24U;
-        if (nbits >= 32U) BLK16_FLUSH32_A(wp, acc, nbits);
-        acc |= ((uint64_t)hi << nbits);
-        nbits += 24U;
-        if (nbits >= 32U) BLK16_FLUSH32_A(wp, acc, nbits);
-    } else if (bw == 4U) {
-        uint32_t lo = (u[0])       | (u[1]  <<  4) | (u[2]  <<  8) | (u[3]  << 12) |
-                      (u[4] << 16) | (u[5]  << 20) | (u[6]  << 24) | (u[7]  << 28);
-        uint32_t hi = (u[8])       | (u[9]  <<  4) | (u[10] <<  8) | (u[11] << 12) |
-                      (u[12]<< 16) | (u[13] << 20) | (u[14] << 24) | (u[15] << 28);
-        acc |= ((uint64_t)lo << nbits);
-        nbits += 32U;
-        BLK16_FLUSH32_A(wp, acc, nbits);
-        acc |= ((uint64_t)hi << nbits);
-        nbits += 32U;
-        BLK16_FLUSH32_A(wp, acc, nbits);
-    } else if (bw == 5U) {
-        uint32_t a = (u[0]) | (u[1] << 5) | (u[2] << 10) | (u[3] << 15) | (u[4] << 20) | (u[5] << 25);
-        uint32_t b = (u[6]) | (u[7] << 5) | (u[8] << 10) | (u[9] << 15) | (u[10]<< 20) | (u[11]<< 25);
-        uint32_t c = (u[12])| (u[13]<< 5) | (u[14]<< 10) | (u[15]<< 15);
-        acc |= ((uint64_t)a << nbits); nbits += 30U;
-        if (nbits >= 32U) BLK16_FLUSH32_A(wp, acc, nbits);
-        acc |= ((uint64_t)b << nbits); nbits += 30U;
-        if (nbits >= 32U) BLK16_FLUSH32_A(wp, acc, nbits);
-        acc |= ((uint64_t)c << nbits); nbits += 20U;
-        if (nbits >= 32U) BLK16_FLUSH32_A(wp, acc, nbits);
-    } else if (bw == 6U) {
-        uint32_t a = (u[0]) | (u[1] << 6) | (u[2] << 12) | (u[3] << 18) | (u[4] << 24);
-        uint32_t b = (u[5]) | (u[6] << 6) | (u[7] << 12) | (u[8] << 18) | (u[9] << 24);
-        uint32_t c = (u[10])| (u[11]<< 6) | (u[12]<< 12) | (u[13]<< 18) | (u[14]<< 24);
-        acc |= ((uint64_t)a << nbits); nbits += 30U;
-        if (nbits >= 32U) BLK16_FLUSH32_A(wp, acc, nbits);
-        acc |= ((uint64_t)b << nbits); nbits += 30U;
-        if (nbits >= 32U) BLK16_FLUSH32_A(wp, acc, nbits);
-        acc |= ((uint64_t)c << nbits); nbits += 30U;
-        if (nbits >= 32U) BLK16_FLUSH32_A(wp, acc, nbits);
-        acc |= ((uint64_t)u[15] << nbits); nbits += 6U;
-        if (nbits >= 32U) BLK16_FLUSH32_A(wp, acc, nbits);
-    } else {
-        for (uint32_t i = 0; i < 16U; i += 2U) {
-            acc |= ((uint64_t)u[i] << nbits);
-            nbits += bw;
-            acc |= ((uint64_t)u[i + 1U] << nbits);
-            nbits += bw;
-            if (nbits >= 32U) BLK16_FLUSH32_A(wp, acc, nbits);
-        }
-    }
-
-    *wp_io    = wp;
-    *acc_io   = acc;
-    *nbits_io = nbits;
-}
+#define BLK16_PACK16_ALIGNED(bw, u, wp, acc, nbits) do { \
+    if ((bw) == 0U) { \
+    } else if ((bw) == 1U) { \
+        uint32_t _v = ((u)[0])        | ((u)[1]  <<  1) | ((u)[2]  <<  2) | ((u)[3]  <<  3) | \
+                      ((u)[4]  <<  4) | ((u)[5]  <<  5) | ((u)[6]  <<  6) | ((u)[7]  <<  7) | \
+                      ((u)[8]  <<  8) | ((u)[9]  <<  9) | ((u)[10] << 10) | ((u)[11] << 11) | \
+                      ((u)[12] << 12) | ((u)[13] << 13) | ((u)[14] << 14) | ((u)[15] << 15); \
+        (acc) |= ((uint64_t)_v << (nbits)); \
+        (nbits) += 16U; \
+        if ((nbits) >= 32U) BLK16_FLUSH32_A((wp), (acc), (nbits)); \
+    } else if ((bw) == 2U) { \
+        uint32_t _v = ((u)[0])        | ((u)[1]  <<  2) | ((u)[2]  <<  4) | ((u)[3]  <<  6) | \
+                      ((u)[4]  <<  8) | ((u)[5]  << 10) | ((u)[6]  << 12) | ((u)[7]  << 14) | \
+                      ((u)[8]  << 16) | ((u)[9]  << 18) | ((u)[10] << 20) | ((u)[11] << 22) | \
+                      ((u)[12] << 24) | ((u)[13] << 26) | ((u)[14] << 28) | ((u)[15] << 30); \
+        (acc) |= ((uint64_t)_v << (nbits)); \
+        (nbits) += 32U; \
+        BLK16_FLUSH32_A((wp), (acc), (nbits)); \
+    } else if ((bw) == 3U) { \
+        uint32_t _lo = ((u)[0])       | ((u)[1]  <<  3) | ((u)[2]  <<  6) | ((u)[3]  <<  9) | \
+                       ((u)[4] << 12) | ((u)[5]  << 15) | ((u)[6]  << 18) | ((u)[7]  << 21); \
+        uint32_t _hi = ((u)[8])       | ((u)[9]  <<  3) | ((u)[10] <<  6) | ((u)[11] <<  9) | \
+                       ((u)[12]<< 12) | ((u)[13] << 15) | ((u)[14] << 18) | ((u)[15] << 21); \
+        (acc) |= ((uint64_t)_lo << (nbits)); (nbits) += 24U; \
+        if ((nbits) >= 32U) BLK16_FLUSH32_A((wp), (acc), (nbits)); \
+        (acc) |= ((uint64_t)_hi << (nbits)); (nbits) += 24U; \
+        if ((nbits) >= 32U) BLK16_FLUSH32_A((wp), (acc), (nbits)); \
+    } else if ((bw) == 4U) { \
+        uint32_t _lo = ((u)[0])       | ((u)[1]  <<  4) | ((u)[2]  <<  8) | ((u)[3]  << 12) | \
+                       ((u)[4] << 16) | ((u)[5]  << 20) | ((u)[6]  << 24) | ((u)[7]  << 28); \
+        uint32_t _hi = ((u)[8])       | ((u)[9]  <<  4) | ((u)[10] <<  8) | ((u)[11] << 12) | \
+                       ((u)[12]<< 16) | ((u)[13] << 20) | ((u)[14] << 24) | ((u)[15] << 28); \
+        (acc) |= ((uint64_t)_lo << (nbits)); (nbits) += 32U; \
+        BLK16_FLUSH32_A((wp), (acc), (nbits)); \
+        (acc) |= ((uint64_t)_hi << (nbits)); (nbits) += 32U; \
+        BLK16_FLUSH32_A((wp), (acc), (nbits)); \
+    } else if ((bw) == 5U) { \
+        uint32_t _a = ((u)[0]) | ((u)[1] << 5) | ((u)[2] << 10) | ((u)[3] << 15) | ((u)[4] << 20) | ((u)[5] << 25); \
+        uint32_t _b = ((u)[6]) | ((u)[7] << 5) | ((u)[8] << 10) | ((u)[9] << 15) | ((u)[10]<< 20) | ((u)[11]<< 25); \
+        uint32_t _c = ((u)[12])| ((u)[13]<< 5) | ((u)[14]<< 10) | ((u)[15]<< 15); \
+        (acc) |= ((uint64_t)_a << (nbits)); (nbits) += 30U; \
+        if ((nbits) >= 32U) BLK16_FLUSH32_A((wp), (acc), (nbits)); \
+        (acc) |= ((uint64_t)_b << (nbits)); (nbits) += 30U; \
+        if ((nbits) >= 32U) BLK16_FLUSH32_A((wp), (acc), (nbits)); \
+        (acc) |= ((uint64_t)_c << (nbits)); (nbits) += 20U; \
+        if ((nbits) >= 32U) BLK16_FLUSH32_A((wp), (acc), (nbits)); \
+    } else if ((bw) == 6U) { \
+        uint32_t _a = ((u)[0]) | ((u)[1] << 6) | ((u)[2] << 12) | ((u)[3] << 18) | ((u)[4] << 24); \
+        uint32_t _b = ((u)[5]) | ((u)[6] << 6) | ((u)[7] << 12) | ((u)[8] << 18) | ((u)[9] << 24); \
+        uint32_t _c = ((u)[10])| ((u)[11]<< 6) | ((u)[12]<< 12) | ((u)[13]<< 18) | ((u)[14]<< 24); \
+        (acc) |= ((uint64_t)_a << (nbits)); (nbits) += 30U; \
+        if ((nbits) >= 32U) BLK16_FLUSH32_A((wp), (acc), (nbits)); \
+        (acc) |= ((uint64_t)_b << (nbits)); (nbits) += 30U; \
+        if ((nbits) >= 32U) BLK16_FLUSH32_A((wp), (acc), (nbits)); \
+        (acc) |= ((uint64_t)_c << (nbits)); (nbits) += 30U; \
+        if ((nbits) >= 32U) BLK16_FLUSH32_A((wp), (acc), (nbits)); \
+        (acc) |= ((uint64_t)(u)[15] << (nbits)); (nbits) += 6U; \
+        if ((nbits) >= 32U) BLK16_FLUSH32_A((wp), (acc), (nbits)); \
+    } else { \
+        for (uint32_t _i = 0; _i < 16U; _i += 2U) { \
+            (acc) |= ((uint64_t)(u)[_i] << (nbits)); \
+            (nbits) += (bw); \
+            (acc) |= ((uint64_t)(u)[_i + 1U] << (nbits)); \
+            (nbits) += (bw); \
+            if ((nbits) >= 32U) BLK16_FLUSH32_A((wp), (acc), (nbits)); \
+        } \
+    } \
+} while (0)
 
 static inline void blk16_pack_16_unaligned(uint32_t bw, const uint32_t u[16],
                                            uint8_t **wp_io, uint64_t *acc_io, uint32_t *nbits_io)
@@ -481,7 +467,7 @@ static inline void sample_row_stats(const uint16_t *row, uint32_t width,
 }
 
 /* Compile-time specialized aligned 64-bit-load LOSSLESS10 row encoder (shift=6, mask=0x3FF, half=0x200) */
-static size_t blk16_encode_row_ll10_fast(const uint16_t *row, uint32_t width, uint8_t *dst)
+static __attribute__((noinline)) size_t blk16_encode_row_ll10_fast(const uint16_t *row, uint32_t width, uint8_t *dst)
 {
     const uint32_t nb   = (width + 15U) / 16U;
     const uint32_t hb   = (nb + 1U) / 2U;
@@ -529,7 +515,7 @@ static size_t blk16_encode_row_ll10_fast(const uint16_t *row, uint32_t width, ui
         uint32_t bw = m ? (32U - (uint32_t)__builtin_clz(m)) : 0U;
         if ((b & 1U) == 0U) nib_cur = bw;
         else nib[b >> 1] = (uint8_t)(nib_cur | (bw << 4));
-        blk16_pack_16_aligned(bw, u, &wp, &acc, &nbits);
+        BLK16_PACK16_ALIGNED(bw, u, wp, acc, nbits);
     }
 
     if (x < width) {
@@ -571,7 +557,7 @@ static size_t blk16_encode_row_ll10_fast(const uint16_t *row, uint32_t width, ui
 }
 
 /* Compile-time specialized aligned 64-bit-load LUT16 noise-matched row encoder */
-static size_t blk16_encode_row_lut16_fast(const uint16_t *row, uint32_t width,
+static __attribute__((noinline)) size_t blk16_encode_row_lut16_fast(const uint16_t *row, uint32_t width,
                                           const uint16_t *lut, uint8_t code_bits,
                                           uint8_t *dst)
 {
@@ -623,7 +609,7 @@ static size_t blk16_encode_row_lut16_fast(const uint16_t *row, uint32_t width,
         uint32_t bw = m ? (32U - (uint32_t)__builtin_clz(m)) : 0U;
         if ((b & 1U) == 0U) nib_cur = bw;
         else nib[b >> 1] = (uint8_t)(nib_cur | (bw << 4));
-        blk16_pack_16_aligned(bw, u, &wp, &acc, &nbits);
+        BLK16_PACK16_ALIGNED(bw, u, wp, acc, nbits);
     }
 
     if (x < width) {
@@ -734,8 +720,8 @@ static size_t blk16_encode_row_generic(const uint16_t *row, uint32_t width,
         uint32_t bw = m ? (32U - (uint32_t)__builtin_clz(m)) : 0U;
         if ((b & 1U) == 0U) nib_cur = bw;
         else nib[b >> 1] = (uint8_t)(nib_cur | (bw << 4));
-        if (dst_aligned) blk16_pack_16_aligned(bw, u, &wp, &acc, &nbits);
-        else             blk16_pack_16_unaligned(bw, u, &wp, &acc, &nbits);
+        if (dst_aligned) { BLK16_PACK16_ALIGNED(bw, u, wp, acc, nbits); }
+        else             { blk16_pack_16_unaligned(bw, u, &wp, &acc, &nbits); }
     }
 
     if (x < width) {

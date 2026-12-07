@@ -1039,21 +1039,68 @@ static void raw_audrec_cb(const int16_t *pcm_s16, uint32_t frames, uint32_t samp
 }
 
 
+#define AW_SLOTS_MAX 8U  /* up to 8 x 4 MiB = 32 MiB non-blocking async SD write ring */
+
 typedef struct {
     int      fd;
-    uint8_t *stage[2];
-    size_t   stage_cap;
-    size_t   stage_len;
-    uint32_t stage_cur;
+    uint8_t *slot[AW_SLOTS_MAX];
+    uint32_t nslots;
+    size_t   slot_cap;
+    size_t   wr_len;
+    uint32_t wr_idx;
+    uint32_t rd_idx;
+    uint32_t queued;
     bool     async_inflight;
     uint64_t total_written;
     uint64_t sd_wait_ticks;
     int      io_err;
 } async_writer_t;
 
-static int aw_wait_inflight(async_writer_t *aw)
+static void aw_init(async_writer_t *aw, int fd, uint8_t *base, uint32_t nslots, size_t slot_cap,
+                    uint64_t prev_wait_ticks)
 {
-    if (!aw->async_inflight) return aw->io_err;
+    memset(aw, 0, sizeof(*aw));
+    if (nslots < 2U) nslots = 2U;
+    if (nslots > AW_SLOTS_MAX) nslots = AW_SLOTS_MAX;
+    aw->fd            = fd;
+    aw->nslots        = nslots;
+    aw->slot_cap      = slot_cap;
+    aw->sd_wait_ticks = prev_wait_ticks;
+    for (uint32_t i = 0; i < nslots; i++) {
+        aw->slot[i] = base + (size_t)i * slot_cap;
+    }
+}
+
+/* Non-blocking pump: reap a completed async write and immediately start the next queued slot. */
+static void aw_pump(async_writer_t *aw)
+{
+    if (!aw) return;
+    if (aw->async_inflight && !kern_broker_file_write_fd_async_busy()) {
+        size_t wrote = 0;
+        int rc = kern_broker_file_write_fd_async_wait(&wrote);
+        aw->async_inflight = false;
+        aw->total_written += wrote;
+        aw->rd_idx = (aw->rd_idx + 1U) % aw->nslots;
+        if (aw->queued > 0U) aw->queued--;
+        if (rc != 0 && aw->io_err == 0) aw->io_err = rc;
+    }
+    if (!aw->async_inflight && aw->queued > 0U && aw->io_err == 0 && aw->fd >= 1) {
+        int rc = kern_broker_file_write_fd_async_start(
+            aw->fd, aw->slot[aw->rd_idx], aw->slot_cap, (uint32_t)aw->slot_cap);
+        if (rc != 0) {
+            aw->io_err = rc;
+        } else {
+            aw->async_inflight = true;
+        }
+    }
+}
+
+static int aw_wait_one(async_writer_t *aw)
+{
+    if (!aw->async_inflight) {
+        aw_pump(aw);
+        if (!aw->async_inflight) return aw->io_err;
+    }
     uint64_t w0 = lantern_cntvct();
     size_t wrote = 0;
     int rc = kern_broker_file_write_fd_async_wait(&wrote);
@@ -1061,7 +1108,10 @@ static int aw_wait_inflight(async_writer_t *aw)
     if (w1 > w0) aw->sd_wait_ticks += (w1 - w0);
     aw->async_inflight = false;
     aw->total_written += wrote;
+    aw->rd_idx = (aw->rd_idx + 1U) % aw->nslots;
+    if (aw->queued > 0U) aw->queued--;
     if (rc != 0 && aw->io_err == 0) aw->io_err = rc;
+    aw_pump(aw);
     return aw->io_err;
 }
 
@@ -1071,24 +1121,22 @@ static int aw_append(async_writer_t *aw, const void *data, size_t len)
     if (aw->io_err != 0) return aw->io_err;
     const uint8_t *p = (const uint8_t *)data;
     while (len > 0U) {
-        size_t space = aw->stage_cap - aw->stage_len;
+        size_t space = aw->slot_cap - aw->wr_len;
         size_t take  = (len < space) ? len : space;
-        memcpy(aw->stage[aw->stage_cur] + aw->stage_len, p, take);
-        aw->stage_len += take;
-        p             += take;
-        len           -= take;
+        memcpy(aw->slot[aw->wr_idx] + aw->wr_len, p, take);
+        aw->wr_len += take;
+        p          += take;
+        len        -= take;
 
-        if (aw->stage_len == aw->stage_cap) {
-            if (aw_wait_inflight(aw) != 0) return aw->io_err;
-            int rc = kern_broker_file_write_fd_async_start(
-                aw->fd, aw->stage[aw->stage_cur], aw->stage_cap, (uint32_t)aw->stage_cap);
-            if (rc != 0) {
-                aw->io_err = rc;
-                return rc;
+        if (aw->wr_len == aw->slot_cap) {
+            aw->wr_idx = (aw->wr_idx + 1U) % aw->nslots;
+            aw->wr_len = 0U;
+            aw->queued++;
+            aw_pump(aw);
+            while (aw->queued >= aw->nslots && aw->io_err == 0) {
+                if (aw_wait_one(aw) != 0) return aw->io_err;
             }
-            aw->async_inflight = true;
-            aw->stage_cur ^= 1U;
-            aw->stage_len  = 0U;
+            if (aw->io_err != 0) return aw->io_err;
         }
     }
     return 0;
@@ -1096,16 +1144,19 @@ static int aw_append(async_writer_t *aw, const void *data, size_t len)
 
 static int aw_finish(async_writer_t *aw)
 {
-    int rc = aw_wait_inflight(aw);
-    if (rc == 0 && aw->stage_len > 0U) {
+    aw_pump(aw);
+    while ((aw->async_inflight || aw->queued > 0U) && aw->io_err == 0) {
+        if (aw_wait_one(aw) != 0) break;
+    }
+    if (aw->io_err == 0 && aw->wr_len > 0U) {
         uint64_t w0 = lantern_cntvct();
         size_t wrote = 0;
-        rc = kern_broker_file_write_fd_chunk(
-            aw->fd, aw->stage[aw->stage_cur], aw->stage_len, (uint32_t)aw->stage_cap, &wrote);
+        int rc = kern_broker_file_write_fd_chunk(
+            aw->fd, aw->slot[aw->wr_idx], aw->wr_len, (uint32_t)aw->slot_cap, &wrote);
         uint64_t w1 = lantern_cntvct();
         if (w1 > w0) aw->sd_wait_ticks += (w1 - w0);
         aw->total_written += wrote;
-        aw->stage_len = 0U;
+        aw->wr_len = 0U;
         if (rc != 0 && aw->io_err == 0) aw->io_err = rc;
     }
     return aw->io_err;
@@ -1580,9 +1631,10 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     res.height_lines = height;
 
     /* Partition LANTERN_FRAME_POOL dynamically:
-     * [0 .. 2*stage_cap)              : 2x 4 MiB async SD staging buffers
-     * [2*stage_cap .. +scratch_cap)   : single-frame encode scratch
-     * [ring_off .. g_raw_pool_cap)    : N full DMA Bayer frame banks */
+     * [0 .. stage_slots*stage_cap)    : 2..8 x 4 MiB async SD staging ring (up to 32 MiB in STREAM!)
+     * [+0 .. +scratch_cap)            : single-frame encode scratch
+     * [ring_off .. tail - aud_cap)    : N full DMA Bayer frame banks (2 for STREAM, up to 64 for BURST)
+     * [tail - aud_cap .. tail)        : synced 48 kHz 16-bit stereo PCM audio ring */
     size_t stage_cap = (g_raw_pool_cap >= 20U * 1048576U) ? (4U * 1048576U) : 16384U;
     size_t enc_bound = s5rv_codec_bound((s5rv_codec_t)cfg->codec_id, g.w_px, height);
     {
@@ -1597,42 +1649,41 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         if (band_bound > enc_bound) enc_bound = band_bound;
     }
     size_t scratch_cap = align_up_sz(enc_bound + 4096U, 4096U);
-    if (scratch_cap == 0U || (2U * stage_cap + scratch_cap) >= g_raw_pool_cap) {
+    size_t bank_bytes  = align_up_sz((size_t)g.pair_lsize * (size_t)g.h_half, 4096U);
+
+    /* Audio drains into S5AU chunks every 0.25 s, so 4 MiB (~21.8 s headroom) is ample and leaves
+     * up to 32 MiB (8 x 4 MiB) for the non-blocking SD write ring to absorb wear-leveling stalls! */
+    size_t aud_cap = 0U;
+    if (cfg->enable_audio) {
+        if (g_raw_pool_cap >= 48U * 1048576U) {
+            aud_cap = 4U * 1048576U;
+        } else if (g_raw_pool_cap >= 64U * 1024U) {
+            aud_cap = 32768U;
+        }
+    }
+
+    uint32_t stage_slots = 2U;
+    if (cfg->rec_mode == S5RV_REC_STREAM && g_raw_pool_cap >= 48U * 1048576U) {
+        size_t need_min = scratch_cap + 2U * bank_bytes + aud_cap + 4096U;
+        if (g_raw_pool_cap > need_min) {
+            uint32_t fit = (uint32_t)((g_raw_pool_cap - need_min) / stage_cap);
+            if (fit > AW_SLOTS_MAX) fit = AW_SLOTS_MAX;
+            if (fit >= 2U) stage_slots = fit;
+        }
+    }
+
+    size_t stage_total = (size_t)stage_slots * stage_cap;
+    if (scratch_cap == 0U || (stage_total + scratch_cap) >= g_raw_pool_cap) {
         snprintf(res.detail, sizeof(res.detail), "Frame pool too small for %ux%u", (unsigned)g.w_px, (unsigned)height);
         if (out) *out = res;
         return -12;
     }
 
-    /* Optional synced 48 kHz 16-bit stereo PCM staging buffer carved from pool tail:
-     * Up to 24 MiB in STREAM (~131 s zero-SD-overhead audio), 4 MiB in BURST (~21 s), 32 KiB host test. */
-    uint8_t *stage0   = g_raw_pool;
-    uint8_t *stage1   = g_raw_pool + stage_cap;
-    uint8_t *scratch  = g_raw_pool + 2U * stage_cap;
-    size_t   ring_off = align_up_sz(2U * stage_cap + scratch_cap, 4096U);
-    uint8_t *ring     = g_raw_pool + ring_off;
-    size_t   pool_rem = (ring_off < g_raw_pool_cap) ? (g_raw_pool_cap - ring_off) : 0U;
-    size_t   bank_bytes = align_up_sz((size_t)g.pair_lsize * (size_t)g.h_half, 4096U);
-
-    size_t aud_cap = 0U;
-    if (cfg->enable_audio) {
-        if (g_raw_pool_cap >= 48U * 1048576U) {
-            if (cfg->rec_mode == S5RV_REC_BURST) {
-                aud_cap = 4U * 1048576U;
-            } else {
-                static const size_t k_aud_tiers[4] = {
-                    24U * 1048576U, 16U * 1048576U, 8U * 1048576U, 4U * 1048576U
-                };
-                for (int t = 0; t < 4; t++) {
-                    if (pool_rem >= (2U * bank_bytes + k_aud_tiers[t])) {
-                        aud_cap = k_aud_tiers[t];
-                        break;
-                    }
-                }
-            }
-        } else if (g_raw_pool_cap >= 64U * 1024U) {
-            aud_cap = 32768U;
-        }
-    }
+    uint8_t *stage_base = g_raw_pool;
+    uint8_t *scratch    = g_raw_pool + stage_total;
+    size_t   ring_off   = align_up_sz(stage_total + scratch_cap, 4096U);
+    uint8_t *ring       = g_raw_pool + ring_off;
+    size_t   pool_rem   = (ring_off < g_raw_pool_cap) ? (g_raw_pool_cap - ring_off) : 0U;
     if (aud_cap > 0U && pool_rem < (2U * bank_bytes + aud_cap)) {
         aud_cap = 0U; /* Always guarantee >= 2 video DMA banks first */
     }
@@ -1745,11 +1796,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     strncpy(res.clip_path, actual_bin[0] ? actual_bin : bin_req, sizeof(res.clip_path) - 1);
 
     async_writer_t aw;
-    memset(&aw, 0, sizeof(aw));
-    aw.fd        = fd;
-    aw.stage[0]  = stage0;
-    aw.stage[1]  = stage1;
-    aw.stage_cap = stage_cap;
+    aw_init(&aw, fd, stage_base, stage_slots, stage_cap, 0ULL);
 
     uint64_t t_rec_start = lantern_cntvct();
     uint64_t t_seg_start = t_rec_start;
@@ -2050,29 +2097,36 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             }
             logical_bytes += sizeof(fr) + plen;
             if (audio_started) logical_bytes += aud_drain(&aw, &ad, false);
+            aw_pump(&aw);
 
             if (q_lvl >= 0 || s5r2_k_idx >= 0) {
                 /* Time this frame spent waiting for the card, smoothed over ~8 frames (writes
-                 * complete in 4 MiB chunks, so single frames are bursty). */
+                 * complete in 4 MiB chunks, so single frames are bursty). With a multi-slot
+                 * async ring, also watch ring fill past ~60% deadband so routine SD wear-leveling
+                 * stalls never pump quality while sustained card deficits step down smoothly
+                 * BEFORE the ring ever blocks! */
                 uint64_t period = sensor_hz_x100 ? (S5II_CNTVCT_HZ * 100ULL) / sensor_hz_x100 : S5II_CNTVCT_HZ / 24ULL;
                 uint64_t wd = aw.sd_wait_ticks - q_wait_prev;
                 q_wait_prev = aw.sd_wait_ticks;
                 q_wait_ema = (q_wait_ema * 7ULL + wd) / 8ULL;
                 bool missed = overruns != q_overruns_prev;
                 q_overruns_prev = overruns;
+                bool ring_high = (aw.nslots >= 4U) && (aw.queued * 5U >= aw.nslots * 3U);
+                bool ring_low  = (aw.queued <= 1U);
                 if (q_lvl >= 0) {
                     q_frames[q_lvl]++;
                     if (q_hold > 0U) {
                         q_hold--;
-                    } else if (q_lvl < 3 && (q_wait_ema > period / 8ULL || (missed && wd > 0ULL))) {
+                    } else if (q_lvl < 3 && (ring_high || q_wait_ema > period / 8ULL || (missed && wd > 0ULL))) {
                         q_lvl++;
                         q_downs++;
                         q_hold = 12U;
                         q_calm = 0U;
-                        lantern_log_printf("RAWREC: card behind (wait %u ms/frame) -> %s from F%u\n",
+                        lantern_log_printf("RAWREC: card behind (q=%u/%u wait %u ms/frame) -> %s from F%u\n",
+                                           (unsigned)aw.queued, (unsigned)aw.nslots,
                                            (unsigned)(q_wait_ema / S5II_TICKS_PER_MS),
                                            s5rv_codec_name((s5rv_codec_t)k_ladder[q_lvl]), (unsigned)frames);
-                    } else if (q_lvl > q_top && q_wait_ema < period / 64ULL) {
+                    } else if (q_lvl > q_top && ring_low && q_wait_ema < period / 64ULL) {
                         if (++q_calm >= 96U) {
                             q_lvl--;
                             q_calm = 0U;
@@ -2084,20 +2138,21 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                         q_calm = 0U;
                     }
                 } else {
-                    /* S5RAW 2 smooth continuous-k rate control (±1 ladder step ~ 0.15s, with deadband) */
+                    /* S5RAW 2 smooth continuous-k rate control (±1 ladder step ~ 0.15s, with ~60% ring deadband) */
                     if (q_hold > 0U) {
                         q_hold--;
                     } else if (s5r2_k_idx < (int32_t)(S5R2_K_STEPS - 1U) &&
-                               (q_wait_ema > period / 8ULL || (missed && wd > 0ULL))) {
+                               (ring_high || q_wait_ema > period / 8ULL || (missed && wd > 0ULL))) {
                         s5r2_k_idx++;
                         q_downs++;
                         q_hold = 8U;
                         q_calm = 0U;
-                        lantern_log_printf("RAWREC: S5R2 smooth step -> k=%u.%02us from F%u\n",
+                        lantern_log_printf("RAWREC: S5R2 smooth step (q=%u/%u) -> k=%u.%02us from F%u\n",
+                                           (unsigned)aw.queued, (unsigned)aw.nslots,
                                            (unsigned)(s5r2_k_ladder[s5r2_k_idx] / 1000U),
                                            (unsigned)((s5r2_k_ladder[s5r2_k_idx] % 1000U) / 10U),
                                            (unsigned)frames);
-                    } else if (s5r2_k_idx > s5r2_k_top && q_wait_ema < period / 64ULL) {
+                    } else if (s5r2_k_idx > s5r2_k_top && ring_low && q_wait_ema < period / 64ULL) {
                         if (++q_calm >= 64U) {
                             s5r2_k_idx--;
                             q_calm = 0U;
@@ -2219,12 +2274,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 strncpy(res.clip_path, actual_bin[0] ? actual_bin : bin_req, sizeof(res.clip_path) - 1);
 
                 uint64_t prev_wait = aw.sd_wait_ticks;
-                memset(&aw, 0, sizeof(aw));
-                aw.fd            = fd;
-                aw.stage[0]      = stage0;
-                aw.stage[1]      = stage1;
-                aw.stage_cap     = stage_cap;
-                aw.sd_wait_ticks = prev_wait;
+                aw_init(&aw, fd, stage_base, stage_slots, stage_cap, prev_wait);
 
                 t_seg_start = lantern_cntvct();
                 seg_frames  = 0U;
