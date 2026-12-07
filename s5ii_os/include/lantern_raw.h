@@ -50,6 +50,13 @@ typedef enum {
 #define S5RV_FLAG_PAYLOAD_CRC     (1U << 0)
 #define S5RV_FLAG_SPLIT_CONT      (1U << 1)
 #define S5RV_FLAG_AUDIO_CHUNKS    (1U << 2) /* S5AU audio chunks are interleaved with frames */
+#define S5RV_FLAG_DPCM_XBLK       (1U << 3) /* DPCM blocks predict their first pixels from the previous block */
+/* The S5II sensor saturates at ~63995 (16-bit), 3999 in the codecs' 12-bit domain. */
+#define S5RV_CLIP_12B               3984U
+/* Frame header flags (s5rv_frame_hdr_t.flags) */
+#define S5RV_FRAME_FLAG_CRC         (1U << 0)
+#define S5RV_FRAME_CODEC_SHIFT      8U     /* bits 8..11: this frame's codec + 1 (0 = the file's codec) */
+#define S5RV_FRAME_CODEC_MASK       (0xFU << S5RV_FRAME_CODEC_SHIFT)
 #define S5RV_DEFAULT_SPLIT_BYTES  3758096384ULL /* 3.5 GiB safe FAT32 rollover threshold */
 #define S5RV_SPLIT_NEVER          0xFFFFFFFFFFFFFFFFULL /* one file per take (exFAT) */
 #define S5RV_AUDIO_RATE_HZ        48000U
@@ -84,7 +91,7 @@ typedef struct {
 typedef struct {
     uint32_t hist16[16];     /* 16-bin true-RAW monochrome histogram (0..4095) */
     uint32_t sample_count;   /* total sampled Bayer pixels */
-    uint32_t clipped_count;  /* sampled pixels with 12-bit >= 4048 */
+    uint32_t clipped_count;  /* sampled pixels with 12-bit >= S5RV_CLIP_12B */
     uint16_t clip_pct_x10;   /* 0..1000 = 0.0% .. 100.0% highlight clip */
     uint16_t peak_12b;       /* peak 12-bit sensor value observed */
 } s5rv_exposure_stats_t;
@@ -160,6 +167,21 @@ size_t   s5rv_codec_encode(s5rv_codec_t codec,
 int      s5rv_codec_decode(s5rv_codec_t codec,
                            const uint8_t *in, size_t in_len,
                            uint16_t *dst_u16, uint32_t width, uint32_t height);
+
+int      s5rv_codec_decode_ex(s5rv_codec_t codec, uint32_t flags,
+                              const uint8_t *in, size_t in_len,
+                              uint16_t *dst_u16, uint32_t width, uint32_t height);
+
+/* Block-16 DPCM codecs (LOSSLESS12, LOG6/7/8/9) can be encoded in row bands, e.g. one band per
+ * CPU core: each row is self-contained, so bands concatenated in row order equal a whole-frame
+ * encode. row_bound is the room one row may need (band buffers are sized rows * row_bound). */
+bool     s5rv_codec_is_dpcm(s5rv_codec_t codec);
+size_t   s5rv_codec_row_bound(s5rv_codec_t codec, uint32_t width);
+size_t   s5rv_codec_encode_rows(s5rv_codec_t codec, uint32_t flags,
+                                const uint16_t *src_u16, uint32_t width, uint32_t y0, uint32_t y1,
+                                uint32_t row_stride_bytes,
+                                uint8_t *out, size_t out_cap,
+                                s5rv_exposure_stats_t *stats_out, bool keepalive);
 
 const char *s5rv_codec_name(s5rv_codec_t codec);
 const char *s5rv_crop_name(s5rv_crop_t crop);

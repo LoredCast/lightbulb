@@ -337,7 +337,16 @@ _S5RV_LUT_6TO12 = _build_pwl_dec_lut([(64, 3), (256, 4), (512, 5), (1536, 6), (4
 _S5RV_LUT_9TO12 = _build_pwl_dec_lut([(64, 0), (192, 1), (448, 2), (960, 3), (4096, 4)], 512)
 
 
-def decode_s5rv_payload(codec_id: int, payload: bytes, width: int, height: int) -> bytes:
+S5RV_FLAG_DPCM_XBLK = 1 << 3  # file header: DPCM continues across 16-pixel blocks
+
+
+def frame_codec(parsed: dict, frame_flags: int) -> int:
+    """AUTO quality clips: frame flags bits 8..11 hold the frame's codec + 1 (0 = the file's)."""
+    c = (frame_flags >> 8) & 0xF
+    return c - 1 if c else parsed["codec_id"]
+
+
+def decode_s5rv_payload(codec_id: int, payload: bytes, width: int, height: int, file_flags: int = 0) -> bytes:
     """Decode any S5RV v1 codec payload into tightly-packed 16-bit LE linear Bayer pixels."""
     if codec_id == 0:  # RAW16
         need = width * height * 2
@@ -375,6 +384,8 @@ def decode_s5rv_payload(codec_id: int, payload: bytes, width: int, height: int) 
     nb = (width + 15) // 16
     hb = (nb + 1) // 2
     lut = {3: _S5RV_LUT_8TO12, 4: _S5RV_LUT_9TO12, 7: _S5RV_LUT_7TO12, 8: _S5RV_LUT_6TO12}.get(codec_id)
+    xblk = bool(file_flags & S5RV_FLAG_DPCM_XBLK)
+    mid = 1 << (bits - 1)
 
     out = bytearray(width * height * 2)
     pos = 0
@@ -388,6 +399,7 @@ def decode_s5rv_payload(codec_id: int, payload: bytes, width: int, height: int) 
         pos += hb
         acc = 0
         nbits = 0
+        pv0 = pv1 = mid  # cross-block DPCM: the previous block's last two codes
 
         for b in range(nb):
             x0 = b * 16
@@ -411,7 +423,8 @@ def decode_s5rv_payload(codec_id: int, payload: bytes, width: int, height: int) 
                 if h > bits + 1:
                     raise ValueError(f"Invalid S5RV residual width k={h}")
                 mask_b = max_code
-                for i in range(2):
+                first = 0 if xblk else 2
+                for i in range(first):
                     while nbits < bits:
                         if pos >= nlen:
                             raise ValueError("Truncated S5RV literal")
@@ -422,11 +435,11 @@ def decode_s5rv_payload(codec_id: int, payload: bytes, width: int, height: int) 
                     acc >>= bits
                     nbits -= bits
                 if h == 0:
-                    for i in range(2, z):
-                        vals[i] = vals[i - 2]
+                    for i in range(first, z):
+                        vals[i] = vals[i - 2] if i >= 2 else (pv0 if i == 0 else pv1)
                 else:
                     mask_k = (1 << h) - 1
-                    for i in range(2, z):
+                    for i in range(first, z):
                         while nbits < h:
                             if pos >= nlen:
                                 raise ValueError("Truncated S5RV residual")
@@ -437,11 +450,13 @@ def decode_s5rv_payload(codec_id: int, payload: bytes, width: int, height: int) 
                         acc >>= h
                         nbits -= h
                         d = (u >> 1) ^ (-(u & 1))
-                        s = vals[i - 2] + d
+                        s = (vals[i - 2] if i >= 2 else (pv0 if i == 0 else pv1)) + d
                         if s < 0 or s > max_code:
                             raise ValueError(f"S5RV DPCM sample out of range: {s}")
                         vals[i] = s
 
+            if z >= 2:
+                pv0, pv1 = vals[z - 2], vals[z - 1]
             if lut is not None:
                 for i in range(z):
                     struct.pack_into("<H", out, dst_off, (lut[vals[i]] << 4) & 0xFFFF)
@@ -541,6 +556,7 @@ def parse_s5rv_clip(data: bytes) -> Dict[str, Any]:
         "cfa": S5RV_CFA_NAMES.get(cfa, "RGGB"),
         "codec_id": codec_id,
         "codec": S5RV_CODEC_NAMES.get(codec_id, f"ID{codec_id}"),
+        "file_flags": flags,
         "rec_mode": rec_mode,
         "crop_id": crop_id,
         "cntvct_hz": hz,
@@ -1001,7 +1017,7 @@ def cmd_unpack_clip(args: argparse.Namespace) -> int:
 
     manifest_frames = []
     for fr in frames:
-        pix16 = decode_s5rv_payload(parsed["codec_id"], fr["payload"], w, h)
+        pix16 = decode_s5rv_payload(frame_codec(parsed, fr["flags"]), fr["payload"], w, h, parsed["file_flags"])
         dng_path = out_dir / f"{stem}_{fr['seq']:06d}.dng"
         write_dng_16bit(
             dng_path, pix16, w, h, bits=16, cfa_pattern=cfa_bytes,
