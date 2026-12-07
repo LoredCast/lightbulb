@@ -4,6 +4,7 @@
 #include "ui/app.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cstdio>
 #include <cstring>
 
@@ -93,18 +94,15 @@ bool disclosure_row(const char* id, const char* label, bool* open, float sc) {
   return *open;
 }
 
-// Simple inline status indicator (subtle dot + plain text, zero colored pill background).
+// Simple inline status text (color carries state — no dots, no pill background).
 void status_item(ImU32 color, const char* text, float sc) {
   ImVec2 p = ImGui::GetCursorScreenPos();
   ImGui::PushFont(fonts().bold, size::Small);
   ImVec2 ts = ImGui::CalcTextSize(text);
   float h = std::max(ts.y, 18 * sc);
-  float r = 3.8f * sc;
-  float total_w = r * 2.f + 7 * sc + ts.x;
   auto* dl = ImGui::GetWindowDrawList();
-  dl->AddCircleFilled({p.x + r, p.y + h * 0.5f}, r, color);
-  dl->AddText({p.x + r * 2.f + 7 * sc, p.y + (h - ts.y) * 0.5f}, color, text);
-  ImGui::Dummy({total_w, h});
+  dl->AddText({p.x, p.y + (h - ts.y) * 0.5f}, color, text);
+  ImGui::Dummy({ts.x, h});
   ImGui::PopFont();
 }
 
@@ -266,12 +264,12 @@ void App::tab_dev() {
   ImU32 tier_col = sess.tier == EvidenceTier::Physical ? col::Ok : col::Warn;
 
   BeginCard("##dev_header", {0, 0}, sess.camera_trust == CameraTrust::Unknown);
-  // Wrapping status strip (never clips or overflows on 360 dp phones!)
+  // Wrapping status strip (color text only — no dots, no pills, never overflows on phones)
   status_item(trust_col, trust_lbl, sc);
   ImGui::PushFont(fonts().bold, size::Small);
-  float tier_w = 18 * sc + ImGui::CalcTextSize(tier_lbl).x;
+  float tier_w = ImGui::CalcTextSize(tier_lbl).x;
   ImGui::PopFont();
-  Flow(tier_w + 8 * sc);
+  Flow(tier_w + 16 * sc);
   status_item(tier_col, tier_lbl, sc);
 
   char sess_meta[96];
@@ -280,7 +278,7 @@ void App::tab_dev() {
   ImGui::PushFont(fonts().mono, size::Small);
   float sm_w = ImGui::CalcTextSize(sess_meta).x;
   ImGui::PopFont();
-  Flow(sm_w + 8 * sc);
+  Flow(sm_w + 14 * sc);
   ImGui::PushFont(fonts().mono, size::Small);
   TextSmallDim("%s", sess_meta);
   ImGui::PopFont();
@@ -363,35 +361,53 @@ void App::tab_dev() {
   if (disclosure_row("##bench_cond_hdr", "Bench conditions & build info", &dev_cond_open_, sc)) {
     VSpace(6);
     bool cond_changed = false;
-    // Clean stacked labels above full-width inputs: ZERO right-edge overflow!
-    if (ImGui::BeginTable("##cond_grid", narrow_ ? 1 : 3, ImGuiTableFlags_SizingStretchProp)) {
-      if (!narrow_) {
+    // Flush full-width inputs: NoPadOuterX aligns left/right edges identically with Bench notes,
+    // and separate label/input rows keep Card, Filesystem, and Ambient temp on the exact same baseline.
+    if (!narrow_) {
+      if (ImGui::BeginTable("##cond_grid", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoPadOuterX)) {
         ImGui::TableSetupColumn("c0", ImGuiTableColumnFlags_WidthStretch, 2.2f);
         ImGui::TableSetupColumn("c1", ImGuiTableColumnFlags_WidthStretch, 0.9f);
         ImGui::TableSetupColumn("c2", ImGuiTableColumnFlags_WidthStretch, 0.9f);
+
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0); TextSmallDim("Card / SSD model");
+        ImGui::TableSetColumnIndex(1); TextSmallDim("Filesystem");
+        ImGui::TableSetColumnIndex(2); TextSmallDim("Ambient temp");
+
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        cond_changed |= ImGui::InputTextWithHint("##card_model", "e.g. Angelbird V90 256GB", dev_card_buf_, sizeof dev_card_buf_);
+        ImGui::TableSetColumnIndex(1);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        cond_changed |= ImGui::InputTextWithHint("##media_fs", "exFAT", dev_fs_buf_, sizeof dev_fs_buf_);
+        ImGui::TableSetColumnIndex(2);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        cond_changed |= ImGui::InputTextWithHint("##ambient_c", "22C", dev_temp_buf_, sizeof dev_temp_buf_);
+        ImGui::EndTable();
       }
-      ImGui::TableNextRow();
-      ImGui::TableSetColumnIndex(0);
+    } else {
       TextSmallDim("Card / SSD model");
-      ImGui::SetNextItemWidth(-1);
+      ImGui::SetNextItemWidth(-FLT_MIN);
       cond_changed |= ImGui::InputTextWithHint("##card_model", "e.g. Angelbird V90 256GB", dev_card_buf_, sizeof dev_card_buf_);
-
-      if (!narrow_) ImGui::TableSetColumnIndex(1);
-      else { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); VSpace(4); }
-      TextSmallDim("Filesystem");
-      ImGui::SetNextItemWidth(-1);
-      cond_changed |= ImGui::InputTextWithHint("##media_fs", "exFAT", dev_fs_buf_, sizeof dev_fs_buf_);
-
-      if (!narrow_) ImGui::TableSetColumnIndex(2);
-      else { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); VSpace(4); }
-      TextSmallDim("Ambient temp");
-      ImGui::SetNextItemWidth(-1);
-      cond_changed |= ImGui::InputTextWithHint("##ambient_c", "22C", dev_temp_buf_, sizeof dev_temp_buf_);
-      ImGui::EndTable();
+      VSpace(4);
+      if (ImGui::BeginTable("##cond_grid_m", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0); TextSmallDim("Filesystem");
+        ImGui::TableSetColumnIndex(1); TextSmallDim("Ambient temp");
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        cond_changed |= ImGui::InputTextWithHint("##media_fs", "exFAT", dev_fs_buf_, sizeof dev_fs_buf_);
+        ImGui::TableSetColumnIndex(1);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        cond_changed |= ImGui::InputTextWithHint("##ambient_c", "22C", dev_temp_buf_, sizeof dev_temp_buf_);
+        ImGui::EndTable();
+      }
     }
     VSpace(6);
     TextSmallDim("Bench notes");
-    ImGui::SetNextItemWidth(-1);
+    ImGui::SetNextItemWidth(-FLT_MIN);
     cond_changed |= ImGui::InputTextWithHint("##bench_notes", "Lens, power source, thermal fan setting...",
                                              dev_notes_buf_, sizeof dev_notes_buf_);
     if (cond_changed) {
@@ -493,7 +509,7 @@ void App::tab_dev() {
     const char* apply_why = !can_cam ? cam_why : (sess.camera_trust == CameraTrust::Unknown ? "Camera state unknown — run recovery first" : nullptr);
 
     int pipe_cols = narrow_ ? 2 : 4;
-    if (ImGui::BeginTable("##cam_pipe", pipe_cols, ImGuiTableFlags_SizingStretchSame)) {
+    if (ImGui::BeginTable("##cam_pipe", pipe_cols, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
       auto step_cell = [&](int col_i, const char* lbl, bool primary, bool enabled, const char* why,
                            bool done, const std::function<void()>& on_click) {
         if (col_i % pipe_cols == 0) ImGui::TableNextRow();
@@ -734,14 +750,14 @@ void App::tab_dev() {
   const char* cur_grp = (dev_group_filter_ == 0 || dev_group_filter_ > static_cast<int>(groups.size()))
                             ? "All setups"
                             : groups[static_cast<size_t>(dev_group_filter_ - 1)].c_str();
-  if (ImGui::BeginTable("##dev_filters", narrow_ ? 1 : 2, ImGuiTableFlags_SizingStretchSame)) {
+  if (ImGui::BeginTable("##dev_filters", narrow_ ? 1 : 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
-    ImGui::SetNextItemWidth(-1);
+    ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::Combo("##dev_kind", &dev_kind_filter_, kKindOpts, 5);
     if (!narrow_) ImGui::TableSetColumnIndex(1);
     else { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); VSpace(4); }
-    ImGui::SetNextItemWidth(-1);
+    ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::BeginCombo("##dev_grp", cur_grp)) {
       if (ImGui::Selectable("All setups", dev_group_filter_ == 0)) dev_group_filter_ = 0;
       for (size_t i = 0; i < groups.size(); ++i) {

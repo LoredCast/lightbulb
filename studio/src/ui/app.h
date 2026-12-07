@@ -238,6 +238,7 @@ class App {
   float settings_form_h_ = 0;
   bool narrow_ = false;          // column < 640 px: stack side-by-side layouts
   bool compact_ = false;         // column < 470 px: phone-sized, single column everything
+  int last_scrolled_tab_ = -1;   // tracks active tab to scroll horizontal tab bar into view
   uint64_t dismissed_outcome_ = 0;
   Clock::time_point outcome_seen_{};
   uint64_t outcome_seen_seq_ = 0;

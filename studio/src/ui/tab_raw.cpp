@@ -11,6 +11,7 @@
 #include <cstring>
 #include <fstream>
 
+#include "core/card_io.h"
 #include "imgui.h"
 #include "ui/theme.h"
 #include "ui/widgets.h"
@@ -361,13 +362,21 @@ uint32_t wav_u32(const uint8_t* p) {
 // per 4096B DMA page) so existing recordings play in exact 1:1 lip sync!
 std::optional<RawAudioPcm> load_wav_pcm(const fs::path& path, double expected_vid_sec) {
   if (path.empty()) return std::nullopt;
-  std::ifstream f(path, std::ios::binary | std::ios::ate);
-  if (!f) return std::nullopt;
-  auto fsz = static_cast<size_t>(f.tellg());
-  if (fsz < 44 || fsz > 256ULL * 1024 * 1024) return std::nullopt;
-  f.seekg(0);
-  std::vector<uint8_t> buf(fsz);
-  if (!f.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(fsz))) return std::nullopt;
+  std::vector<uint8_t> buf;
+  if (auto* b = card_backend(path)) {
+    auto r = b->read(path.generic_string(), 256ULL * 1024 * 1024);
+    if (!r || r->size() < 44) return std::nullopt;
+    buf.assign(r->begin(), r->end());
+  } else {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) return std::nullopt;
+    auto fsz = static_cast<size_t>(f.tellg());
+    if (fsz < 44 || fsz > 256ULL * 1024 * 1024) return std::nullopt;
+    f.seekg(0);
+    buf.resize(fsz);
+    if (!f.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(fsz))) return std::nullopt;
+  }
+  const size_t fsz = buf.size();
   if (std::memcmp(buf.data(), "RIFF", 4) != 0 || std::memcmp(buf.data() + 8, "WAVE", 4) != 0) return std::nullopt;
 
   uint16_t audio_fmt = 0, ch = 0, bps = 0;
@@ -1458,209 +1467,195 @@ void App::tab_raw() {
   }
 
   // =========================================================================
-  // 2. BALANCED 2-COLUMN WORKSPACE: CLIP LIBRARY (LEFT) + DAVINCI EXPORT (RIGHT)
+  // 2. FULL-WIDTH CLIP LIBRARY, FOLLOWED BY DAVINCI RESOLVE EXPORT BELOW
   // =========================================================================
-  // Auto-resize cards vertically (internal clip table has fixed height when scrolling)
-  // so export options and checkboxes NEVER overflow or get clipped!
-  if (ImGui::BeginTable("##raw_mid", narrow_ ? 1 : 2, ImGuiTableFlags_SizingStretchProp)) {
-    if (!narrow_) {
-      ImGui::TableSetupColumn("lib", ImGuiTableColumnFlags_WidthStretch, 1.38f);
-      ImGui::TableSetupColumn("exp", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    }
-    ImGui::TableNextRow();
-    ImGui::TableSetColumnIndex(0);
+  SectionLabel("CLIP LIBRARY");
+  BeginCard("raw_lib", {0, 0});
+  if (SecondaryButton("Open .BIN...", {0, 0}, !busy())) pick_raw_clip();
+  ImGui::SameLine(0, 8 * sc);
+  if (SecondaryButton(user_scan_ ? "Scanning" : "Rescan", {ButtonWidth("Scanning"), 0}, !user_scan_)) scan_cards(false);
+  if (card) {
+    ImGui::SameLine(0, 10 * sc);
+    ImGui::AlignTextToFramePadding();
+    TextSmallDim("Card: %s", card->vol.label.c_str());
+  }
+  if (!raw_clip_error_.empty()) {
+    VSpace(4);
+    TextColored(col::Bad, "%s", raw_clip_error_.c_str());
+  }
+  VSpace(6);
+  if (sd_clips && !sd_clips->empty()) {
+    // Deterministic table height — ZERO ScrollY feedback loop, ZERO sliced header row!
+    bool need_scroll = sd_clips->size() > 6;
+    ImGuiTableFlags kTbl = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                           ImGuiTableFlags_SizingStretchProp |
+                           (need_scroll ? ImGuiTableFlags_ScrollY : ImGuiTableFlags_None);
+    float tbl_h = need_scroll ? 180.0f * sc : 0.0f;
+    if (ImGui::BeginTable("##clips_tbl", 5, kTbl, {0, tbl_h})) {
+      if (need_scroll) ImGui::TableSetupScrollFreeze(0, 1);
+      ImGui::TableSetupColumn("Clip",   ImGuiTableColumnFlags_WidthStretch, 1.25f);
+      ImGui::TableSetupColumn("Raster", ImGuiTableColumnFlags_WidthStretch, 1.35f);
+      ImGui::TableSetupColumn("Codec",  ImGuiTableColumnFlags_WidthStretch, 1.15f);
+      ImGui::TableSetupColumn("FPS",    ImGuiTableColumnFlags_WidthFixed, 56 * sc);
+      ImGui::TableSetupColumn("Size",   ImGuiTableColumnFlags_WidthFixed, 82 * sc);
+      ImGui::TableHeadersRow();
 
-    SectionLabel("CLIP LIBRARY");
-    BeginCard("raw_lib", {0, 0});
-    if (SecondaryButton("Open .BIN...", {0, 0}, !busy())) pick_raw_clip();
-    ImGui::SameLine(0, 8 * sc);
-    if (SecondaryButton(user_scan_ ? "Scanning" : "Rescan", {ButtonWidth("Scanning"), 0}, !user_scan_)) scan_cards(false);
-    if (card) {
-      ImGui::SameLine(0, 10 * sc);
-      ImGui::AlignTextToFramePadding();
-      TextSmallDim("Card: %s", card->vol.label.c_str());
+      for (size_t i = 0; i < sd_clips->size(); ++i) {
+        const auto& cl = (*sd_clips)[i];
+        bool is_open = (raw_clip_ && raw_clip_->info.path == cl.path);
+        ImGui::TableNextRow();
+        if (is_open) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, accent_alpha(28));
+        ImGui::TableSetColumnIndex(0);
+        ImGui::PushFont(is_open ? fonts().bold : fonts().body, size::Small);
+        char sel_lbl[64];
+        std::snprintf(sel_lbl, sizeof sel_lbl, "%s%s##c%zu", is_open ? "> " : "  ", cl.name.c_str(), i);
+        if (ImGui::Selectable(sel_lbl, is_open, ImGuiSelectableFlags_SpanAllColumns)) {
+          open_raw_clip(cl.path);
+        }
+        ImGui::PopFont();
+        ImGui::TableSetColumnIndex(1);
+        ImGui::PushFont(fonts().mono, size::Small);
+        ImGui::Text("%ux%u (%uf)", cl.width, cl.height, static_cast<unsigned>(cl.frame_count));
+        ImGui::PopFont();
+        ImGui::TableSetColumnIndex(2);
+        ImGui::PushFont(fonts().body, size::Small);
+        ImGui::TextUnformatted(cl.codec_name.c_str());
+        ImGui::PopFont();
+        ImGui::TableSetColumnIndex(3);
+        char fps_s[16];
+        std::snprintf(fps_s, sizeof fps_s, "%.1f", cl.fps_measured);
+        right_aligned_mono(fps_s);
+        ImGui::TableSetColumnIndex(4);
+        right_aligned_mono(human_bytes(cl.file_bytes).c_str());
+      }
+      ImGui::EndTable();
     }
-    if (!raw_clip_error_.empty()) {
-      VSpace(4);
-      TextColored(col::Bad, "%s", raw_clip_error_.c_str());
+  } else {
+    TextSmallWrappedDim("No RAW*.BIN clips on SD card yet. Record on camera in Lightbulb OS -> RAW VIDEO, or click Open .BIN...");
+  }
+  EndCard();
+  VSpace(10);
+
+  // --- Full-width DaVinci Resolve CinemaDNG 1.4 Export (stacked below Clip Library) ---
+  SectionLabel("DAVINCI RESOLVE CINEMADNG 1.4");
+  BeginCard("raw_exp", {0, 0});
+  if (raw_clip_) {
+    const auto& info = raw_clip_->info;
+    int n_sel = std::max(1, raw_trim_out_ - raw_trim_in_ + 1);
+    uint64_t est_bytes = static_cast<uint64_t>(n_sel) * info.width * info.height * 2ULL;
+
+    if (ImGui::BeginTable("##exp_spec", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoPadOuterX)) {
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn(); TextSmallDim("Trim Range");
+      ImGui::TableNextColumn();
+      char rng[48];
+      std::snprintf(rng, sizeof rng, "%d – %d (%d f)", raw_trim_in_, raw_trim_out_, n_sel);
+      right_aligned_mono(rng);
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn(); TextSmallDim("Est. Output");
+      ImGui::TableNextColumn();
+      std::string osz = "~" + human_bytes(est_bytes);
+      right_aligned_mono(osz.c_str());
+      ImGui::EndTable();
     }
     VSpace(6);
-    if (sd_clips && !sd_clips->empty()) {
-      // Deterministic table height — ZERO ScrollY feedback loop, ZERO sliced header row!
-      bool need_scroll = sd_clips->size() > 5;
-      ImGuiTableFlags kTbl = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
-                             ImGuiTableFlags_SizingStretchProp |
-                             (need_scroll ? ImGuiTableFlags_ScrollY : ImGuiTableFlags_None);
-      float tbl_h = need_scroll ? 144.0f * sc : 0.0f;
-      if (ImGui::BeginTable("##clips_tbl", 5, kTbl, {0, tbl_h})) {
-        if (need_scroll) ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("Clip",   ImGuiTableColumnFlags_WidthStretch, 1.25f);
-        ImGui::TableSetupColumn("Raster", ImGuiTableColumnFlags_WidthStretch, 1.35f);
-        ImGui::TableSetupColumn("Codec",  ImGuiTableColumnFlags_WidthStretch, 1.15f);
-        ImGui::TableSetupColumn("FPS",    ImGuiTableColumnFlags_WidthFixed, 48 * sc);
-        ImGui::TableSetupColumn("Size",   ImGuiTableColumnFlags_WidthFixed, 74 * sc);
-        ImGui::TableHeadersRow();
 
-        for (size_t i = 0; i < sd_clips->size(); ++i) {
-          const auto& cl = (*sd_clips)[i];
-          bool is_open = (raw_clip_ && raw_clip_->info.path == cl.path);
-          ImGui::TableNextRow();
-          if (is_open) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, accent_alpha(28));
-          ImGui::TableSetColumnIndex(0);
-          ImGui::PushFont(is_open ? fonts().bold : fonts().body, size::Small);
-          char sel_lbl[64];
-          std::snprintf(sel_lbl, sizeof sel_lbl, "%s%s##c%zu", is_open ? "> " : "  ", cl.name.c_str(), i);
-          if (ImGui::Selectable(sel_lbl, is_open, ImGuiSelectableFlags_SpanAllColumns)) {
-            open_raw_clip(cl.path);
+    static const char* kFpsLabels[] = {
+        "Auto (measured / snap)",
+        "23.976 fps (24000/1001)",
+        "24.000 fps (24/1)",
+        "25.000 fps (25/1)",
+        "29.970 fps (30000/1001)",
+        "30.000 fps (30/1)",
+    };
+    TextSmallDim("Export Frame Rate");
+    if (ImGui::IsItemHovered()) Tooltip("Sets CinemaDNG TIFF FrameRate tag (51044) read by DaVinci Resolve");
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    ImGui::Combo("##exp_fps", &raw_export_fps_idx_, kFpsLabels, 6);
+
+    // Audio sidecar row (auto-detected RAWnnn.WAV or user-attached external WAV)
+    fs::path active_wav = !raw_attached_wav_.empty() ? raw_attached_wav_ : info.audio_wav_path;
+    double clip_fps = info.fps_measured > 0.5 ? info.fps_measured : 24.0;
+    double clip_sec = raw_clip_->frames.size() >= 2 ? static_cast<double>(raw_clip_->frames.size() - 1) / clip_fps : 0.0;
+    ImGui::AlignTextToFramePadding();
+    if (info.audio_in_clip && raw_attached_wav_.empty()) {
+      TextColored(col::Ok, "Audio: in clip (48 kHz%s)", info.audio_gaps ? ", with gaps" : "");
+    } else if (!active_wav.empty()) {
+      TextColored(col::Ok, "Audio: %s", active_wav.filename().string().c_str());
+      ImGui::SameLine(0, 8 * sc);
+      if (!raw_attached_wav_.empty() && LinkButton("Clear")) {
+        raw_attached_wav_.clear();
+        raw_load_audio_async(info.audio_wav_path, clip_sec);
+      }
+    } else {
+      TextSmallDim("Audio: none");
+      ImGui::SameLine(0, 8 * sc);
+      if (LinkButton("Attach .WAV...")) {
+        show_dialog(false, [clip_sec](App& a, std::string p) {
+          if (!p.empty()) {
+            a.raw_attached_wav_ = fs::path(p);
+            a.raw_load_audio_async(a.raw_attached_wav_, clip_sec);
           }
-          ImGui::PopFont();
-          ImGui::TableSetColumnIndex(1);
-          ImGui::PushFont(fonts().mono, size::Small);
-          ImGui::Text("%ux%u (%uf)", cl.width, cl.height, static_cast<unsigned>(cl.frame_count));
-          ImGui::PopFont();
-          ImGui::TableSetColumnIndex(2);
-          ImGui::PushFont(fonts().body, size::Small);
-          ImGui::TextUnformatted(cl.codec_name.c_str());
-          ImGui::PopFont();
-          ImGui::TableSetColumnIndex(3);
-          char fps_s[16];
-          std::snprintf(fps_s, sizeof fps_s, "%.1f", cl.fps_measured);
-          right_aligned_mono(fps_s);
-          ImGui::TableSetColumnIndex(4);
-          right_aligned_mono(human_bytes(cl.file_bytes).c_str());
-        }
-        ImGui::EndTable();
+        });
       }
-    } else {
-      TextSmallWrappedDim("No RAW*.BIN clips on SD card yet. Record on camera in Lightbulb OS -> RAW VIDEO, or click Open .BIN...");
     }
-    EndCard();
 
-    // --- Right: DaVinci Resolve CinemaDNG 1.4 Export ---
-    if (!narrow_) ImGui::TableSetColumnIndex(1);
-    else { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); VSpace(10); }
-
-    SectionLabel("DAVINCI RESOLVE CINEMADNG 1.4");
-    BeginCard("raw_exp", {0, 0});
-    if (raw_clip_) {
-      const auto& info = raw_clip_->info;
-      int n_sel = std::max(1, raw_trim_out_ - raw_trim_in_ + 1);
-      uint64_t est_bytes = static_cast<uint64_t>(n_sel) * info.width * info.height * 2ULL;
-
-      if (ImGui::BeginTable("##exp_spec", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn(); TextSmallDim("Trim Range");
-        ImGui::TableNextColumn();
-        char rng[48];
-        std::snprintf(rng, sizeof rng, "%d – %d (%d f)", raw_trim_in_, raw_trim_out_, n_sel);
-        right_aligned_mono(rng);
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn(); TextSmallDim("Est. Output");
-        ImGui::TableNextColumn();
-        std::string osz = "~" + human_bytes(est_bytes);
-        right_aligned_mono(osz.c_str());
-        ImGui::EndTable();
-      }
-      VSpace(6);
-
-      static const char* kFpsLabels[] = {
-          "Auto (measured / snap)",
-          "23.976 fps (24000/1001)",
-          "24.000 fps (24/1)",
-          "25.000 fps (25/1)",
-          "29.970 fps (30000/1001)",
-          "30.000 fps (30/1)",
-      };
-      TextSmallDim("Export Frame Rate");
-      if (ImGui::IsItemHovered()) Tooltip("Sets CinemaDNG TIFF FrameRate tag (51044) read by DaVinci Resolve");
-      ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-      ImGui::Combo("##exp_fps", &raw_export_fps_idx_, kFpsLabels, 6);
-
-      // Audio sidecar row (auto-detected RAWnnn.WAV or user-attached external WAV)
-      fs::path active_wav = !raw_attached_wav_.empty() ? raw_attached_wav_ : info.audio_wav_path;
-      double clip_fps = info.fps_measured > 0.5 ? info.fps_measured : 24.0;
-      double clip_sec = raw_clip_->frames.size() >= 2 ? static_cast<double>(raw_clip_->frames.size() - 1) / clip_fps : 0.0;
-      ImGui::AlignTextToFramePadding();
-      if (info.audio_in_clip && raw_attached_wav_.empty()) {
-        TextColored(col::Ok, "Audio: in clip (48 kHz%s)", info.audio_gaps ? ", with gaps" : "");
-      } else if (!active_wav.empty()) {
-        TextColored(col::Ok, "Audio: %s", active_wav.filename().string().c_str());
-        ImGui::SameLine(0, 8 * sc);
-        if (!raw_attached_wav_.empty() && LinkButton("Clear")) {
-          raw_attached_wav_.clear();
-          raw_load_audio_async(info.audio_wav_path, clip_sec);
-        }
-      } else {
-        TextSmallDim("Audio: none");
-        ImGui::SameLine(0, 8 * sc);
-        if (LinkButton("Attach .WAV...")) {
-          show_dialog(false, [clip_sec](App& a, std::string p) {
-            if (!p.empty()) {
-              a.raw_attached_wav_ = fs::path(p);
-              a.raw_load_audio_async(a.raw_attached_wav_, clip_sec);
-            }
-          });
-        }
-      }
-
+    VSpace(4);
+    if (Check("Write audio (.wav)", &raw_export_audio_)) {
+      settings_.raw_export_audio = raw_export_audio_;
+      save_settings();
+    }
+    if (ImGui::IsItemHovered()) Tooltip("Cut to the exported frames, sample-aligned to the first one");
+    Flow(CheckWidth("Fill dropped frames") + 12 * sc);
+    if (Check("Fill dropped frames", &raw_export_fill_gaps_)) {
+      settings_.raw_export_fill_gaps = raw_export_fill_gaps_;
+      save_settings();
+    }
+    if (ImGui::IsItemHovered()) Tooltip("Repeats the previous frame where the camera dropped one, so picture and sound stay in sync");
+    VSpace(6);
+    auto jv = jobs_.view();
+    bool exporting_raw = jv.busy && jv.title.rfind("Exporting CinemaDNG", 0) == 0;
+    if (exporting_raw) {
+      std::string st = jv.stage.empty() ? "Decoding Bayer frames..." : jv.stage;
+      if (jv.fraction >= 0.0f) st += "  (" + std::to_string(int(jv.fraction * 100.0f)) + "%)";
+      TextSmallDim("%s", st.c_str());
+      VSpace(3);
+      Progress(jv.fraction, {ImGui::GetContentRegionAvail().x, 8 * sc});
       VSpace(4);
-      if (Check("Write audio (.wav)", &raw_export_audio_)) {
-        settings_.raw_export_audio = raw_export_audio_;
-        save_settings();
-      }
-      if (ImGui::IsItemHovered()) Tooltip("Cut to the exported frames, sample-aligned to the first one");
-      if (Check("Fill dropped frames", &raw_export_fill_gaps_)) {
-        settings_.raw_export_fill_gaps = raw_export_fill_gaps_;
-        save_settings();
-      }
-      if (ImGui::IsItemHovered()) Tooltip("Repeats the previous frame where the camera dropped one, so picture and sound stay in sync");
-      VSpace(6);
-      auto jv = jobs_.view();
-      bool exporting_raw = jv.busy && jv.title.rfind("Exporting CinemaDNG", 0) == 0;
-      if (exporting_raw) {
-        std::string st = jv.stage.empty() ? "Decoding Bayer frames..." : jv.stage;
-        if (jv.fraction >= 0.0f) st += "  (" + std::to_string(int(jv.fraction * 100.0f)) + "%)";
-        TextSmallDim("%s", st.c_str());
-        VSpace(3);
-        Progress(jv.fraction, {ImGui::GetContentRegionAvail().x, 8 * sc});
-        VSpace(4);
-        if (SecondaryButton("Cancel Export", {0, 0})) jobs_.cancel();
-      } else if (PrimaryButton("Export CinemaDNG Sequence...", {ImGui::GetContentRegionAvail().x, 0}, !busy())) {
-        RawExportOptions opt;
-        auto [fn, fd] = export_fps_preset(raw_export_fps_idx_);
-        opt.fps_num = fn;
-        opt.fps_den = fd;
-        opt.start_frame = static_cast<uint32_t>(raw_trim_in_);
-        opt.end_frame   = static_cast<uint32_t>(raw_trim_out_ + 1);
-        opt.audio_wav_path = raw_attached_wav_;  // the clip's own audio unless a WAV was attached
-        opt.write_audio = raw_export_audio_;
-        opt.fill_gaps = raw_export_fill_gaps_;
-        opt.wb_gain_r = raw_preview_.wb_gain_r;  // what the player shows is what Resolve gets as shot
-        opt.wb_gain_b = raw_preview_.wb_gain_b;
-        export_raw_clip(info, opt);
-      }
-
-      if (last_raw_export_) {
-        VSpace(4);
-        TextColored(col::Ok, "Exported %u f (%d/%d fps%s, %s)",
-                    static_cast<unsigned>(last_raw_export_->frames_exported),
-                    last_raw_export_->fps_num, last_raw_export_->fps_den,
-                    last_raw_export_->audio_copied ? " + WAV" : "",
-                    human_bytes(last_raw_export_->bytes_written).c_str());
-        if (last_raw_export_->frames_repeated > 0)
-          TextSmallWrappedDim("%u dropped frame%s filled with the previous frame, so the sequence keeps real time.",
-                              static_cast<unsigned>(last_raw_export_->frames_repeated),
-                              last_raw_export_->frames_repeated == 1 ? "" : "s");
-        ImGui::SameLine(0, 8 * sc);
-        if (LinkButton("Copy path")) copy_text(last_raw_export_->out_dir.string(), "CinemaDNG folder path");
-      }
-    } else {
-      TextSmallWrappedDim("Select a clip from the library or open a .BIN file to configure and export a DaVinci Resolve-ready Panasonic DC-S5M2 CinemaDNG 1.4 sequence.");
+      if (SecondaryButton("Cancel Export", {0, 0})) jobs_.cancel();
+    } else if (PrimaryButton("Export CinemaDNG Sequence...", {ImGui::GetContentRegionAvail().x, 0}, !busy())) {
+      RawExportOptions opt;
+      auto [fn, fd] = export_fps_preset(raw_export_fps_idx_);
+      opt.fps_num = fn;
+      opt.fps_den = fd;
+      opt.start_frame = static_cast<uint32_t>(raw_trim_in_);
+      opt.end_frame   = static_cast<uint32_t>(raw_trim_out_ + 1);
+      opt.audio_wav_path = raw_attached_wav_;  // the clip's own audio unless a WAV was attached
+      opt.write_audio = raw_export_audio_;
+      opt.fill_gaps = raw_export_fill_gaps_;
+      opt.wb_gain_r = raw_preview_.wb_gain_r;  // what the player shows is what Resolve gets as shot
+      opt.wb_gain_b = raw_preview_.wb_gain_b;
+      export_raw_clip(info, opt);
     }
-    EndCard();
 
-    ImGui::EndTable();
+    if (last_raw_export_) {
+      VSpace(4);
+      TextColored(col::Ok, "Exported %u f (%d/%d fps%s, %s)",
+                  static_cast<unsigned>(last_raw_export_->frames_exported),
+                  last_raw_export_->fps_num, last_raw_export_->fps_den,
+                  last_raw_export_->audio_copied ? " + WAV" : "",
+                  human_bytes(last_raw_export_->bytes_written).c_str());
+      if (last_raw_export_->frames_repeated > 0)
+        TextSmallWrappedDim("%u dropped frame%s filled with the previous frame, so the sequence keeps real time.",
+                            static_cast<unsigned>(last_raw_export_->frames_repeated),
+                            last_raw_export_->frames_repeated == 1 ? "" : "s");
+      ImGui::SameLine(0, 8 * sc);
+      if (LinkButton("Copy path")) copy_text(last_raw_export_->out_dir.string(), "CinemaDNG folder path");
+    }
+  } else {
+    TextSmallWrappedDim("Select a clip from the library or open a .BIN file to configure and export a DaVinci Resolve-ready Panasonic DC-S5M2 CinemaDNG 1.4 sequence.");
   }
+  EndCard();
 
   // =========================================================================
   // 3. SCIENTIFIC TELEMETRY TABLE & FRAME PACING FIGURE

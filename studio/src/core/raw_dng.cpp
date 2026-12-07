@@ -16,6 +16,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#ifdef __ANDROID__
+#include "platform/platform_android.h"
+#endif
 
 #include "nlohmann/json.hpp"
 
@@ -583,6 +586,19 @@ Result<ClipWalk> walk_clip(const fs::path& clip_path, bool keep_frames) {
 }  // namespace
 
 Result<std::unique_ptr<RawFileReader>> RawFileReader::open(const fs::path& p) {
+#ifdef __ANDROID__
+  {
+    std::string ps = p.generic_string();
+    if (ps.rfind("content://", 0) == 0) {
+      int fd = platform::android_open_content_fd(ps);
+      if (fd < 0) return err("Could not open selected Android file");
+      struct stat fs_st {};
+      uint64_t size = 0;
+      if (::fstat(fd, &fs_st) == 0 && fs_st.st_size > 0) size = static_cast<uint64_t>(fs_st.st_size);
+      return std::unique_ptr<RawFileReader>(std::make_unique<FdReader>(fd, size));
+    }
+  }
+#endif
   if (auto* b = card_backend(p)) {
 #ifndef _WIN32
     auto st = b->stat(p.generic_string());
@@ -678,14 +694,22 @@ std::vector<RawClipInfo> scan_sd_raw_clips(const fs::path& sd_root) {
   std::vector<Ent> ents;
   std::vector<std::string> names_upper;
   if (auto* b = card_backend(data_dir)) {
-    for (auto& e : b->list(data_dir.generic_string())) {
+    fs::path scan_dir = data_dir;
+    auto listed = b->list(scan_dir.generic_string());
+    if (listed.empty()) {
+      // Fallback when Android OEM blocked card root and user selected DATA folder directly
+      scan_dir = sd_root;
+      listed = b->list(scan_dir.generic_string());
+    }
+    for (auto& e : listed) {
       if (e.dir) continue;
-      ents.push_back({data_dir / e.name, e.size, e.mtime_ms});
+      ents.push_back({scan_dir / e.name, e.size, e.mtime_ms});
     }
   } else {
     std::error_code ec;
-    if (!fs::is_directory(data_dir, ec)) return out;
-    for (auto& ent : fs::directory_iterator(data_dir, ec)) {
+    fs::path scan_dir = fs::is_directory(data_dir, ec) ? data_dir : sd_root;
+    if (!fs::is_directory(scan_dir, ec)) return out;
+    for (auto& ent : fs::directory_iterator(scan_dir, ec)) {
       std::error_code sec;
       if (!ent.is_regular_file(sec)) continue;
       uint64_t fsz = ent.file_size(sec);

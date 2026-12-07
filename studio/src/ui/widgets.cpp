@@ -269,8 +269,11 @@ bool SegmentedTabs(const char* id, const std::vector<const char*>& labels, int* 
     ImVec2 ts = ImGui::CalcTextSize(labels[i]);
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::PushID(i);
-    // Switch on press, not release.
-    if (ImGui::InvisibleButton("tab", {ts.x, height}, ImGuiButtonFlags_PressedOnClick)) { *current = i; changed = true; }
+    // Switch on press for mouse, on release for touch (so horizontal tab swipes don't accidentally switch tabs).
+    ImGuiButtonFlags flags = (ImGui::GetIO().MouseSource == ImGuiMouseSource_TouchScreen)
+                                 ? static_cast<ImGuiButtonFlags>(ImGuiButtonFlags_None)
+                                 : static_cast<ImGuiButtonFlags>(ImGuiButtonFlags_PressedOnClick);
+    if (ImGui::InvisibleButton("tab", {ts.x, height}, flags)) { *current = i; changed = true; }
     bool hov = ImGui::IsItemHovered();
     ImGui::PopID();
     bool sel = *current == i;

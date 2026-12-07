@@ -32,6 +32,15 @@ public class MainActivity extends SDLActivity {
 
     private static native void nativeInit();
     private static native void nativeCardPicked(String treeUri);
+    private static native void nativeLog(int level, String msg);
+
+    private static final java.util.LinkedHashSet<String> sessionTrees = new java.util.LinkedHashSet<>();
+    private static volatile String unreadableRemovable = "";
+    private static volatile String lastVolSummary = "";
+
+    private static void logNative(int level, String msg) {
+        try { nativeLog(level, msg); } catch (Throwable ignored) {}
+    }
 
     @Override protected String[] getLibraries() { return new String[] {"SDL3", "main"}; }
 
@@ -40,6 +49,11 @@ public class MainActivity extends SDLActivity {
         super.onCreate(b);
         fastestDisplayMode();
         if (!mBrokenLibraries) nativeInit();
+    }
+
+    @Override protected void onResume() {
+        self = this;
+        super.onResume();
     }
 
     /** Android may otherwise keep the app at 60 Hz on a 120 Hz screen. */
@@ -172,10 +186,40 @@ public class MainActivity extends SDLActivity {
     // -------------------------------------------------------------- SD card
     public static void pickCard() {
         self.runOnUiThread(() -> {
-            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            Intent i = null;
+            if (Build.VERSION.SDK_INT >= 29) {
+                try {
+                    StorageManager sm = (StorageManager) self.getSystemService(Context.STORAGE_SERVICE);
+                    if (sm != null) {
+                        ArrayList<StorageVolume> mounted = new ArrayList<>();
+                        for (StorageVolume v : sm.getStorageVolumes()) {
+                            if (v.isPrimary() || !v.isRemovable()) continue;
+                            String st = v.getState();
+                            if (Environment.MEDIA_MOUNTED.equals(st) || Environment.MEDIA_MOUNTED_READ_ONLY.equals(st)) {
+                                mounted.add(v);
+                            }
+                        }
+                        if (mounted.size() == 1) {
+                            i = mounted.get(0).createOpenDocumentTreeIntent();
+                            logNative(0, "Android picker: opening directly on removable volume " + mounted.get(0).getDescription(self));
+                        }
+                    }
+                } catch (Exception e) {
+                    i = null;
+                }
+            }
+            if (i == null) {
+                i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            }
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-            try { self.startActivityForResult(i, PICK_CARD); } catch (Exception e) { /* no file manager */ }
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+            i.putExtra("android.provider.extra.SHOW_ADVANCED", true);
+            i.putExtra("android.content.extra.SHOW_ADVANCED", true);
+            try {
+                self.startActivityForResult(i, PICK_CARD);
+            } catch (Exception e) {
+                logNative(2, "Android folder picker failed to start: " + e.getMessage());
+            }
         });
     }
 
@@ -183,15 +227,28 @@ public class MainActivity extends SDLActivity {
         if (code == PICK_CARD) {
             if (result == RESULT_OK && data != null && data.getData() != null) {
                 Uri u = data.getData();
+                int takeFlags = data.getFlags()
+                        & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                if (takeFlags == 0) {
+                    takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                }
+                boolean persisted = false;
                 try {
-                    getContentResolver().takePersistableUriPermission(
-                            u, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    getContentResolver().takePersistableUriPermission(u, takeFlags);
+                    persisted = true;
                 } catch (SecurityException e) {
                     try {
                         getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    } catch (SecurityException ignored) { /* works until the app closes */ }
+                        persisted = true;
+                    } catch (SecurityException ignored) { /* kept in sessionTrees until app closes */ }
                 }
+                synchronized (sessionTrees) {
+                    sessionTrees.add(u.toString());
+                }
+                logNative(0, "Android card picked: " + u.toString() + (persisted ? " (persisted)" : " (session only)"));
                 nativeCardPicked(u.toString());
+            } else {
+                logNative(1, "Android card picker returned result=" + result + (data == null ? " (no data)" : ""));
             }
             return;
         }
@@ -224,53 +281,125 @@ public class MainActivity extends SDLActivity {
         return sb.toString();
     }
 
-    /** path \t name \t read-only (0/1) for every removable card (POSIX + persisted SAF trees) */
+    private static boolean isReadableDir(java.io.File d) {
+        if (d == null) return false;
+        try {
+            return d.isDirectory() && d.canRead() && d.listFiles() != null;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static String unreadableVolume() {
+        return unreadableRemovable;
+    }
+
+    /** path \t name \t read-only (0/1) for every removable card (POSIX + persisted/session SAF trees) */
     public static String[] volumes() {
         ArrayList<String> out = new ArrayList<>();
         java.util.HashSet<String> seen = new java.util.HashSet<>();
-        if (allFiles() == 1) {
-            StorageManager sm = (StorageManager) self.getSystemService(Context.STORAGE_SERVICE);
-            if (sm != null) {
-                for (StorageVolume v : sm.getStorageVolumes()) {
-                    if (v.isPrimary() || !v.isRemovable()) continue;
-                    java.io.File dir = (Build.VERSION.SDK_INT >= 30) ? v.getDirectory() : null;
-                    if (dir == null && v.getUuid() != null) {
-                        java.io.File cand = new java.io.File("/storage/" + v.getUuid());
-                        if (cand.isDirectory() && cand.canRead()) dir = cand;
+        String detectedUnreadable = "";
+        StringBuilder diag = new StringBuilder();
+        int af = allFiles();
+        StorageManager sm = (StorageManager) self.getSystemService(Context.STORAGE_SERVICE);
+        if (sm != null) {
+            for (StorageVolume v : sm.getStorageVolumes()) {
+                if (v.isPrimary() || !v.isRemovable()) continue;
+                boolean ro = Environment.MEDIA_MOUNTED_READ_ONLY.equals(v.getState());
+                if (!ro && !Environment.MEDIA_MOUNTED.equals(v.getState())) continue;
+                String desc = v.getDescription(self);
+                if (desc == null || desc.isEmpty()) desc = "SD card";
+                java.io.File chosen = null;
+                if (af != 2) {
+                    java.io.File d1 = (Build.VERSION.SDK_INT >= 30) ? v.getDirectory() : null;
+                    if (isReadableDir(d1)) chosen = d1;
+                    if (chosen == null && v.getUuid() != null && !v.getUuid().isEmpty()) {
+                        java.io.File d2 = new java.io.File("/storage/" + v.getUuid());
+                        if (isReadableDir(d2)) chosen = d2;
+                        if (chosen == null) {
+                            java.io.File d3 = new java.io.File("/mnt/media_rw/" + v.getUuid());
+                            if (isReadableDir(d3)) chosen = d3;
+                        }
                     }
-                    if (dir == null) continue;
-                    boolean ro = Environment.MEDIA_MOUNTED_READ_ONLY.equals(v.getState());
-                    if (!ro && !Environment.MEDIA_MOUNTED.equals(v.getState())) continue;
-                    String p = dir.getPath();
-                    if (seen.add(p)) out.add(p + "\t" + v.getDescription(self) + "\t" + (ro ? 1 : 0));
+                }
+                if (chosen != null) {
+                    String p = chosen.getPath();
+                    boolean effRo = ro || !chosen.canWrite();
+                    if (seen.add(p)) out.add(p + "\t" + desc + "\t" + (effRo ? 1 : 0));
+                    diag.append("posix:").append(p).append(' ');
+                } else {
+                    if (detectedUnreadable.isEmpty()) detectedUnreadable = desc;
+                    diag.append("blocked:").append(desc).append("(uuid=").append(v.getUuid()).append(") ");
                 }
             }
-            // Fallback scan of /storage/* for USB-C OTG readers omitted by StorageVolume.getDirectory()
+        }
+        if (af != 2) {
+            // Derive removable /storage/<UUID> roots via getExternalFilesDirs() (works even when /storage is 0711)
+            try {
+                java.io.File[] extDirs = self.getExternalFilesDirs(null);
+                if (extDirs != null) {
+                    for (int idx = 1; idx < extDirs.length; ++idx) {
+                        java.io.File ef = extDirs[idx];
+                        if (ef == null) continue;
+                        String ep = ef.getPath();
+                        int cut = ep.indexOf("/Android/");
+                        if (cut <= 0) continue;
+                        java.io.File root = new java.io.File(ep.substring(0, cut));
+                        if (isReadableDir(root)) {
+                            String p = root.getPath();
+                            if (seen.add(p)) {
+                                out.add(p + "\tSD card (" + root.getName() + ")\t" + (root.canWrite() ? 0 : 1));
+                                diag.append("ext:").append(p).append(' ');
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+            // Fallback scan of /storage/* on devices where /storage is listable
             java.io.File storage = new java.io.File("/storage");
             java.io.File[] kids = storage.listFiles();
             if (kids != null) {
                 for (java.io.File f : kids) {
                     String n = f.getName();
-                    if (n.equals("emulated") || n.equals("self") || !f.isDirectory() || !f.canRead()) continue;
+                    if (n.equals("emulated") || n.equals("self") || !isReadableDir(f)) continue;
                     String p = f.getPath();
-                    if (seen.add(p)) out.add(p + "\tSD card (" + n + ")\t" + (f.canWrite() ? 0 : 1));
+                    if (seen.add(p)) {
+                        out.add(p + "\tSD card (" + n + ")\t" + (f.canWrite() ? 0 : 1));
+                        diag.append("scan:").append(p).append(' ');
+                    }
                 }
             }
         }
-        // Always include persisted SAF tree permissions so picked cards stay recognized automatically
+        // Include persisted SAF tree permissions AND current-session picked trees
+        java.util.LinkedHashMap<String, Boolean> safTrees = new java.util.LinkedHashMap<>();
         try {
             for (android.content.UriPermission perm : cr().getPersistedUriPermissions()) {
                 if (!perm.isReadPermission()) continue;
                 Uri u = perm.getUri();
                 if (u == null || !DocumentsContract.isTreeUri(u)) continue;
-                String t = u.toString();
-                if (cardStat(t, "")[0] != 2) continue;
-                String safPath = "/saf/" + toHex(t);
-                if (seen.add(safPath)) {
-                    out.add(safPath + "\t" + cardLabel(t) + "\t" + (perm.isWritePermission() ? 0 : 1));
-                }
+                safTrees.put(u.toString(), perm.isWritePermission());
             }
         } catch (Exception ignored) {}
+        synchronized (sessionTrees) {
+            for (String t : sessionTrees) {
+                if (!safTrees.containsKey(t)) safTrees.put(t, Boolean.TRUE);
+            }
+        }
+        for (java.util.Map.Entry<String, Boolean> ent : safTrees.entrySet()) {
+            String t = ent.getKey();
+            if (cardStat(t, "")[0] != 2) continue;
+            String safPath = "/saf/" + toHex(t);
+            if (seen.add(safPath)) {
+                out.add(safPath + "\t" + cardLabel(t) + "\t" + (ent.getValue() ? 0 : 1));
+                diag.append("saf:").append(cardLabel(t)).append(' ');
+            }
+        }
+        unreadableRemovable = out.isEmpty() ? detectedUnreadable : "";
+        String summary = "af=" + af + " count=" + out.size() + " " + diag.toString().trim();
+        if (!summary.equals(lastVolSummary)) {
+            lastVolSummary = summary;
+            logNative(0, "Android volumes: " + summary);
+        }
         return out.toArray(new String[0]);
     }
 
@@ -363,6 +492,14 @@ public class MainActivity extends SDLActivity {
         } catch (Exception e) { return -1; }
     }
 
+    /** A read-only file descriptor for a direct content:// URI (e.g. Open .BIN...), or -1. */
+    public static int openContentFd(String uri) {
+        try {
+            ParcelFileDescriptor fd = cr().openFileDescriptor(Uri.parse(uri), "r");
+            return fd == null ? -1 : fd.detachFd();
+        } catch (Exception e) { return -1; }
+    }
+
     /** "" when done, otherwise what went wrong. */
     public static String cardWrite(String t, String rel, byte[] data) {
         try {
@@ -435,8 +572,14 @@ public class MainActivity extends SDLActivity {
             try (Cursor c = cr().query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id),
                     new String[] {Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED},
                     null, null, null)) {
-                while (c != null && c.moveToNext())
-                    out.add(c.getString(0) + "\t" + (Document.MIME_TYPE_DIR.equals(c.getString(1)) ? 2 : 1) + "\t" + c.getLong(2) + "\t" + c.getLong(3));
+                while (c != null && c.moveToNext()) {
+                    if (c.isNull(0)) continue;
+                    String nm = c.getString(0);
+                    String mime = c.isNull(1) ? "" : c.getString(1);
+                    long sz = c.isNull(2) ? 0L : c.getLong(2);
+                    long mt = c.isNull(3) ? 0L : c.getLong(3);
+                    out.add(nm + "\t" + (Document.MIME_TYPE_DIR.equals(mime) ? 2 : 1) + "\t" + sz + "\t" + mt);
+                }
             }
         } catch (Exception e) { /* card gone */ }
         return out.toArray(new String[0]);

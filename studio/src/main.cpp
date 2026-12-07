@@ -95,22 +95,24 @@ bool layout_unsettled() {
   return false;
 }
 
-// Finger scrolling: a drag that starts on content moves it, then glides to a stop.
-// Sliders and text boxes keep the drag. While scrolling, nothing under the finger
-// reacts: the touch is taken away from ImGui.
+// Finger scrolling: a drag that starts on content moves it (vertically or horizontally),
+// then glides to a stop. Sliders and text boxes keep the drag. While scrolling, nothing under
+// the finger reacts: the touch is taken away from ImGui.
 struct TouchScroll {
-  bool pressed = false, dragging = false, fresh = false, clear_hover = false;
+  bool pressed = false, dragging = false, horiz = false, fresh = false, clear_hover = false;
   ImVec2 start{}, pos{};
-  float last_y = 0, velocity = 0;  // velocity in px/s
+  float last_v = 0, velocity = 0;  // velocity in px/s along the active axis
   ImGuiID window = 0, active_before = 0;
-  struct Sample { Uint64 t; float y; };
+  struct Sample { Uint64 t; float x, y; };
   std::vector<Sample> samples;
   Uint64 glide_t = 0;
 
-  // The nearest window a finger may scroll: windows that refuse the mouse wheel
-  // (cards, the root with its pinned header and footer) refuse a finger too.
+  // The nearest window a finger may scroll (horizontally or vertically): windows that refuse
+  // the mouse wheel (cards, the root with its pinned header and footer) refuse a finger too.
   static ImGuiWindow* scrollable(ImGuiWindow* w) {
-    auto can = [](ImGuiWindow* x) { return x->ScrollMax.y > 0 && !(x->Flags & ImGuiWindowFlags_NoScrollWithMouse); };
+    auto can = [](ImGuiWindow* x) {
+      return (x->ScrollMax.y > 0 || x->ScrollMax.x > 0) && !(x->Flags & ImGuiWindowFlags_NoScrollWithMouse);
+    };
     while (w && !can(w) && (w->Flags & ImGuiWindowFlags_ChildWindow)) w = w->ParentWindow;
     return w && can(w) ? w : nullptr;
   }
@@ -121,18 +123,19 @@ struct TouchScroll {
     if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.which == SDL_TOUCH_MOUSEID) {
       pressed = fresh = true;
       dragging = false;
+      horiz = false;
       clear_hover = false;
       velocity = 0;
       start = pos = {e.button.x, e.button.y};
       // SDL sends no motion for a tap on the same spot as the last one, but hover() cleared the position.
       ImGui::GetIO().AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
       ImGui::GetIO().AddMousePosEvent(pos.x, pos.y);
-      last_y = pos.y;
+      last_v = pos.y;
       window = 0;
-      samples.assign(1, {SDL_GetTicksNS(), pos.y});
+      samples.assign(1, {SDL_GetTicksNS(), pos.x, pos.y});
     } else if (e.type == SDL_EVENT_MOUSE_MOTION && e.motion.which == SDL_TOUCH_MOUSEID && pressed) {
       pos = {e.motion.x, e.motion.y};
-      samples.push_back({SDL_GetTicksNS(), pos.y});
+      samples.push_back({SDL_GetTicksNS(), pos.x, pos.y});
       return dragging;
     } else if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.which == SDL_TOUCH_MOUSEID) {
       pressed = false;
@@ -142,7 +145,8 @@ struct TouchScroll {
         size_t i = 0;
         while (i + 1 < samples.size() && now - samples[i].t > 100'000'000) ++i;
         double dt = (now - samples[i].t) / 1e9;
-        velocity = dt > 0.005 ? float(-(samples.back().y - samples[i].y) / dt) : 0;
+        float dv = horiz ? (samples.back().x - samples[i].x) : (samples.back().y - samples[i].y);
+        velocity = dt > 0.005 ? float(-dv / dt) : 0;
         if (std::fabs(velocity) < 80) velocity = 0;
         glide_t = now;
       }
@@ -163,6 +167,12 @@ struct TouchScroll {
     ImGuiWindow* w = window ? ImGui::FindWindowByID(window) : nullptr;
     if (!w) { velocity = 0; return hover(); }
     auto scroll_by = [&](float d) {
+      if (horiz) {
+        float to = std::clamp(w->Scroll.x + d, 0.f, w->ScrollMax.x);
+        bool stuck = to == w->Scroll.x;
+        ImGui::SetScrollX(w, to);
+        return !stuck;
+      }
       float to = std::clamp(w->Scroll.y + d, 0.f, w->ScrollMax.y);
       bool stuck = to == w->Scroll.y;
       ImGui::SetScrollY(w, to);
@@ -171,17 +181,28 @@ struct TouchScroll {
     if (pressed) {
       float dx = pos.x - start.x, dy = pos.y - start.y, slop = 8 * g.Style.FontScaleDpi;
       bool owned = g.ActiveId && ((g.InputTextState.ID == g.ActiveId && active_before == g.ActiveId) ||
-                                  g.ActiveId == ImGui::GetWindowScrollbarID(w, ImGuiAxis_Y));
-      if (!dragging && !owned && !fresh && std::fabs(dy) > slop && std::fabs(dy) > std::fabs(dx)) {
-        dragging = true;
-        last_y = start.y + (dy > 0 ? slop : -slop);  // start moving smoothly, no jump
-        ImGui::ClearActiveID();  // this was a scroll, not a tap
-        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+                                  g.ActiveId == ImGui::GetWindowScrollbarID(w, ImGuiAxis_Y) ||
+                                  g.ActiveId == ImGui::GetWindowScrollbarID(w, ImGuiAxis_X));
+      if (!dragging && !owned && !fresh) {
+        if (w->ScrollMax.x > 0 && std::fabs(dx) > slop && std::fabs(dx) > std::fabs(dy)) {
+          dragging = true;
+          horiz = true;
+          last_v = start.x + (dx > 0 ? slop : -slop);
+          ImGui::ClearActiveID();
+          io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        } else if (w->ScrollMax.y > 0 && std::fabs(dy) > slop && std::fabs(dy) > std::fabs(dx)) {
+          dragging = true;
+          horiz = false;
+          last_v = start.y + (dy > 0 ? slop : -slop);
+          ImGui::ClearActiveID();
+          io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        }
       }
       if (dragging) {
         g.HoveredWindow = nullptr;
-        scroll_by(last_y - pos.y);
-        last_y = pos.y;
+        float cur = horiz ? pos.x : pos.y;
+        scroll_by(last_v - cur);
+        last_v = cur;
       }
     } else if (velocity != 0) {
       Uint64 now = SDL_GetTicksNS();

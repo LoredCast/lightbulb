@@ -437,29 +437,74 @@ void App::draw_header() {
     if (hov) Tooltip("Close window (Ctrl+Q)");
   }
 
-  // Tabs: inline when they fit with full status label, otherwise a second row. On a narrow phone
-  // the second row closes up its gaps, and "Diagnostics" becomes "Diag" when even that is too wide.
-  float row2_h = one_row ? h : (narrow_ ? 32 * sc : 36 * sc);
+  // Tabs: inline when they fit with full status label, otherwise a second row.
+  // When the second row is wider than the viewport (e.g. phones with Stability testing enabled),
+  // keep full readable tab labels in a smooth horizontally scrollable strip with subtle edge fades.
+  float row2_h = one_row ? h : (narrow_ ? 34 * sc : 36 * sc);
   float row2 = one_row ? 0 : h + (narrow_ ? 10 * sc : 6 * sc);
+  float n_gaps = float(tabs.size() - 1);
+  bool scroll_tabs = false;
   if (!one_row) {
-    float n_gaps = float(tabs.size() - 1);
-    if (tabs.size() == 6 && tab_text_w() + n_gaps * 12 * sc > W) {
-      tabs[5] = "Testing";
+    float min_gap = 20 * sc;
+    float full_w = tab_text_w() + n_gaps * min_gap;
+    if (full_w > W + 1.0f) {
+      scroll_tabs = true;
+      tab_gap = min_gap;
+    } else {
+      tab_gap = std::clamp((W - tab_text_w()) / n_gaps, min_gap, 28 * sc);
     }
-    if (tab_text_w() + n_gaps * 12 * sc > W) {
-      tabs[4] = "Diag";
-    }
-    if (tabs.size() == 6 && tab_text_w() + n_gaps * 8 * sc > W) {
-      tabs[0] = "SD";
-      tabs[1] = "Cam";
-      tabs[5] = "Test";
-    }
-    tab_gap = std::clamp((W - tab_text_w()) / n_gaps, 6 * sc, 28 * sc);
   }
-  ImGui::SetCursorScreenPos({one_row ? p.x + wordmark_w + gap : p.x, p.y + row2});
+  ImVec2 tabs_pos{one_row ? p.x + wordmark_w + gap : p.x, p.y + row2};
+  ImGui::SetCursorScreenPos(tabs_pos);
   int t = tab_;
-  if (SegmentedTabs("tabs", tabs, &t, row2_h, tab_gap)) {
-    go_to_tab(t);
+  if (scroll_tabs) {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+    ImGui::BeginChild("##tabs_scroll", {W, row2_h}, ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+    ImGui::PopStyleVar();
+    if (ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0.0f) {
+      float next_sx = std::clamp(ImGui::GetScrollX() - ImGui::GetIO().MouseWheel * 48.0f * sc,
+                                 0.0f, ImGui::GetScrollMaxX());
+      ImGui::SetScrollX(next_sx);
+    }
+    // Auto-scroll newly activated tab cleanly into view
+    if (last_scrolled_tab_ != tab_) {
+      float x0 = 0.0f;
+      for (int i = 0; i < tab_ && i < int(tabs.size()); ++i)
+        x0 += TextWidth(tabs[i], size::Body + 1) + tab_gap;
+      float tw = (tab_ >= 0 && tab_ < int(tabs.size())) ? TextWidth(tabs[tab_], size::Body + 1) : 0.0f;
+      float sx = ImGui::GetScrollX();
+      float pad = 16 * sc;
+      if (x0 < sx + pad) {
+        ImGui::SetScrollX(std::max(0.0f, x0 - pad));
+      } else if (x0 + tw > sx + W - pad) {
+        ImGui::SetScrollX(std::min(ImGui::GetScrollMaxX(), x0 + tw - W + pad));
+      }
+      last_scrolled_tab_ = tab_;
+    }
+    if (SegmentedTabs("tabs", tabs, &t, row2_h, tab_gap)) {
+      go_to_tab(t);
+    }
+    float sx = ImGui::GetScrollX();
+    float smax = ImGui::GetScrollMaxX();
+    ImGui::EndChild();
+    // Subtle edge fades indicate horizontal scrollability without clutter
+    float fade_w = 24 * sc;
+    ImU32 bg_solid = IM_COL32(0, 0, 0, 235);
+    ImU32 bg_clear = IM_COL32(0, 0, 0, 0);
+    if (sx > 1.0f) {
+      dl->AddRectFilledMultiColor(tabs_pos, {tabs_pos.x + fade_w, tabs_pos.y + row2_h},
+                                  bg_solid, bg_clear, bg_clear, bg_solid);
+    }
+    if (sx < smax - 1.0f) {
+      dl->AddRectFilledMultiColor({tabs_pos.x + W - fade_w, tabs_pos.y}, {tabs_pos.x + W, tabs_pos.y + row2_h},
+                                  bg_clear, bg_solid, bg_solid, bg_clear);
+    }
+  } else {
+    last_scrolled_tab_ = tab_;
+    if (SegmentedTabs("tabs", tabs, &t, row2_h, tab_gap)) {
+      go_to_tab(t);
+    }
   }
 
   ImGui::SetCursorScreenPos({p.x, p.y + row2 + row2_h + (narrow_ ? 6 * sc : 8 * sc)});
@@ -1145,7 +1190,8 @@ void App::scan_cards(bool quiet) {
             sel_card_.clear();
             for (auto& c : cards_)
               if (c.vol.mount.string() == settings_.last_sd) sel_card_ = settings_.last_sd;
-            if (sel_card_.empty() && !cards_.empty() && cards_[0].looks_like_camera_card)
+            if (sel_card_.empty() && !cards_.empty() &&
+                (cards_[0].looks_like_camera_card || cards_[0].manual || cards_.size() == 1))
               sel_card_ = cards_[0].vol.mount.string();
           }
         });
