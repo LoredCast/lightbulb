@@ -124,8 +124,14 @@ class App {
   std::string raw_last_seen_newest_;  // auto-select newly recorded clip on card rescan
   bool raw_export_audio_ = true;      // write <STEM>.wav next to the DNGs
   bool raw_export_fill_gaps_ = true;  // repeat the last frame over dropped frames
-  int raw_export_dng_bits_ = 16;      // 16, 12 or 8
+  int raw_export_dng_bits_ = 12;      // 16, 12, 10 (LJ92) or 8
+  bool raw_export_dng_lj92_ = true;   // Lossless JPEG (LJ92, Blackmagic CinemaDNG)
   bool raw_deband_ = true;            // smooth LOG7/LOG6 steps (preview and export)
+  int vdng_format_idx_ = 0;           // 0=12-bit packed (instant), 1=12-bit LJ92, 2=16-bit, 3=8-bit LOG
+  std::filesystem::path vdng_mount_dir_;
+  std::string vdng_status_;
+  bool vdng_mounted_ = false;
+  int64_t vdng_proc_handle_ = -1;     // pid on POSIX, HANDLE cast on Windows
   int raw_export_fps_idx_ = 0; // 0=Auto, 1=23.976, 2=24, 3=25, 4=29.97, 5=30
   int raw_trim_in_ = 0;
   int raw_trim_out_ = 0;       // inclusive in UI (0..N-1)
@@ -266,6 +272,9 @@ class App {
                          std::function<Status(Camera&, TestSession&)> fn);
   void open_raw_clip(const std::filesystem::path& clip_path);
   void pick_raw_clip();
+  void vdng_mount(const std::filesystem::path& source_dir, const std::filesystem::path& mount_dir);
+  void vdng_unmount();
+  std::filesystem::path vdng_binary() const;
   void release_raw_texture();
   void raw_set_playing(bool playing);
   void raw_load_audio_async(const std::filesystem::path& wav_path, double expected_vid_sec);

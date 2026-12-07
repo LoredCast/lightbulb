@@ -62,6 +62,7 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
   raw_export_audio_ = settings_.raw_export_audio;
   raw_export_fill_gaps_ = settings_.raw_export_fill_gaps;
   raw_export_dng_bits_ = settings_.raw_export_dng_bits;
+  raw_export_dng_lj92_ = settings_.raw_export_dng_lj92;
   raw_deband_ = settings_.raw_deband;
   tab_ = opt_.initial_tab;
   sel_ = settings_.patch_selection;
@@ -92,6 +93,7 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
 }
 
 App::~App() {
+  vdng_unmount();
   release_raw_audio();
   release_raw_texture();
   {

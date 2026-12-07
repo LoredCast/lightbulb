@@ -53,6 +53,7 @@ KERN_SRCS := \
     kernel/kern_broker.c \
     kernel/kern_instruments.c \
     kernel/kern_raw_codec.c \
+    kernel/s5raw2_codec.c \
     kernel/kern_raw_rec.c \
     kernel/kern_recipe.c \
     kernel/kern_scan.c \
@@ -148,6 +149,9 @@ $(BUILD)/a64/kern_instruments.o: kernel/kern_instruments.c include/*.h | $(BUILD
 $(BUILD)/a64/kern_raw_codec.o: kernel/kern_raw_codec.c include/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -O3 -mcpu=cortex-a53 -c $< -o $@
 
+$(BUILD)/a64/s5raw2_codec.o: kernel/s5raw2_codec.c include/*.h | $(BUILD)/a64
+	$(CLANG) $(A64_KERN_CFLAGS) -O3 -mcpu=cortex-a53 -c $< -o $@
+
 $(BUILD)/a64/kern_raw_rec.o: kernel/kern_raw_rec.c include/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
 
@@ -231,6 +235,9 @@ $(BUILD)/host/kern_instruments.o: kernel/kern_instruments.c include/*.h | $(BUIL
 
 $(BUILD)/host/kern_raw_codec.o: kernel/kern_raw_codec.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
+
+$(BUILD)/host/s5raw2_codec.o: kernel/s5raw2_codec.c include/*.h | $(BUILD)/host
+	$(CLANG) $(HOST_COMMON_FLAGS) -O3 -c $< -o $@
 
 $(BUILD)/host/kern_raw_rec.o: kernel/kern_raw_rec.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@

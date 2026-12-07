@@ -33,8 +33,8 @@ static uint8_t g_rec_mode    = S5RV_REC_STREAM;
 /* Codec choice: an s5rv_codec_t, or RAW_CODEC_AUTO | top codec for AUTO quality (the recorder
  * steps down to LOG7/LOG6 per frame when the card falls behind, then climbs back). */
 #define RAW_CODEC_AUTO 0x80U
-static uint8_t g_rec_codec   = RAW_CODEC_AUTO | S5RV_CODEC_LOG8_DPCM;
-static uint8_t g_rec_crop    = S5RV_CROP_1080P;      /* Default: 1080P (guaranteed 24p on V30!) */
+static uint8_t g_rec_codec   = RAW_CODEC_AUTO | S5RV_CODEC_S5R2_STD;
+static uint8_t g_rec_crop    = S5RV_CROP_FULL;       /* Default: FULL 3:2 Open Gate (full-frame!) */
 static uint8_t g_rec_audio   = 1U;                   /* Default: ON (48 kHz audio inside the clip) */
 static uint8_t g_rec_split   = 0U;                   /* Default: one file per take */
 static uint8_t g_rec_hud     = LRAW_HUD_DEFAULT;
@@ -84,20 +84,28 @@ static lantern_sd_bench_result_t g_bench;
 static lantern_raw_rec_result_t  g_rec;
 static char g_diag_msg[96];
 
-/* Order codecs in user-friendly filmmaker progression */
-#define K_CODEC_CHOICES (S5RV_CODEC_COUNT + 2U)
+/* Order codecs in user-friendly filmmaker progression: S5RAW 2 first, legacy S5RV below */
+#define K_CODEC_CHOICES (S5RV_CODEC_COUNT + 4U)
 static const uint8_t k_codec_order[K_CODEC_CHOICES] = {
-    RAW_CODEC_AUTO | S5RV_CODEC_LOG8_DPCM, /* never drops frames for the card: LOG8, LOG7, LOG6 */
-    RAW_CODEC_AUTO | S5RV_CODEC_LOG9_DPCM, /* same, starting at LOG9 (fast cards) */
-    S5RV_CODEC_LOG8_DPCM,   /* 8-bit Log-RAW */
-    S5RV_CODEC_LOG7_DPCM,   /* 7-bit (shows banding in dim scenes) */
-    S5RV_CODEC_LOG6_DPCM,   /* 6-bit, smallest */
-    S5RV_CODEC_LOG9_DPCM,   /* 9-bit shadows */
-    S5RV_CODEC_LOSSLESS12,  /* Bit-exact 12-bit DPCM */
-    S5RV_CODEC_LOG8_RAW,    /* Ultra-fast 8-bit Log (no DPCM) */
-    S5RV_CODEC_HW12P,       /* Hardware 12-bit packed (0 ms CPU!) */
-    S5RV_CODEC_RAW12P,      /* Uncompressed 12-bit packed */
-    S5RV_CODEC_RAW16,       /* Uncompressed 16-bit */
+    RAW_CODEC_AUTO | S5RV_CODEC_S5R2_STD,  /* S5RAW 2 smooth AUTO from 1.0s (V60/V30 OG!) */
+    RAW_CODEC_AUTO | S5RV_CODEC_S5R2_HQ,   /* S5RAW 2 smooth AUTO from 0.75s (V60/V90) */
+    S5RV_CODEC_LOSSLESS10,                 /* Bit-exact 10-bit compressed RAW (MED+Rice) */
+    S5RV_CODEC_S5R2_STD,                   /* S5RAW 2 1.0s (~6:1, zero banding, V60 OG) */
+    S5RV_CODEC_S5R2_CMP,                   /* S5RAW 2 1.5s (~7:1, Compact V60 / Wide V30) */
+    S5RV_CODEC_S5R2_V30,                   /* S5RAW 2 2.0s (~8:1, 3K OG on V30) */
+    S5RV_CODEC_S5R2_HQ,                    /* S5RAW 2 0.75s (~5:1, near-lossless HQ) */
+    S5RV_CODEC_S5R2_LL12,                  /* Bit-exact 12-bit MED+Rice (-25% vs legacy) */
+    RAW_CODEC_AUTO | S5RV_CODEC_LOG8_DPCM, /* Legacy AUTO LOG8>7>6 */
+    RAW_CODEC_AUTO | S5RV_CODEC_LOG9_DPCM, /* Legacy AUTO LOG9>8>7>6 */
+    S5RV_CODEC_LOG8_DPCM,                  /* Legacy 8-bit Log-RAW */
+    S5RV_CODEC_LOG7_DPCM,                  /* Legacy 7-bit */
+    S5RV_CODEC_LOG6_DPCM,                  /* Legacy 6-bit */
+    S5RV_CODEC_LOG9_DPCM,                  /* Legacy 9-bit shadows */
+    S5RV_CODEC_LOSSLESS12,                 /* Legacy 12-bit Block-16 DPCM */
+    S5RV_CODEC_LOG8_RAW,                   /* Ultra-fast 8-bit Log (no DPCM) */
+    S5RV_CODEC_HW12P,                      /* Hardware 12-bit packed (0 ms CPU!) */
+    S5RV_CODEC_RAW12P,                     /* Uncompressed 12-bit packed */
+    S5RV_CODEC_RAW16,                      /* Uncompressed 16-bit */
 };
 
 static uint32_t codec_order_idx(uint8_t c)
@@ -110,15 +118,23 @@ static uint32_t codec_order_idx(uint8_t c)
 
 static const char *codec_friendly_label(uint8_t c)
 {
-    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_LOG8_DPCM)) return "AUTO 8>7>6 (CARD-SAFE)";
-    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_LOG9_DPCM)) return "AUTO 9>8>7>6 (FAST CARD)";
+    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_STD)) return "S5R2 AUTO 1.0s (SMOOTH)";
+    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_HQ))  return "S5R2 AUTO 0.75s (HQ)";
+    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_LOG8_DPCM)) return "AUTO 8>7>6 (LEGACY)";
+    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_LOG9_DPCM)) return "AUTO 9>8>7>6 (LEGACY)";
     switch ((s5rv_codec_t)c) {
+        case S5RV_CODEC_LOSSLESS10: return "LOSSLESS 10-BIT (S5R2)";
+        case S5RV_CODEC_S5R2_LL12:  return "LOSSLESS 12-BIT (S5R2)";
+        case S5RV_CODEC_S5R2_HQ:    return "S5R2 0.75s HQ (~5:1)";
+        case S5RV_CODEC_S5R2_STD:   return "S5R2 1.0s STD (~6:1)";
+        case S5RV_CODEC_S5R2_CMP:   return "S5R2 1.5s CMP (~7:1)";
+        case S5RV_CODEC_S5R2_V30:   return "S5R2 2.0s V30 (~8:1)";
         case S5RV_CODEC_LOG7_DPCM:  return "LOG7 COMPACT";
         case S5RV_CODEC_LOG6_DPCM:  return "LOG6 SMALLEST";
         case S5RV_CODEC_LOG8_DPCM:  return "LOG8 HQ";
         case S5RV_CODEC_LOG8_RAW:   return "LOG8 FAST";
         case S5RV_CODEC_HW12P:      return "HW12P 12-BIT";
-        case S5RV_CODEC_LOSSLESS12: return "LOSSLESS 12-BIT";
+        case S5RV_CODEC_LOSSLESS12: return "LOSSLESS 12b (LEGACY)";
         case S5RV_CODEC_LOG9_DPCM:  return "LOG9 SHADOWS";
         case S5RV_CODEC_RAW12P:     return "RAW12P UNCOMP";
         case S5RV_CODEC_RAW16:      return "RAW16 UNCOMP";
@@ -129,11 +145,11 @@ static const char *codec_friendly_label(uint8_t c)
 static const char *crop_friendly_label(uint8_t crop)
 {
     switch ((s5rv_crop_t)crop) {
-        case S5RV_CROP_1080P: return "1080P (24p V30)";
-        case S5RV_CROP_239:   return "2.39:1 SCOPE";
-        case S5RV_CROP_16_9:  return "16:9 WIDE";
-        case S5RV_CROP_FULL:  return "FULL 3:2 OG";
-        default:              return "FULL 3:2 OG";
+        case S5RV_CROP_FULL:  return "FULL 3:2 OPEN GATE";
+        case S5RV_CROP_16_9:  return "16:9 FULL WIDTH";
+        case S5RV_CROP_239:   return "2.39:1 FULL WIDTH";
+        case S5RV_CROP_1080P: return "1080P (APS-C CROP)";
+        default:              return "FULL 3:2 OPEN GATE";
     }
 }
 
@@ -149,7 +165,14 @@ static uint32_t est_mbps_24p(uint8_t codec, uint8_t crop)
     /* Approximate bits/pixel * 10 */
     uint32_t bpp_x10 = 41U;
     switch ((s5rv_codec_t)codec) {
-        /* cross-block DPCM, between a dim room (low) and a noisy detailed scene (high) */
+        /* S5RAW 2 MED + adaptive Golomb-Rice (S5RAW2_SPECS.md §5) */
+        case S5RV_CODEC_S5R2_V30:   bpp_x10 = 19U; break;
+        case S5RV_CODEC_S5R2_CMP:   bpp_x10 = 23U; break;
+        case S5RV_CODEC_S5R2_STD:   bpp_x10 = 28U; break;
+        case S5RV_CODEC_LOSSLESS10: bpp_x10 = 26U; break;
+        case S5RV_CODEC_S5R2_HQ:    bpp_x10 = 32U; break;
+        case S5RV_CODEC_S5R2_LL12:  bpp_x10 = 42U; break;
+        /* Legacy cross-block DPCM */
         case S5RV_CODEC_LOG6_DPCM:  bpp_x10 = 20U; break;
         case S5RV_CODEC_LOG7_DPCM:  bpp_x10 = 25U; break;
         case S5RV_CODEC_LOG8_DPCM:  bpp_x10 = 31U; break;

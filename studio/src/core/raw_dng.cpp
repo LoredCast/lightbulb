@@ -2,6 +2,8 @@
 // exporter, and user-friendly SD card write speed report parser.
 #include "core/raw_dng.h"
 #include "core/card_io.h"
+#include "core/lj92.h"
+#include "s5raw2_codec.h"
 
 #include <algorithm>
 #include <array>
@@ -165,15 +167,21 @@ const std::array<uint16_t, 512>& lut_9to12() {
 
 const char* codec_name_str(uint8_t id) {
   switch (id) {
-    case 0: return "RAW16";
-    case 1: return "RAW12P";
-    case 2: return "LOSSLESS12";
-    case 3: return "LOG8_DPCM";
-    case 4: return "LOG9_DPCM";
-    case 5: return "LOG8_RAW";
-    case 6: return "HW12P";
-    case 7: return "LOG7_DPCM";
-    case 8: return "LOG6_DPCM";
+    case 0:  return "RAW16";
+    case 1:  return "RAW12P";
+    case 2:  return "LOSSLESS12";
+    case 3:  return "LOG8_DPCM";
+    case 4:  return "LOG9_DPCM";
+    case 5:  return "LOG8_RAW";
+    case 6:  return "HW12P";
+    case 7:  return "LOG7_DPCM";
+    case 8:  return "LOG6_DPCM";
+    case 9:  return "LOSSLESS10";
+    case 10: return "S5R2_LL12";
+    case 11: return "S5R2_HQ";
+    case 12: return "S5R2_STD";
+    case 13: return "S5R2_CMP";
+    case 14: return "S5R2_V30";
     default: return "UNKNOWN";
   }
 }
@@ -800,6 +808,40 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
     return out;
   }
 
+  if (codec_id >= 9 && codec_id <= 14) {
+    s5r2_codec_init();
+    s5r2_slice_info_t slices[128];
+    int ns = s5r2_index_slices(payload, len, height, slices, 128);
+    if (ns <= 0) return err("Malformed or truncated S5RAW2 slice payload");
+    unsigned hw = std::thread::hardware_concurrency();
+    int nthreads = (ns >= 4 && hw >= 2) ? static_cast<int>(std::min<unsigned>(4U, hw)) : 1;
+    if (nthreads <= 1) {
+      for (int i = 0; i < ns; ++i) {
+        if (s5r2_decode_slice(payload, len, &slices[i], out.data(), width) != 0)
+          return err("S5RAW2 slice decode error");
+      }
+    } else {
+      std::atomic<int> next{0};
+      std::atomic<int> bad{0};
+      std::vector<std::thread> pool;
+      pool.reserve(static_cast<size_t>(nthreads));
+      for (int t = 0; t < nthreads; ++t) {
+        pool.emplace_back([&] {
+          for (int idx; (idx = next.fetch_add(1)) < ns;) {
+            if (bad.load(std::memory_order_relaxed)) break;
+            if (s5r2_decode_slice(payload, len, &slices[idx], out.data(), width) != 0) {
+              bad.store(1, std::memory_order_relaxed);
+              break;
+            }
+          }
+        });
+      }
+      for (auto& th : pool) th.join();
+      if (bad.load()) return err("S5RAW2 slice decode error");
+    }
+    return out;
+  }
+
   if (codec_id != 2 && codec_id != 3 && codec_id != 4 && codec_id != 7 && codec_id != 8) {
     return err("Unsupported S5RV codec ID " + std::to_string(codec_id));
   }
@@ -1002,6 +1044,10 @@ std::pair<float, float> neutral_gains(double X, double Y, double Z) {
 }  // namespace
 
 uint16_t s5rv_white_level(uint8_t codec_id) {
+  if (codec_id >= 9 && codec_id <= 14) {
+    auto c = static_cast<s5rv_codec_t>(codec_id);
+    return s5r2_white_level(c, s5r2_default_k_x1000(c));
+  }
   if (const LogBins* b = log_bins(codec_id)) {
     for (uint32_t r = 0; r < 4096U; ++r) {
       if (b->code[r] >= 0 && b->lo[r] <= kSensorClip12 && kSensorClip12 <= b->hi[r]) {
@@ -1128,12 +1174,14 @@ struct DngLayout {
   uint8_t cfa_phase = 0;
   int32_t fps_num = 24, fps_den = 1;
   float wb_gain_r = 0, wb_gain_b = 0;
-  uint8_t bits = 16;                     // 16, 12 (packed MSB first) or 8 (codes + LinearizationTable)
+  uint8_t bits = 16;                     // 16, 12, 10, or 8 (codes + LinearizationTable)
+  bool lj92 = false;                     // true -> TIFF Compression = 7 (Lossless JPEG)
+  uint32_t strip_bytes = 0;              // explicit byte count when lj92 == true
   uint32_t white = 63984;                // in linearised units
   const std::vector<uint16_t>* lin = nullptr;  // 8-bit: code -> 16-bit linear
   int64_t timecode_frame = -1;           // SMPTE TimeCodes tag (frames from 00:00:00:00), -1 = none
   std::string reel;                      // CinemaDNG ReelName
-  uint64_t pixel_bytes() const { return uint64_t(width) * height * bits / 8U; }
+  uint64_t pixel_bytes() const { return lj92 ? uint64_t(strip_bytes) : (uint64_t(width) * height * bits / 8U); }
 };
 
 // Everything of a CinemaDNG file before the pixels.
@@ -1183,7 +1231,7 @@ std::vector<uint8_t> cinemadng_header(const DngLayout& L) {
   put_u32(256, L.width);                  // ImageWidth
   put_u32(257, L.height);                 // ImageLength
   put_u16(258, L.bits);                   // BitsPerSample
-  put_u16(259, 1);                        // Compression = Uncompressed
+  put_u16(259, L.lj92 ? 7 : 1);           // Compression: 7 = Lossless JPEG (LJ92), 1 = Uncompressed
   put_u16(262, 32803);                    // PhotometricInterpretation = CFA
   put_str(271, "Panasonic");              // Make
   put_str(272, "DC-S5M2");                // Model
@@ -1277,23 +1325,56 @@ std::vector<uint8_t> cinemadng_header(const DngLayout& L) {
   return hdr;
 }
 
-// A whole DNG file. 16-bit: the pixels as they are. 12-bit: px >> 4 packed MSB first (TIFF bit
-// order), exact for every codec but RAW16. 8-bit: LOG codes with the codec's LinearizationTable,
-// exactly what was recorded, so only for LOG8/7/6 frames.
-std::vector<uint8_t> build_dng(DngLayout L, const uint16_t* px, uint8_t codec_id, uint8_t* bits_out = nullptr) {
+// A whole DNG file.
+// Uncompressed: 16-bit LE, 12-bit packed MSB-first, or 8-bit LOG codes + LinearizationTable.
+// LJ92 (L.lj92 == true, TIFF Compression = 7): ITU-T T.81 Lossless JPEG (Blackmagic CinemaDNG)
+// at 12-bit, 10-bit, 16-bit, or 8-bit LOG + LinearizationTable!
+Result<std::vector<uint8_t>> build_dng(DngLayout L, const uint16_t* px, uint8_t codec_id, uint8_t* bits_out = nullptr) {
   std::vector<uint16_t> lin;
   const LogBins* bins = log_bins(codec_id);
   if (L.bits == 8 && (!bins || bins->rec.size() > 256)) L.bits = 12;
+  if (L.bits == 10 && !L.lj92) L.bits = 12;  // 10-bit is LJ92 compressed; uncompressed falls back to 12-bit
   if (L.bits == 8) {
     for (uint16_t r : bins->rec) lin.push_back(static_cast<uint16_t>(r << 4));
     L.lin = &lin;
   } else if (L.bits == 12) {
     L.black = static_cast<uint16_t>(L.black >> 4);
     L.white >>= 4;
+  } else if (L.bits == 10) {
+    L.black = static_cast<uint16_t>(L.black >> 6);
+    L.white >>= 6;
   }
   if (bits_out) *bits_out = L.bits;
-  auto out = cinemadng_header(L);
+
   const size_t n = static_cast<size_t>(L.width) * L.height;
+  if (L.lj92) {
+    std::vector<uint16_t> tmp;
+    const uint16_t* src = px;
+    if (L.bits == 12) {
+      tmp.resize(n);
+      for (size_t i = 0; i < n; ++i) tmp[i] = static_cast<uint16_t>(px[i] >> 4);
+      src = tmp.data();
+    } else if (L.bits == 10) {
+      tmp.resize(n);
+      for (size_t i = 0; i < n; ++i) tmp[i] = static_cast<uint16_t>(px[i] >> 6);
+      src = tmp.data();
+    } else if (L.bits == 8) {
+      tmp.resize(n);
+      for (size_t i = 0; i < n; ++i) {
+        int16_t c = bins->code[px[i] >> 4];
+        tmp[i] = static_cast<uint16_t>(c < 0 ? 0 : c);
+      }
+      src = tmp.data();
+    }
+    auto jpeg = lj92_encode_bayer(src, L.width, L.height, L.bits);
+    if (!jpeg) return err(jpeg.error());
+    L.strip_bytes = static_cast<uint32_t>(jpeg->size());
+    auto out = cinemadng_header(L);
+    out.insert(out.end(), jpeg->begin(), jpeg->end());
+    return out;
+  }
+
+  auto out = cinemadng_header(L);
   const size_t h = out.size();
   out.resize(h + static_cast<size_t>(L.pixel_bytes()));
   uint8_t* d = out.data() + h;
@@ -1316,6 +1397,19 @@ std::vector<uint8_t> build_dng(DngLayout L, const uint16_t* px, uint8_t codec_id
   return out;
 }
 
+DngLayout layout_from_params(const DngFrameParams& p) {
+  DngLayout L;
+  L.width = p.width; L.height = p.height;
+  L.black = p.black_level; L.cfa_phase = p.cfa_phase;
+  L.fps_num = p.fps_num; L.fps_den = p.fps_den;
+  L.wb_gain_r = p.wb_gain_r; L.wb_gain_b = p.wb_gain_b;
+  L.bits = p.dng_bits; L.lj92 = p.dng_lj92;
+  L.white = p.white_level ? p.white_level : s5rv_white_level(p.codec_id);
+  L.timecode_frame = p.timecode_frame;
+  L.reel = p.reel;
+  return L;
+}
+
 Status write_file_bytes(const fs::path& path, const std::vector<uint8_t>& bytes) {
   if (auto* b = card_backend(path)) return b->write(path.generic_string(), bytes);
   std::error_code ec;
@@ -1327,6 +1421,77 @@ Status write_file_bytes(const fs::path& path, const std::vector<uint8_t>& bytes)
   return {};
 }
 }  // namespace
+
+uint64_t cinemadng_uncompressed_size(const DngFrameParams& p) {
+  DngLayout L = layout_from_params(p);
+  L.lj92 = false;
+  std::vector<uint16_t> lin;
+  const LogBins* bins = log_bins(p.codec_id);
+  if (L.bits == 8 && (!bins || bins->rec.size() > 256)) L.bits = 12;
+  if (L.bits == 10) L.bits = 12;
+  if (L.bits == 8) {
+    for (uint16_t r : bins->rec) lin.push_back(static_cast<uint16_t>(r << 4));
+    L.lin = &lin;
+  } else if (L.bits == 12) {
+    L.black = static_cast<uint16_t>(L.black >> 4);
+    L.white >>= 4;
+  }
+  return static_cast<uint64_t>(cinemadng_header(L).size()) + L.pixel_bytes();
+}
+
+Result<std::vector<uint8_t>> build_cinemadng_frame(const DngFrameParams& p,
+                                                   const uint16_t* pixels_u16le,
+                                                   uint8_t* bits_used_out) {
+  if (!pixels_u16le || p.width < 2 || p.height < 2) return err("Invalid DNG dimensions");
+  return build_dng(layout_from_params(p), pixels_u16le, p.codec_id, bits_used_out);
+}
+
+std::vector<uint8_t> build_bwf_wav_header(uint64_t stereo_frames,
+                                          uint32_t sample_rate,
+                                          uint64_t time_reference_samples,
+                                          const std::string& description) {
+  // EBU Tech 3285 Broadcast WAV (RIFF WAVE + 602-byte bext + 16-byte fmt + data header)
+  constexpr uint32_t kBextSize = 602;
+  uint64_t max_data = 0xFFFFFFFFull - (4 + 8 + kBextSize + 8 + 16 + 8);
+  uint32_t data_bytes = static_cast<uint32_t>(std::min<uint64_t>(stereo_frames * 4ULL, max_data));
+  uint32_t riff_size = 4 + (8 + kBextSize) + (8 + 16) + (8 + data_bytes);
+
+  std::vector<uint8_t> buf;
+  buf.reserve(12 + 8 + kBextSize + 24 + 8);
+  auto put_str = [&](const std::string& s, size_t field_len) {
+    size_t n = std::min(s.size(), field_len);
+    buf.insert(buf.end(), s.begin(), s.begin() + static_cast<std::ptrdiff_t>(n));
+    buf.insert(buf.end(), field_len - n, 0);
+  };
+  buf.insert(buf.end(), {'R', 'I', 'F', 'F'}); wr_u32(buf, riff_size);
+  buf.insert(buf.end(), {'W', 'A', 'V', 'E'});
+
+  // 'bext' chunk (602 bytes: 256 Description, 32 Originator, 32 OriginatorRef,
+  // 10 OriginationDate, 8 OriginationTime, 8 TimeReference, 2 Version, 64 UMID, 190 Reserved)
+  buf.insert(buf.end(), {'b', 'e', 'x', 't'}); wr_u32(buf, kBextSize);
+  put_str(description.empty() ? "Lightbulb RAW Audio" : description, 256);
+  put_str("Lumix Lightbulb Studio", 32);
+  put_str("DC-S5M2", 32);
+  put_str("2026-01-01", 10);
+  put_str("00:00:00", 8);
+  wr_u32(buf, static_cast<uint32_t>(time_reference_samples & 0xFFFFFFFFULL));
+  wr_u32(buf, static_cast<uint32_t>(time_reference_samples >> 32));
+  wr_u16(buf, 1);  // BWF Version 1
+  buf.insert(buf.end(), 64 + 190, 0);
+
+  // 'fmt ' chunk (PCM 16-bit stereo)
+  buf.insert(buf.end(), {'f', 'm', 't', ' '}); wr_u32(buf, 16);
+  wr_u16(buf, 1);  // PCM
+  wr_u16(buf, 2);  // stereo
+  wr_u32(buf, sample_rate);
+  wr_u32(buf, sample_rate * 4);
+  wr_u16(buf, 4);
+  wr_u16(buf, 16);
+
+  // 'data' chunk header
+  buf.insert(buf.end(), {'d', 'a', 't', 'a'}); wr_u32(buf, data_bytes);
+  return buf;
+}
 
 Status write_cinemadng_16bit(const fs::path& path,
                              const uint16_t* pixels_u16le,
@@ -1341,7 +1506,30 @@ Status write_cinemadng_16bit(const fs::path& path,
   L.width = width; L.height = height; L.black = black_level; L.cfa_phase = cfa_phase;
   L.fps_num = fps_num; L.fps_den = fps_den; L.wb_gain_r = wb_gain_r; L.wb_gain_b = wb_gain_b;
   L.white = white_level ? white_level : s5rv_white_level(0);
-  return write_file_bytes(path, build_dng(L, pixels_u16le, 0));
+  auto bytes = build_dng(L, pixels_u16le, 0);
+  if (!bytes) return err(bytes.error());
+  return write_file_bytes(path, *bytes);
+}
+
+Status write_cinemadng_lj92(const fs::path& path,
+                            const uint16_t* pixels_u16le,
+                            uint32_t width, uint32_t height,
+                            uint16_t black_level,
+                            uint8_t cfa_phase,
+                            int32_t fps_num, int32_t fps_den,
+                            uint8_t precision,
+                            float wb_gain_r, float wb_gain_b,
+                            uint16_t white_level) {
+  if (!pixels_u16le || width < 2 || height < 2) return err("Invalid DNG dimensions");
+  DngLayout L;
+  L.width = width; L.height = height; L.black = black_level; L.cfa_phase = cfa_phase;
+  L.fps_num = fps_num; L.fps_den = fps_den; L.wb_gain_r = wb_gain_r; L.wb_gain_b = wb_gain_b;
+  L.bits = (precision == 10 || precision == 12 || precision == 16) ? precision : 12;
+  L.lj92 = true;
+  L.white = white_level ? white_level : s5rv_white_level(0);
+  auto bytes = build_dng(L, pixels_u16le, 0);
+  if (!bytes) return err(bytes.error());
+  return write_file_bytes(path, *bytes);
 }
 
 Result<RawClipDetail> inspect_s5rv_clip_detailed(const fs::path& clip_path) {
@@ -1540,15 +1728,11 @@ namespace {
 class WavSink {
  public:
   explicit WavSink(fs::path p) : path_(std::move(p)), backend_(card_backend(path_)) {}
-  Status begin(uint64_t frames) {
+  Status begin(uint64_t frames, uint64_t time_ref_samples = 0, const std::string& desc = "") {
     frames_ = frames;
-    uint32_t data_bytes = static_cast<uint32_t>(std::min<uint64_t>(frames * 4, 0xFFFFFFFFull - 36));
-    auto u32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) buf_.push_back(uint8_t(v >> (8 * i))); };
-    auto u16 = [&](uint16_t v) { buf_.push_back(uint8_t(v)); buf_.push_back(uint8_t(v >> 8)); };
-    buf_.insert(buf_.end(), {'R', 'I', 'F', 'F'}); u32(36 + data_bytes);
-    buf_.insert(buf_.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '}); u32(16); u16(1); u16(2);
-    u32(kRawAudioRate); u32(kRawAudioRate * 4); u16(4); u16(16);
-    buf_.insert(buf_.end(), {'d', 'a', 't', 'a'}); u32(data_bytes);
+    auto hdr = build_bwf_wav_header(frames, kRawAudioRate, time_ref_samples, desc);
+    hdr_bytes_ = hdr.size();
+    buf_.insert(buf_.end(), hdr.begin(), hdr.end());
     if (!backend_) {
       fo_.open(path_, std::ios::binary | std::ios::trunc);
       if (!fo_) return err("Could not create " + path_.string());
@@ -1569,7 +1753,7 @@ class WavSink {
     if (!fo_) return err("Write failed for " + path_.string());
     return {};
   }
-  uint64_t bytes() const { return 44 + frames_ * 4; }
+  uint64_t bytes() const { return hdr_bytes_ + frames_ * 4; }
 
  private:
   Status flush_local() {
@@ -1584,6 +1768,7 @@ class WavSink {
   std::ofstream fo_;
   std::vector<uint8_t> buf_;
   uint64_t frames_ = 0;
+  uint64_t hdr_bytes_ = 44;
 };
 
 Status write_bytes(const fs::path& p, const std::vector<uint8_t>& bytes) {
@@ -1649,7 +1834,8 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
   std::vector<uint16_t> prev_pix;  // card folders cannot hard-link: rewrite the last frame
   uint8_t prev_codec = info->codec_id;
   uint32_t out_idx = 0;
-  const uint8_t dng_bits = (opt.dng_bits == 8 || opt.dng_bits == 12) ? opt.dng_bits : 16;
+  const uint8_t dng_bits = (opt.dng_bits == 8 || opt.dng_bits == 10 || opt.dng_bits == 12) ? opt.dng_bits : 16;
+  const bool dng_lj92 = opt.dng_lj92;
   const bool deband = opt.deband && dng_bits != 8;
   const int deband_threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1U, 4U));
   std::map<uint32_t, uint32_t> bits_used;  // depth -> frames
@@ -1666,6 +1852,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     L.fps_num = use_fps_num; L.fps_den = use_fps_den;
     L.wb_gain_r = opt.wb_gain_r; L.wb_gain_b = opt.wb_gain_b;
     L.bits = dng_bits;
+    L.lj92 = dng_lj92;
     L.white = s5rv_white_level(codec);
     if (opt.timecode) {
       L.timecode_frame = static_cast<int64_t>(start_f) + seq_no;
@@ -1673,10 +1860,11 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     }
     uint8_t bps = 16;  // the depth used: 8-bit falls back to 12 for codecs with more than 256 codes
     auto bytes = build_dng(L, px, codec, &bps);
-    auto st = write_file_bytes(p, bytes);
+    if (!bytes) { err_out = bytes.error(); return 0; }
+    auto st = write_file_bytes(p, *bytes);
     if (!st) { err_out = st.error(); return 0; }
     bits_used[bps]++;
-    return bytes.size();
+    return bytes->size();
   };
 
   for (uint32_t i = start_f; i < end_f; ++i) {
@@ -1758,8 +1946,11 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     }
     const int64_t s0 = std::llround(first_s);
     const uint64_t n = static_cast<uint64_t>(std::max(0.0, std::round(len_sec * kRawAudioRate)));
+    const uint64_t tc_samples = opt.timecode && use_fps_num > 0
+        ? static_cast<uint64_t>(std::llround(static_cast<double>(start_f) * use_fps_den / use_fps_num * kRawAudioRate))
+        : 0ULL;
     WavSink sink(seq_dir / wav_out_name);
-    auto st = sink.begin(n);
+    auto st = sink.begin(n, tc_samples, info->stem + " (" + info->codec_name + ")");
     std::vector<int16_t> blk;
     for (uint64_t done = 0; st && done < n;) {
       size_t take = static_cast<size_t>(std::min<uint64_t>(n - done, kRawAudioRate));
@@ -1822,6 +2013,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
       {"wb_gain_b", opt.wb_gain_b > 0 ? opt.wb_gain_b : s5m2_daylight_gains().second},
       {"white_level", s5rv_white_level(info->codec_id)},
       {"dng_bits", dng_bits},
+      {"dng_lj92", dng_lj92},
       {"deband", deband},
       {"auto_quality", info->auto_quality},
       {"frames", j_frames},

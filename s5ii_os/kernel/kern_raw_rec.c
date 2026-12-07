@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include "lantern_internal.h"
 #include "lantern_raw.h"
+#include "s5raw2_codec.h"
 
 static uint8_t *g_raw_pool     = NULL;
 static size_t   g_raw_pool_cap = 0;
@@ -793,6 +794,8 @@ static uint8_t           g_txt_audio_4ch     = 0;
 static uint8_t           g_txt_enc_cores     = 1;
 static uint8_t           g_txt_auto_q        = 0;
 static uint32_t          g_txt_q_frames[4];    /* frames per LOG9/8/7/6 in AUTO quality */
+static uint16_t          g_txt_s5r2_k_min    = 0;
+static uint16_t          g_txt_s5r2_k_max    = 0;
 static volatile uint32_t g_aud_hud_epoch     = 0;
 static uint32_t          g_aud_cb_seen_epoch = 0;
 
@@ -1245,6 +1248,11 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
                                     (unsigned)g_txt_q_frames[0], (unsigned)g_txt_q_frames[1],
                                     (unsigned)g_txt_q_frames[2], (unsigned)g_txt_q_frames[3]);
         if (pos > cap) pos = cap;
+        if (pos < cap && g_txt_s5r2_k_max > 0U)
+            pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
+                                    "S5R2_K_MIN=%u\nS5R2_K_MAX=%u\n",
+                                    (unsigned)g_txt_s5r2_k_min, (unsigned)g_txt_s5r2_k_max);
+        if (pos > cap) pos = cap;
     }
 
     char actual_txt[64];
@@ -1528,6 +1536,8 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     g_txt_audio_4ch    = 0U;
     g_txt_auto_q       = 0U;
     memset(g_txt_q_frames, 0, sizeof(g_txt_q_frames));
+    g_txt_s5r2_k_min   = 0U;
+    g_txt_s5r2_k_max   = 0U;
     __atomic_store_n(&g_aud_cb_hits,   0U, __ATOMIC_RELEASE);
     __atomic_store_n(&g_aud_overflow,  0U, __ATOMIC_RELEASE);
     __atomic_store_n(&g_aud_first_ticks, 0ULL, __ATOMIC_RELEASE);
@@ -1625,13 +1635,25 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     memset(last_hist16, 0, sizeof(last_hist16));
     const uint32_t enc_cores = enc_pool_start();
 
-    /* AUTO quality: when the card cannot keep up, the next frames use the next smaller LOG
-     * codec (each frame header says which), and climb back once the card has caught up. */
+    /* AUTO quality:
+     *  - Legacy LOG codecs: step down LOG9 -> LOG8 -> LOG7 -> LOG6.
+     *  - S5RAW 2 lossy codecs: smooth continuous-k rate control along s5r2_k_ladder[0..15]
+     *    (±0.15 sigma steps with deadband so routine SD stalls never visibly pump quality). */
     static const uint8_t k_ladder[4] = { S5RV_CODEC_LOG9_DPCM, S5RV_CODEC_LOG8_DPCM,
                                          S5RV_CODEC_LOG7_DPCM, S5RV_CODEC_LOG6_DPCM };
     int32_t q_top = -1;
+    int32_t s5r2_k_top = -1, s5r2_k_idx = -1;
     if (cfg->auto_quality) {
         for (int32_t i = 0; i < 4; i++) if (k_ladder[i] == cfg->codec_id) q_top = i;
+        if (q_top < 0 && s5r2_codec_is_s5r2((s5rv_codec_t)cfg->codec_id) &&
+            s5r2_default_k_x1000((s5rv_codec_t)cfg->codec_id) > 0U) {
+            uint16_t def_k = s5r2_default_k_x1000((s5rv_codec_t)cfg->codec_id);
+            s5r2_k_top = 4; /* 1.00 sigma default */
+            for (int32_t i = 0; i < (int32_t)S5R2_K_STEPS; i++) {
+                if (s5r2_k_ladder[i] == def_k) { s5r2_k_top = i; break; }
+            }
+            s5r2_k_idx = s5r2_k_top;
+        }
     }
     int32_t  q_lvl = q_top;
     uint32_t q_hold = 0U, q_calm = 0U, q_downs = 0U;
@@ -1793,8 +1815,15 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
 #endif
             s5rv_exposure_stats_t exp_st;
             uint8_t codec_now = (q_lvl >= 0) ? k_ladder[q_lvl] : cfg->codec_id;
+            uint32_t frame_enc_flags = codec_flags;
+            if (s5r2_k_idx >= 0) {
+                uint16_t k_cur = s5r2_k_ladder[s5r2_k_idx];
+                frame_enc_flags |= ((uint32_t)k_cur << S5RV_FLAG_S5R2_K_SHIFT);
+                if (g_txt_s5r2_k_min == 0U || k_cur < g_txt_s5r2_k_min) g_txt_s5r2_k_min = k_cur;
+                if (k_cur > g_txt_s5r2_k_max) g_txt_s5r2_k_max = k_cur;
+            }
             uint64_t e0 = lantern_cntvct();
-            size_t plen = enc_frame((s5rv_codec_t)codec_now, codec_flags,
+            size_t plen = enc_frame((s5rv_codec_t)codec_now, frame_enc_flags,
                                     (const uint16_t *)banks[cur], g.w_px, height,
                                     g.row_stride, scratch, scratch_cap, &exp_st);
             uint64_t e1 = lantern_cntvct();
@@ -1827,7 +1856,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             logical_bytes += sizeof(fr) + plen;
             if (audio_started) logical_bytes += aud_drain(&aw, &ad, false);
 
-            if (q_lvl >= 0) {
+            if (q_lvl >= 0 || s5r2_k_idx >= 0) {
                 /* Time this frame spent waiting for the card, smoothed over ~8 frames (writes
                  * complete in 4 MiB chunks, so single frames are bursty). */
                 uint64_t period = sensor_hz_x100 ? (S5II_CNTVCT_HZ * 100ULL) / sensor_hz_x100 : S5II_CNTVCT_HZ / 24ULL;
@@ -1836,27 +1865,56 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 q_wait_ema = (q_wait_ema * 7ULL + wd) / 8ULL;
                 bool missed = overruns != q_overruns_prev;
                 q_overruns_prev = overruns;
-                q_frames[q_lvl]++;
-                if (q_hold > 0U) {
-                    q_hold--;
-                } else if (q_lvl < 3 && (q_wait_ema > period / 8ULL || (missed && wd > 0ULL))) {
-                    q_lvl++;
-                    q_downs++;
-                    q_hold = 12U;
-                    q_calm = 0U;
-                    lantern_log_printf("RAWREC: card behind (wait %u ms/frame) -> %s from F%u\n",
-                                       (unsigned)(q_wait_ema / S5II_TICKS_PER_MS),
-                                       s5rv_codec_name((s5rv_codec_t)k_ladder[q_lvl]), (unsigned)frames);
-                } else if (q_lvl > q_top && q_wait_ema < period / 64ULL) {
-                    if (++q_calm >= 96U) {
-                        q_lvl--;
+                if (q_lvl >= 0) {
+                    q_frames[q_lvl]++;
+                    if (q_hold > 0U) {
+                        q_hold--;
+                    } else if (q_lvl < 3 && (q_wait_ema > period / 8ULL || (missed && wd > 0ULL))) {
+                        q_lvl++;
+                        q_downs++;
+                        q_hold = 12U;
                         q_calm = 0U;
-                        q_hold = 24U;
-                        lantern_log_printf("RAWREC: card caught up -> %s from F%u\n",
+                        lantern_log_printf("RAWREC: card behind (wait %u ms/frame) -> %s from F%u\n",
+                                           (unsigned)(q_wait_ema / S5II_TICKS_PER_MS),
                                            s5rv_codec_name((s5rv_codec_t)k_ladder[q_lvl]), (unsigned)frames);
+                    } else if (q_lvl > q_top && q_wait_ema < period / 64ULL) {
+                        if (++q_calm >= 96U) {
+                            q_lvl--;
+                            q_calm = 0U;
+                            q_hold = 24U;
+                            lantern_log_printf("RAWREC: card caught up -> %s from F%u\n",
+                                               s5rv_codec_name((s5rv_codec_t)k_ladder[q_lvl]), (unsigned)frames);
+                        }
+                    } else {
+                        q_calm = 0U;
                     }
                 } else {
-                    q_calm = 0U;
+                    /* S5RAW 2 smooth continuous-k rate control (±1 ladder step ~ 0.15s, with deadband) */
+                    if (q_hold > 0U) {
+                        q_hold--;
+                    } else if (s5r2_k_idx < (int32_t)(S5R2_K_STEPS - 1U) &&
+                               (q_wait_ema > period / 8ULL || (missed && wd > 0ULL))) {
+                        s5r2_k_idx++;
+                        q_downs++;
+                        q_hold = 8U;
+                        q_calm = 0U;
+                        lantern_log_printf("RAWREC: S5R2 smooth step -> k=%u.%02us from F%u\n",
+                                           (unsigned)(s5r2_k_ladder[s5r2_k_idx] / 1000U),
+                                           (unsigned)((s5r2_k_ladder[s5r2_k_idx] % 1000U) / 10U),
+                                           (unsigned)frames);
+                    } else if (s5r2_k_idx > s5r2_k_top && q_wait_ema < period / 64ULL) {
+                        if (++q_calm >= 64U) {
+                            s5r2_k_idx--;
+                            q_calm = 0U;
+                            q_hold = 16U;
+                            lantern_log_printf("RAWREC: S5R2 caught up -> k=%u.%02us from F%u\n",
+                                               (unsigned)(s5r2_k_ladder[s5r2_k_idx] / 1000U),
+                                               (unsigned)((s5r2_k_ladder[s5r2_k_idx] % 1000U) / 10U),
+                                               (unsigned)frames);
+                        }
+                    } else {
+                        q_calm = 0U;
+                    }
                 }
             }
             if (frames == 0U) first_frame_ticks = t_done;

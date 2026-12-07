@@ -16,6 +16,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include "lantern_raw.h"
+#include "s5raw2_codec.h"
 #ifndef LANTERN_HOST_TEST
 extern void kern_raw_keepalive_tick(void);
 #endif
@@ -132,6 +133,7 @@ void s5rv_codec_init(void)
     }
     for (uint32_t i = code; i < 512U; i++) g_lut_9to12[i] = 4095U;
 
+    s5r2_codec_init();
     g_codec_inited = true;
 }
 
@@ -158,6 +160,12 @@ const char *s5rv_codec_name(s5rv_codec_t codec)
         case S5RV_CODEC_HW12P:      return "HW12P";
         case S5RV_CODEC_LOG7_DPCM:  return "LOG7_DPCM";
         case S5RV_CODEC_LOG6_DPCM:  return "LOG6_DPCM";
+        case S5RV_CODEC_LOSSLESS10: return "LOSSLESS10";
+        case S5RV_CODEC_S5R2_LL12:  return "S5R2_LL12";
+        case S5RV_CODEC_S5R2_HQ:    return "S5R2_HQ";
+        case S5RV_CODEC_S5R2_STD:   return "S5R2_STD";
+        case S5RV_CODEC_S5R2_CMP:   return "S5R2_CMP";
+        case S5RV_CODEC_S5R2_V30:   return "S5R2_V30";
         default:                    return "UNKNOWN";
     }
 }
@@ -212,6 +220,13 @@ size_t s5rv_codec_bound(s5rv_codec_t codec, uint32_t width, uint32_t height)
             return h * (hb + ((w * 9U + 7U) / 8U) + 4U);
         case S5RV_CODEC_LOG8_RAW:
             return w * h;
+        case S5RV_CODEC_LOSSLESS10:
+        case S5RV_CODEC_S5R2_LL12:
+        case S5RV_CODEC_S5R2_HQ:
+        case S5RV_CODEC_S5R2_STD:
+        case S5RV_CODEC_S5R2_CMP:
+        case S5RV_CODEC_S5R2_V30:
+            return s5r2_codec_bound(codec, width, height);
         default:
             return 0;
     }
@@ -838,6 +853,11 @@ size_t s5rv_codec_encode_ex(s5rv_codec_t codec,
         return encode_block16(codec, false, src_u16, width, 0U, height, row_stride_bytes, out, out_cap, stats_out, true);
     }
 
+    if (s5r2_codec_is_s5r2(codec)) {
+        return s5r2_encode_rows(codec, 0U, src_u16, width, 0U, height,
+                                row_stride_bytes, out, out_cap, stats_out, true);
+    }
+
     return 0;
 }
 
@@ -849,6 +869,7 @@ bool s5rv_codec_is_dpcm(s5rv_codec_t codec)
 
 size_t s5rv_codec_row_bound(s5rv_codec_t codec, uint32_t width)
 {
+    if (s5r2_codec_is_s5r2(codec)) return s5r2_codec_row_bound(codec, width);
     if (!s5rv_codec_is_dpcm(codec) || width < 16U || (width & 1U)) return 0;
     size_t nb = (width + 15U) / 16U;
     size_t hb = (nb + 1U) / 2U;
@@ -863,6 +884,11 @@ size_t s5rv_codec_encode_rows(s5rv_codec_t codec, uint32_t flags,
                               s5rv_exposure_stats_t *stats_out, bool keepalive)
 {
     if (!g_codec_inited) s5rv_codec_init();
+    if (s5r2_codec_is_s5r2(codec)) {
+        uint16_t k_ov = (uint16_t)((flags & S5RV_FLAG_S5R2_K_MASK) >> S5RV_FLAG_S5R2_K_SHIFT);
+        return s5r2_encode_rows(codec, k_ov, src_u16, width, y0, y1,
+                                row_stride_bytes, out, out_cap, stats_out, keepalive);
+    }
     if (!src_u16 || !out || !s5rv_codec_is_dpcm(codec) || y1 <= y0 || width < 16U || (width & 1U)) return 0;
     if (row_stride_bytes < width * 2U) return 0;
     return encode_block16(codec, (flags & S5RV_FLAG_DPCM_XBLK) != 0U, src_u16, width, y0, y1,
@@ -929,6 +955,10 @@ int s5rv_codec_decode_ex(s5rv_codec_t codec, uint32_t flags,
         codec == S5RV_CODEC_LOG7_DPCM ||
         codec == S5RV_CODEC_LOG6_DPCM) {
         return decode_block16(codec, (flags & S5RV_FLAG_DPCM_XBLK) != 0U, in, in_len, dst_u16, width, height);
+    }
+
+    if (s5r2_codec_is_s5r2(codec)) {
+        return s5r2_decode_frame(in, in_len, dst_u16, width, height);
     }
 
     return -1;

@@ -21,7 +21,10 @@
 #include "core/mock_transport.h"
 #include "core/native_boot.h"
 #include "core/native_usb_link.h"
+#include "core/lj92.h"
 #include "core/raw_dng.h"
+#include "core/virtual_dng.h"
+#include "s5raw2_codec.h"
 #include "core/shutdown.h"
 #include "core/s5_protocol.h"
 #include "fake_s5_camera.h"
@@ -1805,12 +1808,15 @@ static void test_raw_dng() {
     if (aexp.ok()) {
       CHECK(aexp->frames_exported == 3 && aexp->audio_copied && aexp->audio_samples == 6000);
       std::string w = read_file(aexp->out_dir / "RAW060.wav");
-      CHECK(w.size() == 44 + 6000 * 4);
+      size_t data_pos = w.find("data");
+      CHECK(w.substr(0, 4) == "RIFF" && w.find("bext") == 12 && data_pos != std::string::npos);
+      size_t pcm_off = (data_pos != std::string::npos) ? data_pos + 8 : 44;
+      CHECK(w.size() == pcm_off + 6000 * 4);
       auto s16 = [&](size_t frame, int ch) {
-        size_t o = 44 + frame * 4 + ch * 2;
+        size_t o = pcm_off + frame * 4 + ch * 2;
         return static_cast<int16_t>(static_cast<uint8_t>(w[o]) | (static_cast<uint8_t>(w[o + 1]) << 8));
       };
-      if (w.size() == 44 + 6000 * 4) {
+      if (w.size() == pcm_off + 6000 * 4) {
         CHECK(s16(0, 0) == 24 && s16(0, 1) == -24);   // starts at frame 0's sample
         CHECK(s16(2023, 0) == 2047 && s16(2024, 0) == 0);  // then the lost audio is silent
         CHECK(s16(4072, 0) == 4096);                  // and the next chunk lands at its own sample
@@ -2195,6 +2201,193 @@ static void test_harness_suite() {
   }
 }
 
+void test_s5raw2_lj92_vdng() {
+  TempDir td;
+  constexpr uint32_t W = 128, H = 96;
+  const size_t N = static_cast<size_t>(W) * H;
+  std::vector<uint16_t> raw16(N);
+  uint32_t rng = 0xCAFEBABEU;
+  for (uint32_t y = 0; y < H; ++y) {
+    for (uint32_t x = 0; x < W; ++x) {
+      rng = rng * 1664525U + 1013904223U;
+      uint32_t v = 512U + ((x * 380U + y * 240U) % 58000U);
+      int32_t n = static_cast<int32_t>((rng >> 24) & 31U) - 16;
+      raw16[y * W + x] = static_cast<uint16_t>(std::clamp<int32_t>(static_cast<int32_t>(v) + n, 0, 65535));
+    }
+  }
+
+  // 1) LJ92 Lossless JPEG round-trip across 8, 10, 12, and 16 bits (incl. 16-bit -32768 edge!)
+  for (uint8_t prec : {uint8_t(8), uint8_t(10), uint8_t(12), uint8_t(16)}) {
+    std::vector<uint16_t> src(N);
+    uint32_t sh = 16U - prec;
+    for (size_t i = 0; i < N; ++i) src[i] = static_cast<uint16_t>(raw16[i] >> sh);
+    if (prec == 16) {
+      src[0] = 0;
+      src[2] = 32768;  // exercises diff == -32768 category 16!
+      src[4] = 65535;
+    }
+    auto enc = lj92_encode_bayer(src.data(), W, H, prec);
+    CHECK(enc.ok() && !enc->empty());
+    uint8_t got_prec = 0;
+    auto dec = lj92_decode_bayer(enc->data(), enc->size(), W, H, &got_prec);
+    CHECK(dec.ok() && got_prec == prec && *dec == src);
+  }
+
+  // 2) CinemaDNG LJ92 (TIFF Compression = 7) writer: verify tags & compression ratio
+  fs::path lj12_path = td.p / "test_lj12.dng";
+  fs::path u12_path  = td.p / "test_u12.dng";
+  CHECK(write_cinemadng_lj92(lj12_path, raw16.data(), W, H, 512, 0, 24, 1, 12).ok());
+  {
+    DngFrameParams fp;
+    fp.width = W; fp.height = H; fp.dng_bits = 12; fp.dng_lj92 = false;
+    auto u12 = build_cinemadng_frame(fp, raw16.data());
+    CHECK(u12.ok() && u12->size() == cinemadng_uncompressed_size(fp));
+    std::ofstream fo(u12_path, std::ios::binary);
+    fo.write(reinterpret_cast<const char*>(u12->data()), static_cast<std::streamsize>(u12->size()));
+  }
+  CHECK(fs::file_size(lj12_path) < fs::file_size(u12_path));
+  {
+    std::string d = read_file(lj12_path);
+    auto u16at = [&](size_t o) -> uint16_t {
+      return static_cast<uint16_t>(static_cast<uint8_t>(d[o]) | (static_cast<uint8_t>(d[o + 1]) << 8));
+    };
+    auto u32at = [&](size_t o) -> uint32_t {
+      return static_cast<uint32_t>(static_cast<uint8_t>(d[o])) |
+             (static_cast<uint32_t>(static_cast<uint8_t>(d[o + 1])) << 8) |
+             (static_cast<uint32_t>(static_cast<uint8_t>(d[o + 2])) << 16) |
+             (static_cast<uint32_t>(static_cast<uint8_t>(d[o + 3])) << 24);
+    };
+    uint32_t ifd = u32at(4);
+    uint16_t nt = u16at(ifd);
+    uint16_t comp = 0, bps = 0;
+    for (uint16_t t = 0; t < nt; ++t) {
+      uint16_t tag = u16at(ifd + 2 + t * 12);
+      if (tag == 258) bps  = u16at(ifd + 2 + t * 12 + 8);
+      if (tag == 259) comp = u16at(ifd + 2 + t * 12 + 8);
+    }
+    CHECK(bps == 12 && comp == 7);
+  }
+
+  // 3) S5RAW 2 codecs (LOSSLESS10, S5R2_LL12, S5R2_HQ/STD/CMP/V30) via Studio decoder
+  s5r2_codec_init();
+  std::vector<uint8_t> enc_buf(s5r2_codec_bound(S5RV_CODEC_S5R2_LL12, W, H));
+  {
+    size_t n10 = s5r2_encode_rows(S5RV_CODEC_LOSSLESS10, 0, raw16.data(), W, 0, H, W * 2, enc_buf.data(), enc_buf.size(), nullptr, false);
+    CHECK(n10 > 0);
+    auto d10 = decode_s5rv_payload(9, enc_buf.data(), n10, W, H, 0);
+    CHECK(d10.ok() && d10->size() == N);
+    bool exact10 = d10.ok();
+    for (size_t i = 0; exact10 && i < N; ++i)
+      if ((*d10)[i] != static_cast<uint16_t>((raw16[i] >> 6) << 6)) exact10 = false;
+    CHECK(exact10);
+
+    size_t n12 = s5r2_encode_rows(S5RV_CODEC_S5R2_LL12, 0, raw16.data(), W, 0, H, W * 2, enc_buf.data(), enc_buf.size(), nullptr, false);
+    auto d12 = decode_s5rv_payload(10, enc_buf.data(), n12, W, H, 0);
+    CHECK(d12.ok() && d12->size() == N);
+    bool exact12 = d12.ok();
+    for (size_t i = 0; exact12 && i < N; ++i)
+      if ((*d12)[i] != static_cast<uint16_t>((raw16[i] >> 4) << 4)) exact12 = false;
+    CHECK(exact12);
+
+    size_t prev_sz = n12;
+    for (uint8_t cid : {uint8_t(11), uint8_t(12), uint8_t(13), uint8_t(14)}) {
+      size_t nl = s5r2_encode_rows(static_cast<s5rv_codec_t>(cid), 0, raw16.data(), W, 0, H, W * 2, enc_buf.data(), enc_buf.size(), nullptr, false);
+      auto dl = decode_s5rv_payload(cid, enc_buf.data(), nl, W, H, 0);
+      CHECK(nl > 0 && dl.ok() && dl->size() == N && nl <= prev_sz);
+      prev_sz = nl;
+    }
+  }
+
+  // 4) VirtualDngFs end-to-end on a LOSSLESS10 S5RV .BIN clip (both uncompressed O(1) and LJ92 modes!)
+  {
+    auto push_u16 = [](std::vector<uint8_t>& b, uint16_t v) {
+      b.push_back(uint8_t(v & 0xFF)); b.push_back(uint8_t(v >> 8));
+    };
+    auto push_u32 = [](std::vector<uint8_t>& b, uint32_t v) {
+      for (int i = 0; i < 4; ++i) b.push_back(uint8_t(v >> (8 * i)));
+    };
+    auto push_u64 = [](std::vector<uint8_t>& b, uint64_t v) {
+      for (int i = 0; i < 8; ++i) b.push_back(uint8_t(v >> (8 * i)));
+    };
+    auto crc32_local = [](const uint8_t* p, size_t l) -> uint32_t {
+      uint32_t c = 0xFFFFFFFFU;
+      for (size_t i = 0; i < l; ++i) {
+        c ^= p[i];
+        for (int b = 0; b < 8; ++b) c = (c >> 1) ^ (0xEDB88320U & -(c & 1U));
+      }
+      return ~c;
+    };
+
+    size_t pay_len = s5r2_encode_rows(S5RV_CODEC_LOSSLESS10, 0, raw16.data(), W, 0, H, W * 2,
+                                      enc_buf.data(), enc_buf.size(), nullptr, false);
+    std::vector<uint8_t> bin;
+    push_u32(bin, 0x56523553U); push_u16(bin, 1); push_u16(bin, 64);
+    push_u32(bin, W); push_u32(bin, H); push_u16(bin, 16); push_u16(bin, 512);
+    bin.push_back(0); bin.push_back(9); bin.push_back(0); bin.push_back(0);  // codec 9 = LOSSLESS10
+    push_u32(bin, 24000000U); push_u32(bin, 0x300U); push_u32(bin, 0x200U); push_u32(bin, 4U);  // audio flag
+    push_u64(bin, 100000ULL); push_u32(bin, 24); push_u32(bin, 1); push_u32(bin, 2400U);
+    push_u32(bin, crc32_local(bin.data(), 60));
+
+    // 2 video frames + 1 audio chunk
+    for (uint32_t fi = 0; fi < 2; ++fi) {
+      std::vector<uint8_t> fh;
+      push_u32(fh, 0x52463553U); push_u32(fh, fi); push_u64(fh, 100000ULL + fi * 1000000ULL);
+      push_u32(fh, static_cast<uint32_t>(pay_len)); push_u32(fh, 0);
+      push_u16(fh, 500); push_u16(fh, 0);
+      push_u32(fh, crc32_local(fh.data(), 28));
+      bin.insert(bin.end(), fh.begin(), fh.end());
+      bin.insert(bin.end(), enc_buf.begin(), enc_buf.begin() + static_cast<std::ptrdiff_t>(pay_len));
+    }
+    std::vector<uint8_t> ah;
+    push_u32(ah, 0x55413553U); push_u32(ah, 0); push_u64(ah, 100000ULL);
+    push_u32(ah, 4096U); push_u32(ah, 0U); push_u16(ah, 1024U); push_u16(ah, 0U);
+    push_u32(ah, crc32_local(ah.data(), 28));
+    bin.insert(bin.end(), ah.begin(), ah.end());
+    bin.insert(bin.end(), 4096U, 0x11);
+
+    fs::path vsrc = td.p / "card" / "DATA";
+    fs::create_directories(vsrc);
+    {
+      std::ofstream fo(vsrc / "RAW099.BIN", std::ios::binary);
+      fo.write(reinterpret_cast<const char*>(bin.data()), static_cast<std::streamsize>(bin.size()));
+    }
+
+    // Mode A: 12-bit uncompressed (O(1) stat)
+    VirtualDngFs vfs;
+    VirtualDngOptions vo;
+    vo.dng_bits = 12; vo.dng_lj92 = false;
+    CHECK(vfs.open(td.p / "card", vo).ok() && vfs.clip_count() == 1);
+    auto root_ents = vfs.readdir("/");
+    CHECK(root_ents.size() == 1 && root_ents[0] == "RAW099");
+    auto st0 = vfs.stat("/RAW099/RAW099_000000.dng");
+    CHECK(st0.exists && !st0.is_dir && st0.size > 0);
+    // Partial chunked reads just like FUSE kernel does
+    std::vector<uint8_t> full_dng(st0.size);
+    size_t got = 0;
+    while (got < full_dng.size()) {
+      int r = vfs.read("/RAW099/RAW099_000000.dng", got, full_dng.data() + got, std::min<size_t>(4096, full_dng.size() - got));
+      CHECK(r > 0);
+      if (r <= 0) break;
+      got += static_cast<size_t>(r);
+    }
+    CHECK(got == full_dng.size() && full_dng[0] == 'I' && full_dng[1] == 'I');
+    // Broadcast WAV check (bext chunk present!)
+    auto wst = vfs.stat("/RAW099/RAW099.wav");
+    CHECK(wst.exists && wst.size > 650);
+    std::vector<uint8_t> whdr(64);
+    CHECK(vfs.read("/RAW099/RAW099.wav", 0, whdr.data(), whdr.size()) == 64);
+    CHECK(std::memcmp(whdr.data(), "RIFF", 4) == 0 && std::memcmp(whdr.data() + 12, "bext", 4) == 0);
+
+    // Mode B: 10-bit LJ92 compressed virtual DNG
+    VirtualDngFs vfs_lj;
+    VirtualDngOptions vo_lj;
+    vo_lj.dng_bits = 10; vo_lj.dng_lj92 = true;
+    CHECK(vfs_lj.open(td.p / "card", vo_lj).ok());
+    auto st_lj = vfs_lj.stat("/RAW099/RAW099_000000.dng");
+    CHECK(st_lj.exists && st_lj.size > 200 && st_lj.size < st0.size);
+  }
+}
+
 int main() {
   struct { const char* name; void (*fn)(); } tests[] = {
       {"activity log file and job details", test_log_and_jobs},
@@ -2226,6 +2419,7 @@ int main() {
       {"commit program read back once per USB session", test_commit_program_once_per_session},
       {"direct RAW CinemaDNG 1.4 & SD speed benchmark", test_raw_dng},
       {"RAW calibration, cross-block DPCM, 8/12-bit DNG, de-band", test_raw_calibration},
+      {"S5RAW2 10b/12b/lossy codecs, LJ92 CinemaDNG & VirtualDngFs", test_s5raw2_lj92_vdng},
       {"bench test harness (plan, faults, recovery, resume, evidence)", test_harness_suite},
   };
   for (auto& t : tests) {
