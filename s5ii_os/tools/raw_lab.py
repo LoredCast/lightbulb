@@ -299,6 +299,7 @@ def unpack_bayer_12le_packed(raw: bytes, width: int, height: int, stride: int) -
 S5RV_FILE_MAGIC = 0x56523553   # "S5RV"
 S5RV_FRAME_MAGIC = 0x52463553  # "S5FR"
 S5RV_END_MAGIC = 0x4E453553    # "S5EN"
+S5RV_AUDIO_MAGIC = 0x55413553  # "S5AU": 48 kHz 16-bit stereo PCM chunk (header flag bit 2)
 
 S5RV_CODEC_NAMES = {
     0: "RAW16",
@@ -475,6 +476,7 @@ def parse_s5rv_clip(data: bytes) -> Dict[str, Any]:
         raise ValueError(f"S5RV file header CRC mismatch: 0x{calc_crc:08x} != 0x{hdr_crc:08x}")
 
     frames: List[Dict[str, Any]] = []
+    audio: List[Dict[str, Any]] = []
     pos = 64
     end_footer: Optional[Dict[str, Any]] = None
     truncated = False
@@ -491,6 +493,21 @@ def parse_s5rv_clip(data: bytes) -> Dict[str, Any]:
                     "dropped": ef[4],
                 }
             break
+        if m == S5RV_AUDIO_MAGIC:
+            _am, aseq, astart, alen, afirst, ablock, aflags, acrc = struct.unpack_from("<IIQIIHHI", data, pos)
+            if (zlib.crc32(data[pos:pos + 28]) & 0xFFFFFFFF) != acrc or pos + 32 + alen > len(data):
+                truncated = True
+                break
+            audio.append({
+                "seq": aseq,
+                "start_ticks": astart,
+                "first_sample": afirst,
+                "block_frames": ablock,
+                "flags": aflags,
+                "pcm": data[pos + 32:pos + 32 + alen],
+            })
+            pos += 32 + alen
+            continue
         if m != S5RV_FRAME_MAGIC:
             truncated = True
             break
@@ -531,6 +548,7 @@ def parse_s5rv_clip(data: bytes) -> Dict[str, Any]:
         "p2m_ofs": p2m_ofs,
         "start_ticks": start_ticks,
         "frames": frames,
+        "audio": audio,
         "end_footer": end_footer,
         "truncated": truncated,
     }

@@ -17,6 +17,7 @@
 #define S5RV_FILE_MAGIC   0x56523553U  /* "S5RV" */
 #define S5RV_FRAME_MAGIC  0x52463553U  /* "S5FR" */
 #define S5RV_END_MAGIC    0x4E453553U  /* "S5EN" */
+#define S5RV_AUDIO_MAGIC  0x55413553U  /* "S5AU" */
 #define S5RV_VERSION      1U
 
 typedef enum {
@@ -48,7 +49,14 @@ typedef enum {
 
 #define S5RV_FLAG_PAYLOAD_CRC     (1U << 0)
 #define S5RV_FLAG_SPLIT_CONT      (1U << 1)
+#define S5RV_FLAG_AUDIO_CHUNKS    (1U << 2) /* S5AU audio chunks are interleaved with frames */
 #define S5RV_DEFAULT_SPLIT_BYTES  3758096384ULL /* 3.5 GiB safe FAT32 rollover threshold */
+#define S5RV_SPLIT_NEVER          0xFFFFFFFFFFFFFFFFULL /* one file per take (exFAT) */
+#define S5RV_AUDIO_RATE_HZ        48000U
+
+/* Audio chunk flags */
+#define S5RV_AUDIO_FLAG_GAP_BEFORE  (1U << 0) /* blocks were lost just before this chunk */
+#define S5RV_AUDIO_FLAG_4CH_PAGES   (1U << 1) /* compacted from 4-channel split pages (CH1/2 kept) */
 
 typedef struct {
     uint32_t magic;         /* +0x00: S5RV_FILE_MAGIC */
@@ -92,6 +100,22 @@ typedef struct {
     uint32_t header_crc32;  /* +0x1C: CRC-32/ISO-HDLC over bytes 0..27 */
 } s5rv_frame_hdr_t;
 
+/* Audio chunk, interleaved between frames when S5RV_FLAG_AUDIO_CHUNKS is set.
+ * Payload: 16-bit LE stereo PCM at S5RV_AUDIO_RATE_HZ. Sample n of the take
+ * (first_sample + i) was captured at about
+ *   start_ticks - block_frames * cntvct_hz / rate + n * cntvct_hz / rate
+ * since start_ticks is when the first block of block_frames arrived. */
+typedef struct {
+    uint32_t magic;         /* +0x00: S5RV_AUDIO_MAGIC */
+    uint32_t seq;           /* +0x04: 0-based chunk sequence in the take */
+    uint64_t start_ticks;   /* +0x08: CNTVCT of the take's first audio block (same in every chunk) */
+    uint32_t payload_bytes; /* +0x10: PCM bytes (multiple of 4) */
+    uint32_t first_sample;  /* +0x14: stereo sample index of the first sample, from the take start */
+    uint16_t block_frames;  /* +0x18: stereo samples per capture block */
+    uint16_t flags;         /* +0x1A: S5RV_AUDIO_FLAG_* */
+    uint32_t header_crc32;  /* +0x1C: CRC-32/ISO-HDLC over bytes 0..27 */
+} s5rv_audio_hdr_t;
+
 typedef struct {
     uint32_t magic;         /* +0x00: S5RV_END_MAGIC */
     uint32_t frame_count;   /* +0x04: total frames written */
@@ -104,6 +128,7 @@ typedef struct {
 _Static_assert(sizeof(s5rv_file_hdr_t)  == 64, "s5rv_file_hdr_t must be 64 B");
 _Static_assert(sizeof(s5rv_frame_hdr_t) == 32, "s5rv_frame_hdr_t must be 32 B");
 _Static_assert(sizeof(s5rv_end_hdr_t)   == 32, "s5rv_end_hdr_t must be 32 B");
+_Static_assert(sizeof(s5rv_audio_hdr_t) == 32, "s5rv_audio_hdr_t must be 32 B");
 
 /* Pure-integer CRC-32/ISO-HDLC (zlib polynomial 0xEDB88320) */
 uint32_t s5rv_crc32(const void *data, size_t len);

@@ -103,6 +103,10 @@ static volatile uint32_t g_audrec_cb_hits    = 0;
 static volatile uint32_t g_gr1_hidden        = 0;
 static uint32_t          g_gr1_saved_mask[4] = { 0, 0, 0, 0 };
 static uint8_t           g_gr1_saved_valid[4] = { 0, 0, 0, 0 };
+static volatile uint32_t g_gr1_by_vote       = 0;  /* our slot-19 vote is cast */
+static int8_t            g_vote_api          = -1; /* -1 unchecked, 0 missing, 1 ok */
+static uint32_t          g_vote_recasts      = 0;  /* slot 19 found overwritten */
+static uint32_t          g_vote_bypasses     = 0;  /* GR1/GR2 on despite the vote */
 
 typedef enum {
     BROK_OP_NONE           = 0,
@@ -228,20 +232,82 @@ static void lantern_audio_dma_cb(void *arg)
 static volatile uint32_t g_in_broker_poll   = 0;
 static volatile uint64_t g_last_gr1_check_t = 0;
 
+typedef uint32_t (*disp_layer_vote_fn)(uint32_t disp, uint32_t slot, uint32_t vote, void *cb);
+
+/* The vote setter is used only when its first instructions and its table
+ * literal match FW 3.7; anything else falls back to direct set_mask. */
+static bool disp_vote_api_ok(void)
+{
+    if (g_vote_api < 0) {
+        const volatile uint32_t *fn = (const volatile uint32_t *)S5II_DISP_LAYER_VOTE_VA;
+        uint64_t tbl = *(const volatile uint64_t *)S5II_DISP_LAYER_VOTE_TBL_LIT;
+        g_vote_api = (fn[0] == S5II_DISP_LAYER_VOTE_SIG0 && fn[3] == S5II_DISP_LAYER_VOTE_SIG3 &&
+                      tbl == S5II_DISP_LAYER_VOTES_VA) ? 1 : 0;
+        lantern_log_printf("DISP: layer vote API %s (fn=0x%08x tbl=0x%llx)\n",
+                           g_vote_api ? "found" : "not found, using set_mask",
+                           (unsigned)fn[0], (unsigned long long)tbl);
+    }
+    return g_vote_api == 1;
+}
+
+static inline uint8_t disp_our_vote(uint32_t disp)
+{
+    const volatile uint8_t *votes = (const volatile uint8_t *)S5II_DISP_LAYER_VOTES_VA;
+    return votes[disp * S5II_DISP_LAYER_SLOTS + S5II_DISP_LAYER_VOTE_SLOT];
+}
+
+/* True when a pipe that is in use (not the 0x0C "both GR0/GR1-fmt" invalid
+ * state) still has GR1 or GR2 requested. */
+static inline bool disp_pipe_shows_hud(uint32_t pipe)
+{
+    volatile uint32_t *req_masks = (volatile uint32_t *)S5II_DISP_REQ_MASKS_VA;
+    uint32_t m = req_masks[pipe];
+    return (m & 0x0CU) != 0x0CU && (m & S5II_DISP_MASK_HUD_OVERLAY) != 0U;
+}
+
 static int osal_do_hide_gr1_impl(bool quiet)
 {
     volatile uint32_t *req_masks = (volatile uint32_t *)S5II_DISP_REQ_MASKS_VA;
     disp_set_mask_fn set_mask = (disp_set_mask_fn)S5II_DISP_SET_MASK_VA;
     int any_err = 0;
 
-    /* Hide GR1 + GR2 (0x30: AF boxes, peaking, 32-bit ARGB HUD) on all 4 DISP pipes.
+    if (disp_vote_api_ok()) {
+        /* Cast (or re-cast) our vote: Panasonic's own layer logic then keeps
+         * GR1/GR2 off, so AF and face boxes never reach the screen. */
+        disp_layer_vote_fn vote = (disp_layer_vote_fn)S5II_DISP_LAYER_VOTE_VA;
+        bool recast = __atomic_load_n(&g_gr1_by_vote, __ATOMIC_ACQUIRE) != 0U;
+        for (uint32_t d = 0; d < S5II_DISP_LAYER_DISPLAYS; d++) {
+            if (disp_our_vote(d) == S5II_DISP_VOTE_HIDE_GR1_GR2) continue;
+            uint32_t rc = vote(d, S5II_DISP_LAYER_VOTE_SLOT, S5II_DISP_VOTE_HIDE_GR1_GR2, NULL);
+            if (rc != 0U) any_err = -1;
+            if (recast && g_vote_recasts++ < 8U)
+                lantern_log_printf("DISP: slot %u vote on disp%u was overwritten, recast rc=%u\n",
+                                   (unsigned)S5II_DISP_LAYER_VOTE_SLOT, (unsigned)d, (unsigned)rc);
+            else if (!quiet)
+                lantern_log_printf("DISP: vote hide GR1/GR2 disp%u req=0x%x rc=%u\n",
+                                   (unsigned)d, (unsigned)req_masks[d], (unsigned)rc);
+        }
+        __atomic_store_n(&g_gr1_by_vote, 1U, __ATOMIC_RELEASE);
+        /* Safety net: a path that bypassed the vote table. Hide directly
+         * without saving a mask; releasing the vote restores Panasonic's state. */
+        for (uint32_t pipe = 0; pipe < 4U; pipe++) {
+            if (!disp_pipe_shows_hud(pipe)) continue;
+            uint32_t rc = set_mask(pipe, req_masks[pipe] & ~S5II_DISP_MASK_HUD_OVERLAY, NULL, NULL);
+            if (g_vote_bypasses++ < 8U)
+                lantern_log_printf("DISP: pipe%u showed GR1/GR2 despite the vote, set_mask rc=%u\n",
+                                   (unsigned)pipe, (unsigned)rc);
+        }
+        __atomic_store_n(&g_gr1_hidden, 1U, __ATOMIC_RELEASE);
+        return any_err;
+    }
+
+    /* Fallback (unknown firmware): hide GR1 + GR2 on all 4 DISP pipes directly.
      * Check req_masks ONLY (checking stale eff_masks on inactive pipes floods the
-     * async DISP compositor mailbox queue and breaks layer hiding!). */
+     * async DISP compositor mailbox queue and breaks layer hiding!). This races
+     * Panasonic's layer updates: boxes can flash for a frame until re-hidden. */
     for (uint32_t pipe = 0; pipe < 4U; pipe++) {
         uint32_t orig = req_masks[pipe];
-        if ((orig & 0x0CU) == 0x0CU)
-            continue;
-        if ((orig & S5II_DISP_MASK_HUD_OVERLAY) == 0U)
+        if (!disp_pipe_shows_hud(pipe))
             continue;
         if (!g_gr1_saved_valid[pipe]) {
             g_gr1_saved_mask[pipe]  = orig;
@@ -265,9 +331,23 @@ static int osal_do_hide_gr1(void)
     return osal_do_hide_gr1_impl(false);
 }
 
+/* True when the stock overlay could be visible again: our vote was
+ * overwritten, or a pipe in use requests GR1/GR2. */
+static bool gr1_needs_rehide(void)
+{
+    if (__atomic_load_n(&g_gr1_by_vote, __ATOMIC_ACQUIRE)) {
+        for (uint32_t d = 0; d < S5II_DISP_LAYER_DISPLAYS; d++)
+            if (disp_our_vote(d) != S5II_DISP_VOTE_HIDE_GR1_GR2) return true;
+    }
+    for (uint32_t pipe = 0; pipe < 4U; pipe++)
+        if (disp_pipe_shows_hud(pipe)) return true;
+    return false;
+}
+
 /* Rate-limited lock-free OSAL-context enforcement (called inside TSK4302):
- * Checks req_masks at most every 50 ms so it NEVER floods the DISP mailbox
- * queue, and never touches g_brok_req so it cannot race with async SD writes! */
+ * Checks at most every 16 ms so it NEVER floods the DISP mailbox queue, and
+ * never touches g_brok_req so it cannot race with async SD writes! With the
+ * vote in place this is only a few byte reads. */
 void kern_broker_osal_enforce_gr1_fast(void)
 {
     if (!__atomic_load_n(&g_gr1_hidden, __ATOMIC_ACQUIRE))
@@ -276,16 +356,8 @@ void kern_broker_osal_enforce_gr1_fast(void)
     if (now < g_last_gr1_check_t + 16ULL * S5II_TICKS_PER_MS)
         return;
     g_last_gr1_check_t = now;
-
-    volatile uint32_t *req_masks = (volatile uint32_t *)S5II_DISP_REQ_MASKS_VA;
-    for (uint32_t pipe = 0; pipe < 4U; pipe++) {
-        uint32_t orig = req_masks[pipe];
-        if ((orig & 0x0CU) == 0x0CU) continue;
-        if ((orig & S5II_DISP_MASK_HUD_OVERLAY) != 0U) {
-            (void)osal_do_hide_gr1_impl(true);
-            return;
-        }
-    }
+    if (gr1_needs_rehide())
+        (void)osal_do_hide_gr1_impl(true);
 }
 
 static int osal_do_restore_gr1(void)
@@ -301,6 +373,18 @@ static int osal_do_restore_gr1(void)
                                (unsigned)pipe, (unsigned)g_gr1_saved_mask[pipe], (unsigned)rc);
             g_gr1_saved_valid[pipe] = 0U;
             g_gr1_saved_mask[pipe]  = 0U;
+        }
+        if (__atomic_exchange_n(&g_gr1_by_vote, 0U, __ATOMIC_ACQ_REL) == 1U) {
+            /* Release our vote: Panasonic recomputes and shows whatever its
+             * own state wants now (never a stale saved mask). */
+            disp_layer_vote_fn vote = (disp_layer_vote_fn)S5II_DISP_LAYER_VOTE_VA;
+            for (uint32_t d = 0; d < S5II_DISP_LAYER_DISPLAYS; d++) {
+                uint32_t rc = vote(d, S5II_DISP_LAYER_VOTE_SLOT, S5II_DISP_VOTE_ALLOW_ALL, NULL);
+                if (rc != 0U) any_err = -1;
+                lantern_log_printf("DISP: vote release disp%u rc=%u\n", (unsigned)d, (unsigned)rc);
+            }
+            lantern_log_printf("DISP: vote recasts=%u bypasses=%u this session\n",
+                               (unsigned)g_vote_recasts, (unsigned)g_vote_bypasses);
         }
     }
     return any_err;
@@ -1058,6 +1142,9 @@ void kern_broker_init(bool bg_mode, bool audio_allowed)
     g_target_spk_vol     = 6U;
     g_inject_export_fail = false;
     g_gr1_hidden         = 0;
+    g_gr1_by_vote        = 0;
+    g_vote_recasts       = 0;
+    g_vote_bypasses      = 0;
     for (int p = 0; p < 4; p++) {
         g_gr1_saved_mask[p]  = 0;
         g_gr1_saved_valid[p] = 0;
@@ -1088,15 +1175,8 @@ void kern_broker_disp_keep_gr1_hidden(void)
     if (__atomic_load_n(&g_async_write_active, __ATOMIC_ACQUIRE) == 1U ||
         __atomic_load_n(&g_brok_req.pending, __ATOMIC_ACQUIRE) != 0U)
         return;
-    volatile uint32_t *req_masks = (volatile uint32_t *)S5II_DISP_REQ_MASKS_VA;
-    for (uint32_t pipe = 0; pipe < 4U; pipe++) {
-        uint32_t rm = req_masks[pipe];
-        if ((rm & 0x0CU) == 0x0CU) continue;
-        if ((rm & S5II_DISP_MASK_HUD_OVERLAY) != 0U) {
-            (void)submit_broker_req(BROK_OP_HIDE_GR1);
-            return;
-        }
-    }
+    if (gr1_needs_rehide())
+        (void)submit_broker_req(BROK_OP_HIDE_GR1);
 }
 bool kern_broker_is_gr1_hidden(void)   { return __atomic_load_n(&g_gr1_hidden, __ATOMIC_ACQUIRE) != 0; }
 

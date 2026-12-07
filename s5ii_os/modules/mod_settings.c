@@ -23,8 +23,12 @@
 #include <stdio.h>
 #include "lantern_mod.h"
 
-#define SET_ROW_COUNT    17
+#define SET_ID_COUNT     17  /* setting ids (switch cases below); id 14 (boot hook) is retired */
+#define SET_ROW_COUNT    16
 #define SET_VISIBLE_ROWS  6
+
+/* Display order: camera behaviour, then looks, then Doom, then the config file. */
+static const int k_order[SET_ROW_COUNT] = { 2, 7, 9, 13, 3, 4, 5, 6, 8, 15, 0, 1, 10, 11, 12, 16 };
 
 static const lantern_svc_table_t *g_svc = NULL;
 static mod_status_t g_status = MOD_IDLE;
@@ -38,7 +42,7 @@ static void settings_format_val(const lantern_settings_t *s, int row, char *buf,
     switch (row) {
         case 0: snprintf(buf, cap, "%s", s->audio_enabled ? "ON (48kHz)" : "OFF"); break;
         case 1: snprintf(buf, cap, "%u / 6", (unsigned)s->speaker_vol); break;
-        case 2: snprintf(buf, cap, "%s", s->hide_gr1 ? "HIDDEN" : "STOCK"); break;
+        case 2: snprintf(buf, cap, "%s", s->hide_gr1 ? "HIDDEN" : "SHOWN"); break;
         case 3: snprintf(buf, cap, "%s", s->ui_large_font ? "LARGE (16x16)" : "SMALL (8x16)"); break;
         case 4: {
             static const char *const tn[LTHEME_COUNT] = {
@@ -183,10 +187,10 @@ static void settings_render(void)
     snprintf(pg, sizeof(pg), "%2d / %2d", g_sel + 1, SET_ROW_COUNT);
     g_svc->disp_draw_text_ex(582, 15, pg, th->fg_dim, LCOL_TRANSP, 2, 2);
 
-    static const char *const k_labels[SET_ROW_COUNT] = {
-        "Doom Audio",
-        "Speaker Vol",
-        "Camera OSD",
+    static const char *const k_labels[SET_ID_COUNT] = {
+        "Doom Sound",
+        "Doom Volume",
+        "Camera Overlay",
         "UI Font Size",
         "Color Theme",
         "BG Opacity",
@@ -200,13 +204,14 @@ static void settings_render(void)
         "Auto Off",
         "Boot Hook",
         "Experimental",
-        "Save Config",
+        "Config File",
     };
 
     /* 6 Spacious Bold 16x16 Rows (y=58..424, 54px tall each) */
     for (int vis = 0; vis < SET_VISIBLE_ROWS; vis++) {
         int i = g_scroll + vis;
         if (i >= SET_ROW_COUNT) break;
+        int id = k_order[i];
         bool sel = (i == g_sel);
         int y = 58 + vis * 60;
         g_svc->disp_fill_rect(18, y, 672, 52, sel ? th->sel_bg : th->card_bg);
@@ -214,9 +219,9 @@ static void settings_render(void)
         if (sel) g_svc->disp_draw_rect(19, y + 1, 670, 50, th->sel_border);
 
         char val[24];
-        settings_format_val(s, i, val, sizeof(val));
+        settings_format_val(s, id, val, sizeof(val));
 
-        g_svc->disp_draw_text_ex(30, y + 18, k_labels[i],
+        g_svc->disp_draw_text_ex(30, y + 18, k_labels[id],
                                  sel ? th->sel_fg : th->fg, LCOL_TRANSP, sx_font, sy_font);
         g_svc->disp_draw_text_ex(416, y + 18, val,
                                  sel ? th->sel_fg : th->accent, LCOL_TRANSP, sx_font, sy_font);
@@ -251,7 +256,7 @@ static int settings_start(const lantern_svc_table_t *svc)
     }
     g_sel    = 0;
     g_scroll = 0;
-    snprintf(g_save_msg, sizeof(g_save_msg), "SET: Save \\DATA\\BULBCFG.TXT");
+    snprintf(g_save_msg, sizeof(g_save_msg), "SAVED ON EVERY CHANGE");
     g_svc->disp_acquire(NULL, NULL);
     g_status = MOD_RUNNING;
     settings_render();
@@ -276,12 +281,12 @@ static bool settings_tick(void)
                 g_sel = (g_sel + 1) % SET_ROW_COUNT;
                 break;
             case LBTN_LEFT:
-                settings_adjust(g_sel, -1);
+                settings_adjust(k_order[g_sel], -1);
                 break;
             case LBTN_RIGHT:
             case LBTN_SET:
             case LBTN_JOY_PRESS:
-                settings_adjust(g_sel, +1);
+                settings_adjust(k_order[g_sel], +1);
                 break;
             case LBTN_Q:
                 g_status = MOD_IDLE;
