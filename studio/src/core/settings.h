@@ -32,6 +32,8 @@ struct Settings {
   float accent_kelvin = 6500.f;                // accent color, as a light temperature (6500 K = monochrome white)
   bool auto_update = true;                     // ask GitHub for new versions
   float ui_scale = 0.f;                        // 0 => follow the display
+  bool raw_export_audio = true;                // write <STEM>.wav next to exported DNGs
+  bool raw_export_fill_gaps = true;            // repeat previous frame over dropped-frame gaps
 
   std::filesystem::path bulb_path() const;
   std::filesystem::path lantern_dir() const;

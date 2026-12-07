@@ -1604,9 +1604,15 @@ void App::tab_raw() {
       }
 
       VSpace(4);
-      ImGui::Checkbox("Write audio (.wav)", &raw_export_audio_);
+      if (ImGui::Checkbox("Write audio (.wav)", &raw_export_audio_)) {
+        settings_.raw_export_audio = raw_export_audio_;
+        save_settings();
+      }
       if (ImGui::IsItemHovered()) Tooltip("Cut to the exported frames, sample-aligned to the first one");
-      ImGui::Checkbox("Fill dropped frames", &raw_export_fill_gaps_);
+      if (ImGui::Checkbox("Fill dropped frames", &raw_export_fill_gaps_)) {
+        settings_.raw_export_fill_gaps = raw_export_fill_gaps_;
+        save_settings();
+      }
       if (ImGui::IsItemHovered()) Tooltip("Repeats the previous frame where the camera dropped one, so picture and sound stay in sync");
       VSpace(6);
       auto jv = jobs_.view();

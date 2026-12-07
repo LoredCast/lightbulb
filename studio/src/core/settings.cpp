@@ -50,6 +50,8 @@ Settings Settings::load() {
     s.auto_update = j.value("auto_update", true);
     s.ui_scale = j.value("ui_scale", 0.f);
     s.accent_kelvin = j.value("accent_kelvin", 6500.f);
+    s.raw_export_audio = j.value("raw_export_audio", true);
+    s.raw_export_fill_gaps = j.value("raw_export_fill_gaps", true);
   } catch (const std::exception& e) {
     log_warn(std::string("Settings file was unreadable and has been reset: ") + e.what());
   }
@@ -59,7 +61,8 @@ Settings Settings::load() {
 Status Settings::save() const {
   json j{{"repo_root", repo_root},       {"bulb_override", bulb_override}, {"python", python},
          {"demo", demo_mode}, {"modes", modes},       {"warm_boot", warm_boot}, {"python_usb", python_usb},         {"manual_sd_paths", manual_sd_paths},
-         {"last_sd", last_sd},           {"patch_selection", patch_selection}, {"ui_scale", ui_scale}, {"auto_update", auto_update}, {"accent_kelvin", accent_kelvin}};
+         {"last_sd", last_sd},           {"patch_selection", patch_selection}, {"ui_scale", ui_scale}, {"auto_update", auto_update}, {"accent_kelvin", accent_kelvin},
+         {"raw_export_audio", raw_export_audio}, {"raw_export_fill_gaps", raw_export_fill_gaps}};
   std::error_code ec;
   fs::create_directories(file().parent_path(), ec);
   fs::path tmp = file();
