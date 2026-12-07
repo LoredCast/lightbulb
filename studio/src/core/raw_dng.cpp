@@ -973,16 +973,63 @@ LogBins build_bins(const std::array<uint16_t, N>& lut) {
   return b;
 }
 
+LogBins build_s5r2_bins(s5rv_codec_t codec) {
+  LogBins b;
+  b.code.fill(-1);
+  if (codec == S5RV_CODEC_LOSSLESS10) {
+    b.rec.resize(1024);
+    for (uint32_t c = 0; c < 1024U; ++c) {
+      uint32_t r = c * 4U;
+      b.rec[c] = static_cast<uint16_t>(r);
+      b.lo[r] = static_cast<uint16_t>(r);
+      b.hi[r] = static_cast<uint16_t>(r + 3U);
+      b.code[r] = static_cast<int16_t>(c);
+    }
+    return b;
+  }
+  uint16_t k = s5r2_default_k_x1000(codec);
+  if (k == 0U) return b;
+  uint16_t enc[4096], dec[1024];
+  uint32_t nc = s5r2_build_noise_lut(k, enc, dec, nullptr);
+  b.rec.assign(dec, dec + nc);
+  for (uint32_t c = 0; c < nc; ++c) {
+    uint32_t lo = 4096U, hi = 0U;
+    for (uint32_t v = 0; v < 4096U; ++v) {
+      if (enc[v] == c) {
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+    }
+    if (lo <= hi) {
+      uint32_t r = dec[c];
+      b.lo[r] = static_cast<uint16_t>(lo);
+      b.hi[r] = static_cast<uint16_t>(hi);
+      if (b.code[r] < 0) b.code[r] = static_cast<int16_t>(c);
+    }
+  }
+  return b;
+}
+
 const LogBins* log_bins(uint8_t codec_id) {
   static const LogBins b8 = build_bins(lut_8to12());
   static const LogBins b7 = build_bins(lut_7to12());
   static const LogBins b6 = build_bins(lut_6to12());
   static const LogBins b9 = build_bins(lut_9to12());
+  static const LogBins b_ll10 = build_s5r2_bins(S5RV_CODEC_LOSSLESS10);
+  static const LogBins b_hq   = build_s5r2_bins(S5RV_CODEC_S5R2_HQ);
+  static const LogBins b_std  = build_s5r2_bins(S5RV_CODEC_S5R2_STD);
+  static const LogBins b_cmp  = build_s5r2_bins(S5RV_CODEC_S5R2_CMP);
+  static const LogBins b_v30  = build_s5r2_bins(S5RV_CODEC_S5R2_V30);
   switch (codec_id) {
     case 3: case 5: return &b8;
     case 4: return &b9;
     case 7: return &b7;
     case 8: return &b6;
+    case 9: return &b_ll10;
+    case 11: return &b_hq;
+    case 12: return &b_std;
+    case 13: return &b_cmp;
+    case 14: return &b_v30;
     default: return nullptr;
   }
 }

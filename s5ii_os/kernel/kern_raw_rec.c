@@ -80,18 +80,30 @@ void kern_raw_rec_init(void *frame_pool, size_t frame_pool_bytes,
  * no DFS, OSAL or display calls. If they cannot be created, encoding stays on one core. */
 #define ENC_WORKERS      2U
 #define ENC_BANDS_MAX    (ENC_WORKERS + 1U)
+#define ENC_SLICES_MAX   64U   /* up to 64 * 64 = 4096 rows */
 
 typedef struct {
     s5rv_codec_t codec;
     uint32_t     flags;
     const uint16_t *src;
-    uint32_t     width, stride;
+    uint32_t     width, height, stride;
+    /* Dynamic 64-row slice work-stealing (S5RAW 2 codecs) */
+    bool         slice_mode;
+    bool         do_ivac;
+    uint32_t     nslices;
+    size_t       slice_cap;
+    uint8_t     *out_base;
+    size_t       slice_len[ENC_SLICES_MAX];
+    volatile uint32_t next_slice;
+    /* Legacy 3-band static split (LOG6/7/8/9/LOSSLESS12) */
+    uint32_t     nbands;
     uint32_t     y0[ENC_BANDS_MAX], y1[ENC_BANDS_MAX];
     uint8_t     *out[ENC_BANDS_MAX];
     size_t       cap[ENC_BANDS_MAX];
     size_t       len[ENC_BANDS_MAX];
     s5rv_exposure_stats_t st[ENC_BANDS_MAX];
     bool         want_stats;
+    bool         packed;
 } enc_job_t;
 
 static enc_job_t         g_enc_job;
@@ -109,6 +121,14 @@ static bool              g_enc_pool_poisoned;          /* a worker failed to exi
 static uint64_t          g_enc_band_ticks[ENC_BANDS_MAX];
 static uint32_t          g_enc_frames_mt;
 
+static void accum_stats(s5rv_exposure_stats_t *dst, const s5rv_exposure_stats_t *add)
+{
+    for (uint32_t i = 0; i < 16U; i++) dst->hist16[i] += add->hist16[i];
+    dst->sample_count  += add->sample_count;
+    dst->clipped_count += add->clipped_count;
+    if (add->peak_12b > dst->peak_12b) dst->peak_12b = add->peak_12b;
+}
+
 static void enc_run_band(uint32_t b)
 {
     enc_job_t *j = &g_enc_job;
@@ -118,8 +138,40 @@ static void enc_run_band(uint32_t b)
     g_enc_band_cpu[b] |= (1U << (uint32_t)(mpidr & 3ULL));
 #endif
     uint64_t t0 = lantern_cntvct();
-    j->len[b] = s5rv_codec_encode_rows(j->codec, j->flags, j->src, j->width, j->y0[b], j->y1[b], j->stride,
-                                       j->out[b], j->cap[b], j->want_stats ? &j->st[b] : NULL, b == 0U);
+    if (j->slice_mode) {
+        s5rv_exposure_stats_t st_acc;
+        if (j->want_stats) memset(&st_acc, 0, sizeof(st_acc));
+        const uint16_t k_ov = (uint16_t)((j->flags >> S5RV_FLAG_S5R2_K_SHIFT) & 0xFFFFU);
+        for (;;) {
+            uint32_t s = __atomic_fetch_add(&j->next_slice, 1U, __ATOMIC_RELAXED);
+            if (s >= j->nslices) break;
+            uint32_t sy0 = s * S5R2_SLICE_ROWS;
+            uint32_t sy1 = sy0 + S5R2_SLICE_ROWS;
+            if (sy1 > j->height) sy1 = j->height;
+#ifndef LANTERN_HOST_TEST
+            if (j->do_ivac) {
+                lantern_dc_ivac_range((uintptr_t)((const uint8_t *)j->src + (size_t)sy0 * j->stride),
+                                      (size_t)(sy1 - sy0) * j->stride);
+            }
+#endif
+            uint8_t *sout = j->out_base + (size_t)s * j->slice_cap;
+            s5rv_exposure_stats_t st_one;
+            j->slice_len[s] = s5r2_encode_rows(j->codec, k_ov, j->src, j->width, sy0, sy1, j->stride,
+                                               sout, j->slice_cap,
+                                               j->want_stats ? &st_one : NULL, b == 0U);
+            if (j->want_stats) accum_stats(&st_acc, &st_one);
+        }
+        if (j->want_stats) j->st[b] = st_acc;
+    } else {
+#ifndef LANTERN_HOST_TEST
+        if (j->do_ivac) {
+            lantern_dc_ivac_range((uintptr_t)((const uint8_t *)j->src + (size_t)j->y0[b] * j->stride),
+                                  (size_t)(j->y1[b] - j->y0[b]) * j->stride);
+        }
+#endif
+        j->len[b] = s5rv_codec_encode_rows(j->codec, j->flags, j->src, j->width, j->y0[b], j->y1[b], j->stride,
+                                           j->out[b], j->cap[b], j->want_stats ? &j->st[b] : NULL, b == 0U);
+    }
     uint64_t t1 = lantern_cntvct();
     g_enc_band_ticks[b] += (t1 > t0) ? (t1 - t0) : 0ULL;
 }
@@ -291,41 +343,74 @@ static void merge_stats(s5rv_exposure_stats_t *dst, const s5rv_exposure_stats_t 
         ? (uint16_t)(((uint64_t)dst->clipped_count * 1000ULL) / dst->sample_count) : 0U;
 }
 
-/* Encodes one frame, on all cores when the codec allows it. out_cap must be at least
- * height * s5rv_codec_row_bound() for DPCM codecs. Returns the payload length or 0. */
-static size_t enc_frame(s5rv_codec_t codec, uint32_t flags, const uint16_t *src, uint32_t width,
-                        uint32_t height, uint32_t stride, uint8_t *out, size_t out_cap,
-                        s5rv_exposure_stats_t *stats)
+/* Encodes one frame, on all cores when the codec allows it.
+ * - do_ivac: invalidate each slice/band's DMA lines in parallel on the encoding cores.
+ * - pack_output: if false (STREAM w/o payload CRC), leave slices/bands in place for zero-memmove scatter append! */
+static size_t enc_frame_ex(s5rv_codec_t codec, uint32_t flags, const uint16_t *src, uint32_t width,
+                           uint32_t height, uint32_t stride, uint8_t *out, size_t out_cap,
+                           s5rv_exposure_stats_t *stats, bool do_ivac, bool pack_output)
 {
+    enc_job_t *j = &g_enc_job;
     size_t rb = s5rv_codec_row_bound(codec, width);
 #ifndef LANTERN_HOST_TEST
     uint32_t nb = (g_enc_broken || rb == 0U) ? 1U : g_enc_workers + 1U;
 #else
     uint32_t nb = (rb == 0U) ? 1U : ENC_BANDS_MAX;
 #endif
-    if (rb == 0U) return s5rv_codec_encode_ex(codec, src, width, height, stride, out, out_cap, stats);
-    if ((size_t)height * rb > out_cap) return 0;
+    j->packed = true;
+    if (rb == 0U) {
+#ifndef LANTERN_HOST_TEST
+        if (do_ivac) lantern_dc_ivac_range((uintptr_t)src, (size_t)height * stride);
+#endif
+        return s5rv_codec_encode_ex(codec, src, width, height, stride, out, out_cap, stats);
+    }
     if (nb == 1U) {
-        size_t n = s5rv_codec_encode_rows(codec, flags, src, width, 0U, height, stride, out, out_cap, stats, true);
-        return n;
+        if ((size_t)height * rb > out_cap) return 0;
+#ifndef LANTERN_HOST_TEST
+        if (do_ivac) lantern_dc_ivac_range((uintptr_t)src, (size_t)height * stride);
+#endif
+        return s5rv_codec_encode_rows(codec, flags, src, width, 0U, height, stride, out, out_cap, stats, true);
     }
-    enc_job_t *j = &g_enc_job;
-    j->codec = codec;
-    j->flags = flags;
-    j->src = src;
-    j->width = width;
-    j->stride = stride;
+
+    bool use_slices = s5r2_codec_is_s5r2(codec);
+    uint32_t nslices = (height + S5R2_SLICE_ROWS - 1U) / S5R2_SLICE_ROWS;
+    size_t slice_cap = (size_t)S5R2_SLICE_ROWS * rb;
+    if (use_slices && (nslices == 0U || nslices > ENC_SLICES_MAX || (size_t)nslices * slice_cap > out_cap)) {
+        use_slices = false;
+    }
+    if (!use_slices && (size_t)height * rb > out_cap) return 0;
+
+    j->codec      = codec;
+    j->flags      = flags;
+    j->src        = src;
+    j->width      = width;
+    j->height     = height;
+    j->stride     = stride;
     j->want_stats = stats != NULL;
-    for (uint32_t b = 0; b < nb; b++) {
-        uint32_t y0 = (uint32_t)(((uint64_t)height * b / nb) & ~1ULL);
-        uint32_t y1 = (b + 1U == nb) ? height : (uint32_t)(((uint64_t)height * (b + 1U) / nb) & ~1ULL);
-        j->y0[b] = y0;
-        j->y1[b] = y1;
-        j->out[b] = out + (size_t)y0 * rb;
-        j->cap[b] = (size_t)(y1 - y0) * rb;
-        j->len[b] = 0U;
-        memset(&j->st[b], 0, sizeof(j->st[b]));
+    j->do_ivac    = do_ivac;
+    j->slice_mode = use_slices;
+    j->nbands     = nb;
+    j->out_base   = out;
+
+    if (use_slices) {
+        j->nslices   = nslices;
+        j->slice_cap = slice_cap;
+        for (uint32_t s = 0; s < nslices; s++) j->slice_len[s] = 0U;
+        for (uint32_t b = 0; b < nb; b++) memset(&j->st[b], 0, sizeof(j->st[b]));
+        __atomic_store_n(&j->next_slice, 0U, __ATOMIC_RELEASE);
+    } else {
+        for (uint32_t b = 0; b < nb; b++) {
+            uint32_t y0 = (uint32_t)(((uint64_t)height * b / nb) & ~1ULL);
+            uint32_t y1 = (b + 1U == nb) ? height : (uint32_t)(((uint64_t)height * (b + 1U) / nb) & ~1ULL);
+            j->y0[b] = y0;
+            j->y1[b] = y1;
+            j->out[b] = out + (size_t)y0 * rb;
+            j->cap[b] = (size_t)(y1 - y0) * rb;
+            j->len[b] = 0U;
+            memset(&j->st[b], 0, sizeof(j->st[b]));
+        }
     }
+
 #ifndef LANTERN_HOST_TEST
     uint32_t seq = __atomic_load_n(&g_enc_seq, __ATOMIC_ACQUIRE) + 1U;
     __atomic_store_n(&g_enc_seq, seq, __ATOMIC_RELEASE);
@@ -340,29 +425,71 @@ static size_t enc_frame(s5rv_codec_t codec, uint32_t flags, const uint16_t *src,
         for (uint32_t w = 0; w < g_enc_workers; w++)
             all &= __atomic_load_n(&g_enc_done[w], __ATOMIC_ACQUIRE) == seq;
         if (all) break;
-        if (lantern_cntvct() - t0 > 3000ULL * S5II_TICKS_PER_MS) {
+        uint64_t wait_ticks = lantern_cntvct() - t0;
+        if (wait_ticks > 3000ULL * S5II_TICKS_PER_MS) {
             /* A worker never ran: it may still write into this buffer, so stop the take. */
             lantern_log_printf("RAWENC: worker did not finish a frame in 3 s, stopping\n");
             g_enc_broken = true;
             return 0;
         }
         kern_raw_keepalive_tick();
-        (void)slp(1);
+        if (wait_ticks < 12ULL * S5II_TICKS_PER_MS) {
+            /* Zero-tick-latency spin for the final slice (< 1 ms with work-stealing!) */
+            __asm__ volatile("yield" ::: "memory");
+        } else {
+            (void)slp(1);
+        }
     }
     enc_tid_fn can = (enc_tid_fn)ENC_TK_CAN_WUP_VA;
     (void)can(0);  /* drop wakeups that arrived while this task was busy */
 #else
     for (uint32_t b = 0; b < nb; b++) enc_run_band(b);
 #endif
+
     size_t pos = 0;
-    for (uint32_t b = 0; b < nb; b++) {
-        if (j->len[b] == 0U) return 0;
-        if (b > 0U) memmove(out + pos, j->out[b], j->len[b]);
-        pos += j->len[b];
+    if (use_slices) {
+        if (pack_output) {
+            for (uint32_t s = 0; s < nslices; s++) {
+                size_t sl = j->slice_len[s];
+                if (sl == 0U) return 0;
+                uint8_t *src_s = out + (size_t)s * slice_cap;
+                if (out + pos != src_s) memmove(out + pos, src_s, sl);
+                pos += sl;
+            }
+            j->packed = true;
+        } else {
+            for (uint32_t s = 0; s < nslices; s++) {
+                if (j->slice_len[s] == 0U) return 0;
+                pos += j->slice_len[s];
+            }
+            j->packed = false;
+        }
+    } else {
+        if (pack_output) {
+            for (uint32_t b = 0; b < nb; b++) {
+                if (j->len[b] == 0U) return 0;
+                if (b > 0U) memmove(out + pos, j->out[b], j->len[b]);
+                pos += j->len[b];
+            }
+            j->packed = true;
+        } else {
+            for (uint32_t b = 0; b < nb; b++) {
+                if (j->len[b] == 0U) return 0;
+                pos += j->len[b];
+            }
+            j->packed = false;
+        }
     }
     if (stats) merge_stats(stats, j->st, nb);
     g_enc_frames_mt++;
     return pos;
+}
+
+static size_t enc_frame(s5rv_codec_t codec, uint32_t flags, const uint16_t *src, uint32_t width,
+                        uint32_t height, uint32_t stride, uint8_t *out, size_t out_cap,
+                        s5rv_exposure_stats_t *stats)
+{
+    return enc_frame_ex(codec, flags, src, width, height, stride, out, out_cap, stats, false, true);
 }
 
 static inline size_t align_up_sz(size_t v, size_t a)
@@ -1459,8 +1586,14 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     size_t stage_cap = (g_raw_pool_cap >= 20U * 1048576U) ? (4U * 1048576U) : 16384U;
     size_t enc_bound = s5rv_codec_bound((s5rv_codec_t)cfg->codec_id, g.w_px, height);
     {
-        /* Band encoding lays rows out at row_bound strides before packing them together. */
-        size_t band_bound = (size_t)height * s5rv_codec_row_bound((s5rv_codec_t)cfg->codec_id, g.w_px);
+        /* Band/slice encoding lays rows out at row_bound strides (and 64-row slice slots for S5R2). */
+        size_t rb = s5rv_codec_row_bound((s5rv_codec_t)cfg->codec_id, g.w_px);
+        size_t band_bound = (size_t)height * rb;
+        if (s5r2_codec_is_s5r2((s5rv_codec_t)cfg->codec_id)) {
+            size_t nslices = ((size_t)height + S5R2_SLICE_ROWS - 1U) / S5R2_SLICE_ROWS;
+            size_t slice_bound = nslices * (size_t)S5R2_SLICE_ROWS * rb;
+            if (slice_bound > band_bound) band_bound = slice_bound;
+        }
         if (band_bound > enc_bound) enc_bound = band_bound;
     }
     size_t scratch_cap = align_up_sz(enc_bound + 4096U, 4096U);
@@ -1845,8 +1978,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
 
 #ifndef LANTERN_HOST_TEST
             kern_raw_keepalive_tick();
-            lantern_dc_ivac_range((uintptr_t)banks[cur], bank_bytes);
-            kern_raw_keepalive_tick();
+            /* Cache invalidation now happens in parallel per-slice/per-band inside enc_frame_ex()! */
 #else
             synth_host_bayer(banks[cur], g.w_px, height, g.row_stride, frames, cfg->codec_id == S5RV_CODEC_HW12P);
             if (audio_started) {
@@ -1868,10 +2000,12 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 if (g_txt_s5r2_k_min == 0U || k_cur < g_txt_s5r2_k_min) g_txt_s5r2_k_min = k_cur;
                 if (k_cur > g_txt_s5r2_k_max) g_txt_s5r2_k_max = k_cur;
             }
+            const bool need_pack = (cfg->enable_payload_crc != 0U);
             uint64_t e0 = lantern_cntvct();
-            size_t plen = enc_frame((s5rv_codec_t)codec_now, frame_enc_flags,
-                                    (const uint16_t *)banks[cur], g.w_px, height,
-                                    g.row_stride, scratch, scratch_cap, &exp_st);
+            size_t plen = enc_frame_ex((s5rv_codec_t)codec_now, frame_enc_flags,
+                                       (const uint16_t *)banks[cur], g.w_px, height,
+                                       g.row_stride, scratch, scratch_cap, &exp_st,
+                                       /*do_ivac=*/true, /*pack_output=*/need_pack);
             uint64_t e1 = lantern_cntvct();
             uint32_t enc_us = (uint32_t)((e1 > e0 ? (e1 - e0) : 0ULL) / S5II_TICKS_PER_US);
             sum_enc_us += enc_us;
@@ -1895,7 +2029,22 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                                           (q_lvl >= 0 ? ((uint32_t)codec_now + 1U) << S5RV_FRAME_CODEC_SHIFT : 0U));
             fr.header_crc32  = s5rv_crc32(&fr, offsetof(s5rv_frame_hdr_t, header_crc32));
 
-            if (aw_append(&aw, &fr, sizeof(fr)) != 0 || aw_append(&aw, scratch, plen) != 0) {
+            int app_rc = aw_append(&aw, &fr, sizeof(fr));
+            if (app_rc == 0) {
+                if (g_enc_job.packed) {
+                    app_rc = aw_append(&aw, scratch, plen);
+                } else if (g_enc_job.slice_mode) {
+                    for (uint32_t s = 0; s < g_enc_job.nslices && app_rc == 0; s++) {
+                        app_rc = aw_append(&aw, g_enc_job.out_base + (size_t)s * g_enc_job.slice_cap,
+                                           g_enc_job.slice_len[s]);
+                    }
+                } else {
+                    for (uint32_t b = 0; b < g_enc_job.nbands && app_rc == 0; b++) {
+                        app_rc = aw_append(&aw, g_enc_job.out[b], g_enc_job.len[b]);
+                    }
+                }
+            }
+            if (app_rc != 0) {
                 res.stop_reason = 3U;
                 break;
             }
