@@ -350,7 +350,7 @@ static size_t encode_block16(s5rv_codec_t codec,
 
     for (uint32_t y = 0; y < height; y++) {
 #ifndef LANTERN_HOST_TEST
-        if ((y & 127U) == 127U) kern_raw_keepalive_tick();
+        if ((y & 255U) == 255U) kern_raw_keepalive_tick();
 #endif
         if (pos + row_max > out_cap) return 0;
         uint8_t *hdr = out + pos;

@@ -1221,10 +1221,10 @@ int kern_broker_file_write_fd_async_wait(size_t *out_written)
     size_t   last_bytes = 0;
     while (__atomic_load_n(&g_brok_req.pending, __ATOMIC_ACQUIRE) != 0U) {
         uint64_t now = lantern_cntvct();
-        if (now >= last_hud_t + 4ULL * S5II_TICKS_PER_MS) {
+        if (now >= last_hud_t + 6ULL * S5II_TICKS_PER_MS) {
             last_hud_t = now;
             if (kern_os_is_visible() && !kern_disp_is_game_owner()) {
-                kern_disp_anti_clear_rec_hud();
+                kern_disp_anti_clear_rec_idle();
             }
         }
         size_t cur = g_brok_req.out_len;

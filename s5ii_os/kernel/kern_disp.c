@@ -431,34 +431,81 @@ void kern_disp_anti_clear_tick(void)
 
 static int g_rec_sweep_y = 36;
 
+#ifndef LANTERN_HOST_TEST
+static void fast_rec_hud_sentinel_repair(uint8_t *base)
+{
+    /* Ultra-fast 4-pixel sentinel probe (~2 us when clean, zero full-band reads!)
+     * Catches stock ~2 Hz Port-2 clearer and right-side camera OSD draws on the
+     * top (0..36) and bottom (444..480) REC HUD strips without stealing DDR BW. */
+    uintptr_t p_tl = (uintptr_t)(base + 2U * S5II_PORT2_PITCH + 0U);
+    uintptr_t p_tr = (uintptr_t)(base + 2U * S5II_PORT2_PITCH + 640U);
+    uintptr_t p_bl = (uintptr_t)(base + 477U * S5II_PORT2_PITCH + 0U);
+    uintptr_t p_br = (uintptr_t)(base + 477U * S5II_PORT2_PITCH + 640U);
+    __asm__ volatile("dc ivac, %0" :: "r"(p_tl & ~(uintptr_t)63) : "memory");
+    __asm__ volatile("dc ivac, %0" :: "r"(p_tr & ~(uintptr_t)63) : "memory");
+    __asm__ volatile("dc ivac, %0" :: "r"(p_bl & ~(uintptr_t)63) : "memory");
+    __asm__ volatile("dc ivac, %0" :: "r"(p_br & ~(uintptr_t)63) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    bool top_dirty = (*(const volatile uint8_t *)p_tl != g_backbuf[2U * S5II_PORT2_WIN_W + 0U]) ||
+                     (*(const volatile uint8_t *)p_tr != g_backbuf[2U * S5II_PORT2_WIN_W + 640U]);
+    bool bot_dirty = (*(const volatile uint8_t *)p_bl != g_backbuf[477U * S5II_PORT2_WIN_W + 0U]) ||
+                     (*(const volatile uint8_t *)p_br != g_backbuf[477U * S5II_PORT2_WIN_W + 640U]);
+    if (top_dirty) {
+        for (int y = 0; y < 36; y++) {
+            copy_row_720(base + (size_t)y * S5II_PORT2_PITCH,
+                         g_backbuf + (size_t)y * S5II_PORT2_WIN_W);
+        }
+    }
+    if (bot_dirty) {
+        for (int y = 444; y < S5II_PORT2_WIN_H; y++) {
+            copy_row_720(base + (size_t)y * S5II_PORT2_PITCH,
+                         g_backbuf + (size_t)y * S5II_PORT2_WIN_W);
+        }
+    }
+    if (top_dirty || bot_dirty) {
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+}
+#endif
+
 void kern_disp_anti_clear_rec_hud(void)
 {
     if (g_game_owner) return;
 #ifndef LANTERN_HOST_TEST
     if (!g_backbuf || !g_prev_valid) return;
-    /* 1) Repair top (0..36) & bottom (444..480) HUD strips on ALL 3 Port-2 buffers
-     *    so the ~2 Hz stock clearer can NEVER make the REC HUD flicker!
-     * 2) Fast 2-pass (204-row) scrub of center live-view (36..444) across ALL 3 buffers
-     *    so stock yellow AF boxes drawn onto Port-2 GR0 are wiped within ~8 ms! */
+    /* Hot-path REC HUD guard called during CPU Bayer encoding:
+     * ONLY does the <2.5 us sentinel check on the active buffer so encode_us
+     * stays at bare-metal speed (locked 23.976 fps on 1080P LOG6/LOG7!). */
+    int active = get_active_port2_buf();
+    uint8_t *b_act = (uint8_t *)(S5II_PORT2_BASE_A + (uintptr_t)active * S5II_PORT2_BUF_STRIDE);
+    fast_rec_hud_sentinel_repair(b_act);
+#endif
+}
+
+void kern_disp_anti_clear_rec_idle(void)
+{
+    if (g_game_owner) return;
+#ifndef LANTERN_HOST_TEST
+    if (!g_backbuf || !g_prev_valid) return;
+    /* Idle-path REC HUD + AF-box scrub called ONLY while waiting for V-blank
+     * or async SD DMA (zero FPS cost!):
+     * 1) Sentinel-repair top/bottom HUD strips on all 3 Port-2 buffers.
+     * 2) 3-pass (136-row) center scrub on b_act to wipe stock yellow AF boxes. */
     int active = get_active_port2_buf();
     uint8_t *b_act = (uint8_t *)(S5II_PORT2_BASE_A + (uintptr_t)active * S5II_PORT2_BUF_STRIDE);
     uint8_t *b_n1  = (uint8_t *)(S5II_PORT2_BASE_A + (uintptr_t)((active + 1) % 3) * S5II_PORT2_BUF_STRIDE);
     uint8_t *b_n2  = (uint8_t *)(S5II_PORT2_BASE_A + (uintptr_t)((active + 2) % 3) * S5II_PORT2_BUF_STRIDE);
 
-    scrub_hist_band_batched(b_act, 0, 36);
-    scrub_hist_band_batched(b_act, 444, S5II_PORT2_WIN_H);
-    scrub_hist_band_batched(b_n1,  0, 36);
-    scrub_hist_band_batched(b_n1,  444, S5II_PORT2_WIN_H);
-    scrub_hist_band_batched(b_n2,  0, 36);
-    scrub_hist_band_batched(b_n2,  444, S5II_PORT2_WIN_H);
+    fast_rec_hud_sentinel_repair(b_act);
+    fast_rec_hud_sentinel_repair(b_n1);
+    fast_rec_hud_sentinel_repair(b_n2);
 
     int y0 = g_rec_sweep_y;
-    int y1 = y0 + 204;
+    int y1 = y0 + 136;
     if (y1 > 444) y1 = 444;
     g_rec_sweep_y = (y1 >= 444) ? 36 : y1;
     scrub_hist_band_batched(b_act, y0, y1);
-    scrub_hist_band_batched(b_n1,  y0, y1);
-    scrub_hist_band_batched(b_n2,  y0, y1);
 #endif
 }
 

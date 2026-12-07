@@ -64,6 +64,7 @@ void     kern_disp_draw_text(int x, int y, const char *s, uint8_t fg, uint8_t bg
 void     kern_disp_draw_text_ex(int x, int y, const char *s, uint8_t fg, uint8_t bg, int sx, int sy);
 void     kern_disp_anti_clear_tick(void);
 void     kern_disp_anti_clear_rec_hud(void);
+void     kern_disp_anti_clear_rec_idle(void);
 bool     kern_disp_is_full_mode(void);
 void     kern_disp_set_game_owner(bool active);
 void     kern_disp_set_force_full(bool full);
