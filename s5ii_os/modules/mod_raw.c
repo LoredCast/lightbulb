@@ -207,17 +207,18 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
                       (fps10 >= 150U) ? LCOL_YELLOW : LCOL_ORANGE;
     g_svc->disp_draw_text_ex(94, 9, top_mid, fps_col, LCOL_TRANSP, 2, 2);
 
-    /* Live Internal/Ext Mic VU Meter (top-middle-right, x=418..538) */
-    if (prog && prog->audio_active) {
+    /* Live Internal/Ext Mic VU Meter (top-middle-right, x=416..534, log-dBFS -54..0 dB) */
+    if ((prog && prog->audio_active) || (!prog && g_rec_audio)) {
+        uint8_t vpct = prog ? prog->audio_peak_pct : 0U;
         g_svc->disp_draw_text_ex(416, 9, "M", LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
         int vx = 438, vy = 10, vw = 96, vh = 14;
         g_svc->disp_fill_rect(vx, vy, vw, vh, LCOL_BLACK);
         g_svc->disp_draw_rect(vx, vy, vw, vh, LCOL_DIM_GRAY);
-        int fill = ((int)prog->audio_peak_pct * (vw - 4)) / 100;
+        int fill = ((int)vpct * (vw - 4)) / 100;
         if (fill > vw - 4) fill = vw - 4;
         if (fill > 0) {
-            uint8_t vcol = (prog->audio_peak_pct >= 88U) ? LCOL_RED :
-                           (prog->audio_peak_pct >= 65U) ? LCOL_YELLOW : LCOL_GREEN;
+            uint8_t vcol = (vpct >= 88U) ? LCOL_RED :
+                           (vpct >= 72U) ? LCOL_YELLOW : LCOL_GREEN;
             g_svc->disp_fill_rect(vx + 2, vy + 2, fill, vh - 4, vcol);
         }
     } else if (g_rec_audio) {
@@ -234,12 +235,20 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
     g_svc->disp_fill_rect(0, 446, 720, 34, LCOL_SHADE50);
     g_svc->disp_fill_rect(0, 445, 720, 1, LCOL_DIM_GRAY);
     g_svc->disp_draw_text_ex(12, 455, "SET: STOP REC", LCOL_WHITE, LCOL_TRANSP, 2, 2);
+    char rem_buf[12];
+    if (!prog || rem_s == 0xFFFFU) {
+        snprintf(rem_buf, sizeof(rem_buf), "--:--");
+    } else if (rem_s >= 6000U) {
+        snprintf(rem_buf, sizeof(rem_buf), ">99m");
+    } else {
+        snprintf(rem_buf, sizeof(rem_buf), "-%02u:%02u",
+                 (unsigned)(rem_s / 60U), (unsigned)(rem_s % 60U));
+    }
     char bot[32];
-    uint32_t rem_m = rem_s / 60U;
-    snprintf(bot, sizeof(bot), "%u.%uM/s R%um D%u",
+    snprintf(bot, sizeof(bot), "%u.%uM/s %s D%u",
              (unsigned)(mbps10 / 10U), (unsigned)(mbps10 % 10U),
-             (unsigned)rem_m, (unsigned)dropped);
-    g_svc->disp_draw_text_ex(244, 455, bot, dropped ? LCOL_ORANGE : LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
+             rem_buf, (unsigned)dropped);
+    g_svc->disp_draw_text_ex(240, 455, bot, dropped ? LCOL_ORANGE : LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
 
     /* 16-bin live monochrome true-RAW histogram (x=594..708, y=450..474) */
     int hx = 594, hy = 450, hw = 114, hh = 24;
