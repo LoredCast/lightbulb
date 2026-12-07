@@ -24,6 +24,7 @@
 #include "nlohmann/json.hpp"
 
 struct SDL_Window;
+struct SDL_AudioStream;
 
 namespace lb::ui {
 
@@ -38,6 +39,17 @@ struct AppOptions {
   bool open_settings = false; // --settings: open the settings dialog (screenshots)
   bool demo_deploy = false;  // --demo-deploy: run the SD install once the card is found (screenshots)
   bool show_activity = false; // --activity: open the activity log panel (screenshots)
+};
+
+struct RawAudioPcm {
+  std::filesystem::path path;
+  uint32_t sample_rate = 48000;
+  uint16_t channels = 2;
+  std::vector<int16_t> samples;  // interleaved S16 LE
+  double duration_sec() const {
+    if (sample_rate == 0 || channels == 0) return 0.0;
+    return static_cast<double>(samples.size()) / (static_cast<double>(sample_rate) * channels);
+  }
 };
 
 class App {
@@ -79,9 +91,12 @@ class App {
   std::map<std::string, std::vector<RawClipInfo>> card_raw_clips_;
   std::optional<RawExportReport> last_raw_export_;
 
-  // RAW Video tab (player, inspector, CinemaDNG export)
+  // RAW Video tab (player, inspector, synced WAV audio, CinemaDNG export)
   std::optional<RawClipDetail> raw_clip_;
   std::string raw_clip_error_;
+  bool raw_loading_ = false;
+  std::string raw_loading_name_;
+  uint64_t raw_load_gen_ = 0;
   int raw_frame_idx_ = 0;
   int raw_decoded_idx_ = -1;
   std::vector<uint16_t> raw_frame_u16_;
@@ -90,6 +105,8 @@ class App {
   uint32_t raw_gl_w_ = 0, raw_gl_h_ = 0;
   bool raw_playing_ = false;
   int raw_play_fps_mode_ = 0;  // 0=Measured, 1=24p preview
+  int raw_play_start_frame_ = 0;
+  Clock::time_point raw_play_start_wall_{};
   Clock::time_point raw_last_step_{};
   float raw_exposure_ev_ = 0.0f;
   int raw_wb_preset_ = 0;      // 0=Daylight, 1=Tungsten, 2=Auto
@@ -104,6 +121,13 @@ class App {
   bool raw_fullscreen_ = false;
   bool show_other_drives_ = false;
   std::filesystem::path raw_attached_wav_;
+  std::optional<RawAudioPcm> raw_audio_;
+  SDL_AudioStream* raw_audio_stream_ = nullptr;
+  uint32_t raw_audio_stream_rate_ = 0;
+  uint16_t raw_audio_stream_ch_ = 0;
+  size_t raw_audio_cursor_ = 0;
+  bool raw_audio_muted_ = false;
+  float raw_audio_volume_ = 1.0f;
 
   LocalBuild build_;
   std::string sel_card_;  // mount path
@@ -208,6 +232,11 @@ class App {
   void open_raw_clip(const std::filesystem::path& clip_path);
   void pick_raw_clip();
   void release_raw_texture();
+  void raw_set_playing(bool playing);
+  void raw_load_audio_async(const std::filesystem::path& wav_path, double expected_vid_sec);
+  void raw_sync_audio_feed();
+  void raw_stop_audio();
+  void release_raw_audio();
   void draw_raw_fullscreen();
   void draw_tool_out();
   void draw_busy_card();
@@ -260,7 +289,8 @@ class App {
   // Declared last so it is destroyed first: the worker thread is joined before
   // any other member goes away.
   JobRunner jobs_;
-  JobRunner net_;  // downloads, so they never hold up the camera or the card
+  JobRunner net_;     // downloads, so they never hold up the camera or the card
+  JobRunner raw_io_;  // async RAW clip & WAV loader, so UI never freezes on USB SD I/O
 };
 
 // Shared compact 2-column SD speed & 64M endurance panel (used by SD and RAW tabs).

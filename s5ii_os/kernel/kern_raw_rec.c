@@ -39,9 +39,9 @@ void kern_raw_keepalive_tick(void)
 #ifndef LANTERN_HOST_TEST
     if (!kern_os_is_visible()) return;
     uint64_t now = lantern_cntvct();
-    if (now >= g_last_keepalive_tick + 4ULL * S5II_TICKS_PER_MS) {
+    if (now >= g_last_keepalive_tick + 3ULL * S5II_TICKS_PER_MS) {
         g_last_keepalive_tick = now;
-        /* Hot-path: ONLY the <2.5 us sentinel HUD guard (zero broker waits, zero full-band scrubs!) */
+        /* Hot-path: ONLY the <4 us 3-buffer sentinel HUD guard (zero broker waits, zero full-band scrubs!) */
         kern_disp_anti_clear_rec_hud();
     }
 #endif
@@ -1568,6 +1568,24 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     g_aud_pcm_cap    = 0U;
     res.audio_cb_hits = ahits;
     if (audio_started && aud_buf && pcm_len > 0U) {
+        /* Auto-detect S5 II 4-channel split-page audio DMA (~93.75 Hz = 2048B CH1/2 + 2048B CH3/4
+         * per 4096B page, vs 2-channel ~46.88 Hz = 4096B stereo per page) and extract clean
+         * 1:1 lip-synced 48 kHz stereo CH1/2! */
+        uint64_t rec_ms = (t_rec_end > t_rec_start)
+                              ? ((t_rec_end - t_rec_start) / S5II_TICKS_PER_MS)
+                              : 0ULL;
+        if (pcm_len >= 4096U && rec_ms >= 200ULL && ahits >= 16U) {
+            uint64_t hits_per_sec = ((uint64_t)ahits * 1000ULL) / rec_ms;
+            if (hits_per_sec >= 70ULL) {
+                size_t nblk = pcm_len / 4096U;
+                for (size_t b = 1U; b < nblk; b++) {
+                    memmove(aud_buf + b * 2048U, aud_buf + b * 4096U, 2048U);
+                }
+                pcm_len = nblk * 2048U;
+                lantern_log_printf("RAWREC: 4ch split-page (%u cb/s) -> compacted CH1/2 (%u B)\n",
+                                   (unsigned)hits_per_sec, (unsigned)pcm_len);
+            }
+        }
         int wrc = write_wav_sidecar(wav_req, aud_buf, pcm_len, res.wav_path, sizeof(res.wav_path));
         if (wrc == 0) {
             res.audio_bytes = (uint32_t)pcm_len;
