@@ -428,6 +428,10 @@ typedef struct {
     uint8_t  hist16[16];         /* normalized 0..24 bar heights for 16-bin RAW histogram */
     uint8_t  audio_active;       /* 1=internal/ext mic 48kHz PCM DMA active */
     uint8_t  audio_peak_pct;     /* 0..100 live mic peak level for HUD meter */
+    uint8_t  audio_full;         /* 1=the audio buffer is full: the WAV ends here, video goes on */
+    uint8_t  _pad_prog;
+    uint16_t audio_rem_sec;      /* seconds of audio buffer left (0xFFFF = not known yet) */
+    uint32_t overruns;           /* frames lost because encode+write took longer than a frame */
 } lantern_raw_rec_progress_t;
 
 typedef bool (*lantern_raw_rec_cb_t)(const lantern_raw_rec_progress_t *prog, void *ctx);

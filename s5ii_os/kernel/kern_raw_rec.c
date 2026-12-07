@@ -521,6 +521,8 @@ static uint8_t          *g_aud_pcm_buf       = NULL;
 static size_t            g_aud_pcm_cap       = 0;
 static volatile size_t   g_aud_pcm_len       = 0;
 static volatile uint32_t g_aud_cb_hits       = 0;
+static volatile uint32_t g_aud_overflow      = 0; /* callbacks dropped because the buffer was full */
+static volatile uint64_t g_aud_first_ticks   = 0; /* CNTVCT at the first audio block (for A/V sync) */
 static volatile uint8_t  g_aud_peak_hold     = 0;
 static volatile uint32_t g_aud_hud_epoch     = 0;
 static uint32_t          g_aud_cb_seen_epoch = 0;
@@ -543,6 +545,8 @@ static void raw_audrec_cb(const int16_t *pcm_s16, uint32_t frames, uint32_t samp
 {
     (void)sample_rate;
     if (!pcm_s16 || frames == 0U) return;
+    if (__atomic_load_n(&g_aud_first_ticks, __ATOMIC_RELAXED) == 0ULL)
+        __atomic_store_n(&g_aud_first_ticks, lantern_cntvct(), __ATOMIC_RELEASE);
     size_t bytes = (size_t)frames * 4U; /* 16-bit stereo = 4 B/frame */
 
     /* Log-dBFS peak VU with single-writer epoch peak-hold (zero FP/NEON, zero LSE!) */
@@ -568,6 +572,8 @@ static void raw_audrec_cb(const int16_t *pcm_s16, uint32_t frames, uint32_t samp
     if (dst && cur + bytes <= cap) {
         memcpy(dst + cur, pcm_s16, bytes);
         __atomic_store_n(&g_aud_pcm_len, cur + bytes, __ATOMIC_RELEASE);
+    } else if (dst) {
+        __atomic_fetch_add(&g_aud_overflow, 1U, __ATOMIC_RELAXED);
     }
     __atomic_fetch_add(&g_aud_cb_hits, 1U, __ATOMIC_RELAXED);
 }
@@ -711,17 +717,26 @@ static int aw_finish(async_writer_t *aw)
     return aw->io_err;
 }
 
+/* RAW000..RAW999. Opening for write truncates, so an index whose .BIN exists (or can't be
+ * checked) is never used: with no free index the recorder refuses instead of overwriting a take.
+ * The search starts after the last index used, so each new take (and each split) costs one probe. */
+#define RAW_CLIP_INDEX_COUNT 1000U
+#define RAW_CLIP_INDEX_NONE  0xFFFFFFFFU
+static uint32_t g_next_clip_hint = 0U;
+
 static uint32_t pick_next_clip_index(void)
 {
-    for (uint32_t idx = 0; idx < 100U; idx++) {
+    for (uint32_t n = 0; n < RAW_CLIP_INDEX_COUNT; n++) {
+        uint32_t idx = (g_next_clip_hint + n) % RAW_CLIP_INDEX_COUNT;
         char path[32];
         snprintf(path, sizeof(path), "\\DATA\\RAW%03u.BIN", (unsigned)idx);
         bool exists = false;
         if (kern_broker_file_has_size(path, 1ULL, &exists) == 0 && !exists) {
+            g_next_clip_hint = (idx + 1U) % RAW_CLIP_INDEX_COUNT;
             return idx;
         }
     }
-    return 0U;
+    return RAW_CLIP_INDEX_NONE;
 }
 
 static bool poll_user_stop_btn(void)
@@ -870,6 +885,15 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
         (unsigned)stop_reason,
         (wav_path && wav_path[0]) ? wav_path : "NONE",
         (unsigned)audio_bytes, (unsigned)audio_cb_hits);
+    if (pos < cap) {
+        /* Blocks the full audio buffer had to drop: non-zero means the WAV ends before the video. */
+        /* AUDIO_FIRST_CB_TICKS: CNTVCT when the first audio block arrived (it holds the block's
+         * samples, so the WAV starts one block earlier). Compare with CNTVCT_FIRST_FRAME for sync. */
+        pos += (size_t)snprintf(g_raw_txt + pos, cap - pos, "AUDIO_OVERFLOW_BLOCKS=%u\nAUDIO_FIRST_CB_TICKS=%lu\n",
+                                (unsigned)__atomic_load_n(&g_aud_overflow, __ATOMIC_ACQUIRE),
+                                (unsigned long)__atomic_load_n(&g_aud_first_ticks, __ATOMIC_ACQUIRE));
+        if (pos > cap) pos = cap;
+    }
 
     char actual_txt[64];
     actual_txt[0] = '\0';
@@ -945,6 +969,25 @@ int kern_raw_audio_in_probe(char *detail_out, size_t detail_cap)
         }
     }
     return wrc;
+}
+
+/* The kernel log lives in RAM and is lost at power-off, so each take saves its tail next to the
+ * clip (\DATA\RAWnnn.LOG): what happened during the take can be read from the card later. */
+static void write_take_log(uint32_t clip_idx)
+{
+    const char *log = lantern_log_text();
+    uint32_t len = lantern_log_length();
+    if (!log || len == 0U || !g_raw_txt || g_raw_txt_cap < 4096U || clip_idx == RAW_CLIP_INDEX_NONE) return;
+    size_t keep = (g_raw_txt_cap > 32768U) ? 32768U : g_raw_txt_cap - 1U;
+    size_t from = (len > keep) ? (size_t)len - keep : 0U;
+    size_t n = (size_t)len - from;
+    /* Byte reads out of the uncached log ring (no wide or unaligned access on that mapping). */
+    const volatile uint8_t *src = (const volatile uint8_t *)log + from;
+    for (size_t i = 0; i < n; i++) g_raw_txt[i] = (char)src[i];
+    char path[32], actual[64];
+    snprintf(path, sizeof(path), "\\DATA\\RAW%03u.LOG", (unsigned)clip_idx);
+    actual[0] = '\0';
+    (void)kern_broker_file_write(path, g_raw_txt, n, actual, sizeof(actual));
 }
 
 int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *out,
@@ -1095,6 +1138,15 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
 
     uint64_t split_limit = (cfg->split_bytes >= 16384ULL) ? cfg->split_bytes : S5RV_DEFAULT_SPLIT_BYTES;
     uint32_t clip_idx = pick_next_clip_index();
+    if (clip_idx == RAW_CLIP_INDEX_NONE) {
+        sro_restore_ch(p2m0, pwch0, &sv0);
+        sro_restore_ch(p2m0 + 0x100UL, pwch0 + 0x100UL, &sv1);
+        res.stop_reason = 3U;
+        snprintf(res.detail, sizeof(res.detail), "Card full of clips: RAW000-RAW999 exist");
+        lantern_log_printf("RAWREC: refused, no free RAWnnn.BIN index\n");
+        if (out) *out = res;
+        return -28;
+    }
     char bin_req[32], txt_req[32], wav_req[32], actual_bin[64];
     snprintf(bin_req, sizeof(bin_req), "\\DATA\\RAW%03u.BIN", (unsigned)clip_idx);
     snprintf(txt_req, sizeof(txt_req), "\\DATA\\RAW%03u.TXT", (unsigned)clip_idx);
@@ -1108,6 +1160,8 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     g_aud_cb_seen_epoch = 0U;
     __atomic_store_n(&g_aud_pcm_len,   0U, __ATOMIC_RELEASE);
     __atomic_store_n(&g_aud_cb_hits,   0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_aud_overflow,  0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_aud_first_ticks, 0ULL, __ATOMIC_RELEASE);
     __atomic_store_n(&g_aud_peak_hold, 0U, __ATOMIC_RELEASE);
     __atomic_store_n(&g_aud_hud_epoch, 0U, __ATOMIC_RELEASE);
     if (cfg->enable_audio && aud_buf && aud_cap >= 4096U) {
@@ -1293,6 +1347,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         uint64_t bpas[2]  = { va_to_dma_pa(banks[0]), va_to_dma_pa(banks[1]) };
         uint32_t cur = 0U;
         uint32_t max_f = cfg->max_frames; /* 0 = unlimited until user stops */
+        uint32_t timeouts_in_row = 0U;    /* a long take may see a few; only a stalled sensor stops it */
 
         sro_arm_bank(bpas[0], g.row_stride);
 
@@ -1306,13 +1361,16 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             }
             if (!ok) {
                 dropped++;
-                if (dropped >= 5U) {
+                if (++timeouts_in_row >= 5U) {
                     res.stop_reason = 1U;
                     break;
                 }
+                lantern_log_printf("RAWREC: no frame in 220 ms (F%u, %u in a row)\n",
+                                   (unsigned)frames, (unsigned)timeouts_in_row);
                 sro_arm_bank(bpas[cur], g.row_stride);
                 continue;
             }
+            timeouts_in_row = 0U;
 
             /* Check stop button / USB stop before re-arming next bank */
             bool user_stop = poll_user_stop_btn();
@@ -1456,6 +1514,12 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
 
                 seg_idx++;
                 clip_idx = pick_next_clip_index();
+                if (clip_idx == RAW_CLIP_INDEX_NONE) {
+                    lantern_log_printf("RAWREC: split stopped, no free RAWnnn.BIN index\n");
+                    res.stop_reason = 3U;
+                    fd = -1;
+                    break;
+                }
                 snprintf(bin_req, sizeof(bin_req), "\\DATA\\RAW%03u.BIN", (unsigned)clip_idx);
                 snprintf(txt_req, sizeof(txt_req), "\\DATA\\RAW%03u.TXT", (unsigned)clip_idx);
                 actual_bin[0] = '\0';
@@ -1520,6 +1584,17 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 prog.phase          = 0U;
                 prog.audio_active   = audio_started ? 1U : 0U;
                 prog.audio_peak_pct = hud_vu_pct;
+                prog.overruns       = overruns;
+                prog.audio_rem_sec  = 0xFFFFU;
+                if (audio_started) {
+                    size_t alen = __atomic_load_n(&g_aud_pcm_len, __ATOMIC_ACQUIRE);
+                    prog.audio_full = __atomic_load_n(&g_aud_overflow, __ATOMIC_ACQUIRE) != 0U ? 1U : 0U;
+                    if (el_ms >= 2000U && alen > 0U) {
+                        uint64_t bps = ((uint64_t)alen * 1000ULL) / el_ms;
+                        uint64_t rs = (bps > 0ULL && aud_cap > alen) ? (uint64_t)(aud_cap - alen) / bps : 0ULL;
+                        prog.audio_rem_sec = (rs >= 6000ULL) ? 6000U : (uint16_t)rs;
+                    }
+                }
                 memcpy(prog.hist16, last_hist16, sizeof(prog.hist16));
                 if (!cb(&prog, cb_ctx)) break;
             }
@@ -1564,6 +1639,11 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     /* Finalize synced 48 kHz 16-bit stereo WAV sidecar (\DATA\RAWnnn.WAV) */
     size_t   pcm_len = __atomic_load_n(&g_aud_pcm_len, __ATOMIC_ACQUIRE);
     uint32_t ahits   = __atomic_load_n(&g_aud_cb_hits, __ATOMIC_ACQUIRE);
+    uint32_t aover   = __atomic_load_n(&g_aud_overflow, __ATOMIC_ACQUIRE);
+    if (audio_started && aover > 0U) {
+        lantern_log_printf("RAWREC: audio buffer full (%u B): %u blocks lost, the WAV is shorter than the video\n",
+                           (unsigned)aud_cap, (unsigned)aover);
+    }
     g_aud_pcm_buf    = NULL;
     g_aud_pcm_cap    = 0U;
     res.audio_cb_hits = ahits;
@@ -1637,6 +1717,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     lantern_log_printf("RAWREC: %s (sensor=%u.%02uHz clip=%u.%u%%)\n",
                        res.detail, (unsigned)(sensor_hz_x100 / 100U), (unsigned)(sensor_hz_x100 % 100U),
                        (unsigned)(last_clip_pct_x10 / 10U), (unsigned)(last_clip_pct_x10 % 10U));
+    write_take_log(clip_idx);
     if (out) *out = res;
     return frc;
 }

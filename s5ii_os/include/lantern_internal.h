@@ -40,6 +40,7 @@ uint32_t lantern_kheap_used(void);
 void     lantern_doom_arena_reset(void);
 uint32_t lantern_doom_arena_peak(void);
 uint32_t lantern_log_length(void);
+const char *lantern_log_text(void);   /* the kernel log so far (lantern_log_length bytes) */
 void     lantern_set_exit_jmp(lantern_jmp_buf *env);
 int      lantern_last_exit_code(void);
 void     lantern_log_printf(const char *fmt, ...);
