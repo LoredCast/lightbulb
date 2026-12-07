@@ -656,7 +656,8 @@ Status write_cinemadng_16bit(const fs::path& path,
                              uint32_t width, uint32_t height,
                              uint16_t black_level,
                              uint8_t cfa_phase,
-                             int32_t fps_num, int32_t fps_den) {
+                             int32_t fps_num, int32_t fps_den,
+                             float wb_gain_r, float wb_gain_b) {
   if (!pixels_u16le || width < 2 || height < 2) return err("Invalid DNG dimensions");
   const uint32_t pixel_bytes = width * height * 2U;
 
@@ -739,10 +740,14 @@ Status write_cinemadng_16bit(const fs::path& path,
   put_matrix(50721, kCm1StdA);
   put_matrix(50722, kCm2D65);
   {
+    // AsShotNeutral is the camera-space colour of white: 1/gain per channel (G = 1).
+    auto neutral = [](float gain) {
+      return static_cast<uint32_t>(std::lround(10000.0 / std::clamp(static_cast<double>(gain), 0.25, 8.0)));
+    };
     std::vector<uint8_t> wb;
-    wr_u32(wb, 5000); wr_u32(wb, 10000);
+    wr_u32(wb, neutral(wb_gain_r > 0 ? wb_gain_r : 2.0f)); wr_u32(wb, 10000);
     wr_u32(wb, 10000); wr_u32(wb, 10000);
-    wr_u32(wb, 6200); wr_u32(wb, 10000);
+    wr_u32(wb, neutral(wb_gain_b > 0 ? wb_gain_b : 1.6f)); wr_u32(wb, 10000);
     entries.push_back({50728, 5, 3, add_extra(wb)});     // AsShotNeutral
   }
   {
@@ -981,10 +986,10 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
     else g1_idx = k;
   }
 
-  float wb_r = 2.05f, wb_g = 1.0f, wb_b = 1.60f;  // Daylight D65 (IMX410)
+  float wb_r = 2.0f, wb_g = 1.0f, wb_b = 1.6f;  // Daylight: the inverse of the DNG's default AsShotNeutral
   if (wb_preset == 1) {  // Tungsten 3200K
     wb_r = 1.38f; wb_g = 1.0f; wb_b = 2.35f;
-  } else if (wb_preset == 2) {  // Auto Gray-World sampled on a 16x16 grid
+  } else if (wb_preset == 2) {  // Auto Gray-World sampled on a 32x32 grid
     double sr = 1e-3, sg = 1e-3, sb = 1e-3;
     uint32_t sy_step = std::max<uint32_t>(1U, ph / 32U);
     uint32_t sx_step = std::max<uint32_t>(1U, pw / 32U);
@@ -1008,13 +1013,16 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
   }
 
   const float gain = std::pow(2.0f, exposure_ev) * inv_range;
-  // Precomputed sRGB/Rec.709 filmic LUT (4096 entries)
+  // Both views put the sensor's clip point at scene-linear 5.76 (V-Log's own scale), so 18% grey
+  // sits about 5 stops under clip in both and EV means the same thing in each.
+  // LUT view: extended Reinhard to a display white at that clip point, then the sRGB curve:
+  // 18% grey lands near 43% like a V-Log to Rec.709 LUT, highlights roll off instead of clipping.
   static const auto srgb_lut = [] {
     std::array<uint8_t, 4096> t{};
+    constexpr float kClip = 5.76f;
     for (size_t i = 0; i < 4096; ++i) {
-      float v = static_cast<float>(i) / 4095.0f;
-      // Gentle filmic shoulder above 0.85 so highlights roll off smoothly like Resolve
-      if (v > 0.85f) v = 0.85f + 0.15f * std::tanh((v - 0.85f) / 0.15f);
+      float lin = (static_cast<float>(i) / 4095.0f) * kClip;
+      float v = lin * (1.0f + lin / (kClip * kClip)) / (1.0f + lin);
       float s = (v <= 0.0031308f) ? (12.92f * v) : (1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f);
       t[i] = static_cast<uint8_t>(std::clamp(s * 255.0f + 0.5f, 0.0f, 255.0f));
     }
@@ -1075,6 +1083,8 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
     }
   }
   img.clipped_pct = 100.0f * static_cast<float>(clipped) / static_cast<float>(static_cast<size_t>(pw) * ph);
+  img.wb_gain_r = wb_r;
+  img.wb_gain_b = wb_b;
   return img;
 }
 
@@ -1115,6 +1125,22 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
   std::vector<uint8_t> payload;
   uint8_t rec[32];
 
+  // Frames the camera could not keep (VSYNC overruns) leave gaps in the frame timestamps. Filling each
+  // gap with the previous frame keeps the sequence at real time at the sensor's rate, so the WAV,
+  // which runs in real time, stays in sync. A hard link costs no space; a copy is the fallback.
+  const double period_ticks = (opt.fill_gaps && info->fps_num > 0 && info->fps_den > 0 && info->cntvct_hz > 0)
+                                  ? static_cast<double>(info->cntvct_hz) * info->fps_den / info->fps_num
+                                  : 0.0;
+  constexpr int64_t kMaxRepeat = 240;  // a longer gap means broken timestamps, not lost frames
+  uint64_t prev_ticks = 0;
+  fs::path prev_dng;
+  uint32_t out_idx = 0;
+  auto dng_name = [&](uint32_t idx) {
+    char fname[64];
+    std::snprintf(fname, sizeof(fname), "%s_%06u.dng", info->stem.c_str(), static_cast<unsigned>(idx));
+    return std::string(fname);
+  };
+
   for (uint32_t i = 0; i < end_f; ++i) {
     if (!f.read(reinterpret_cast<char*>(rec), 32)) break;
     uint32_t m = rd_u32(rec);
@@ -1131,10 +1157,10 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
       continue;
     }
 
-    uint32_t out_idx = i - start_f;
+    const uint32_t src_idx = i - start_f;
     if (progress) {
-      std::string st = "Exporting frame " + std::to_string(out_idx + 1) + " of " + std::to_string(total_out);
-      if (!progress(st, static_cast<float>(out_idx) / static_cast<float>(total_out))) {
+      std::string st = "Exporting frame " + std::to_string(src_idx + 1) + " of " + std::to_string(total_out);
+      if (!progress(st, static_cast<float>(src_idx) / static_cast<float>(total_out))) {
         return err("Export cancelled");
       }
     }
@@ -1150,16 +1176,39 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     auto pix = decode_s5rv_payload(info->codec_id, payload.data(), plen, info->width, info->height);
     if (!pix) return err(pix.error());
 
-    char fname[64];
-    std::snprintf(fname, sizeof(fname), "%s_%06u.dng", info->stem.c_str(), static_cast<unsigned>(out_idx));
+    if (period_ticks > 0 && !prev_dng.empty() && ticks > prev_ticks) {
+      int64_t missing = std::llround(static_cast<double>(ticks - prev_ticks) / period_ticks) - 1;
+      missing = std::clamp<int64_t>(missing, 0, kMaxRepeat);
+      for (int64_t k = 0; k < missing; ++k) {
+        std::string rname = dng_name(out_idx);
+        fs::path rpath = seq_dir / rname;
+        fs::remove(rpath, ec);
+        fs::create_hard_link(prev_dng, rpath, ec);
+        if (ec) {
+          ec.clear();
+          if (!fs::copy_file(prev_dng, rpath, fs::copy_options::overwrite_existing, ec))
+            return err("Could not write " + rpath.string() + ": " + ec.message());
+          rep.bytes_written += fs::file_size(rpath, ec);
+        }
+        j_frames.push_back({{"seq", out_idx}, {"repeat_of", prev_dng.filename().string()}, {"file", rname}});
+        ++out_idx;
+        rep.frames_repeated++;
+      }
+    }
+
+    std::string fname = dng_name(out_idx);
     fs::path dng_path = seq_dir / fname;
     auto st = write_cinemadng_16bit(dng_path, pix->data(), info->width, info->height,
-                                    info->black_level, info->cfa_phase, use_fps_num, use_fps_den);
+                                    info->black_level, info->cfa_phase, use_fps_num, use_fps_den,
+                                    opt.wb_gain_r, opt.wb_gain_b);
     if (!st) return err(st.error());
 
     rep.frames_exported++;
     rep.bytes_written += fs::file_size(dng_path, ec);
     j_frames.push_back({{"seq", out_idx}, {"source_seq", seq}, {"ticks", ticks}, {"payload_bytes", plen}, {"file", fname}});
+    ++out_idx;
+    prev_ticks = ticks;
+    prev_dng = dng_path;
   }
 
   // Automatically bundle synced WAV sidecar (if present or attached) into DaVinci CinemaDNG folder!
@@ -1191,6 +1240,9 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
       {"sensor_hz", info->sensor_hz},
       {"audio_wav", wav_out_name},
       {"frame_count", rep.frames_exported},
+      {"frames_repeated", rep.frames_repeated},
+      {"wb_gain_r", opt.wb_gain_r > 0 ? opt.wb_gain_r : 2.0f},
+      {"wb_gain_b", opt.wb_gain_b > 0 ? opt.wb_gain_b : 1.6f},
       {"frames", j_frames},
   };
   {

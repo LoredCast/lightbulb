@@ -124,6 +124,7 @@ struct RawPreviewImage {
   std::vector<uint8_t> rgba;       // width * height * 4 (RGBA8 sRGB)
   std::array<uint32_t, 64> hist_luma{};
   float clipped_pct = 0.0f;
+  float wb_gain_r = 1.0f, wb_gain_b = 1.0f;  // the white balance used (G = 1), for the export
 };
 
 struct RawExportOptions {
@@ -132,11 +133,14 @@ struct RawExportOptions {
   uint32_t start_frame = 0;     // inclusive
   uint32_t end_frame = 0;       // 0 = export through last frame (exclusive if > 0)
   std::filesystem::path audio_wav_path;  // optional explicit WAV override
+  float wb_gain_r = 0, wb_gain_b = 0;    // white balance written as AsShotNeutral; 0 = daylight
+  bool fill_gaps = true;                 // repeat the last frame over dropped frames (keeps real time)
 };
 
 struct RawExportReport {
   std::filesystem::path out_dir;
   uint32_t frames_exported = 0;
+  uint32_t frames_repeated = 0;  // extra DNGs that fill dropped-frame gaps
   uint64_t bytes_written = 0;
   uint32_t width = 0, height = 0;
   int32_t fps_num = 24, fps_den = 1;
@@ -174,7 +178,8 @@ Status write_cinemadng_16bit(const std::filesystem::path& path,
                              uint32_t width, uint32_t height,
                              uint16_t black_level,
                              uint8_t cfa_phase,
-                             int32_t fps_num, int32_t fps_den);
+                             int32_t fps_num, int32_t fps_den,
+                             float wb_gain_r = 0, float wb_gain_b = 0);
 
 // Export an S5RV .BIN clip into <out_dir>/<STEM>_CinemaDNG/<STEM>_000000.dng ... + manifest.json
 Result<RawExportReport> export_s5rv_to_cinemadng(const std::filesystem::path& clip_path,

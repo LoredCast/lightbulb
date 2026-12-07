@@ -170,7 +170,7 @@ void App::pick_build() {
   });
 }
 
-bool App::idle() const { return !jobs_.busy(); }
+bool App::idle() const { return !jobs_.busy() && !raw_io_.busy(); }
 
 bool App::animating() const {
   return busy() || net_.view().user_work ||
@@ -280,7 +280,7 @@ void App::frame() {
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {margin, narrow_ ? 8 * s0 : 14 * s0});
   ImGui::Begin("##root", nullptr,
                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                   ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar);
+                   ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   ImGui::PopStyleVar();
   float sc = ImGui::GetStyle().FontScaleDpi;
 
@@ -297,7 +297,9 @@ void App::frame() {
 
   // Scrollable content column (max 880 px wide, centered); footer stays pinned.
   float drawer_h = std::min(190 * sc, vp->WorkSize.y * 0.3f);
-  float footer_h = 58 * sc + (show_activity_ ? drawer_h : 0);
+  // The footer's height is measured (last pass), so header + content + footer fit exactly
+  // and the window itself never scrolls.
+  float footer_h = (footer_row_h_ > 0 ? footer_row_h_ : 58 * sc) + (show_activity_ ? drawer_h : 0);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
   ImGui::PushID(tab_);  // each tab keeps its own scroll position
   ImGui::BeginChild("##content", {0, -footer_h}, ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
@@ -321,8 +323,13 @@ void App::frame() {
   ImGui::EndGroup();
   ImGui::EndChild();
   ImGui::PopID();
+  float content_bottom = ImGui::GetItemRectMax().y;
 
   draw_footer();
+  if (float need = std::ceil(footer_row_bottom_ - content_bottom); need > 0 && std::fabs(need - footer_row_h_) > 0.5f) {
+    footer_row_h_ = need;
+    relayout_ = true;
+  }
   draw_settings();
   draw_preview_popup();
   draw_confirm();
@@ -346,9 +353,14 @@ void App::draw_header() {
   float th = ImGui::GetTextLineHeight();
   float wordmark_w = 34 * sc + ImGui::CalcTextSize("Lightbulb").x;
   ImGui::PopFont();
-  float tab_gap = compact_ ? 16 * sc : 26 * sc;
-  float tabs_w = 0;
-  for (size_t i = 0; i < tabs.size(); ++i) tabs_w += TextWidth(tabs[i], size::Body + 1) + (i ? tab_gap : 0);
+  // Measured with the gap SegmentedTabs draws, so the one-row test is exact.
+  auto tab_text_w = [&] {
+    float w = 0;
+    for (auto* t : tabs) w += TextWidth(t, size::Body + 1);
+    return w;
+  };
+  float tab_gap = 28 * sc;
+  float tabs_w = tab_text_w() + tab_gap * float(tabs.size() - 1);
 
   std::string pill;
   ImU32 pill_col;
@@ -412,12 +424,18 @@ void App::draw_header() {
     if (hov) Tooltip("Close window (Ctrl+Q)");
   }
 
-  // Tabs: inline when they fit with full status label, otherwise compact second row
+  // Tabs: inline when they fit with full status label, otherwise a second row. On a narrow phone
+  // the second row closes up its gaps, and "Diagnostics" becomes "Diag" when even that is too wide.
   float row2_h = one_row ? h : (narrow_ ? 30 * sc : 36 * sc);
   float row2 = one_row ? 0 : h + 2 * sc;
+  if (!one_row) {
+    float n_gaps = float(tabs.size() - 1);
+    if (tab_text_w() + n_gaps * 12 * sc > W) tabs.back() = "Diag";
+    tab_gap = std::clamp((W - tab_text_w()) / n_gaps, 8 * sc, 28 * sc);
+  }
   ImGui::SetCursorScreenPos({one_row ? p.x + wordmark_w + gap : p.x, p.y + row2});
   int t = tab_;
-  if (SegmentedTabs("tabs", tabs, &t, row2_h)) {
+  if (SegmentedTabs("tabs", tabs, &t, row2_h, tab_gap)) {
     go_to_tab(t);
   }
 
@@ -575,6 +593,7 @@ void App::draw_footer() {
     ImGui::SameLine(0, 12 * sc);
   }
   if (SecondaryButton(lbl)) show_activity_ = !show_activity_;
+  footer_row_bottom_ = ImGui::GetItemRectMax().y;
 
   if (show_activity_) draw_activity();
 }
@@ -1022,6 +1041,7 @@ std::string tail(const std::string& s, size_t n) { return s.size() > n ? "..." +
 
 void App::scan_cards(bool quiet) {
   scanning_ = true;
+  if (!quiet) user_scan_ = true;
   last_scan_ = Clock::now();
   if (!quiet) {
     ejected_device_.clear();
@@ -1060,7 +1080,7 @@ void App::scan_cards(bool quiet) {
           auto rc = scan_sd_raw_clips(c.vol.mount);
           if (!rc.empty()) clips[key] = std::move(rc);
         }
-        ctx.post([this, cards, build, cfgs, benches, clips] {
+        ctx.post([this, cards, build, cfgs, benches, clips, quiet] {
           std::set<std::string> prev_mounts;
           for (const auto& oc : cards_) prev_mounts.insert(oc.vol.mount.string());
 
@@ -1085,6 +1105,7 @@ void App::scan_cards(bool quiet) {
           card_raw_clips_ = clips;
           cards_scanned_ = true;
           scanning_ = false;
+          if (!quiet) user_scan_ = false;
           const SdCard* cur = selected_card();
           if (!newly_inserted_cam.empty() && (!cur || !cur->looks_like_camera_card)) {
             // Auto-select newly inserted camera SD card even if a non-camera OS drive was selected

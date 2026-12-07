@@ -1219,6 +1219,7 @@ void App::tab_raw() {
         {out_lbl, trim_out_w, false, false, "Set export Out point to current frame (O)"},
         {"All",   44 * sc,    false, false, "Reset trim range to full clip (X)"},
     };
+    float trims_w = trim_in_w + trim_out_w + (trimmed ? 44 * sc : 0.0f);
     int tr = draw_control_strip("##trim", trims, trimmed ? 3 : 2, bar_h, sc);
     if (tr == 0) {
       raw_trim_in_ = raw_frame_idx_;
@@ -1231,7 +1232,8 @@ void App::tab_raw() {
       raw_trim_out_ = max_idx;
     }
 
-    if (ImGui::GetContentRegionAvail().x > right_w + 10 * sc) {
+    // Rate (and Audio/Full) go right of the trim strip only if they fit beside it.
+    if (ImGui::GetContentRegionAvail().x - trims_w > right_w + 10 * sc) {
       ImGui::SameLine();
       ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - right_w);
     } else {
@@ -1347,8 +1349,10 @@ void App::tab_raw() {
       }
 
       // White balance selector (same ctrl_h height, wraps cleanly on narrow screens)
+      // Room left of the row's right edge after the LUT/V-Log strip (the cursor is already on the next line).
       float wb_group_w = 124 * sc;
-      if (ImGui::GetContentRegionAvail().x > wb_group_w + 12 * sc) {
+      float row_right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+      if (row_right - ImGui::GetItemRectMax().x > wb_group_w + 12 * sc) {
         ImGui::SameLine(0, 12 * sc);
         ImGui::SetCursorPosY(row_y0 + lbl_dy);
       } else {
@@ -1398,7 +1402,7 @@ void App::tab_raw() {
     BeginCard("raw_lib", {0, mid_card_h});
     if (SecondaryButton("Open .BIN...", {0, 0}, !busy())) pick_raw_clip();
     ImGui::SameLine(0, 8 * sc);
-    if (SecondaryButton("Rescan", {0, 0}, !scanning_)) scan_cards(false);
+    if (SecondaryButton(user_scan_ ? "Scanning" : "Rescan", {ButtonWidth("Scanning"), 0}, !user_scan_)) scan_cards(false);
     if (card) {
       ImGui::SameLine(0, 10 * sc);
       ImGui::AlignTextToFramePadding();
@@ -1544,6 +1548,8 @@ void App::tab_raw() {
         opt.start_frame = static_cast<uint32_t>(raw_trim_in_);
         opt.end_frame   = static_cast<uint32_t>(raw_trim_out_ + 1);
         opt.audio_wav_path = active_wav;
+        opt.wb_gain_r = raw_preview_.wb_gain_r;  // what the player shows is what Resolve gets as shot
+        opt.wb_gain_b = raw_preview_.wb_gain_b;
         export_raw_clip(info, opt);
       }
 
@@ -1554,6 +1560,10 @@ void App::tab_raw() {
                     last_raw_export_->fps_num, last_raw_export_->fps_den,
                     last_raw_export_->audio_copied ? " + WAV" : "",
                     human_bytes(last_raw_export_->bytes_written).c_str());
+        if (last_raw_export_->frames_repeated > 0)
+          TextSmallWrappedDim("%u dropped frame%s filled with the previous frame, so the sequence keeps real time.",
+                              static_cast<unsigned>(last_raw_export_->frames_repeated),
+                              last_raw_export_->frames_repeated == 1 ? "" : "s");
         ImGui::SameLine(0, 8 * sc);
         if (LinkButton("Copy path")) copy_text(last_raw_export_->out_dir.string(), "CinemaDNG folder path");
       }
@@ -1588,7 +1598,11 @@ void App::tab_raw() {
       std::snprintf(b2, sizeof b2, "%s (%.1f:1)", info.codec_name.c_str(), raw_clip_->compression_ratio);
       std::snprintf(b3, sizeof b3, "%.2f fps (snap %d/%d)", info.fps_measured, info.fps_num, info.fps_den);
       std::snprintf(b4, sizeof b4, "%.1f MB/s (%s)", raw_clip_->avg_mbps, human_bytes(info.file_bytes).c_str());
-      std::snprintf(b5, sizeof b5, "%.1f / %.1f ms", raw_clip_->avg_encode_ms, raw_clip_->max_encode_ms);
+      // The frame header stores encode time in 16 bits: 65.5 ms means "65.5 ms or more".
+      if (raw_clip_->max_encode_ms >= 65.5)
+        std::snprintf(b5, sizeof b5, "%s%.1f / >65 ms", raw_clip_->avg_encode_ms >= 65.5 ? ">" : "", std::min(raw_clip_->avg_encode_ms, 65.5));
+      else
+        std::snprintf(b5, sizeof b5, "%.1f / %.1f ms", raw_clip_->avg_encode_ms, raw_clip_->max_encode_ms);
       std::snprintf(b6, sizeof b6, "%u (%u dropped)", static_cast<unsigned>(info.frame_count), static_cast<unsigned>(info.dropped));
       std::snprintf(b7, sizeof b7, "%u (16-bit LE)", static_cast<unsigned>(info.black_level));
       if (info.sensor_hz > 1.0) {

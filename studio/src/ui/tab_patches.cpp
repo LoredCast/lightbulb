@@ -89,7 +89,10 @@ void App::tab_patches() {
 
   auto changes = pending_changes();
   bool action_visible = true;
-  int n_changes = int(changes.size()) + pending_modes();
+  // Without the camera its values are unknown: count the choices set away from stock.
+  int n_changes = live ? int(changes.size()) + pending_modes()
+                       : int(std::count_if(cat.patches.begin(), cat.patches.end(), [&](const Patch& p) { return picked(p.id) != 0; })) +
+                             int(sel_modes_.size());
   if (patch_target_ == 0) {
     const char* why = nullptr;
     if (b) why = "Busy";
@@ -116,7 +119,7 @@ void App::tab_patches() {
     if (live && !b && ImGui::IsItemHovered()) Tooltip("Set every choice below to what the camera has now");
     if (why && !b) {
       if (!cam_connected_ && n_changes > 0)
-        TextSmallWrappedDim("Connect the camera over USB to apply the %d queued patch selection%s below.",
+        TextSmallWrappedDim("Connect the camera to apply the %d choice%s set away from stock below.",
                             n_changes, n_changes == 1 ? "" : "s");
       else
         TextSmallWrappedDim("%s", why);
@@ -178,8 +181,11 @@ void App::tab_patches() {
       TextSmallWrappedDim("Not confirmed on a camera yet. They may record wrong or crash the camera.");
     VSpace(4);
   }
+  // The count matches what the filter shows: choices that differ from the camera (or the card).
+  int n_diff = int(std::count_if(cat.patches.begin(), cat.patches.end(), is_changed));
+  for (auto& m : builtin_modes().modes) n_diff += sel_modes_.count(m.id) != (live ? cam_.modes.count(m.id) : 0);
   char changed_buf[40];
-  if (n_changes > 0) std::snprintf(changed_buf, sizeof changed_buf, "Only changed (%d)", n_changes);
+  if (n_diff > 0) std::snprintf(changed_buf, sizeof changed_buf, "Only changed (%d)", n_diff);
   else std::snprintf(changed_buf, sizeof changed_buf, "Only changed");
   float cb_w = CheckWidth(changed_buf);
   float row_w = ImGui::GetContentRegionAvail().x;
@@ -206,21 +212,6 @@ void App::tab_patches() {
   };
   bool any_mode = false;
   for (auto& m : builtin_modes().modes) any_mode |= mode_shown(m);
-  if (!changed_only_ && std::any_of(cat.patches.begin(), cat.patches.end(), [&](const Patch& p) { return is_processing(p) && shown(p); })) {
-    bool all_off = std::all_of(cat.patches.begin(), cat.patches.end(), [&](const Patch& p) { return !is_processing(p) || sel_[p.id] == off_choice(p); });
-    VSpace(4);
-    const char* btn_lbl = all_off ? "All processing is set to off" : "Set all processing to off";
-    if (SecondaryButton(btn_lbl, {compact_ ? ImGui::GetContentRegionAvail().x : 0, 0}, !all_off, "Already set")) {
-      for (auto& p : cat.patches)
-        if (is_processing(p)) sel_[p.id] = off_choice(p);
-      save_settings();
-    }
-    if (!compact_) {
-      ImGui::SameLine(0, 12 * sc);
-      ImGui::AlignTextToFramePadding();
-    }
-    TextSmallWrappedDim("Turns off NR & sharpening across Tested and Experimental (undo anytime with Restore stock).");
-  }
   if (!any_mode && std::none_of(cat.patches.begin(), cat.patches.end(), shown)) {
     TextWrappedDim(changed_only_ && !patch_filter_[0] ? "Nothing is changed." : "No patch matches.");
     if (LinkButton("Show all patches")) { patch_filter_[0] = 0; changed_only_ = false; }
@@ -338,6 +329,24 @@ void App::tab_patches() {
       ImGui::PopID();
     }
     ImGui::PopStyleVar();
+    EndCard();
+    VSpace(10);
+  }
+
+  // ---------------------------------------------------------------- all processing
+  // One switch for every NR and sharpening patch, drawn like the rows below it.
+  if (!changed_only_ && std::any_of(cat.patches.begin(), cat.patches.end(), [&](const Patch& p) { return is_processing(p) && shown(p); })) {
+    bool all_off = std::all_of(cat.patches.begin(), cat.patches.end(), [&](const Patch& p) { return !is_processing(p) || picked(p.id) == off_choice(p); });
+    SectionLabel("PROCESSING");
+    BeginCard("##allproc");
+    bool on = all_off;
+    if (SwitchRow("All processing off", &on)) {
+      for (auto& p : cat.patches)
+        if (is_processing(p)) sel_[p.id] = on ? off_choice(p) : 0;
+      save_settings();
+    }
+    TextSmallWrappedDim("Noise reduction and sharpening off on the Tested and Experimental pages: closest to RAW. "
+                        "Switching it back sets them all to stock.");
     EndCard();
     VSpace(10);
   }

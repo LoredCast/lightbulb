@@ -133,6 +133,7 @@ class App {
   std::string sel_card_;  // mount path
   bool cards_scanned_ = false;
   bool scanning_ = false;
+  bool user_scan_ = false;  // a scan the user asked for (Rescan) is running; background scans don't count
   Clock::time_point last_scan_{};
   std::optional<DeployReport> last_deploy_;
   std::string ejected_label_;
@@ -205,6 +206,7 @@ class App {
   // Chrome
   bool quit_asked_ = false, quit_now_ = false, close_clicked_ = false, back_pressed_ = false;
   bool relayout_ = false, settings_combo_open_ = false;
+  float footer_row_h_ = 0, footer_row_bottom_ = 0;  // measured footer (status row), see frame()
   bool show_settings_ = false, show_activity_ = false;
   float col_x_ = 0, col_w_ = 0;  // the centered content column, screen space
   float settings_form_h_ = 0;

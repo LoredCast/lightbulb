@@ -1628,6 +1628,69 @@ static void test_raw_dng() {
     }
   }
 
+  // 6) A dropped frame (one 24p period missing between frames 1 and 2) is filled with the
+  //    previous frame, and the player's white balance becomes the DNG's AsShotNeutral.
+  {
+    std::vector<uint8_t> gclip(clip.begin(), clip.begin() + 64);
+    auto put32 = [&](size_t o, uint32_t v) { for (int b = 0; b < 4; ++b) gclip[o + b] = static_cast<uint8_t>(v >> (8 * b)); };
+    put32(48, 24);  // fps_num: the sensor's rate, as the recorder writes it
+    put32(52, 1);   // fps_den
+    put32(60, test_crc32(gclip.data(), 60));
+    const uint64_t ticks[3] = {0, 1000000ULL, 3000000ULL};
+    for (uint32_t fi = 0; fi < 3; ++fi) {
+      std::vector<uint8_t> fhdr;
+      push_u32(fhdr, 0x52463553U);
+      push_u32(fhdr, fi);
+      push_u64(fhdr, ticks[fi]);
+      push_u32(fhdr, static_cast<uint32_t>(hw12p_bytes.size()));
+      push_u32(fhdr, test_crc32(hw12p_bytes.data(), hw12p_bytes.size()));
+      push_u16(fhdr, 0);
+      push_u16(fhdr, 1);
+      push_u32(fhdr, test_crc32(fhdr.data(), 28));
+      gclip.insert(gclip.end(), fhdr.begin(), fhdr.end());
+      gclip.insert(gclip.end(), hw12p_bytes.begin(), hw12p_bytes.end());
+    }
+    fs::path gpath = sd.p / "gap" / "RAW050.BIN";
+    fs::create_directories(gpath.parent_path());
+    {
+      std::ofstream f(gpath, std::ios::binary);
+      f.write(reinterpret_cast<const char*>(gclip.data()), static_cast<std::streamsize>(gclip.size()));
+    }
+    RawExportOptions gopt;
+    gopt.wb_gain_r = 1.25f;  // AsShotNeutral R = 1/1.25 = 0.8
+    gopt.wb_gain_b = 2.5f;   // AsShotNeutral B = 1/2.5 = 0.4
+    auto gexp = export_s5rv_to_cinemadng(gpath, sd.p / "gap_out", nullptr, gopt);
+    CHECK(gexp.ok());
+    if (gexp.ok()) {
+      CHECK(gexp->frames_exported == 3);
+      CHECK(gexp->frames_repeated == 1);
+      for (int k = 0; k < 4; ++k) CHECK(fs::is_regular_file(gexp->out_dir / ("RAW050_00000" + std::to_string(k) + ".dng")));
+      CHECK(!fs::exists(gexp->out_dir / "RAW050_000004.dng"));
+      CHECK(read_file(gexp->out_dir / "RAW050_000002.dng") == read_file(gexp->out_dir / "RAW050_000001.dng"));
+      std::string g = read_file(gexp->out_dir / "RAW050_000000.dng");
+      auto g32 = [&](size_t o) -> uint32_t {
+        uint32_t v = 0;
+        for (int b = 0; b < 4; ++b) v |= static_cast<uint32_t>(static_cast<uint8_t>(g[o + b])) << (8 * b);
+        return v;
+      };
+      uint32_t gifd = g32(4);
+      uint16_t gn = static_cast<uint16_t>(g32(gifd) & 0xFFFFU);
+      bool found = false;
+      for (uint16_t t = 0; t < gn; ++t) {
+        size_t e = gifd + 2 + t * 12;
+        if ((g32(e) & 0xFFFFU) != 50728) continue;
+        uint32_t v = g32(e + 8);
+        found = g32(v) == 8000 && g32(v + 8) == 10000 && g32(v + 16) == 4000;
+      }
+      CHECK(found);
+      CHECK(read_file(gexp->out_dir / "manifest.json").find("\"frames_repeated\": 1") != std::string::npos);
+    }
+    RawExportOptions nofill;
+    nofill.fill_gaps = false;
+    auto nexp = export_s5rv_to_cinemadng(gpath, sd.p / "gap_nofill", nullptr, nofill);
+    CHECK(nexp.ok() && nexp->frames_repeated == 0 && !fs::exists(nexp->out_dir / "RAW050_000003.dng"));
+  }
+
   // LOG7_DPCM (7) & LOG6_DPCM (8) h=0 constant-row decode checks
   std::vector<uint8_t> d7;
   // 2 rows of 16 px, h=0 -> 1 byte hdr + 14 bits (2 bytes) per row = 3 bytes/row
