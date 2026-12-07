@@ -1691,6 +1691,103 @@ static void test_raw_dng() {
     CHECK(nexp.ok() && nexp->frames_repeated == 0 && !fs::exists(nexp->out_dir / "RAW050_000003.dng"));
   }
 
+  // 7) Audio recorded into the clip (S5AU chunks): parsed, played back with gaps as silence,
+  //    and exported as a WAV cut to the exported frames.
+  {
+    std::vector<uint8_t> aclip(clip.begin(), clip.begin() + 64);
+    auto put32 = [&](size_t o, uint32_t v) { for (int b = 0; b < 4; ++b) aclip[o + b] = static_cast<uint8_t>(v >> (8 * b)); };
+    put32(48, 24);
+    put32(52, 1);
+    put32(60, test_crc32(aclip.data(), 60));
+    auto pcm = [](uint32_t first, uint32_t n) {
+      std::vector<uint8_t> b;
+      for (uint32_t k = 0; k < n; ++k) {
+        uint16_t l = static_cast<uint16_t>((first + k) & 0x7FFF);
+        push_u16(b, l);
+        push_u16(b, static_cast<uint16_t>(-static_cast<int16_t>(l)));
+      }
+      return b;
+    };
+    auto add_audio = [&](uint32_t seq, uint32_t first, uint32_t n, uint16_t flags) {
+      auto body = pcm(first, n);
+      std::vector<uint8_t> h;
+      push_u32(h, 0x55413553U);  // "S5AU"
+      push_u32(h, seq);
+      push_u64(h, 500000ULL);    // first audio block arrived 20.8 ms after frame 0
+      push_u32(h, static_cast<uint32_t>(body.size()));
+      push_u32(h, first);
+      push_u16(h, 1024);
+      push_u16(h, flags);
+      push_u32(h, test_crc32(h.data(), 28));
+      aclip.insert(aclip.end(), h.begin(), h.end());
+      aclip.insert(aclip.end(), body.begin(), body.end());
+    };
+    for (uint32_t fi = 0; fi < 3; ++fi) {
+      std::vector<uint8_t> fhdr;
+      push_u32(fhdr, 0x52463553U);
+      push_u32(fhdr, fi);
+      push_u64(fhdr, fi * 1000000ULL);
+      push_u32(fhdr, static_cast<uint32_t>(hw12p_bytes.size()));
+      push_u32(fhdr, test_crc32(hw12p_bytes.data(), hw12p_bytes.size()));
+      push_u16(fhdr, 0);
+      push_u16(fhdr, 1);
+      push_u32(fhdr, test_crc32(fhdr.data(), 28));
+      aclip.insert(aclip.end(), fhdr.begin(), fhdr.end());
+      aclip.insert(aclip.end(), hw12p_bytes.begin(), hw12p_bytes.end());
+      if (fi == 0) add_audio(0, 0, 2048, 0);
+      if (fi == 2) add_audio(1, 4096, 1024, 1);  // 2048 samples were lost before this chunk
+    }
+    fs::path apath = sd.p / "aud" / "RAW060.BIN";
+    fs::create_directories(apath.parent_path());
+    {
+      std::ofstream f(apath, std::ios::binary);
+      f.write(reinterpret_cast<const char*>(aclip.data()), static_cast<std::streamsize>(aclip.size()));
+    }
+    auto ad = inspect_s5rv_clip_detailed(apath);
+    CHECK(ad.ok());
+    if (ad.ok()) {
+      CHECK(ad->frames.size() == 3 && !ad->info.truncated);
+      CHECK(ad->info.audio_in_clip && ad->info.audio_chunks == 2 && ad->info.audio_gaps == 1);
+      CHECK(ad->audio.size() == 2 && ad->info.audio_end_sample == 5120);
+      // Frame 0 was captured 1000 samples before the first block arrived, which held 1024 samples.
+      CHECK(std::llround(raw_audio_sample_at_ticks(ad->info, 0)) == 24);
+      auto rd = RawFileReader::open(apath);
+      CHECK(rd.ok());
+      if (rd.ok()) {
+        std::vector<int16_t> lr(2 * 8);
+        read_clip_audio(*ad, **rd, 2044, 8, lr.data());  // 2044..2047 real, 2048..2051 lost
+        CHECK(lr[0] == 2044 && lr[1] == -2044 && lr[6] == 2047 && lr[8] == 0 && lr[15] == 0);
+        read_clip_audio(*ad, **rd, 4095, 3, lr.data());
+        CHECK(lr[0] == 0 && lr[2] == 4096 && lr[4] == 4097);
+        read_clip_audio(*ad, **rd, -4, 6, lr.data());
+        CHECK(lr[6] == 0 && lr[8] == 0 && lr[9] == 0);
+      }
+      auto da = decode_s5rv_frame_at(*ad, 2);
+      CHECK(da.ok());
+    }
+    auto aexp = export_s5rv_to_cinemadng(apath, sd.p / "aud_out", nullptr, RawExportOptions{});
+    CHECK(aexp.ok());
+    if (aexp.ok()) {
+      CHECK(aexp->frames_exported == 3 && aexp->audio_copied && aexp->audio_samples == 6000);
+      std::string w = read_file(aexp->out_dir / "RAW060.wav");
+      CHECK(w.size() == 44 + 6000 * 4);
+      auto s16 = [&](size_t frame, int ch) {
+        size_t o = 44 + frame * 4 + ch * 2;
+        return static_cast<int16_t>(static_cast<uint8_t>(w[o]) | (static_cast<uint8_t>(w[o + 1]) << 8));
+      };
+      if (w.size() == 44 + 6000 * 4) {
+        CHECK(s16(0, 0) == 24 && s16(0, 1) == -24);   // starts at frame 0's sample
+        CHECK(s16(2023, 0) == 2047 && s16(2024, 0) == 0);  // then the lost audio is silent
+        CHECK(s16(4072, 0) == 4096);                  // and the next chunk lands at its own sample
+      }
+      CHECK(read_file(aexp->out_dir / "manifest.json").find("\"audio_wav\": \"RAW060.wav\"") != std::string::npos);
+    }
+    RawExportOptions noaud;
+    noaud.write_audio = false;
+    auto nexp2 = export_s5rv_to_cinemadng(apath, sd.p / "aud_none", nullptr, noaud);
+    CHECK(nexp2.ok() && !nexp2->audio_copied && !fs::exists(nexp2->out_dir / "RAW060.wav"));
+  }
+
   // LOG7_DPCM (7) & LOG6_DPCM (8) h=0 constant-row decode checks
   std::vector<uint8_t> d7;
   // 2 rows of 16 px, h=0 -> 1 byte hdr + 14 bits (2 bytes) per row = 3 bytes/row

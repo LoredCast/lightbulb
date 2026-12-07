@@ -181,6 +181,16 @@ class SafBackend final : public CardBackend {
     if (e->ExceptionCheck()) return "SD card";
     return str(e, r);
   }
+  int open_read_fd(const std::string& p) override {
+    JNIEnv* e = env();
+    if (!e) return -1;
+    Frame f(e);
+    auto [tree, rel] = split(p);
+    jint fd = e->CallStaticIntMethod(g_cls, method(e, "cardOpenFd", "(Ljava/lang/String;Ljava/lang/String;)I"),
+                                     e->NewStringUTF(tree.c_str()), e->NewStringUTF(rel.c_str()));
+    if (e->ExceptionCheck()) return -1;
+    return fd;
+  }
 };
 SafBackend g_saf;
 

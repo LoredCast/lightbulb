@@ -100,6 +100,7 @@ add_library(lb_core STATIC
   src/core/camera.cpp
   src/core/sd_card.cpp
   src/core/raw_dng.cpp
+  src/core/raw_prefetch.cpp
   src/core/bulbcfg.cpp
   src/core/sha256.cpp
   src/core/support_bundle.cpp

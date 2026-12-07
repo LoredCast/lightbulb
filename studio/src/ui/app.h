@@ -18,6 +18,7 @@
 #include "core/jobs.h"
 #include "core/log.h"
 #include "core/raw_dng.h"
+#include "core/raw_prefetch.h"
 #include "core/sd_card.h"
 #include "core/settings.h"
 #include "core/updates.h"
@@ -46,9 +47,16 @@ struct RawAudioPcm {
   uint32_t sample_rate = 48000;
   uint16_t channels = 2;
   std::vector<int16_t> samples;  // interleaved S16 LE
+  // Audio recorded into the clip is read from the card as it plays instead of held in memory:
+  // fill(first_frame, n, out) writes n interleaved frames.
+  std::function<void(size_t, size_t, int16_t*)> fill;
+  size_t fill_frames = 0;
+  size_t total_samples() const { return fill ? fill_frames * channels : samples.size(); }
+  bool empty() const { return total_samples() == 0; }
+  bool in_clip() const { return static_cast<bool>(fill); }
   double duration_sec() const {
     if (sample_rate == 0 || channels == 0) return 0.0;
-    return static_cast<double>(samples.size()) / (static_cast<double>(sample_rate) * channels);
+    return static_cast<double>(total_samples()) / (static_cast<double>(sample_rate) * channels);
   }
 };
 
@@ -99,13 +107,13 @@ class App {
   uint64_t raw_load_gen_ = 0;
   int raw_frame_idx_ = 0;
   int raw_decoded_idx_ = -1;
-  std::vector<uint16_t> raw_frame_u16_;
   RawPreviewImage raw_preview_;
   unsigned raw_gl_tex_ = 0;
   uint32_t raw_gl_w_ = 0, raw_gl_h_ = 0;
   bool raw_playing_ = false;
   int raw_play_fps_mode_ = 0;  // 0=Measured, 1=24p preview
   int raw_play_start_frame_ = 0;
+  uint64_t raw_play_start_ticks_ = 0;  // the play head follows the recorded frame times
   Clock::time_point raw_play_start_wall_{};
   Clock::time_point raw_last_step_{};
   float raw_exposure_ev_ = 0.0f;
@@ -113,6 +121,8 @@ class App {
   int raw_view_mode_ = 0;      // 0=LUT (Rec.709), 1=V-Log
   bool raw_look_dirty_ = false;
   std::string raw_last_seen_newest_;  // auto-select newly recorded clip on card rescan
+  bool raw_export_audio_ = true;      // write <STEM>.wav next to the DNGs
+  bool raw_export_fill_gaps_ = true;  // repeat the last frame over dropped frames
   int raw_export_fps_idx_ = 0; // 0=Auto, 1=23.976, 2=24, 3=25, 4=29.97, 5=30
   int raw_trim_in_ = 0;
   int raw_trim_out_ = 0;       // inclusive in UI (0..N-1)
@@ -237,6 +247,8 @@ class App {
   void raw_set_playing(bool playing);
   void raw_load_audio_async(const std::filesystem::path& wav_path, double expected_vid_sec);
   void raw_sync_audio_feed();
+  double raw_clip_time_sec(int idx) const;
+  double raw_frame_period_sec() const;
   void raw_stop_audio();
   void release_raw_audio();
   void draw_raw_fullscreen();
@@ -293,6 +305,7 @@ class App {
   JobRunner jobs_;
   JobRunner net_;     // downloads, so they never hold up the camera or the card
   JobRunner raw_io_;  // async RAW clip & WAV loader, so UI never freezes on USB SD I/O
+  std::unique_ptr<RawFramePrefetch> raw_prefetch_;  // decodes frames ahead on worker threads
 };
 
 // Shared compact 2-column SD speed & 64M endurance panel (used by SD and RAW tabs).

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -71,6 +72,26 @@ std::optional<SdBenchReport> read_sd_bench(const std::filesystem::path& sd_root)
 // ---------------------------------------------------------------------------
 // S5RV v1 Direct Bayer RAW Clip Inspector, Player & CinemaDNG 1.4 Exporter
 // ---------------------------------------------------------------------------
+// Random access to a clip file: a normal path, or (Android) a card file opened
+// through the system's document API (/saf/... paths). One reader per thread.
+class RawFileReader {
+ public:
+  static Result<std::unique_ptr<RawFileReader>> open(const std::filesystem::path& p);
+  virtual ~RawFileReader() = default;
+  virtual uint64_t size() const = 0;
+  virtual bool read_at(uint64_t off, void* dst, size_t n) = 0;
+};
+
+constexpr uint32_t kRawAudioRate = 48000;  // S5AU chunks: 16-bit stereo at 48 kHz
+
+// One S5AU audio chunk inside a clip.
+struct RawAudioChunk {
+  uint64_t payload_offset = 0;
+  uint32_t payload_bytes = 0;
+  uint32_t first_sample = 0;  // stereo sample index from the take's audio start
+  uint16_t flags = 0;         // bit 0: audio was lost just before this chunk
+};
+
 struct RawClipInfo {
   std::filesystem::path path;
   std::string name;            // e.g. "RAW002.BIN"
@@ -92,7 +113,15 @@ struct RawClipInfo {
   uint8_t segment_idx = 0;
   bool has_footer = false;
   bool truncated = false;
-  std::filesystem::path audio_wav_path;  // matching RAWnnn.WAV sidecar if present
+  std::filesystem::path audio_wav_path;  // matching RAWnnn.WAV sidecar if present (older clips)
+  // Audio recorded into the clip itself (S5AU chunks, Lightbulb OS 1.8+).
+  bool audio_in_clip = false;
+  uint32_t audio_chunks = 0;
+  uint32_t audio_gaps = 0;           // chunks that follow lost audio
+  uint64_t audio_start_ticks = 0;    // CNTVCT when the first audio block arrived
+  uint16_t audio_block_frames = 0;   // samples in that block (captured before start_ticks)
+  uint64_t audio_first_sample = 0;   // range of samples present in this file
+  uint64_t audio_end_sample = 0;
   std::string codec_name;
   std::string cfa_name;
   std::string mode_name;
@@ -117,6 +146,7 @@ struct RawClipDetail {
   double avg_mbps = 0.0;
   double compression_ratio = 1.0;  // vs 16-bit uncompressed
   std::string sidecar_txt;
+  std::vector<RawAudioChunk> audio;  // sorted by first_sample
 };
 
 struct RawPreviewImage {
@@ -135,6 +165,7 @@ struct RawExportOptions {
   std::filesystem::path audio_wav_path;  // optional explicit WAV override
   float wb_gain_r = 0, wb_gain_b = 0;    // white balance written as AsShotNeutral; 0 = daylight
   bool fill_gaps = true;                 // repeat the last frame over dropped frames (keeps real time)
+  bool write_audio = true;               // write <STEM>.wav (from the clip's audio or its WAV sidecar)
 };
 
 struct RawExportReport {
@@ -145,6 +176,7 @@ struct RawExportReport {
   uint32_t width = 0, height = 0;
   int32_t fps_num = 24, fps_den = 1;
   bool audio_copied = false;
+  uint64_t audio_samples = 0;    // WAV length written from the clip's own audio
   std::string codec_name;
 };
 
@@ -158,8 +190,23 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
                                                   const uint8_t* payload, size_t len,
                                                   uint32_t width, uint32_t height);
 
-// Fast random-access decode of one frame from an inspected S5RV clip.
-Result<std::vector<uint16_t>> decode_s5rv_frame_at(const RawClipDetail& clip, size_t frame_idx);
+// Fast random-access decode of one frame from an inspected S5RV clip. Pass a reader
+// to reuse an open file (decode threads keep one each).
+Result<std::vector<uint16_t>> decode_s5rv_frame_at(const RawClipDetail& clip, size_t frame_idx,
+                                                   RawFileReader* reader = nullptr);
+
+// The audio sample (stereo index from the take's audio start) captured at CNTVCT `ticks`.
+// Sample 0 arrived in the first block at audio_start_ticks, so it was captured
+// audio_block_frames samples earlier.
+double raw_audio_sample_at_ticks(const RawClipInfo& info, uint64_t ticks);
+
+// Fills n stereo samples (L,R interleaved) starting at absolute sample `first`,
+// with silence where the clip holds no audio (before, after, or in a gap).
+void read_clip_audio(const RawClipDetail& clip, RawFileReader& reader, int64_t first, size_t n, int16_t* out_lr);
+
+// 16-bit PCM WAV file.
+Status write_wav_s16(const std::filesystem::path& path, const int16_t* samples, size_t frames,
+                     uint16_t channels, uint32_t rate);
 
 // Fast 2x2 Bayer superpixel demosaic -> RGBA8 preview + 64-bin luma histogram.
 // wb_preset: 0=Daylight (D65), 1=Tungsten (3200K), 2=Auto Gray-World.

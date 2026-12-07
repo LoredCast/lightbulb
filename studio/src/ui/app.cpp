@@ -1,5 +1,7 @@
 #include "ui/app.h"
 
+#include <thread>
+
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -49,6 +51,11 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
   jobs_.set_wake(wake);
   net_.set_wake(wake);
   raw_io_.set_wake(wake);
+  {
+    unsigned hw = std::thread::hardware_concurrency();
+    int workers = hw > 2 ? static_cast<int>(std::min(4u, hw - 1)) : 1;
+    raw_prefetch_ = std::make_unique<RawFramePrefetch>(workers, wake);
+  }
   if (opt_.force_demo) settings_.demo_mode = true;
   tab_ = opt_.initial_tab;
   sel_ = settings_.patch_selection;
