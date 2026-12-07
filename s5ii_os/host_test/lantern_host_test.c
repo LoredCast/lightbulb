@@ -664,15 +664,17 @@ int main(int argc, char **argv)
               lantern_mmio_read32(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL) == 2U,
               "RAW LAB: BURST recorder captured 4 LOSSLESS12 frames -> RAW000.BIN & restored SRO0");
 
-        lantern_raw_rec_cfg_t scfg = { S5RV_CODEC_LOG8_DPCM, S5RV_CROP_239, S5RV_REC_STREAM, 0U, 6U, 0ULL };
+        lantern_raw_rec_cfg_t scfg = { S5RV_CODEC_LOG8_DPCM, S5RV_CROP_239, S5RV_REC_STREAM, 0U, 6U, 0ULL, 1U };
         lantern_raw_rec_result_t sres;
         int src_rc = kern_raw_record(&scfg, &sres, NULL, NULL);
         CHECK(src_rc == 0 && sres.frames_recorded == 6U && sres.stop_reason == 0U &&
               sres.sensor_hz_x100 >= 2300U && sres.fps_num == 24U && sres.fps_den == 1U &&
               sres.segments_written == 1U &&
+              sres.audio_enabled == 1U && sres.audio_bytes == 6U * 4096U &&
+              sres.audio_cb_hits == 6U && strstr(sres.wav_path, "RAW001.WAV") != NULL &&
               strstr(sres.clip_path, "RAW001.BIN") != NULL &&
               lantern_mmio_read32(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL) == 2U,
-              "RAW LAB: STREAM recorder captured 6 LOG8_DPCM frames + auto V-blank rate -> RAW001.BIN");
+              "RAW LAB: STREAM recorder captured 6 LOG8_DPCM frames + synced 48kHz WAV -> RAW001.BIN/.WAV");
 
         /* Seamless automatic segment splitting + read-only Audio-In probe */
         lantern_raw_rec_cfg_t split_cfg = { S5RV_CODEC_RAW16, S5RV_CROP_FULL, S5RV_REC_STREAM, 0U, 6U, 20000ULL };

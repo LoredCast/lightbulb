@@ -124,10 +124,16 @@ int      kern_broker_file_append(const char *path, const void *src, size_t bytes
 int      kern_broker_file_has_size(const char *path, uint64_t min_bytes, bool *exists_ok);
 void     kern_broker_file_close_all(void);
 int      kern_broker_crus_read(uint32_t reg, uint32_t *val_out);
+typedef void (*lantern_audrec_cb_t)(const int16_t *pcm_s16, uint32_t frames, uint32_t sample_rate);
+
 int      kern_broker_audio_start(lantern_audio_mix_cb_t cb);
 void     kern_broker_audio_stop(void);
 bool     kern_broker_audio_is_active(void);
 uint32_t kern_broker_audio_cb_hits(void);
+int      kern_broker_audrec_start(lantern_audrec_cb_t cb);
+void     kern_broker_audrec_stop(void);
+bool     kern_broker_audrec_is_active(void);
+uint32_t kern_broker_audrec_cb_hits(void);
 void     kern_broker_set_inject_export_fail(bool enable);
 bool     kern_broker_get_inject_export_fail(void);
 

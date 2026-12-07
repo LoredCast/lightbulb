@@ -26,11 +26,12 @@ static const lantern_svc_table_t *g_svc = NULL;
 static mod_status_t g_status = MOD_IDLE;
 static char g_summary[96] = "Direct Bayer RAW: 5:1/6:1 Lossy, HW12P, Live HUD & 64M SD Test";
 
-static int     g_sel         = 0; /* 0=REC, 1=MODE, 2=CODEC, 3=CROP, 4=SD_BENCH, 5=DIAG */
+static int     g_sel         = 0; /* 0=REC, 1=MODE, 2=CODEC, 3=CROP, 4=AUDIO, 5=SD_BENCH, 6=DIAG */
 static uint8_t g_rec_mode    = S5RV_REC_STREAM;
 static uint8_t g_rec_codec   = S5RV_CODEC_LOG7_DPCM; /* Default: 5:1 Lossy HQ (fast + V30!) */
 static uint8_t g_rec_crop    = S5RV_CROP_1080P;      /* Default: 1080P (guaranteed 24p on V30!) */
-static uint8_t g_diag_sel    = 0; /* 0=1-Frame Tap, 1=HW Packing Probe, 2=Sensor Probe */
+static uint8_t g_rec_audio   = 1U;                   /* Default: ON (synced 48 kHz 16-bit WAV) */
+static uint8_t g_diag_sel    = 0; /* 0=1-Frame Tap, 1=HW Packing Probe, 2=Sensor, 3=Audio-In */
 
 static bool g_show_sd_card   = false;
 static bool g_have_bench     = false;
@@ -205,6 +206,23 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
                       (fps10 >= 230U) ? LCOL_GREEN :
                       (fps10 >= 150U) ? LCOL_YELLOW : LCOL_ORANGE;
     g_svc->disp_draw_text_ex(94, 9, top_mid, fps_col, LCOL_TRANSP, 2, 2);
+
+    /* Live Internal/Ext Mic VU Meter (top-middle-right, x=418..538) */
+    if (prog && prog->audio_active) {
+        g_svc->disp_draw_text_ex(416, 9, "M", LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
+        int vx = 438, vy = 10, vw = 96, vh = 14;
+        g_svc->disp_fill_rect(vx, vy, vw, vh, LCOL_BLACK);
+        g_svc->disp_draw_rect(vx, vy, vw, vh, LCOL_DIM_GRAY);
+        int fill = ((int)prog->audio_peak_pct * (vw - 4)) / 100;
+        if (fill > vw - 4) fill = vw - 4;
+        if (fill > 0) {
+            uint8_t vcol = (prog->audio_peak_pct >= 88U) ? LCOL_RED :
+                           (prog->audio_peak_pct >= 65U) ? LCOL_YELLOW : LCOL_GREEN;
+            g_svc->disp_fill_rect(vx + 2, vy + 2, fill, vh - 4, vcol);
+        }
+    } else if (g_rec_audio) {
+        g_svc->disp_draw_text_ex(432, 9, "M:---", LCOL_DIM_GRAY, LCOL_TRANSP, 2, 2);
+    }
 
     /* True-RAW Highlight Clip Indicator (top-right) */
     char clip_s[16];
@@ -428,56 +446,59 @@ static void raw_render(void)
         "AUDIO-IN PROBE",
     };
 
-    char rows[6][44];
+    char rows[7][44];
     snprintf(rows[0], sizeof(rows[0]), "START RAW RECORDING");
     snprintf(rows[1], sizeof(rows[1]), "MODE : < %s >",
              g_rec_mode == S5RV_REC_STREAM ? "STREAM (SD)" : "BURST (DDR)");
     snprintf(rows[2], sizeof(rows[2]), "CODEC: < %s >", codec_friendly_label(g_rec_codec));
     snprintf(rows[3], sizeof(rows[3]), "CROP : < %s >", crop_friendly_label(g_rec_crop));
+    snprintf(rows[4], sizeof(rows[4]), "AUDIO: < %s >",
+             g_rec_audio ? "ON (48k WAV)" : "OFF");
     if (g_have_bench) {
-        snprintf(rows[4], sizeof(rows[4]), "SD SPEED: %u.%u MB/s (SET)",
+        snprintf(rows[5], sizeof(rows[5]), "SD SPEED: %u.%u MB/s (SET)",
                  (unsigned)(g_bench.mbps_x10 / 10U), (unsigned)(g_bench.mbps_x10 % 10U));
     } else {
-        snprintf(rows[4], sizeof(rows[4]), "SD CARD SPEED TEST (64M)");
+        snprintf(rows[5], sizeof(rows[5]), "SD CARD SPEED TEST (64M)");
     }
-    snprintf(rows[5], sizeof(rows[5]), "DIAG : < %s >", k_diag_lbl[g_diag_sel]);
+    snprintf(rows[6], sizeof(rows[6]), "DIAG : < %s >", k_diag_lbl[g_diag_sel]);
 
-    /* 6 Spacious Bold 16x16 Rows (y=58..370, 48px tall each) */
-    for (int i = 0; i < 6; i++) {
-        int y = 58 + i * 52;
+    /* 7 Clean Bold 16x16 Rows (y=56..364, 40px tall each, 4px gap) */
+    for (int i = 0; i < 7; i++) {
+        int y = 56 + i * 44;
         bool sel = (i == g_sel);
         uint8_t rbg = sel ? ((i == 0) ? LCOL_CRIMSON : th->sel_bg) :
                             ((i == 0) ? LCOL_WINE : th->card_bg);
         uint8_t rfg = sel ? ((i == 0) ? LCOL_WHITE : th->sel_fg) :
                             ((i == 0) ? LCOL_WHITE : th->fg);
         uint8_t rbr = sel ? th->sel_border : ((i == 0) ? LCOL_RED : th->border);
-        g_svc->disp_fill_rect(18, y, 684, 46, rbg);
-        g_svc->disp_draw_rect(18, y, 684, 46, rbr);
-        if (sel) g_svc->disp_draw_rect(19, y + 1, 682, 44, rbr);
-        g_svc->disp_draw_text_ex(32, y + 15, rows[i], rfg, LCOL_TRANSP, 2, 2);
+        g_svc->disp_fill_rect(18, y, 684, 40, rbg);
+        g_svc->disp_draw_rect(18, y, 684, 40, rbr);
+        if (sel) g_svc->disp_draw_rect(19, y + 1, 682, 38, rbr);
+        g_svc->disp_draw_text_ex(32, y + 12, rows[i], rfg, LCOL_TRANSP, 2, 2);
     }
 
-    /* Single Clean Status Strip (y=376..424) — ALWAYS shows most recent action! */
-    g_svc->disp_fill_rect(18, 376, 684, 48, th->panel_bg);
-    g_svc->disp_draw_rect(18, 376, 684, 48, th->border);
+    /* Single Clean Status Strip (y=372..424) — ALWAYS shows most recent action! */
+    g_svc->disp_fill_rect(18, 372, 684, 52, th->panel_bg);
+    g_svc->disp_draw_rect(18, 372, 684, 52, th->border);
     char stat[44];
     uint8_t scol = th->accent;
     if (g_last_status_kind == 2U && g_have_diag) {
         snprintf(stat, sizeof(stat), "%.41s", g_diag_msg);
         scol = (strstr(g_diag_msg, "ERR") || strstr(g_diag_msg, "FAIL")) ? th->err : th->ok;
     } else if (g_last_status_kind == 1U && g_have_rec) {
-        snprintf(stat, sizeof(stat), "LAST:%uF %u.%ufps %u.%uMB/s",
+        snprintf(stat, sizeof(stat), "LAST:%uF %u.%ufps %u.%uM%s",
                  (unsigned)g_rec.frames_recorded,
                  (unsigned)(g_rec.fps_x10 / 10U), (unsigned)(g_rec.fps_x10 % 10U),
-                 (unsigned)(g_rec.sd_mbps_x10 / 10U), (unsigned)(g_rec.sd_mbps_x10 % 10U));
+                 (unsigned)(g_rec.sd_mbps_x10 / 10U), (unsigned)(g_rec.sd_mbps_x10 % 10U),
+                 g_rec.audio_bytes > 0U ? " +WAV" : "");
         scol = th->ok;
     } else if (g_have_diag) {
         snprintf(stat, sizeof(stat), "%.41s", g_diag_msg);
         scol = th->ok;
     } else {
-        snprintf(stat, sizeof(stat), "TIP: 1080P + LOG7 = TRUE 24p V30");
+        snprintf(stat, sizeof(stat), "TIP: 1080P + LOG6/7 = 24p V30");
     }
-    g_svc->disp_draw_text_ex(30, 392, stat, scol, LCOL_TRANSP, 2, 2);
+    g_svc->disp_draw_text_ex(30, 390, stat, scol, LCOL_TRANSP, 2, 2);
 
     /* Footer (y=434..480) */
     g_svc->disp_fill_rect(0, 434, 720, 46, th->header_bg);
@@ -498,6 +519,7 @@ static void raw_do_record(void)
     cfg.crop_id            = g_rec_crop;
     cfg.rec_mode           = g_rec_mode;
     cfg.enable_payload_crc = (g_rec_mode == S5RV_REC_BURST) ? 1U : 0U;
+    cfg.enable_audio       = g_rec_audio;
     cfg.max_frames         = 0U;
 
     memset(&g_rec, 0, sizeof(g_rec));
@@ -583,7 +605,9 @@ static void cycle_option(int dir)
         g_rec_codec = k_codec_order[idx];
     } else if (g_sel == 3) {
         g_rec_crop = (uint8_t)((g_rec_crop + S5RV_CROP_COUNT + (uint32_t)dir) % S5RV_CROP_COUNT);
-    } else if (g_sel == 5) {
+    } else if (g_sel == 4) {
+        g_rec_audio = g_rec_audio ? 0U : 1U;
+    } else if (g_sel == 6) {
         g_diag_sel = (uint8_t)((g_diag_sel + 4U + (uint32_t)dir) % 4U);
     }
     raw_refresh_summary();
@@ -604,10 +628,10 @@ static bool raw_tick(void)
         }
         switch ((lantern_btn_t)ev.btn) {
             case LBTN_UP:
-                g_sel = (g_sel + 5) % 6;
+                g_sel = (g_sel + 6) % 7;
                 break;
             case LBTN_DOWN:
-                g_sel = (g_sel + 1) % 6;
+                g_sel = (g_sel + 1) % 7;
                 break;
             case LBTN_LEFT:
                 cycle_option(-1);
@@ -622,8 +646,8 @@ static bool raw_tick(void)
             case LBTN_SET:
             case LBTN_JOY_PRESS:
                 if (g_sel == 0) raw_do_record();
-                else if (g_sel == 4) raw_do_sd_bench();
-                else if (g_sel == 5) raw_do_diag();
+                else if (g_sel == 5) raw_do_sd_bench();
+                else if (g_sel == 6) raw_do_diag();
                 else cycle_option(1);
                 break;
             default:

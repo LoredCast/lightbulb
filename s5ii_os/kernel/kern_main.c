@@ -852,6 +852,7 @@ static void finish_active_module(void)
 
     if (m->release) m->release();
     if (kern_broker_audio_is_active()) kern_broker_audio_stop();
+    if (kern_broker_audrec_is_active()) kern_broker_audrec_stop();
     kern_disp_set_game_owner(false);
     kern_disp_release();
     kern_input_flush();
@@ -979,6 +980,7 @@ int kern_launch_module(uint32_t idx)
         g_err_count++;
         if (m->release) m->release();
         if (kern_broker_audio_is_active()) kern_broker_audio_stop();
+    if (kern_broker_audrec_is_active()) kern_broker_audrec_stop();
         kern_disp_set_game_owner(false);
         kern_disp_release();
         kern_input_flush();
@@ -1457,6 +1459,7 @@ void lantern_kernel_teardown_common(bool is_bg_task)
         kern_isp_restore_all_stock();
     }
     kern_broker_audio_stop();
+    kern_broker_audrec_stop();
     (void)kern_broker_disp_restore_gr1();
     kern_input_shutdown(is_bg_task);
     kern_disp_clear_port2_transparent();

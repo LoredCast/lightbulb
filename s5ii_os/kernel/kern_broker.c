@@ -52,6 +52,9 @@ typedef uint32_t (*disp_set_mask_fn)(uint32_t pipe, uint32_t mask, void *arg, vo
 typedef void     (*aud_void_fn)(void);
 typedef void     (*aud_play_init_fn)(uint32_t fs, uint32_t bits, uint32_t ch, uint32_t hdmi_dc);
 typedef void     (*aud_play_start_fn)(void *buf, uint32_t total, uint32_t page, void (*cb)(void *));
+typedef void     (*aud_rec_init_fn)(uint32_t fs, uint32_t bits, uint32_t fil_mode, uint8_t fade_in);
+typedef void     (*aud_rec_start_fn)(void *buf, uint32_t total, uint32_t page, void (*cb)(void *), uint32_t fil_mode);
+typedef void     (*aud_rec_stop_fn)(uint32_t fil_mode);
 typedef void     (*aud_set_vol_fn)(uint8_t val);
 typedef void     (*osal_dly_fn)(uint32_t ms);
 typedef int32_t  (*crus_reg_read_fn)(uint32_t reg, uint32_t *val_out);
@@ -63,6 +66,13 @@ typedef int32_t  (*tk_slp_tsk_fn)(int32_t tmout);
 #define LANTERN_AUD_RING_BYTES   (LANTERN_AUD_BLOCK_BYTES * LANTERN_AUD_NUM_BLOCKS)
 #define LANTERN_AUD_BLOCK_FRAMES (LANTERN_AUD_BLOCK_BYTES / (LANTERN_AUD_CH * 4U))
 
+/* Audio-In (Mic/Line 48 kHz 16-bit Stereo PCM) DMA Capture Ring */
+#define LANTERN_AUDREC_CH           2U
+#define LANTERN_AUDREC_BLOCK_BYTES  4096U  /* 1024 stereo 16-bit frames = 21.33 ms (256-aligned!) */
+#define LANTERN_AUDREC_NUM_BLOCKS   16U    /* 64 KiB DMA ring = 341 ms headroom */
+#define LANTERN_AUDREC_RING_BYTES   (LANTERN_AUDREC_BLOCK_BYTES * LANTERN_AUDREC_NUM_BLOCKS)
+#define LANTERN_AUDREC_BLOCK_FRAMES (LANTERN_AUDREC_BLOCK_BYTES / (LANTERN_AUDREC_CH * 2U))
+
 typedef struct {
     uint32_t unit;
     uint32_t _pad;
@@ -73,6 +83,8 @@ typedef struct {
 
 static uint8_t g_audio_ring[LANTERN_AUD_RING_BYTES]
     __attribute__((aligned(128), section(".bss.audio_ring")));
+static uint8_t g_audrec_ring[LANTERN_AUDREC_RING_BYTES]
+    __attribute__((aligned(128), section(".bss.audio_ring")));
 static int16_t g_audio_scratch_s16[LANTERN_AUD_BLOCK_FRAMES * 2U];
 
 static volatile lantern_audio_mix_cb_t g_audio_client_cb = NULL;
@@ -82,6 +94,11 @@ static volatile uint32_t g_audio_acquired    = 0;
 static volatile uint32_t g_audio_vol_changed = 0;
 static volatile uint32_t g_audio_cb_hits     = 0;
 static uint8_t           g_audio_saved_vol   = 0;
+
+static volatile lantern_audrec_cb_t g_audrec_client_cb = NULL;
+static volatile uint32_t g_audrec_running    = 0;
+static volatile uint32_t g_audrec_started    = 0;
+static volatile uint32_t g_audrec_cb_hits    = 0;
 
 static volatile uint32_t g_gr1_hidden        = 0;
 static uint32_t          g_gr1_saved_mask[4] = { 0, 0, 0, 0 };
@@ -103,6 +120,8 @@ typedef enum {
     BROK_OP_FILE_CLOSE     = 12,
     BROK_OP_FILE_HAS_SIZE  = 13,
     BROK_OP_FILE_CLOSE_ALL = 14,
+    BROK_OP_AUDREC_START   = 15,
+    BROK_OP_AUDREC_STOP    = 16,
 } broker_op_t;
 
 typedef struct {
@@ -122,6 +141,7 @@ typedef struct {
     uint64_t          offset;
     uint32_t          exists_ok;
     lantern_audio_mix_cb_t mix_cb;
+    lantern_audrec_cb_t    rec_cb;
 } broker_req_t;
 
 #define LANTERN_MAX_OPEN_FILES      8U
@@ -771,6 +791,116 @@ static void osal_do_audio_stop(void)
     }
 }
 
+/* DMA capture completion callback invoked by Panasonic AUD_IN manager (0x11DA582CC -> 0x11CE191C0) */
+static void lantern_audrec_dma_cb(void *arg)
+{
+    if (!__atomic_load_n(&g_audrec_running, __ATOMIC_ACQUIRE))
+        return;
+
+    uintptr_t ring_va  = (uintptr_t)g_audrec_ring;
+    uintptr_t ring_dma = ring_va + LANTERN_UNCACHED_DELTA;
+    uintptr_t raw      = (uintptr_t)arg;
+    uintptr_t blk_va   = 0;
+
+    if (raw >= ring_dma && raw + LANTERN_AUDREC_BLOCK_BYTES <= ring_dma + LANTERN_AUDREC_RING_BYTES) {
+        blk_va = raw - LANTERN_UNCACHED_DELTA;
+    } else if (raw >= ring_va && raw + LANTERN_AUDREC_BLOCK_BYTES <= ring_va + LANTERN_AUDREC_RING_BYTES) {
+        blk_va = raw;
+    } else {
+        return;
+    }
+    if ((blk_va & 3U) != 0U)
+        return;
+
+    lantern_dc_ivac_range(blk_va, LANTERN_AUDREC_BLOCK_BYTES);
+    __atomic_fetch_add(&g_audrec_cb_hits, 1U, __ATOMIC_RELAXED);
+
+    lantern_audrec_cb_t cb = __atomic_load_n(&g_audrec_client_cb, __ATOMIC_ACQUIRE);
+    if (cb) {
+        cb((const int16_t *)blk_va, LANTERN_AUDREC_BLOCK_FRAMES, 48000U);
+    }
+}
+
+static int osal_do_audrec_start(lantern_audrec_cb_t cb)
+{
+    if (!cb) return -1;
+    if (g_audrec_started) return 0;
+    if (g_audio_started) {
+        lantern_log_printf("AUDREC: refused (playback audio active)\n");
+        return -16;
+    }
+
+    uint32_t aif_flags = *(volatile uint32_t *)S5II_AUD_AIF_FLAGS_VA;
+    uint64_t rec_cb0   = *(volatile uint64_t *)S5II_AUD_REC_CB_VA;
+    uint32_t fsm_mode  = *(volatile uint32_t *)S5II_AUD_FSM_MODE_VA;
+    uint32_t fsm_busy  = *(volatile uint32_t *)S5II_AUD_FSM_BUSY_VA;
+
+    uintptr_t ring_va  = (uintptr_t)g_audrec_ring;
+    uintptr_t ring_dma = ring_va + LANTERN_UNCACHED_DELTA;
+
+    if ((aif_flags & 0x00040001U) != 0x00040001U || rec_cb0 != 0UL ||
+        fsm_mode != 0U || fsm_busy != 0U) {
+        lantern_log_printf("AUDREC: refused (aif=0x%x cb=0x%x fsm=%u busy=%u)\n",
+                           (unsigned)aif_flags, (unsigned)(rec_cb0 & 0xFFFFFFFFU),
+                           (unsigned)fsm_mode, (unsigned)fsm_busy);
+        return -2;
+    }
+    if ((ring_dma & 0x7FUL) != 0UL ||
+        (ring_dma >> 26) != ((ring_dma + LANTERN_AUDREC_RING_BYTES) >> 26)) {
+        lantern_log_printf("AUDREC: ring alignment/64M bank check failed\n");
+        return -3;
+    }
+
+    memset(g_audrec_ring, 0, sizeof(g_audrec_ring));
+    lantern_dc_cvac_range(ring_va, sizeof(g_audrec_ring));
+
+    aud_rec_init_fn  rec_init  = (aud_rec_init_fn)S5II_AUD_REC_INIT_VA;
+    aud_rec_start_fn rec_start = (aud_rec_start_fn)S5II_AUD_REC_START_VA;
+    osal_dly_fn      dly_fn    = (osal_dly_fn)S5II_OSAL_DLY_TSK_VA;
+
+    __atomic_store_n(&g_audrec_cb_hits, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_audrec_client_cb, cb, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_audrec_running, 1U, __ATOMIC_RELEASE);
+
+    /* Official Panasonic FW 3.7 sequence:
+     *   AVIO_AUDIO_Rec_Init(sample_freq=2 [48kHz], bit_depth=0 [16-bit], fil_mode=0, fade_in=0)
+     *   AVIO_AUDIO_Rec_Start(ring_dma, 65536, 4096, cb, 0) */
+    rec_init(2U, 0U, 0U, 0U);
+    dly_fn(50U);
+
+    rec_start((void *)ring_dma, LANTERN_AUDREC_RING_BYTES, LANTERN_AUDREC_BLOCK_BYTES,
+              lantern_audrec_dma_cb, 0U);
+    dly_fn(40U);
+
+    uint64_t rec_cb_after = *(volatile uint64_t *)S5II_AUD_REC_CB_VA;
+    uint32_t aif_after    = *(volatile uint32_t *)S5II_AUD_AIF_FLAGS_VA;
+    if (rec_cb_after != 0UL) {
+        __atomic_store_n(&g_audrec_started, 1U, __ATOMIC_RELEASE);
+        lantern_log_printf("AUDREC: started 48k/16b/2ch (aif=0x%x hits=%u)\n",
+                           (unsigned)aif_after, (unsigned)g_audrec_cb_hits);
+        return 0;
+    }
+
+    __atomic_store_n(&g_audrec_running, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_audrec_client_cb, NULL, __ATOMIC_RELEASE);
+    lantern_log_printf("AUDREC: start did not arm (aif=0x%x)\n", (unsigned)aif_after);
+    return -5;
+}
+
+static void osal_do_audrec_stop(void)
+{
+    __atomic_store_n(&g_audrec_running, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_audrec_client_cb, NULL, __ATOMIC_RELEASE);
+    osal_dly_fn dly_fn = (osal_dly_fn)S5II_OSAL_DLY_TSK_VA;
+
+    if (__atomic_exchange_n(&g_audrec_started, 0U, __ATOMIC_ACQ_REL) == 1U) {
+        aud_rec_stop_fn rec_stop = (aud_rec_stop_fn)S5II_AUD_REC_STOP_VA;
+        rec_stop(0U);
+        dly_fn(40U);
+        lantern_log_printf("AUDREC: stopped (hits=%u)\n", (unsigned)g_audrec_cb_hits);
+    }
+}
+
 void kern_broker_osal_poll_once(void)
 {
     /* Strict re-entrancy guard: never re-enter DFS/DISP if a callback nests */
@@ -834,6 +964,13 @@ void kern_broker_osal_poll_once(void)
             break;
         case BROK_OP_FILE_CLOSE_ALL:
             osal_do_file_close_all();
+            rc = 0;
+            break;
+        case BROK_OP_AUDREC_START:
+            rc = osal_do_audrec_start(g_brok_req.rec_cb);
+            break;
+        case BROK_OP_AUDREC_STOP:
+            osal_do_audrec_stop();
             rc = 0;
             break;
         default:
@@ -1188,12 +1325,36 @@ uint32_t kern_broker_audio_cb_hits(void)
     return __atomic_load_n(&g_audio_cb_hits, __ATOMIC_ACQUIRE);
 }
 
+int kern_broker_audrec_start(lantern_audrec_cb_t cb)
+{
+    g_brok_req.rec_cb = cb;
+    return submit_broker_req(BROK_OP_AUDREC_START);
+}
+
+void kern_broker_audrec_stop(void)
+{
+    (void)submit_broker_req(BROK_OP_AUDREC_STOP);
+}
+
+bool kern_broker_audrec_is_active(void)
+{
+    return __atomic_load_n(&g_audrec_started, __ATOMIC_ACQUIRE) != 0;
+}
+
+uint32_t kern_broker_audrec_cb_hits(void)
+{
+    return __atomic_load_n(&g_audrec_cb_hits, __ATOMIC_ACQUIRE);
+}
+
 #else /* LANTERN_HOST_TEST */
 
 static bool     g_host_gr1_hidden    = false;
 static bool     g_host_audio_active  = false;
 static uint32_t g_host_audio_cb_hits = 0;
 static lantern_audio_mix_cb_t g_host_audio_cb = NULL;
+static bool     g_host_audrec_active  = false;
+static uint32_t g_host_audrec_cb_hits = 0;
+static lantern_audrec_cb_t g_host_audrec_cb = NULL;
 static int      g_host_async_rc      = 0;
 static size_t   g_host_async_wrote   = 0;
 static bool     g_host_async_have    = false;
@@ -1345,6 +1506,24 @@ bool kern_broker_audio_is_active(void) { return g_host_audio_active; }
 uint32_t kern_broker_audio_cb_hits(void) { return g_host_audio_cb_hits; }
 void kern_broker_host_inc_audio_cb_hits(void) { g_host_audio_cb_hits++; }
 lantern_audio_mix_cb_t kern_broker_host_get_audio_cb(void) { return g_host_audio_cb; }
+
+int kern_broker_audrec_start(lantern_audrec_cb_t cb)
+{
+    if (!cb || g_host_audio_active) return -1;
+    g_host_audrec_cb      = cb;
+    g_host_audrec_active  = true;
+    g_host_audrec_cb_hits = 0U;
+    return 0;
+}
+
+void kern_broker_audrec_stop(void)
+{
+    g_host_audrec_active = false;
+    g_host_audrec_cb     = NULL;
+}
+
+bool kern_broker_audrec_is_active(void) { return g_host_audrec_active; }
+uint32_t kern_broker_audrec_cb_hits(void) { return g_host_audrec_cb_hits; }
 
 #endif
 
