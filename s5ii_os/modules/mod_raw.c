@@ -606,17 +606,20 @@ static void raw_render(void)
         snprintf(stat, sizeof(stat), "%.41s", g_rec.detail);
         scol = th->err;
     } else if (g_last_status_kind == 1U && g_have_rec) {
-        snprintf(stat, sizeof(stat), "LAST:%uF %u.%ufps %u.%uM%s",
+        const char *bn = strrchr(g_rec.clip_path, '\\');
+        bn = bn ? (bn + 1) : g_rec.clip_path;
+        snprintf(stat, sizeof(stat), "%.6s %uF %u.%ufps %ums %u.%uM",
+                 bn[0] ? bn : "CLIP",
                  (unsigned)g_rec.frames_recorded,
                  (unsigned)(g_rec.fps_x10 / 10U), (unsigned)(g_rec.fps_x10 % 10U),
-                 (unsigned)(g_rec.sd_mbps_x10 / 10U), (unsigned)(g_rec.sd_mbps_x10 % 10U),
-                 g_rec.audio_bytes > 0U ? " +AUDIO" : "");
+                 (unsigned)((g_rec.avg_enc_us + 500U) / 1000U),
+                 (unsigned)(g_rec.sd_mbps_x10 / 10U), (unsigned)(g_rec.sd_mbps_x10 % 10U));
         scol = th->ok;
     } else if (g_have_diag) {
         snprintf(stat, sizeof(stat), "%.41s", g_diag_msg);
         scol = th->ok;
     } else {
-        snprintf(stat, sizeof(stat), "TIP: 1080P + LOG6/7 = 24p V30");
+        snprintf(stat, sizeof(stat), "TIP: S5R2 AUTO 1.0s + FULL OG = 24p");
     }
     g_svc->disp_draw_text_ex(30, 398, stat, scol, LCOL_TRANSP, 2, 2);
 

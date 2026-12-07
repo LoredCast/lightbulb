@@ -1145,6 +1145,7 @@ void App::scan_cards(bool quiet) {
         // (skips the device just ejected by the user during background polls).
         if (!demo) platform::try_mount_unmounted_cards(skip_dev);
         // The Rescan button (not quiet) always reads the files again.
+        if (!quiet) forget_raw_clip_cache();
         auto cards = ::lb::scan_cards(manual, quiet);
         if (demo) {
           // In demo mode only the simulated card is offered, so real cards are never touched.

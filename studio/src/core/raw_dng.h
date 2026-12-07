@@ -196,6 +196,7 @@ std::pair<int32_t, int32_t> snap_cinema_fps(double fps);
 Result<RawClipInfo> inspect_s5rv_clip(const std::filesystem::path& clip_path);
 Result<RawClipDetail> inspect_s5rv_clip_detailed(const std::filesystem::path& clip_path);
 std::vector<RawClipInfo> scan_sd_raw_clips(const std::filesystem::path& sd_root);
+void forget_raw_clip_cache();
 
 inline constexpr uint32_t kS5rvFlagDpcmXblk = 1U << 3;  // file header: DPCM continues across blocks
 
