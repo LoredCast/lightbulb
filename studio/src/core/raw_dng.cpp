@@ -12,6 +12,10 @@
 #include <mutex>
 #include <sstream>
 #include <unordered_map>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include "nlohmann/json.hpp"
 
@@ -24,6 +28,7 @@ namespace {
 constexpr uint32_t kS5rvFileMagic  = 0x56523553U;  // "S5RV"
 constexpr uint32_t kS5rvFrameMagic = 0x52463553U;  // "S5FR"
 constexpr uint32_t kS5rvEndMagic   = 0x4E453553U;  // "S5EN"
+constexpr uint32_t kS5rvAudioMagic = 0x55413553U;  // "S5AU"
 
 uint16_t rd_u16(const uint8_t* p) {
   return static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
@@ -358,26 +363,103 @@ std::pair<int32_t, int32_t> snap_cinema_fps(double fps) {
   return {std::max<int32_t>(1, static_cast<int32_t>(std::llround(fps * 1000.0))), 1000};
 }
 
-Result<RawClipInfo> inspect_s5rv_clip(const fs::path& clip_path) {
-  std::ifstream f(clip_path, std::ios::binary | std::ios::ate);
-  if (!f) return err("Could not open " + clip_path.string());
-  auto fsz = static_cast<uint64_t>(f.tellg());
+namespace {
+
+class StreamReader final : public RawFileReader {
+ public:
+  explicit StreamReader(const fs::path& p) : f_(p, std::ios::binary | std::ios::ate) {
+    if (f_) size_ = static_cast<uint64_t>(f_.tellg());
+  }
+  bool ok() const { return static_cast<bool>(f_); }
+  uint64_t size() const override { return size_; }
+  bool read_at(uint64_t off, void* dst, size_t n) override {
+    if (off + n > size_) return false;
+    f_.clear();
+    f_.seekg(static_cast<std::streamoff>(off));
+    return static_cast<bool>(f_.read(static_cast<char*>(dst), static_cast<std::streamsize>(n)));
+  }
+
+ private:
+  std::ifstream f_;
+  uint64_t size_ = 0;
+};
+
+#ifndef _WIN32
+class FdReader final : public RawFileReader {
+ public:
+  FdReader(int fd, uint64_t size) : fd_(fd), size_(size) {}
+  ~FdReader() override { ::close(fd_); }
+  uint64_t size() const override { return size_; }
+  bool read_at(uint64_t off, void* dst, size_t n) override {
+    if (off + n > size_) return false;
+    auto* p = static_cast<char*>(dst);
+    while (n > 0) {
+      ssize_t got = ::pread(fd_, p, n, static_cast<off_t>(off));
+      if (got <= 0) return false;
+      p += got;
+      off += static_cast<uint64_t>(got);
+      n -= static_cast<size_t>(got);
+    }
+    return true;
+  }
+
+ private:
+  int fd_;
+  uint64_t size_;
+};
+#endif
+
+// Small text file next to a clip (normal folder or card backend).
+std::optional<std::string> read_side_text(const fs::path& p, size_t max_bytes) {
+  if (auto* b = card_backend(p)) {
+    auto r = b->read(p.generic_string(), max_bytes);
+    if (!r) return std::nullopt;
+    return std::string(r->begin(), r->end());
+  }
+  std::error_code ec;
+  if (!fs::is_regular_file(p, ec)) return std::nullopt;
+  auto t = read_text_file(p, max_bytes);
+  if (!t) return std::nullopt;
+  return *t;
+}
+
+bool side_file_exists(const fs::path& p) {
+  if (auto* b = card_backend(p)) {
+    auto e = b->stat(p.generic_string());
+    return e.exists && !e.dir;
+  }
+  std::error_code ec;
+  return fs::is_regular_file(p, ec);
+}
+
+struct ClipWalk {
+  RawClipInfo info;
+  std::vector<RawFrameEntry> frames;
+  std::vector<RawAudioChunk> audio;
+  uint64_t total_payload = 0;
+  double sum_enc_us = 0.0;
+  uint32_t max_enc_us = 0;
+};
+
+// One pass over the record headers of a clip (never reads frame payloads):
+// frames, S5AU audio chunks and the footer. keep_frames=false only counts frames.
+Result<ClipWalk> walk_clip(const fs::path& clip_path, bool keep_frames) {
+  auto rd = RawFileReader::open(clip_path);
+  if (!rd) return err(rd.error());
+  RawFileReader& f = **rd;
+  const uint64_t fsz = f.size();
   if (fsz < 64) return err("File smaller than 64-byte S5RV header");
-  f.seekg(0);
 
   uint8_t hdr[64];
-  if (!f.read(reinterpret_cast<char*>(hdr), 64)) return err("Could not read S5RV header");
+  if (!f.read_at(0, hdr, 64)) return err("Could not read S5RV header");
   uint32_t magic = rd_u32(hdr);
   uint16_t ver = rd_u16(hdr + 4);
   uint16_t hsz = rd_u16(hdr + 6);
-  if (magic != kS5rvFileMagic || ver != 1 || hsz != 64) {
-    return err("Not an S5RV v1 RAW video clip");
-  }
-  if (crc32_iso(hdr, 60) != rd_u32(hdr + 60)) {
-    return err("S5RV file header CRC mismatch");
-  }
+  if (magic != kS5rvFileMagic || ver != 1 || hsz != 64) return err("Not an S5RV v1 RAW video clip");
+  if (crc32_iso(hdr, 60) != rd_u32(hdr + 60)) return err("S5RV file header CRC mismatch");
 
-  RawClipInfo info;
+  ClipWalk w;
+  auto& info = w.info;
   info.path        = clip_path;
   info.name        = clip_path.filename().string();
   info.stem        = clip_path.stem().string();
@@ -403,24 +485,19 @@ Result<RawClipInfo> inspect_s5rv_clip(const fs::path& clip_path) {
   info.cfa_name    = cfa_name_str(info.cfa_phase);
   info.mode_name   = (info.rec_mode == 1) ? "BURST" : "STREAM";
 
-  // Auto-detect matching audio sidecar (RAWnnn.WAV / RAWnnn.wav) beside clip
+  // Older clips: matching audio sidecar (RAWnnn.WAV / RAWnnn.wav) beside the clip.
   {
-    std::error_code wec;
-    fs::path w1 = clip_path;
-    w1.replace_extension(".WAV");
-    fs::path w2 = clip_path;
-    w2.replace_extension(".wav");
-    if (fs::is_regular_file(w1, wec)) info.audio_wav_path = w1;
-    else if (fs::is_regular_file(w2, wec)) info.audio_wav_path = w2;
+    fs::path w1 = clip_path; w1.replace_extension(".WAV");
+    fs::path w2 = clip_path; w2.replace_extension(".wav");
+    if (side_file_exists(w1)) info.audio_wav_path = w1;
+    else if (side_file_exists(w2)) info.audio_wav_path = w2;
   }
 
-  // Fast header-only seek scan across frames (never loads pixel payloads!)
   uint64_t pos = 64;
-  uint64_t first_ticks = 0, last_ticks = 0;
+  uint64_t first_ticks = 0, last_ticks = 0, prev_ticks = 0;
   uint8_t rec[32];
   while (pos + 32 <= fsz) {
-    f.seekg(static_cast<std::streamoff>(pos));
-    if (!f.read(reinterpret_cast<char*>(rec), 32)) {
+    if (!f.read_at(pos, rec, 32)) {
       info.truncated = true;
       break;
     }
@@ -432,21 +509,61 @@ Result<RawClipInfo> inspect_s5rv_clip(const fs::path& clip_path) {
       }
       break;
     }
-    if (m != kS5rvFrameMagic || crc32_iso(rec, 28) != rd_u32(rec + 28)) {
+    if ((m != kS5rvFrameMagic && m != kS5rvAudioMagic) || crc32_iso(rec, 28) != rd_u32(rec + 28)) {
       info.truncated = true;
       break;
     }
-    uint64_t ticks = rd_u64(rec + 8);
-    uint32_t plen  = rd_u32(rec + 16);
+    uint32_t plen = rd_u32(rec + 16);
     if (pos + 32 + plen > fsz) {
       info.truncated = true;
       break;
     }
+    if (m == kS5rvAudioMagic) {
+      RawAudioChunk ac;
+      ac.payload_offset = pos + 32;
+      ac.payload_bytes  = plen & ~3U;
+      ac.first_sample   = rd_u32(rec + 20);
+      ac.flags          = rd_u16(rec + 26);
+      if (!info.audio_in_clip) {
+        info.audio_in_clip      = true;
+        info.audio_start_ticks  = rd_u64(rec + 8);
+        info.audio_block_frames = rd_u16(rec + 24);
+        info.audio_first_sample = ac.first_sample;
+      }
+      info.audio_chunks++;
+      if (ac.flags & 1U) info.audio_gaps++;
+      info.audio_end_sample = std::max<uint64_t>(info.audio_end_sample, uint64_t(ac.first_sample) + ac.payload_bytes / 4U);
+      w.audio.push_back(ac);
+      pos += 32 + plen;
+      continue;
+    }
+    uint64_t ticks = rd_u64(rec + 8);
     if (info.frame_count == 0) first_ticks = ticks;
     last_ticks = ticks;
     info.frame_count++;
+    if (keep_frames) {
+      RawFrameEntry fe;
+      fe.seq            = rd_u32(rec + 4);
+      fe.ticks          = ticks;
+      fe.payload_bytes  = plen;
+      fe.payload_crc32  = rd_u32(rec + 20);
+      fe.encode_us      = rd_u16(rec + 24);
+      fe.flags          = rd_u16(rec + 26);
+      fe.payload_offset = pos + 32;
+      if (!w.frames.empty() && fe.ticks > prev_ticks) {
+        fe.dt_ms = static_cast<float>(static_cast<double>(fe.ticks - prev_ticks) * 1000.0 /
+                                      static_cast<double>(info.cntvct_hz));
+      }
+      w.total_payload += fe.payload_bytes;
+      w.sum_enc_us += static_cast<double>(fe.encode_us);
+      w.max_enc_us = std::max<uint32_t>(w.max_enc_us, fe.encode_us);
+      w.frames.push_back(fe);
+    }
+    prev_ticks = ticks;
     pos += 32 + plen;
   }
+  std::sort(w.audio.begin(), w.audio.end(),
+            [](const RawAudioChunk& a, const RawAudioChunk& b) { return a.first_sample < b.first_sample; });
 
   if (info.frame_count >= 2 && last_ticks > first_ticks) {
     double dt = static_cast<double>(last_ticks - first_ticks) / static_cast<double>(info.cntvct_hz);
@@ -460,7 +577,85 @@ Result<RawClipInfo> inspect_s5rv_clip(const fs::path& clip_path) {
     info.fps_num = fn;
     info.fps_den = fd;
   }
-  return info;
+  return w;
+}
+
+}  // namespace
+
+Result<std::unique_ptr<RawFileReader>> RawFileReader::open(const fs::path& p) {
+  if (auto* b = card_backend(p)) {
+#ifndef _WIN32
+    auto st = b->stat(p.generic_string());
+    int fd = b->open_read_fd(p.generic_string());
+    if (fd < 0) return err("Could not open " + p.filename().string() + " on the card");
+    struct stat fs_st {};
+    uint64_t size = st.size;
+    if (::fstat(fd, &fs_st) == 0 && fs_st.st_size > 0) size = static_cast<uint64_t>(fs_st.st_size);
+    return std::unique_ptr<RawFileReader>(std::make_unique<FdReader>(fd, size));
+#else
+    return err("Card backends are not supported here");
+#endif
+  }
+  auto r = std::make_unique<StreamReader>(p);
+  if (!r->ok()) return err("Could not open " + p.string());
+  return std::unique_ptr<RawFileReader>(std::move(r));
+}
+
+Result<RawClipInfo> inspect_s5rv_clip(const fs::path& clip_path) {
+  auto w = walk_clip(clip_path, false);
+  if (!w) return err(w.error());
+  return std::move(w->info);
+}
+
+double raw_audio_sample_at_ticks(const RawClipInfo& info, uint64_t ticks) {
+  double hz = info.cntvct_hz ? static_cast<double>(info.cntvct_hz) : 24e6;
+  double dt = (static_cast<double>(ticks) - static_cast<double>(info.audio_start_ticks)) / hz;
+  return dt * kRawAudioRate + info.audio_block_frames;
+}
+
+void read_clip_audio(const RawClipDetail& clip, RawFileReader& reader, int64_t first, size_t n, int16_t* out_lr) {
+  std::fill(out_lr, out_lr + n * 2, int16_t{0});
+  if (clip.audio.empty() || n == 0) return;
+  const int64_t last = first + static_cast<int64_t>(n);
+  // First chunk that could overlap: the last one starting at or before `first`.
+  auto it = std::upper_bound(clip.audio.begin(), clip.audio.end(), first,
+                             [](int64_t v, const RawAudioChunk& c) { return v < static_cast<int64_t>(c.first_sample); });
+  if (it != clip.audio.begin()) --it;
+  std::vector<uint8_t> buf;
+  for (; it != clip.audio.end() && static_cast<int64_t>(it->first_sample) < last; ++it) {
+    int64_t c0 = it->first_sample, c1 = c0 + it->payload_bytes / 4;
+    int64_t a = std::max(first, c0), b = std::min(last, c1);
+    if (b <= a) continue;
+    buf.resize(static_cast<size_t>(b - a) * 4);
+    if (!reader.read_at(it->payload_offset + static_cast<uint64_t>(a - c0) * 4, buf.data(), buf.size())) continue;
+    int16_t* dst = out_lr + (a - first) * 2;
+    for (size_t i = 0; i < static_cast<size_t>(b - a) * 2; ++i)
+      dst[i] = static_cast<int16_t>(rd_u16(buf.data() + i * 2));
+  }
+}
+
+Status write_wav_s16(const fs::path& path, const int16_t* samples, size_t frames, uint16_t channels, uint32_t rate) {
+  std::vector<uint8_t> h;
+  uint32_t data_bytes = static_cast<uint32_t>(frames * channels * 2);
+  auto u32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) h.push_back(uint8_t(v >> (8 * i))); };
+  auto u16 = [&](uint16_t v) { h.push_back(uint8_t(v)); h.push_back(uint8_t(v >> 8)); };
+  h.insert(h.end(), {'R', 'I', 'F', 'F'}); u32(36 + data_bytes);
+  h.insert(h.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '}); u32(16); u16(1); u16(channels);
+  u32(rate); u32(rate * channels * 2); u16(uint16_t(channels * 2)); u16(16);
+  h.insert(h.end(), {'d', 'a', 't', 'a'}); u32(data_bytes);
+  std::vector<uint8_t> all(h);
+  all.reserve(h.size() + data_bytes);
+  for (size_t i = 0; i < frames * channels; ++i) {
+    uint16_t v = static_cast<uint16_t>(samples[i]);
+    all.push_back(uint8_t(v));
+    all.push_back(uint8_t(v >> 8));
+  }
+  if (auto* b = card_backend(path)) return b->write(path.generic_string(), all);
+  std::ofstream fo(path, std::ios::binary | std::ios::trunc);
+  if (!fo) return err("Could not create " + path.string());
+  fo.write(reinterpret_cast<const char*>(all.data()), static_cast<std::streamsize>(all.size()));
+  if (!fo) return err("Write failed for " + path.string());
+  return {};
 }
 
 namespace {
@@ -476,44 +671,57 @@ std::unordered_map<std::string, CachedClipMeta> g_clip_cache;
 
 std::vector<RawClipInfo> scan_sd_raw_clips(const fs::path& sd_root) {
   std::vector<RawClipInfo> out;
-  std::error_code ec;
   fs::path data_dir = sd_root / "DATA";
-  if (!fs::is_directory(data_dir, ec)) return out;
 
-  for (auto& ent : fs::directory_iterator(data_dir, ec)) {
-    if (!ent.is_regular_file(ec)) continue;
-    std::string nm = ent.path().filename().string();
-    std::string up = nm;
-    for (auto& ch : up) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+  // Every file in DATA as (path, size, mtime), from the folder or the card backend.
+  struct Ent { fs::path path; uint64_t size; int64_t mtime; };
+  std::vector<Ent> ents;
+  std::vector<std::string> names_upper;
+  if (auto* b = card_backend(data_dir)) {
+    for (auto& e : b->list(data_dir.generic_string())) {
+      if (e.dir) continue;
+      ents.push_back({data_dir / e.name, e.size, e.mtime_ms});
+    }
+  } else {
+    std::error_code ec;
+    if (!fs::is_directory(data_dir, ec)) return out;
+    for (auto& ent : fs::directory_iterator(data_dir, ec)) {
+      std::error_code sec;
+      if (!ent.is_regular_file(sec)) continue;
+      uint64_t fsz = ent.file_size(sec);
+      auto mtime = ent.last_write_time(sec);
+      ents.push_back({ent.path(), fsz, sec ? 0 : static_cast<int64_t>(mtime.time_since_epoch().count())});
+    }
+  }
+  auto upper = [](std::string v) {
+    for (auto& ch : v) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    return v;
+  };
+  for (auto& e : ents) names_upper.push_back(upper(e.path.filename().string()));
+
+  for (size_t i = 0; i < ents.size(); ++i) {
+    const std::string& up = names_upper[i];
     if (up.rfind("RAW", 0) != 0 || up.size() < 8 || up.substr(up.size() - 4) != ".BIN") continue;
-
-    // Stat-keyed cache: avoid re-seeking hundreds of frames across every RAW*.BIN
-    // on each 2-second SD card poll (eliminates USB SD reader contention & UI freezes!).
-    std::error_code sec;
-    uint64_t fsz = ent.file_size(sec);
-    auto mtime = ent.last_write_time(sec);
-    int64_t mt_ns = sec ? 0 : static_cast<int64_t>(mtime.time_since_epoch().count());
-    fs::path w1 = ent.path(); w1.replace_extension(".WAV");
-    fs::path w2 = ent.path(); w2.replace_extension(".wav");
+    // Stat-keyed cache: avoid re-reading every clip's headers on each 2-second card poll.
+    std::string wav_up = up.substr(0, up.size() - 4) + ".WAV";
     std::string wav_cur;
-    if (fs::is_regular_file(w1, sec)) wav_cur = w1.string();
-    else if (fs::is_regular_file(w2, sec)) wav_cur = w2.string();
+    for (size_t k = 0; k < ents.size(); ++k)
+      if (names_upper[k] == wav_up) wav_cur = ents[k].path.string();
 
-    const std::string key = ent.path().string();
+    const std::string key = ents[i].path.string();
     {
       std::lock_guard<std::mutex> lk(g_clip_cache_mu);
       auto it = g_clip_cache.find(key);
-      if (it != g_clip_cache.end() && it->second.size == fsz &&
-          it->second.mtime_ns == mt_ns && it->second.wav_path == wav_cur) {
+      if (it != g_clip_cache.end() && it->second.size == ents[i].size &&
+          it->second.mtime_ns == ents[i].mtime && it->second.wav_path == wav_cur) {
         if (it->second.info.frame_count > 0) out.push_back(it->second.info);
         continue;
       }
     }
-
-    if (auto info = inspect_s5rv_clip(ent.path())) {
+    if (auto info = inspect_s5rv_clip(ents[i].path)) {
       {
         std::lock_guard<std::mutex> lk(g_clip_cache_mu);
-        g_clip_cache[key] = CachedClipMeta{fsz, mt_ns, wav_cur, *info};
+        g_clip_cache[key] = CachedClipMeta{ents[i].size, ents[i].mtime, wav_cur, *info};
       }
       if (info->frame_count > 0) out.push_back(std::move(*info));
     }
@@ -651,14 +859,10 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
 // ---------------------------------------------------------------------------
 // DaVinci Resolve-Ready Adobe CinemaDNG 1.1 / DNG 1.4 Writer (34 sorted tags)
 // ---------------------------------------------------------------------------
-Status write_cinemadng_16bit(const fs::path& path,
-                             const uint16_t* pixels_u16le,
-                             uint32_t width, uint32_t height,
-                             uint16_t black_level,
-                             uint8_t cfa_phase,
-                             int32_t fps_num, int32_t fps_den,
-                             float wb_gain_r, float wb_gain_b) {
-  if (!pixels_u16le || width < 2 || height < 2) return err("Invalid DNG dimensions");
+namespace {
+// Everything of a CinemaDNG file before the 16-bit pixels.
+std::vector<uint8_t> cinemadng_header(uint32_t width, uint32_t height, uint16_t black_level, uint8_t cfa_phase,
+                                      int32_t fps_num, int32_t fps_den, float wb_gain_r, float wb_gain_b) {
   const uint32_t pixel_bytes = width * height * 2U;
 
   struct IfdEntry { uint16_t tag, type; uint32_t count, val; };
@@ -782,7 +986,26 @@ Status write_cinemadng_16bit(const fs::path& path,
   }
   wr_u32(hdr, 0);  // next IFD
   hdr.insert(hdr.end(), extra.begin(), extra.end());
+  return hdr;
+}
+}  // namespace
 
+Status write_cinemadng_16bit(const fs::path& path,
+                             const uint16_t* pixels_u16le,
+                             uint32_t width, uint32_t height,
+                             uint16_t black_level,
+                             uint8_t cfa_phase,
+                             int32_t fps_num, int32_t fps_den,
+                             float wb_gain_r, float wb_gain_b) {
+  if (!pixels_u16le || width < 2 || height < 2) return err("Invalid DNG dimensions");
+  const uint32_t pixel_bytes = width * height * 2U;
+  auto hdr = cinemadng_header(width, height, black_level, cfa_phase, fps_num, fps_den, wb_gain_r, wb_gain_b);
+  if (auto* b = card_backend(path)) {
+    std::vector<uint8_t> all(hdr);
+    all.resize(hdr.size() + pixel_bytes);
+    std::memcpy(all.data() + hdr.size(), pixels_u16le, pixel_bytes);
+    return b->write(path.generic_string(), all);
+  }
   std::error_code ec;
   fs::create_directories(path.parent_path(), ec);
   std::ofstream fo(path, std::ios::binary | std::ios::trunc);
@@ -794,160 +1017,45 @@ Status write_cinemadng_16bit(const fs::path& path,
 }
 
 Result<RawClipDetail> inspect_s5rv_clip_detailed(const fs::path& clip_path) {
-  std::ifstream f(clip_path, std::ios::binary | std::ios::ate);
-  if (!f) return err("Could not open " + clip_path.string());
-  auto fsz = static_cast<uint64_t>(f.tellg());
-  if (fsz < 64) return err("File smaller than 64-byte S5RV header");
-  f.seekg(0);
-
-  uint8_t hdr[64];
-  if (!f.read(reinterpret_cast<char*>(hdr), 64)) return err("Could not read S5RV header");
-  uint32_t magic = rd_u32(hdr);
-  uint16_t ver = rd_u16(hdr + 4);
-  uint16_t hsz = rd_u16(hdr + 6);
-  if (magic != kS5rvFileMagic || ver != 1 || hsz != 64) {
-    return err("Not an S5RV v1 RAW video clip");
-  }
-  if (crc32_iso(hdr, 60) != rd_u32(hdr + 60)) {
-    return err("S5RV file header CRC mismatch");
-  }
-
+  auto w = walk_clip(clip_path, true);
+  if (!w) return err(w.error());
   RawClipDetail det;
+  det.info   = std::move(w->info);
+  det.frames = std::move(w->frames);
+  det.audio  = std::move(w->audio);
   auto& info = det.info;
-  info.path        = clip_path;
-  info.name        = clip_path.filename().string();
-  info.stem        = clip_path.stem().string();
-  info.file_bytes  = fsz;
-  info.width       = rd_u32(hdr + 8);
-  info.height      = rd_u32(hdr + 12);
-  info.bits_in     = rd_u16(hdr + 16);
-  info.black_level = rd_u16(hdr + 18);
-  info.cfa_phase   = hdr[20];
-  info.codec_id    = hdr[21];
-  info.rec_mode    = hdr[22];
-  info.crop_id     = hdr[23];
-  info.cntvct_hz   = rd_u32(hdr + 24);
-  if (info.cntvct_hz == 0) info.cntvct_hz = 24000000U;
-  uint32_t hdr_fps_num = rd_u32(hdr + 48);
-  uint32_t hdr_fps_den = rd_u32(hdr + 52);
-  uint32_t hdr_smeta   = rd_u32(hdr + 56);
-  if (hdr_smeta != 0U) {
-    info.sensor_hz   = static_cast<double>(hdr_smeta & 0x00FFFFFFU) / 100.0;
-    info.segment_idx = static_cast<uint8_t>((hdr_smeta >> 24) & 0xFFU);
-  }
-  info.codec_name  = codec_name_str(info.codec_id);
-  info.cfa_name    = cfa_name_str(info.cfa_phase);
-  info.mode_name   = (info.rec_mode == 1) ? "BURST" : "STREAM";
-
-  // Auto-detect matching audio sidecar (RAWnnn.WAV / RAWnnn.wav) beside clip
-  {
-    std::error_code wec;
-    fs::path w1 = clip_path; w1.replace_extension(".WAV");
-    fs::path w2 = clip_path; w2.replace_extension(".wav");
-    if (fs::is_regular_file(w1, wec)) info.audio_wav_path = w1;
-    else if (fs::is_regular_file(w2, wec)) info.audio_wav_path = w2;
-  }
-
-  // Single-pass scan over frame records + footer (halves USB SD seeks vs double-pass!)
-  uint64_t pos = 64;
-  uint64_t prev_ticks = 0;
-  uint64_t total_payload = 0;
-  double sum_enc_us = 0.0;
-  uint32_t max_enc_us = 0;
-  uint8_t rec[32];
-
-  while (pos + 32 <= fsz) {
-    f.seekg(static_cast<std::streamoff>(pos));
-    if (!f.read(reinterpret_cast<char*>(rec), 32)) {
-      info.truncated = true;
-      break;
-    }
-    uint32_t m = rd_u32(rec);
-    if (m == kS5rvEndMagic) {
-      if (crc32_iso(rec, 28) == rd_u32(rec + 28)) {
-        info.has_footer = true;
-        info.dropped = rd_u32(rec + 24);
-      }
-      break;
-    }
-    if (m != kS5rvFrameMagic || crc32_iso(rec, 28) != rd_u32(rec + 28)) {
-      info.truncated = true;
-      break;
-    }
-
-    RawFrameEntry fe;
-    fe.seq            = rd_u32(rec + 4);
-    fe.ticks          = rd_u64(rec + 8);
-    fe.payload_bytes  = rd_u32(rec + 16);
-    fe.payload_crc32  = rd_u32(rec + 20);
-    fe.encode_us      = rd_u16(rec + 24);
-    fe.flags          = rd_u16(rec + 26);
-    fe.payload_offset = pos + 32;
-    if (fe.payload_offset + fe.payload_bytes > fsz) {
-      info.truncated = true;
-      break;
-    }
-
-    if (!det.frames.empty() && fe.ticks > prev_ticks) {
-      fe.dt_ms = static_cast<float>(static_cast<double>(fe.ticks - prev_ticks) * 1000.0 /
-                                    static_cast<double>(info.cntvct_hz));
-    }
-    prev_ticks = fe.ticks;
-    total_payload += fe.payload_bytes;
-    sum_enc_us += static_cast<double>(fe.encode_us);
-    if (fe.encode_us > max_enc_us) max_enc_us = fe.encode_us;
-
-    det.frames.push_back(fe);
-    pos = fe.payload_offset + fe.payload_bytes;
-  }
-
-  info.frame_count = static_cast<uint32_t>(det.frames.size());
   if (!det.frames.empty()) {
-    det.avg_encode_ms = (sum_enc_us / static_cast<double>(det.frames.size())) / 1000.0;
-    det.max_encode_ms = static_cast<double>(max_enc_us) / 1000.0;
+    det.avg_encode_ms = (w->sum_enc_us / static_cast<double>(det.frames.size())) / 1000.0;
+    det.max_encode_ms = static_cast<double>(w->max_enc_us) / 1000.0;
     double raw16_total = static_cast<double>(info.width) * static_cast<double>(info.height) * 2.0 *
                          static_cast<double>(det.frames.size());
-    if (total_payload > 0) det.compression_ratio = raw16_total / static_cast<double>(total_payload);
+    if (w->total_payload > 0) det.compression_ratio = raw16_total / static_cast<double>(w->total_payload);
     if (det.frames.size() >= 2 && det.frames.back().ticks > det.frames.front().ticks) {
       double dur_s = static_cast<double>(det.frames.back().ticks - det.frames.front().ticks) /
                      static_cast<double>(info.cntvct_hz);
-      if (dur_s > 0.0) {
-        info.fps_measured = static_cast<double>(det.frames.size() - 1) / dur_s;
-        det.avg_mbps = (static_cast<double>(total_payload) / 1e6) / dur_s;
-      }
+      if (dur_s > 0.0) det.avg_mbps = (static_cast<double>(w->total_payload) / 1e6) / dur_s;
     }
   }
-  if (hdr_fps_num > 0 && hdr_fps_den > 0) {
-    info.fps_num = static_cast<int32_t>(hdr_fps_num);
-    info.fps_den = static_cast<int32_t>(hdr_fps_den);
-  } else {
-    auto [fn, fd] = snap_cinema_fps(info.fps_measured);
-    info.fps_num = fn;
-    info.fps_den = fd;
-  }
-
-  // Load optional sidecar RAWnnn.TXT if present alongside RAWnnn.BIN
+  // Optional sidecar RAWnnn.TXT next to RAWnnn.BIN
   fs::path txt_path = clip_path;
   txt_path.replace_extension(".TXT");
-  std::error_code ec;
-  if (!fs::is_regular_file(txt_path, ec)) {
-    txt_path = clip_path;
-    txt_path.replace_extension(".txt");
-  }
-  if (fs::is_regular_file(txt_path, ec)) {
-    if (auto txt = read_text_file(txt_path, 32 * 1024)) det.sidecar_txt = *txt;
-  }
+  if (!side_file_exists(txt_path)) txt_path.replace_extension(".txt");
+  if (auto txt = read_side_text(txt_path, 32 * 1024)) det.sidecar_txt = *txt;
   return det;
 }
 
-Result<std::vector<uint16_t>> decode_s5rv_frame_at(const RawClipDetail& clip, size_t frame_idx) {
+Result<std::vector<uint16_t>> decode_s5rv_frame_at(const RawClipDetail& clip, size_t frame_idx, RawFileReader* reader) {
   if (frame_idx >= clip.frames.size()) return err("Frame index out of range");
   const auto& fe = clip.frames[frame_idx];
-  std::ifstream f(clip.info.path, std::ios::binary);
-  if (!f) return err("Could not open " + clip.info.path.string());
-  f.seekg(static_cast<std::streamoff>(fe.payload_offset));
+  std::unique_ptr<RawFileReader> own;
+  if (!reader) {
+    auto r = RawFileReader::open(clip.info.path);
+    if (!r) return err(r.error());
+    own = std::move(*r);
+    reader = own.get();
+  }
   std::vector<uint8_t> payload(fe.payload_bytes);
-  if (!f.read(reinterpret_cast<char*>(payload.data()), static_cast<std::streamsize>(fe.payload_bytes))) {
+  if (!reader->read_at(fe.payload_offset, payload.data(), payload.size())) {
     return err("Could not read frame payload");
   }
   if ((fe.flags & 1U) && crc32_iso(payload.data(), payload.size()) != fe.payload_crc32) {
@@ -1088,30 +1196,96 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
   return img;
 }
 
+namespace {
+// Streams a stereo 16-bit WAV to a local file, or collects it for a card backend.
+class WavSink {
+ public:
+  explicit WavSink(fs::path p) : path_(std::move(p)), backend_(card_backend(path_)) {}
+  Status begin(uint64_t frames) {
+    frames_ = frames;
+    uint32_t data_bytes = static_cast<uint32_t>(std::min<uint64_t>(frames * 4, 0xFFFFFFFFull - 36));
+    auto u32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) buf_.push_back(uint8_t(v >> (8 * i))); };
+    auto u16 = [&](uint16_t v) { buf_.push_back(uint8_t(v)); buf_.push_back(uint8_t(v >> 8)); };
+    buf_.insert(buf_.end(), {'R', 'I', 'F', 'F'}); u32(36 + data_bytes);
+    buf_.insert(buf_.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '}); u32(16); u16(1); u16(2);
+    u32(kRawAudioRate); u32(kRawAudioRate * 4); u16(4); u16(16);
+    buf_.insert(buf_.end(), {'d', 'a', 't', 'a'}); u32(data_bytes);
+    if (!backend_) {
+      fo_.open(path_, std::ios::binary | std::ios::trunc);
+      if (!fo_) return err("Could not create " + path_.string());
+    }
+    return flush_local();
+  }
+  Status add(const int16_t* lr, size_t frames) {
+    for (size_t i = 0; i < frames * 2; ++i) {
+      uint16_t v = static_cast<uint16_t>(lr[i]);
+      buf_.push_back(uint8_t(v));
+      buf_.push_back(uint8_t(v >> 8));
+    }
+    return flush_local();
+  }
+  Status finish() {
+    if (backend_) return backend_->write(path_.generic_string(), buf_);
+    fo_.close();
+    if (!fo_) return err("Write failed for " + path_.string());
+    return {};
+  }
+  uint64_t bytes() const { return 44 + frames_ * 4; }
+
+ private:
+  Status flush_local() {
+    if (backend_ || buf_.empty()) return {};
+    fo_.write(reinterpret_cast<const char*>(buf_.data()), static_cast<std::streamsize>(buf_.size()));
+    buf_.clear();
+    if (!fo_) return err("Write failed for " + path_.string());
+    return {};
+  }
+  fs::path path_;
+  CardBackend* backend_;
+  std::ofstream fo_;
+  std::vector<uint8_t> buf_;
+  uint64_t frames_ = 0;
+};
+
+Status write_bytes(const fs::path& p, const std::vector<uint8_t>& bytes) {
+  if (auto* b = card_backend(p)) return b->write(p.generic_string(), bytes);
+  std::ofstream fo(p, std::ios::binary | std::ios::trunc);
+  if (!fo) return err("Could not create " + p.string());
+  fo.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  if (!fo) return err("Write failed for " + p.string());
+  return {};
+}
+}  // namespace
+
 Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
                                                  const fs::path& out_parent_dir,
                                                  const Progress& progress,
                                                  const RawExportOptions& opt) {
-  auto info = inspect_s5rv_clip(clip_path);
-  if (!info) return err(info.error());
-  if (info->frame_count == 0) return err("Clip contains 0 valid frames");
+  auto det = inspect_s5rv_clip_detailed(clip_path);
+  if (!det) return err(det.error());
+  const RawClipInfo* info = &det->info;
+  const auto& frames = det->frames;
+  if (frames.empty()) return err("Clip contains 0 valid frames");
+  const uint32_t nframes = static_cast<uint32_t>(frames.size());
 
-  uint32_t start_f = std::min(opt.start_frame, info->frame_count - 1U);
-  uint32_t end_f   = (opt.end_frame > 0 && opt.end_frame <= info->frame_count) ? opt.end_frame : info->frame_count;
-  if (end_f <= start_f) end_f = info->frame_count;
+  uint32_t start_f = std::min(opt.start_frame, nframes - 1U);
+  uint32_t end_f   = (opt.end_frame > 0 && opt.end_frame <= nframes) ? opt.end_frame : nframes;
+  if (end_f <= start_f) end_f = nframes;
   uint32_t total_out = end_f - start_f;
 
   int32_t use_fps_num = (opt.fps_num > 0 && opt.fps_den > 0) ? opt.fps_num : info->fps_num;
   int32_t use_fps_den = (opt.fps_num > 0 && opt.fps_den > 0) ? opt.fps_den : info->fps_den;
 
+  const bool to_card = card_backend(out_parent_dir) != nullptr;
   fs::path seq_dir = out_parent_dir / (info->stem + "_CinemaDNG");
   std::error_code ec;
-  fs::create_directories(seq_dir, ec);
-  if (ec) return err("Could not create output folder " + seq_dir.string());
+  if (!to_card) {
+    fs::create_directories(seq_dir, ec);
+    if (ec) return err("Could not create output folder " + seq_dir.string());
+  }
 
-  std::ifstream f(clip_path, std::ios::binary);
-  if (!f) return err("Could not open " + clip_path.string());
-  f.seekg(64);
+  auto rd = RawFileReader::open(clip_path);
+  if (!rd) return err(rd.error());
 
   RawExportReport rep;
   rep.out_dir    = seq_dir;
@@ -1123,72 +1297,69 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
 
   nlohmann::json j_frames = nlohmann::json::array();
   std::vector<uint8_t> payload;
-  uint8_t rec[32];
 
   // Frames the camera could not keep (VSYNC overruns) leave gaps in the frame timestamps. Filling each
-  // gap with the previous frame keeps the sequence at real time at the sensor's rate, so the WAV,
+  // gap with the previous frame keeps the sequence at real time at the sensor's rate, so the audio,
   // which runs in real time, stays in sync. A hard link costs no space; a copy is the fallback.
-  const double period_ticks = (opt.fill_gaps && info->fps_num > 0 && info->fps_den > 0 && info->cntvct_hz > 0)
+  const double period_ticks = (info->fps_num > 0 && info->fps_den > 0 && info->cntvct_hz > 0)
                                   ? static_cast<double>(info->cntvct_hz) * info->fps_den / info->fps_num
                                   : 0.0;
   constexpr int64_t kMaxRepeat = 240;  // a longer gap means broken timestamps, not lost frames
   uint64_t prev_ticks = 0;
   fs::path prev_dng;
+  std::vector<uint16_t> prev_pix;  // card folders cannot hard-link: rewrite the last frame
   uint32_t out_idx = 0;
+  const uint64_t dng_bytes_each = [&] {
+    auto h = cinemadng_header(info->width, info->height, info->black_level, info->cfa_phase, use_fps_num,
+                              use_fps_den, opt.wb_gain_r, opt.wb_gain_b);
+    return static_cast<uint64_t>(h.size()) + uint64_t(info->width) * info->height * 2U;
+  }();
   auto dng_name = [&](uint32_t idx) {
     char fname[64];
     std::snprintf(fname, sizeof(fname), "%s_%06u.dng", info->stem.c_str(), static_cast<unsigned>(idx));
     return std::string(fname);
   };
+  auto write_dng = [&](const fs::path& p, const uint16_t* px) {
+    return write_cinemadng_16bit(p, px, info->width, info->height, info->black_level, info->cfa_phase,
+                                 use_fps_num, use_fps_den, opt.wb_gain_r, opt.wb_gain_b);
+  };
 
-  for (uint32_t i = 0; i < end_f; ++i) {
-    if (!f.read(reinterpret_cast<char*>(rec), 32)) break;
-    uint32_t m = rd_u32(rec);
-    if (m != kS5rvFrameMagic || crc32_iso(rec, 28) != rd_u32(rec + 28)) break;
-
-    uint32_t seq   = rd_u32(rec + 4);
-    uint64_t ticks = rd_u64(rec + 8);
-    uint32_t plen  = rd_u32(rec + 16);
-    uint32_t pcrc  = rd_u32(rec + 20);
-    uint16_t flgs  = rd_u16(rec + 26);
-
-    if (i < start_f) {
-      f.seekg(static_cast<std::streamoff>(plen), std::ios::cur);
-      continue;
-    }
-
+  for (uint32_t i = start_f; i < end_f; ++i) {
+    const auto& fe = frames[i];
     const uint32_t src_idx = i - start_f;
     if (progress) {
       std::string st = "Exporting frame " + std::to_string(src_idx + 1) + " of " + std::to_string(total_out);
-      if (!progress(st, static_cast<float>(src_idx) / static_cast<float>(total_out))) {
+      if (!progress(st, 0.97f * static_cast<float>(src_idx) / static_cast<float>(total_out))) {
         return err("Export cancelled");
       }
     }
-
-    payload.resize(plen);
-    if (!f.read(reinterpret_cast<char*>(payload.data()), static_cast<std::streamsize>(plen))) {
-      return err("Truncated payload on frame " + std::to_string(seq));
+    payload.resize(fe.payload_bytes);
+    if (!(*rd)->read_at(fe.payload_offset, payload.data(), payload.size())) {
+      return err("Truncated payload on frame " + std::to_string(fe.seq));
     }
-    if ((flgs & 1U) && crc32_iso(payload.data(), plen) != pcrc) {
-      return err("Payload CRC mismatch on frame " + std::to_string(seq));
+    if ((fe.flags & 1U) && crc32_iso(payload.data(), payload.size()) != fe.payload_crc32) {
+      return err("Payload CRC mismatch on frame " + std::to_string(fe.seq));
     }
-
-    auto pix = decode_s5rv_payload(info->codec_id, payload.data(), plen, info->width, info->height);
+    auto pix = decode_s5rv_payload(info->codec_id, payload.data(), payload.size(), info->width, info->height);
     if (!pix) return err(pix.error());
 
-    if (period_ticks > 0 && !prev_dng.empty() && ticks > prev_ticks) {
-      int64_t missing = std::llround(static_cast<double>(ticks - prev_ticks) / period_ticks) - 1;
+    if (opt.fill_gaps && period_ticks > 0 && !prev_dng.empty() && fe.ticks > prev_ticks) {
+      int64_t missing = std::llround(static_cast<double>(fe.ticks - prev_ticks) / period_ticks) - 1;
       missing = std::clamp<int64_t>(missing, 0, kMaxRepeat);
       for (int64_t k = 0; k < missing; ++k) {
         std::string rname = dng_name(out_idx);
         fs::path rpath = seq_dir / rname;
-        fs::remove(rpath, ec);
-        fs::create_hard_link(prev_dng, rpath, ec);
-        if (ec) {
+        bool linked = false;
+        if (!to_card) {
+          fs::remove(rpath, ec);
+          fs::create_hard_link(prev_dng, rpath, ec);
+          linked = !ec;
           ec.clear();
-          if (!fs::copy_file(prev_dng, rpath, fs::copy_options::overwrite_existing, ec))
-            return err("Could not write " + rpath.string() + ": " + ec.message());
-          rep.bytes_written += fs::file_size(rpath, ec);
+        }
+        if (!linked) {
+          auto st = write_dng(rpath, prev_pix.data());
+          if (!st) return err(st.error());
+          rep.bytes_written += dng_bytes_each;
         }
         j_frames.push_back({{"seq", out_idx}, {"repeat_of", prev_dng.filename().string()}, {"file", rname}});
         ++out_idx;
@@ -1198,31 +1369,77 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
 
     std::string fname = dng_name(out_idx);
     fs::path dng_path = seq_dir / fname;
-    auto st = write_cinemadng_16bit(dng_path, pix->data(), info->width, info->height,
-                                    info->black_level, info->cfa_phase, use_fps_num, use_fps_den,
-                                    opt.wb_gain_r, opt.wb_gain_b);
+    auto st = write_dng(dng_path, pix->data());
     if (!st) return err(st.error());
 
     rep.frames_exported++;
-    rep.bytes_written += fs::file_size(dng_path, ec);
-    j_frames.push_back({{"seq", out_idx}, {"source_seq", seq}, {"ticks", ticks}, {"payload_bytes", plen}, {"file", fname}});
+    rep.bytes_written += dng_bytes_each;
+    j_frames.push_back({{"seq", out_idx}, {"source_seq", fe.seq}, {"ticks", fe.ticks},
+                        {"payload_bytes", fe.payload_bytes}, {"file", fname}});
     ++out_idx;
-    prev_ticks = ticks;
+    prev_ticks = fe.ticks;
     prev_dng = dng_path;
+    if (to_card && opt.fill_gaps) prev_pix = std::move(*pix);
   }
 
-  // Automatically bundle synced WAV sidecar (if present or attached) into DaVinci CinemaDNG folder!
-  fs::path wav_src = !opt.audio_wav_path.empty() ? opt.audio_wav_path : info->audio_wav_path;
+  // Audio: the clip's own S5AU chunks are cut to exactly the exported range (sample-aligned to the
+  // first exported frame and as long as the DNG sequence plays at the clip's rate); older clips copy
+  // their WAV sidecar as recorded.
   std::string wav_out_name;
-  if (!wav_src.empty() && fs::is_regular_file(wav_src, ec)) {
+  if (opt.write_audio && opt.audio_wav_path.empty() && info->audio_in_clip && !det->audio.empty()) {
+    if (progress) progress("Writing audio...", 0.98f);
     wav_out_name = info->stem + ".wav";
-    fs::path wav_dst = seq_dir / wav_out_name;
-    fs::copy_file(wav_src, wav_dst, fs::copy_options::overwrite_existing, ec);
-    if (!ec) {
+    const double first_s = raw_audio_sample_at_ticks(*info, frames[start_f].ticks);
+    double len_sec = 0.0;
+    if (opt.fill_gaps && info->fps_num > 0) {
+      len_sec = static_cast<double>(out_idx) * info->fps_den / info->fps_num;
+    } else {
+      uint64_t span = frames[end_f - 1].ticks - frames[start_f].ticks;
+      len_sec = static_cast<double>(span) / info->cntvct_hz + (period_ticks > 0 ? period_ticks / info->cntvct_hz : 0.0);
+    }
+    const int64_t s0 = std::llround(first_s);
+    const uint64_t n = static_cast<uint64_t>(std::max(0.0, std::round(len_sec * kRawAudioRate)));
+    WavSink sink(seq_dir / wav_out_name);
+    auto st = sink.begin(n);
+    std::vector<int16_t> blk;
+    for (uint64_t done = 0; st && done < n;) {
+      size_t take = static_cast<size_t>(std::min<uint64_t>(n - done, kRawAudioRate));
+      blk.resize(take * 2);
+      read_clip_audio(*det, **rd, s0 + static_cast<int64_t>(done), take, blk.data());
+      st = sink.add(blk.data(), take);
+      done += take;
+    }
+    if (st) st = sink.finish();
+    if (st) {
       rep.audio_copied = true;
-      rep.bytes_written += fs::file_size(wav_dst, ec);
+      rep.audio_samples = n;
+      rep.bytes_written += sink.bytes();
     } else {
       wav_out_name.clear();
+    }
+  } else if (opt.write_audio) {
+    fs::path wav_src = !opt.audio_wav_path.empty() ? opt.audio_wav_path : info->audio_wav_path;
+    if (!wav_src.empty()) {
+      wav_out_name = info->stem + ".wav";
+      fs::path wav_dst = seq_dir / wav_out_name;
+      bool ok = false;
+      if (card_backend(wav_src) || to_card) {
+        std::vector<uint8_t> bytes;
+        if (auto* b = card_backend(wav_src)) {
+          if (auto r = b->read(wav_src.generic_string(), size_t(1) << 31)) bytes.assign(r->begin(), r->end());
+        } else if (auto r2 = RawFileReader::open(wav_src)) {
+          bytes.resize(static_cast<size_t>((*r2)->size()));
+          if (!(*r2)->read_at(0, bytes.data(), bytes.size())) bytes.clear();
+        }
+        ok = !bytes.empty() && write_bytes(wav_dst, bytes);
+        if (ok) rep.bytes_written += bytes.size();
+      } else {
+        fs::copy_file(wav_src, wav_dst, fs::copy_options::overwrite_existing, ec);
+        ok = !ec;
+        if (ok) rep.bytes_written += fs::file_size(wav_dst, ec);
+      }
+      if (ok) rep.audio_copied = true;
+      else wav_out_name.clear();
     }
   }
 
@@ -1239,6 +1456,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
       {"fps_measured", info->fps_measured},
       {"sensor_hz", info->sensor_hz},
       {"audio_wav", wav_out_name},
+      {"audio_samples", rep.audio_samples},
       {"frame_count", rep.frames_exported},
       {"frames_repeated", rep.frames_repeated},
       {"wb_gain_r", opt.wb_gain_r > 0 ? opt.wb_gain_r : 2.0f},
@@ -1246,8 +1464,8 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
       {"frames", j_frames},
   };
   {
-    std::ofstream mf(seq_dir / "manifest.json", std::ios::trunc);
-    mf << manifest.dump(2) << "\n";
+    std::string js = manifest.dump(2) + "\n";
+    (void)write_bytes(seq_dir / "manifest.json", std::vector<uint8_t>(js.begin(), js.end()));
   }
   if (progress) progress("Done", 1.0f);
   return rep;

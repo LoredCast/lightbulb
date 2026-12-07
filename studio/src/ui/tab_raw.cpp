@@ -590,17 +590,58 @@ void App::release_raw_audio() {
   raw_audio_cursor_ = 0;
 }
 
+// Seconds from frame 0 to this frame, from the recorded frame times (dropped frames keep real time).
+double App::raw_clip_time_sec(int idx) const {
+  if (!raw_clip_ || raw_clip_->frames.empty()) return 0.0;
+  idx = std::clamp(idx, 0, static_cast<int>(raw_clip_->frames.size()) - 1);
+  double hz = raw_clip_->info.cntvct_hz ? static_cast<double>(raw_clip_->info.cntvct_hz) : 24e6;
+  return static_cast<double>(raw_clip_->frames[static_cast<size_t>(idx)].ticks - raw_clip_->frames.front().ticks) / hz;
+}
+
+double App::raw_frame_period_sec() const {
+  if (!raw_clip_) return 1.0 / 24.0;
+  const auto& i = raw_clip_->info;
+  if (i.fps_num > 0 && i.fps_den > 0) return static_cast<double>(i.fps_den) / i.fps_num;
+  return i.fps_measured > 0.5 ? 1.0 / i.fps_measured : 1.0 / 24.0;
+}
+
+namespace {
+// Audio recorded into the clip, aligned so sample 0 plays with frame 0 and read from the
+// card as it plays. Gaps where the camera lost audio play as silence.
+std::optional<RawAudioPcm> clip_audio_pcm(const RawClipDetail& det, double period_sec) {
+  if (!det.info.audio_in_clip || det.audio.empty() || det.frames.empty()) return std::nullopt;
+  auto rd = RawFileReader::open(det.info.path);
+  if (!rd) return std::nullopt;
+  std::shared_ptr<RawFileReader> reader = std::move(*rd);
+  auto clip = std::make_shared<RawClipDetail>();
+  clip->info = det.info;
+  clip->audio = det.audio;
+  double hz = det.info.cntvct_hz ? static_cast<double>(det.info.cntvct_hz) : 24e6;
+  double dur = static_cast<double>(det.frames.back().ticks - det.frames.front().ticks) / hz + period_sec;
+  int64_t s0 = std::llround(raw_audio_sample_at_ticks(det.info, det.frames.front().ticks));
+  RawAudioPcm pcm;
+  pcm.path = det.info.path;
+  pcm.sample_rate = kRawAudioRate;
+  pcm.channels = 2;
+  pcm.fill_frames = static_cast<size_t>(std::max(0.0, dur) * kRawAudioRate);
+  pcm.fill = [reader, clip, s0](size_t first, size_t n, int16_t* out) {
+    read_clip_audio(*clip, *reader, s0 + static_cast<int64_t>(first), n, out);
+  };
+  return pcm;
+}
+}  // namespace
+
 void App::raw_sync_audio_feed() {
 #if !defined(__ANDROID__)
-  if (!raw_playing_ || !raw_audio_ || !raw_audio_stream_ || raw_audio_->samples.empty() || !raw_clip_) return;
+  if (!raw_playing_ || !raw_audio_ || !raw_audio_stream_ || raw_audio_->empty() || !raw_clip_) return;
   const uint16_t ch = raw_audio_->channels;
   const uint32_t sr = raw_audio_->sample_rate;
   if (ch == 0 || sr == 0) return;
 
-  // Keep ~0.45 s queued ahead in SDL_AudioStream, clamped at trim_out!
-  double real_fps = raw_clip_->info.fps_measured > 0.5 ? raw_clip_->info.fps_measured : 24.0;
-  double out_sec = static_cast<double>(raw_trim_out_ + 1) / real_fps;
-  size_t end_sample = std::min(raw_audio_->samples.size(),
+  // Keep ~0.5 s queued ahead in SDL_AudioStream, ending where the Out frame ends.
+  double out_sec = raw_clip_time_sec(std::min<int>(raw_trim_out_, static_cast<int>(raw_clip_->frames.size()) - 1)) +
+                   raw_frame_period_sec();
+  size_t end_sample = std::min(raw_audio_->total_samples(),
                                static_cast<size_t>(std::llround(out_sec * static_cast<double>(sr))) * ch);
   end_sample -= (end_sample % ch);
 
@@ -610,8 +651,15 @@ void App::raw_sync_audio_feed() {
     size_t n = std::min(chunk_samples, end_sample - raw_audio_cursor_);
     n -= (n % ch);
     if (n == 0) break;
-    SDL_PutAudioStreamData(raw_audio_stream_, raw_audio_->samples.data() + raw_audio_cursor_,
-                           static_cast<int>(n * sizeof(int16_t)));
+    if (raw_audio_->fill) {
+      static thread_local std::vector<int16_t> tmp;
+      tmp.resize(n);
+      raw_audio_->fill(raw_audio_cursor_ / ch, n / ch, tmp.data());
+      SDL_PutAudioStreamData(raw_audio_stream_, tmp.data(), static_cast<int>(n * sizeof(int16_t)));
+    } else {
+      SDL_PutAudioStreamData(raw_audio_stream_, raw_audio_->samples.data() + raw_audio_cursor_,
+                             static_cast<int>(n * sizeof(int16_t)));
+    }
     raw_audio_cursor_ += n;
   }
 #endif
@@ -629,11 +677,12 @@ void App::raw_set_playing(bool playing) {
   }
   raw_playing_ = true;
   raw_play_start_frame_ = raw_frame_idx_;
+  raw_play_start_ticks_ = raw_clip_->frames[static_cast<size_t>(raw_frame_idx_)].ticks;
   raw_play_start_wall_ = Clock::now();
   raw_last_step_ = raw_play_start_wall_;
 
 #if !defined(__ANDROID__)
-  if (raw_audio_ && !raw_audio_->samples.empty() && SDL_WasInit(SDL_INIT_AUDIO)) {
+  if (raw_audio_ && !raw_audio_->empty() && SDL_WasInit(SDL_INIT_AUDIO)) {
     if (!raw_audio_stream_ || raw_audio_stream_rate_ != raw_audio_->sample_rate ||
         raw_audio_stream_ch_ != raw_audio_->channels) {
       if (raw_audio_stream_) SDL_DestroyAudioStream(raw_audio_stream_);
@@ -654,11 +703,11 @@ void App::raw_set_playing(bool playing) {
       SDL_SetAudioStreamGain(raw_audio_stream_, raw_audio_muted_ ? 0.0f : raw_audio_volume_);
       SDL_ClearAudioStream(raw_audio_stream_);
 
-      double start_sec = static_cast<double>(raw_frame_idx_) / real_fps;
+      double start_sec = raw_clip_time_sec(raw_frame_idx_);
       size_t start_sample = static_cast<size_t>(std::max(0.0, start_sec) * static_cast<double>(raw_audio_->sample_rate)) *
                             raw_audio_->channels;
       start_sample -= (start_sample % raw_audio_->channels);
-      raw_audio_cursor_ = std::min(start_sample, raw_audio_->samples.size());
+      raw_audio_cursor_ = std::min(start_sample, raw_audio_->total_samples());
       raw_sync_audio_feed();
       SDL_ResumeAudioStreamDevice(raw_audio_stream_);
     }
@@ -687,6 +736,7 @@ void App::raw_load_audio_async(const fs::path& wav_path, double expected_vid_sec
 
 void App::open_raw_clip(const fs::path& clip_path) {
   raw_set_playing(false);
+  raw_prefetch_->set_clip(nullptr);
   raw_clip_error_.clear();
   raw_attached_wav_.clear();
   raw_audio_.reset();
@@ -733,7 +783,11 @@ void App::open_raw_clip(const fs::path& clip_path) {
         double real_fps = det->info.fps_measured > 0.5 ? det->info.fps_measured : 24.0;
         double vid_sec = det->frames.size() >= 2 ? static_cast<double>(det->frames.size() - 1) / real_fps : 0.0;
         std::optional<RawAudioPcm> wav;
-        if (!det->info.audio_wav_path.empty()) {
+        if (det->info.audio_in_clip) {
+          double period = det->info.fps_num > 0 ? static_cast<double>(det->info.fps_den) / det->info.fps_num
+                                                : 1.0 / real_fps;
+          wav = clip_audio_pcm(*det, period);
+        } else if (!det->info.audio_wav_path.empty()) {
           wav = load_wav_pcm(det->info.audio_wav_path, vid_sec);
         }
 
@@ -756,6 +810,7 @@ void App::open_raw_clip(const fs::path& clip_path) {
           raw_trim_out_ = std::max(0, static_cast<int>(raw_clip_->frames.size()) - 1);
           raw_last_step_ = Clock::now();
           raw_audio_ = std::move(bundle->wav);
+          raw_prefetch_->set_clip(std::make_shared<const RawClipDetail>(*raw_clip_));
 
           raw_dt_plot_.clear();
           raw_dt_plot_.reserve(raw_clip_->frames.size());
@@ -764,7 +819,6 @@ void App::open_raw_clip(const fs::path& clip_path) {
           }
 
           if (!bundle->f0_u16.empty()) {
-            raw_frame_u16_ = std::move(bundle->f0_u16);
             raw_decoded_idx_ = 0;
             if (ev == raw_exposure_ev_ && wb == raw_wb_preset_ && vm == raw_view_mode_ &&
                 !bundle->f0_prev.rgba.empty()) {
@@ -780,7 +834,6 @@ void App::open_raw_clip(const fs::path& clip_path) {
             }
           } else {
             raw_decoded_idx_ = -1;
-            raw_frame_u16_.clear();
             raw_look_dirty_ = true;
             if (!bundle->f0_err.empty()) raw_clip_error_ = bundle->f0_err;
           }
@@ -867,7 +920,7 @@ void App::draw_raw_fullscreen() {
     ImGui::PopFont();
 
     // Center: transport controls (|< < Play > >| [+ Audio/Mute if WAV loaded])
-    bool has_aud = raw_audio_.has_value() && !raw_audio_->samples.empty();
+    bool has_aud = raw_audio_.has_value() && !raw_audio_->empty();
     StripCell xport[6] = {
         {"|<", 32 * sc, false, false, "Jump to In (Home)"},
         {"<",  30 * sc, false, false, "Previous frame (Left)"},
@@ -984,47 +1037,66 @@ void App::tab_raw() {
     }
   }
 
-  // Advance drift-free wall/audio playback clock & keep SDL3 audio stream fed
+  // Play head: wall time since Play, mapped onto the recorded frame times, so playback runs in
+  // real time (in step with the audio) even where the camera dropped frames.
   if (raw_playing_ && raw_clip_ && raw_clip_->frames.size() >= 2) {
+    const auto& fr = raw_clip_->frames;
     double real_fps = raw_clip_->info.fps_measured > 0.5 ? raw_clip_->info.fps_measured : 24.0;
-    double fps = std::clamp((raw_play_fps_mode_ == 1) ? 24.0 : real_fps, 1.0, 60.0);
+    double speed = (raw_play_fps_mode_ == 1) ? std::clamp(24.0 / real_fps, 0.25, 4.0) : 1.0;
+    double hz = raw_clip_->info.cntvct_hz ? static_cast<double>(raw_clip_->info.cntvct_hz) : 24e6;
     double elapsed_s = std::chrono::duration<double>(Clock::now() - raw_play_start_wall_).count();
-    int target = raw_play_start_frame_ + static_cast<int>(std::floor(elapsed_s * fps));
-    int end_idx = std::min(raw_trim_out_, static_cast<int>(raw_clip_->frames.size()) - 1);
-    if (target > end_idx) {
+    double target_ticks = static_cast<double>(raw_play_start_ticks_) + elapsed_s * speed * hz;
+    int end_idx = std::min(raw_trim_out_, static_cast<int>(fr.size()) - 1);
+    double end_ticks = static_cast<double>(fr[static_cast<size_t>(end_idx)].ticks) + raw_frame_period_sec() * hz;
+    if (target_ticks >= end_ticks) {
       raw_frame_idx_ = raw_trim_in_;
       raw_set_playing(true);  // seamless A/V loop back to In point
     } else {
-      raw_frame_idx_ = std::max(raw_trim_in_, target);
+      auto it = std::upper_bound(fr.begin(), fr.end(), target_ticks,
+                                 [](double t, const RawFrameEntry& e) { return t < static_cast<double>(e.ticks); });
+      int target = static_cast<int>(it - fr.begin()) - 1;
+      raw_frame_idx_ = std::clamp(target, raw_trim_in_, end_idx);
       raw_sync_audio_feed();
     }
   }
 
-  // Decode active frame & refresh GL texture
+  // Frames are decoded and demosaicked on worker threads ahead of the play head; the UI only
+  // uploads finished frames, so a slow card or CPU skips frames instead of stalling the player.
   if (raw_clip_ && !raw_clip_->frames.empty()) {
-    raw_frame_idx_ = std::clamp(raw_frame_idx_, 0, static_cast<int>(raw_clip_->frames.size()) - 1);
-    if (raw_decoded_idx_ != raw_frame_idx_) {
-      auto pix = decode_s5rv_frame_at(*raw_clip_, static_cast<size_t>(raw_frame_idx_));
-      if (pix) {
-        raw_frame_u16_ = std::move(*pix);
-        raw_decoded_idx_ = raw_frame_idx_;
-        raw_look_dirty_ = true;
+    const int n = static_cast<int>(raw_clip_->frames.size());
+    raw_frame_idx_ = std::clamp(raw_frame_idx_, 0, n - 1);
+    RawLook look{raw_exposure_ev_, raw_wb_preset_, raw_view_mode_};
+    if (raw_decoded_idx_ != raw_frame_idx_ || raw_look_dirty_ || raw_playing_) {
+      std::vector<int> want{raw_frame_idx_};
+      if (raw_playing_) {
+        int end_idx = std::min(raw_trim_out_, n - 1);
+        for (int k = 1; k <= 8 && raw_frame_idx_ + k <= end_idx; ++k) want.push_back(raw_frame_idx_ + k);
+        for (int k = 0; k < 3 && raw_frame_idx_ + 8 >= end_idx && raw_trim_in_ + k <= end_idx; ++k)
+          want.push_back(raw_trim_in_ + k);  // the loop back to In
       } else {
-        raw_clip_error_ = pix.error();
+        if (raw_frame_idx_ + 1 < n) want.push_back(raw_frame_idx_ + 1);
+        if (raw_frame_idx_ > 0) want.push_back(raw_frame_idx_ - 1);
+      }
+      raw_prefetch_->want(want, look);
+      // Show the target frame, or while playing the newest ready frame since the one on screen.
+      int lo = (raw_playing_ && !raw_look_dirty_ && raw_decoded_idx_ >= 0 && raw_decoded_idx_ < raw_frame_idx_)
+                   ? raw_decoded_idx_ + 1
+                   : raw_frame_idx_;
+      if (auto got = raw_prefetch_->newest_ready(lo, raw_frame_idx_, look)) {
+        raw_preview_ = std::move(got->second);
+        raw_decoded_idx_ = got->first;
+        upload_rgba_texture(raw_gl_tex_, raw_gl_w_, raw_gl_h_, raw_preview_);
+        raw_hist_plot_.resize(raw_preview_.hist_luma.size());
+        for (size_t i = 0; i < raw_preview_.hist_luma.size(); ++i) {
+          raw_hist_plot_[i] = static_cast<float>(raw_preview_.hist_luma[i]);
+        }
+        if (raw_decoded_idx_ == raw_frame_idx_) raw_look_dirty_ = false;
+      }
+      std::string perr = raw_prefetch_->take_error();
+      if (!perr.empty()) {
+        raw_clip_error_ = perr;
         raw_set_playing(false);
       }
-    }
-    if (raw_look_dirty_ && !raw_frame_u16_.empty()) {
-      raw_preview_ = demosaic_bayer_preview(raw_frame_u16_.data(),
-                                            raw_clip_->info.width, raw_clip_->info.height,
-                                            raw_clip_->info.black_level, raw_clip_->info.cfa_phase,
-                                            raw_exposure_ev_, raw_wb_preset_, raw_view_mode_);
-      upload_rgba_texture(raw_gl_tex_, raw_gl_w_, raw_gl_h_, raw_preview_);
-      raw_hist_plot_.resize(raw_preview_.hist_luma.size());
-      for (size_t i = 0; i < raw_preview_.hist_luma.size(); ++i) {
-        raw_hist_plot_[i] = static_cast<float>(raw_preview_.hist_luma[i]);
-      }
-      raw_look_dirty_ = false;
     }
   }
 
@@ -1051,7 +1123,7 @@ void App::tab_raw() {
 
     // Clean responsive metadata header (never wraps awkwardly after filename on narrow screens!)
     bool crc_ok = info.has_footer && !info.truncated;
-    bool has_aud = raw_audio_.has_value() && !raw_audio_->samples.empty();
+    bool has_aud = raw_audio_.has_value() && !raw_audio_->empty();
     char meta_buf[192];
     if (has_aud) {
       std::snprintf(meta_buf, sizeof meta_buf, "%ux%u   %s (%.1f:1)   %.2f fps   %.1f MB/s   WAV %ukHz   ",
@@ -1509,7 +1581,9 @@ void App::tab_raw() {
       double clip_fps = info.fps_measured > 0.5 ? info.fps_measured : 24.0;
       double clip_sec = raw_clip_->frames.size() >= 2 ? static_cast<double>(raw_clip_->frames.size() - 1) / clip_fps : 0.0;
       ImGui::AlignTextToFramePadding();
-      if (!active_wav.empty()) {
+      if (info.audio_in_clip && raw_attached_wav_.empty()) {
+        TextColored(col::Ok, "Audio: in clip (48 kHz%s)", info.audio_gaps ? ", with gaps" : "");
+      } else if (!active_wav.empty()) {
         TextColored(col::Ok, "Audio: %s", active_wav.filename().string().c_str());
         ImGui::SameLine(0, 8 * sc);
         if (!raw_attached_wav_.empty() && LinkButton("Clear")) {
@@ -1529,6 +1603,11 @@ void App::tab_raw() {
         }
       }
 
+      VSpace(4);
+      ImGui::Checkbox("Write audio (.wav)", &raw_export_audio_);
+      if (ImGui::IsItemHovered()) Tooltip("Cut to the exported frames, sample-aligned to the first one");
+      ImGui::Checkbox("Fill dropped frames", &raw_export_fill_gaps_);
+      if (ImGui::IsItemHovered()) Tooltip("Repeats the previous frame where the camera dropped one, so picture and sound stay in sync");
       VSpace(6);
       auto jv = jobs_.view();
       bool exporting_raw = jv.busy && jv.title.rfind("Exporting CinemaDNG", 0) == 0;
@@ -1547,7 +1626,9 @@ void App::tab_raw() {
         opt.fps_den = fd;
         opt.start_frame = static_cast<uint32_t>(raw_trim_in_);
         opt.end_frame   = static_cast<uint32_t>(raw_trim_out_ + 1);
-        opt.audio_wav_path = active_wav;
+        opt.audio_wav_path = raw_attached_wav_;  // the clip's own audio unless a WAV was attached
+        opt.write_audio = raw_export_audio_;
+        opt.fill_gaps = raw_export_fill_gaps_;
         opt.wb_gain_r = raw_preview_.wb_gain_r;  // what the player shows is what Resolve gets as shot
         opt.wb_gain_b = raw_preview_.wb_gain_b;
         export_raw_clip(info, opt);

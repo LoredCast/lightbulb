@@ -352,6 +352,17 @@ public class MainActivity extends SDLActivity {
         } catch (Exception e) { return null; }
     }
 
+    /** A read-only file descriptor the caller owns (RAW clips are read in place), or -1. */
+    public static int cardOpenFd(String t, String rel) {
+        try {
+            Uri tree = Uri.parse(t);
+            String id = find(tree, rel);
+            if (id == null) return -1;
+            ParcelFileDescriptor fd = cr().openFileDescriptor(doc(tree, id), "r");
+            return fd == null ? -1 : fd.detachFd();
+        } catch (Exception e) { return -1; }
+    }
+
     /** "" when done, otherwise what went wrong. */
     public static String cardWrite(String t, String rel, byte[] data) {
         try {
