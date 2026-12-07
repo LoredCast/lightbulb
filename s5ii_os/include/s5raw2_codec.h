@@ -30,9 +30,10 @@ extern "C" {
 
 #define S5R2_SLICE_MAGIC     0x32533553U  /* "S5S2" */
 #define S5R2_SLICE_ROWS      64U          /* max rows per independent slice (even) */
-#define S5R2_SLICE_FLAG_RAW  (1U << 0)    /* payload is tightly packed code_bits raw codes */
+#define S5R2_SLICE_FLAG_RAW      (1U << 0)/* payload is tightly packed code_bits raw codes */
 #define S5R2_SLICE_FLAG_NOISE_V1 (1U << 1)/* k_x1000 uses S5 II noise model v1 */
 #define S5R2_SLICE_FLAG_10B_LIN  (1U << 2)/* lossless 10-bit linear (px >> 6, << 6) */
+#define S5R2_SLICE_FLAG_BLK16    (1U << 3)/* ultra-fast branchless 16-px cross-block modulo DPCM */
 
 #define S5R2_K_STEPS         16U
 

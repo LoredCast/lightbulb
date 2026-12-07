@@ -96,19 +96,27 @@ typedef struct {
 
 static enc_job_t         g_enc_job;
 static volatile uint32_t g_enc_seq;                    /* job number posted by the recorder */
+static uint32_t          g_enc_init_seq[ENC_WORKERS];  /* seq snapshot BEFORE tk_sta_tsk */
 static volatile uint32_t g_enc_done[ENC_WORKERS];      /* job number each worker finished */
 static volatile uint32_t g_enc_alive[ENC_WORKERS];
-static volatile uint32_t g_enc_stop;
+static volatile uint32_t g_enc_stop_w[ENC_WORKERS];
+static volatile uint32_t g_enc_band_cpu[ENC_BANDS_MAX];/* physical core mask (MPIDR_EL1 & 3) */
 static int32_t           g_enc_tid[ENC_WORKERS];
 static int32_t           g_enc_main_tid;
 static uint32_t          g_enc_workers;                /* 0 = one core */
 static bool              g_enc_broken;                 /* a worker missed a frame: stay on one core */
+static bool              g_enc_pool_poisoned;          /* a worker failed to exit cleanly: stay 1-core */
 static uint64_t          g_enc_band_ticks[ENC_BANDS_MAX];
 static uint32_t          g_enc_frames_mt;
 
 static void enc_run_band(uint32_t b)
 {
     enc_job_t *j = &g_enc_job;
+#ifndef LANTERN_HOST_TEST
+    uint64_t mpidr = 0ULL;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    g_enc_band_cpu[b] |= (1U << (uint32_t)(mpidr & 3ULL));
+#endif
     uint64_t t0 = lantern_cntvct();
     j->len[b] = s5rv_codec_encode_rows(j->codec, j->flags, j->src, j->width, j->y0[b], j->y1[b], j->stride,
                                        j->out[b], j->cap[b], j->want_stats ? &j->st[b] : NULL, b == 0U);
@@ -150,15 +158,16 @@ static void enc_worker_entry(int32_t stacd, void *exinf)
 {
     (void)exinf;
     uint32_t w = (uint32_t)stacd;
-    uint32_t seen = __atomic_load_n(&g_enc_seq, __ATOMIC_ACQUIRE);
+    /* Read the sequence snapshot captured BEFORE tk_sta_tsk() so Frame 0 can never be missed! */
+    uint32_t seen = g_enc_init_seq[w];
     enc_slp_tsk_fn slp = (enc_slp_tsk_fn)S5II_TK_SLP_TSK_VA;
     enc_tid_fn wup = (enc_tid_fn)ENC_TK_WUP_TSK_VA;
     __atomic_store_n(&g_enc_alive[w], 1U, __ATOMIC_RELEASE);
     for (;;) {
+        if (__atomic_load_n(&g_enc_stop_w[w], __ATOMIC_ACQUIRE)) break;
         uint32_t seq = __atomic_load_n(&g_enc_seq, __ATOMIC_ACQUIRE);
-        if (__atomic_load_n(&g_enc_stop, __ATOMIC_ACQUIRE)) break;
         if (seq == seen) {
-            (void)slp(20);  /* woken by tk_wup_tsk; the timeout only covers a lost wakeup */
+            (void)slp(5);   /* woken by tk_wup_tsk; 5 ms backup covers any missed wakeup */
             continue;
         }
         seen = seq;
@@ -177,14 +186,27 @@ static void enc_pool_stop(void)
 {
 #ifndef LANTERN_HOST_TEST
     if (g_enc_workers == 0U) return;
-    __atomic_store_n(&g_enc_stop, 1U, __ATOMIC_RELEASE);
     enc_tid_fn wup = (enc_tid_fn)ENC_TK_WUP_TSK_VA;
-    for (uint32_t w = 0; w < g_enc_workers; w++) (void)wup(g_enc_tid[w]);
-    for (uint32_t ms = 0; ms < 500U; ms++) {
+    for (uint32_t w = 0; w < g_enc_workers; w++) {
+        __atomic_store_n(&g_enc_stop_w[w], 1U, __ATOMIC_RELEASE);
+        (void)wup(g_enc_tid[w]);
+    }
+    bool still_alive = false;
+    for (uint32_t ms = 0; ms < 1000U; ms++) {
         bool any = false;
-        for (uint32_t w = 0; w < g_enc_workers; w++) any |= __atomic_load_n(&g_enc_alive[w], __ATOMIC_ACQUIRE) != 0U;
-        if (!any) break;
+        for (uint32_t w = 0; w < g_enc_workers; w++) {
+            if (__atomic_load_n(&g_enc_alive[w], __ATOMIC_ACQUIRE) != 0U) {
+                any = true;
+                if ((ms % 10U) == 0U) (void)wup(g_enc_tid[w]);
+            }
+        }
+        if (!any) { still_alive = false; break; }
+        still_alive = true;
         kern_sleep_ms(1);
+    }
+    if (still_alive) {
+        g_enc_pool_poisoned = true;
+        lantern_log_printf("RAWENC: worker did not exit in 1 s, staying 1-core for safety\n");
     }
     enc_tid_fn can = (enc_tid_fn)ENC_TK_CAN_WUP_VA;
     (void)can(0);
@@ -196,11 +218,12 @@ static void enc_pool_stop(void)
 static uint32_t enc_pool_start(void)
 {
     memset(g_enc_band_ticks, 0, sizeof(g_enc_band_ticks));
+    for (uint32_t b = 0; b < ENC_BANDS_MAX; b++) g_enc_band_cpu[b] = 0U;
     g_enc_frames_mt = 0U;
     g_enc_broken = false;
 #ifndef LANTERN_HOST_TEST
+    if (g_enc_pool_poisoned) return 1U;
     if (g_enc_workers != 0U) return g_enc_workers + 1U;
-    __atomic_store_n(&g_enc_stop, 0U, __ATOMIC_RELEASE);
     g_enc_main_tid = ((enc_get_tid_fn)ENC_TK_GET_TID_VA)();
     if (g_enc_main_tid <= 0) {
         lantern_log_printf("RAWENC: no task id (%d), encoding on one core\n", (int)g_enc_main_tid);
@@ -208,15 +231,20 @@ static uint32_t enc_pool_start(void)
     }
     enc_cre_tsk_fn cre = (enc_cre_tsk_fn)S5II_TK_CRE_TSK_VA;
     enc_sta_tsk_fn sta = (enc_sta_tsk_fn)S5II_TK_STA_TSK_VA;
+    uint32_t base_seq = __atomic_load_n(&g_enc_seq, __ATOMIC_ACQUIRE);
     for (uint32_t w = 0; w < ENC_WORKERS; w++) {
         enc_T_CTSK c;
         memset(&c, 0, sizeof(c));
         c.tskatr  = 0x00000043U;  /* TA_HLNG | TA_SSTKSZ | TA_DSNAME, no FP (general regs only) */
         c.task    = enc_worker_entry;
         c.itskpri = 120;          /* same as the Lightbulb task, below USB/DFS/ISP */
-        c.sstksz  = 0x4000;
+        c.sstksz  = 0x8000;       /* 32 KiB stack margin */
         memcpy(c.dsname, w == 0U ? "LBENC1\0\0" : "LBENC2\0\0", 8);
-        __atomic_store_n(&g_enc_done[w], __atomic_load_n(&g_enc_seq, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+        g_enc_init_seq[w] = base_seq;
+        __atomic_store_n(&g_enc_done[w],   base_seq, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_enc_alive[w],  0U,       __ATOMIC_RELEASE);
+        __atomic_store_n(&g_enc_stop_w[w], 0U,       __ATOMIC_RELEASE);
+        __asm__ volatile("dsb ish" ::: "memory");
         int32_t tid = cre(&c);
         if (tid <= 0) {
             lantern_log_printf("RAWENC: worker %u not created (%d)\n", (unsigned)w, (int)tid);
@@ -226,6 +254,19 @@ static uint32_t enc_pool_start(void)
         if (rc != 0) {
             lantern_log_printf("RAWENC: worker %u not started (%d)\n", (unsigned)w, (int)rc);
             break;
+        }
+        /* Wait for worker to actually enter its loop before accepting jobs! */
+        bool ready = false;
+        for (uint32_t ms = 0; ms < 200U; ms++) {
+            if (__atomic_load_n(&g_enc_alive[w], __ATOMIC_ACQUIRE) != 0U) { ready = true; break; }
+            kern_sleep_ms(1);
+        }
+        if (!ready) {
+            lantern_log_printf("RAWENC: worker %u did not become ready in 200 ms\n", (unsigned)w);
+            __atomic_store_n(&g_enc_stop_w[w], 1U, __ATOMIC_RELEASE);
+            g_enc_pool_poisoned = true;
+            enc_pool_stop();
+            return 1U;
         }
         g_enc_tid[w] = tid;
         g_enc_workers = w + 1U;
@@ -1240,7 +1281,12 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
                                     g_txt_audio_4ch ? "4CH_PAGES_CH12" : "STEREO");
         if (pos > cap) pos = cap;
         if (pos < cap)
-            pos += (size_t)snprintf(g_raw_txt + pos, cap - pos, "ENCODE_CORES=%u\n", (unsigned)g_txt_enc_cores);
+            pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
+                                    "ENCODE_CORES=%u\nENCODE_CPUS=0x%x/0x%x/0x%x\n",
+                                    (unsigned)g_txt_enc_cores,
+                                    (unsigned)g_enc_band_cpu[0],
+                                    (unsigned)g_enc_band_cpu[1],
+                                    (unsigned)g_enc_band_cpu[2]);
         if (pos > cap) pos = cap;
         if (pos < cap && g_txt_auto_q)
             pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
@@ -2119,8 +2165,10 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         for (uint32_t b = 0; b < nb && bp < sizeof(bt); b++)
             bp += (size_t)snprintf(bt + bp, sizeof(bt) - bp, "%s%u", b ? "/" : "",
                                    (unsigned)(g_enc_band_ticks[b] / g_enc_frames_mt / S5II_TICKS_PER_US / 100U));
-        lantern_log_printf("RAWENC: %u frames on %u cores, band time %s (x0.1 ms)\n",
-                           (unsigned)g_enc_frames_mt, (unsigned)nb, bt);
+        lantern_log_printf("RAWENC: %u frames on %u cores (cpu 0x%x/0x%x/0x%x), band time %s (x0.1 ms)\n",
+                           (unsigned)g_enc_frames_mt, (unsigned)nb,
+                           (unsigned)g_enc_band_cpu[0], (unsigned)g_enc_band_cpu[1], (unsigned)g_enc_band_cpu[2],
+                           bt);
     }
     if (q_top >= 0) {
         lantern_log_printf("RAWREC: AUTO quality frames LOG9 %u, LOG8 %u, LOG7 %u, LOG6 %u (%u step%s down)\n",
@@ -2241,6 +2289,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                        res.detail, (unsigned)(sensor_hz_x100 / 100U), (unsigned)(sensor_hz_x100 % 100U),
                        (unsigned)(last_clip_pct_x10 / 10U), (unsigned)(last_clip_pct_x10 % 10U));
     write_take_log(clip_idx);
+    kern_log_flush_sd(true);
     if (out) *out = res;
     return frc;
 }

@@ -699,6 +699,11 @@ std::mutex g_clip_cache_mu;
 std::unordered_map<std::string, CachedClipMeta> g_clip_cache;
 }  // namespace
 
+void forget_raw_clip_cache() {
+  std::lock_guard<std::mutex> lk(g_clip_cache_mu);
+  g_clip_cache.clear();
+}
+
 std::vector<RawClipInfo> scan_sd_raw_clips(const fs::path& sd_root) {
   std::vector<RawClipInfo> out;
   fs::path data_dir = sd_root / "DATA";
