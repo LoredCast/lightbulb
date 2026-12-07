@@ -641,6 +641,58 @@ int main(int argc, char **argv)
         CHECK(all_codec_ok, "S5RV Codec: all 9 codecs (RAW16/12P/LOSSLESS12/LOG8/9/8RAW/HW12P/LOG7_5:1/LOG6_6:1) round-trip cleanly");
     }
 
+    /* Cross-block DPCM (S5RV_FLAG_DPCM_XBLK) and row-band encoding */
+    {
+        const uint32_t tw = 200U, th = 24U;  /* 200 = 12 full blocks + an 8-pixel tail */
+        static uint16_t src[200 * 24], d_old[200 * 24], d_new[200 * 24];
+        static uint8_t e_old[200 * 24 * 2 + 4096], e_new[200 * 24 * 2 + 4096], e_band[200 * 24 * 2 + 4096];
+        uint32_t lcg = 12345U;
+        for (uint32_t y = 0; y < th; y++) {
+            for (uint32_t x = 0; x < tw; x++) {
+                lcg = lcg * 1103515245U + 12345U;
+                int32_t noise = (int32_t)((lcg >> 16) % 97U) - 48;          /* sensor-like noise */
+                int32_t v = 512 + (int32_t)(x * 40U + y * 90U) + noise * 4;  /* smooth gradient */
+                if (y == 10U && x > 100U) v = 60000;                          /* a hard edge, escapes */
+                if (v < 0) v = 0;
+                if (v > 65535) v = 65535;
+                src[y * tw + x] = (uint16_t)v;
+            }
+        }
+        static const s5rv_codec_t dc[5] = { S5RV_CODEC_LOSSLESS12, S5RV_CODEC_LOG9_DPCM, S5RV_CODEC_LOG8_DPCM,
+                                            S5RV_CODEC_LOG7_DPCM, S5RV_CODEC_LOG6_DPCM };
+        bool same_pixels = true, smaller = true, bands_equal = true, bad_rejected = true;
+        for (int i = 0; i < 5; i++) {
+            size_t lo = s5rv_codec_encode(dc[i], src, tw, th, tw * 2U, e_old, sizeof(e_old));
+            size_t ln = s5rv_codec_encode_rows(dc[i], S5RV_FLAG_DPCM_XBLK, src, tw, 0U, th, tw * 2U,
+                                               e_new, sizeof(e_new), NULL, false);
+            if (lo == 0U || ln == 0U) { same_pixels = false; continue; }
+            if (ln >= lo) smaller = false;
+            if (s5rv_codec_decode(dc[i], e_old, lo, d_old, tw, th) != 0 ||
+                s5rv_codec_decode_ex(dc[i], S5RV_FLAG_DPCM_XBLK, e_new, ln, d_new, tw, th) != 0 ||
+                memcmp(d_old, d_new, sizeof(d_old)) != 0) same_pixels = false;
+            /* the new stream must not decode as the old format */
+            if (s5rv_codec_decode(dc[i], e_new, ln, d_old, tw, th) == 0 && memcmp(d_old, d_new, sizeof(d_old)) == 0)
+                bad_rejected = false;
+            /* three bands laid out at row_bound strides, then packed, equal the one-pass stream */
+            size_t rb = s5rv_codec_row_bound(dc[i], tw);
+            uint32_t cuts[4] = { 0U, 8U, 16U, th };
+            size_t pos = 0;
+            for (int b = 0; b < 3; b++) {
+                size_t n = s5rv_codec_encode_rows(dc[i], S5RV_FLAG_DPCM_XBLK, src, tw, cuts[b], cuts[b + 1],
+                                                  tw * 2U, e_band + (size_t)cuts[b] * rb,
+                                                  (size_t)(cuts[b + 1] - cuts[b]) * rb, NULL, false);
+                if (n == 0U) { bands_equal = false; break; }
+                memmove(e_band + pos, e_band + (size_t)cuts[b] * rb, n);
+                pos += n;
+            }
+            if (pos != ln || memcmp(e_band, e_new, ln) != 0) bands_equal = false;
+        }
+        CHECK(same_pixels, "S5RV Codec: cross-block DPCM decodes to the same pixels as the old format (5 codecs)");
+        CHECK(smaller, "S5RV Codec: cross-block DPCM is smaller than per-block literals on every codec");
+        CHECK(bands_equal, "S5RV Codec: 3 row bands packed together equal the one-pass encode byte for byte");
+        CHECK(bad_rejected, "S5RV Codec: a cross-block stream is not mistaken for the old format");
+    }
+
     /* Hardware P2M 12-bit/8-bit Packing Probe + Multi-frame BURST & STREAM S5RV Recorder */
     {
         /* Simulate PWF=1 on both SRO0_PWCH0 and SRO0_PWCH1 */
@@ -687,13 +739,18 @@ int main(int argc, char **argv)
                            (fh->flags & S5RV_FLAG_AUDIO_CHUNKS) != 0U;
             size_t pos = sizeof(*fh);
             uint32_t nfr = 0, nau = 0, next_sample = 0, pcm = 0;
-            bool footer = false;
+            bool footer = false, frames_decode = (fh->flags & S5RV_FLAG_DPCM_XBLK) != 0U;
+            static uint16_t fpix[2U * 1048576U];
             while (walk_ok && pos + 32U <= got && !footer) {
                 uint32_t magic;
                 memcpy(&magic, clip + pos, 4);
                 if (magic == S5RV_FRAME_MAGIC) {
                     s5rv_frame_hdr_t h;
                     memcpy(&h, clip + pos, sizeof(h));
+                    if ((size_t)fh->width * fh->height > sizeof(fpix) / 2U ||
+                        s5rv_codec_decode_ex((s5rv_codec_t)fh->codec_id, fh->flags, clip + pos + sizeof(h),
+                                             h.payload_bytes, fpix, fh->width, fh->height) != 0)
+                        frames_decode = false;
                     pos += sizeof(h) + h.payload_bytes;
                     nfr++;
                 } else if (magic == S5RV_AUDIO_MAGIC) {
@@ -713,6 +770,7 @@ int main(int argc, char **argv)
             }
             CHECK(walk_ok && footer && nfr == 6U && nau >= 1U && pcm == 6U * 4096U,
                   "RAW LAB: RAW001.BIN interleaves frames and CRC-checked S5AU audio chunks, samples contiguous");
+            CHECK(frames_decode, "RAW LAB: STREAM frames are cross-block DPCM, band-encoded, and decode cleanly");
         }
 
         /* Seamless automatic segment splitting + read-only Audio-In probe */

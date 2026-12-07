@@ -426,7 +426,8 @@ typedef struct {
     uint32_t max_frames;         /* 0 = unlimited in STREAM (until SET/DISP), or max banks in BURST */
     uint64_t split_bytes;        /* 0 = one file per take; else roll over at this size (3.5 GiB ~ 4 min) */
     uint8_t  enable_audio;       /* 1=record 48kHz 16-bit stereo as S5AU chunks inside the clip */
-    uint8_t  _pad_cfg[7];
+    uint8_t  auto_quality;       /* 1=step down LOG9/8 -> 7 -> 6 per frame when the card falls behind */
+    uint8_t  _pad_cfg[6];
 } lantern_raw_rec_cfg_t;
 
 typedef struct {
@@ -446,7 +447,7 @@ typedef struct {
     uint8_t  audio_active;       /* 1=internal/ext mic 48kHz PCM DMA active */
     uint8_t  audio_peak_pct;     /* 0..100 live mic peak level for HUD meter */
     uint8_t  audio_full;         /* 1=the audio buffer is full: the WAV ends here, video goes on */
-    uint8_t  _pad_prog;
+    uint8_t  codec_now;          /* codec of the latest frame (changes in AUTO quality) */
     uint16_t audio_rem_sec;      /* seconds of audio buffer left (0xFFFF = not known yet) */
     uint32_t overruns;           /* frames lost because encode+write took longer than a frame */
     uint8_t  audio_peak_r_pct;   /* 0..100 right-channel peak (audio_peak_pct is left) */

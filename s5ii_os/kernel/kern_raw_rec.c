@@ -70,6 +70,259 @@ void kern_raw_rec_init(void *frame_pool, size_t frame_pool_bytes,
     s5rv_codec_init();
 }
 
+/* ===================== Multi-core frame encoding =====================
+ * The encoder is CPU-bound (one Cortex-A53 needs ~62 ms for a 3K open-gate frame; 24p allows
+ * 41.7 ms). The RTOS schedules tasks across cores 0-2, so two worker tasks encode row bands of
+ * the frame while the recorder task encodes the first band. Rows are self-contained in the
+ * Block-16 DPCM format, so the bands are moved together afterwards and the result is identical
+ * to a one-core encode. Workers only touch the frame, the output buffer and the codec tables:
+ * no DFS, OSAL or display calls. If they cannot be created, encoding stays on one core. */
+#define ENC_WORKERS      2U
+#define ENC_BANDS_MAX    (ENC_WORKERS + 1U)
+
+typedef struct {
+    s5rv_codec_t codec;
+    uint32_t     flags;
+    const uint16_t *src;
+    uint32_t     width, stride;
+    uint32_t     y0[ENC_BANDS_MAX], y1[ENC_BANDS_MAX];
+    uint8_t     *out[ENC_BANDS_MAX];
+    size_t       cap[ENC_BANDS_MAX];
+    size_t       len[ENC_BANDS_MAX];
+    s5rv_exposure_stats_t st[ENC_BANDS_MAX];
+    bool         want_stats;
+} enc_job_t;
+
+static enc_job_t         g_enc_job;
+static volatile uint32_t g_enc_seq;                    /* job number posted by the recorder */
+static volatile uint32_t g_enc_done[ENC_WORKERS];      /* job number each worker finished */
+static volatile uint32_t g_enc_alive[ENC_WORKERS];
+static volatile uint32_t g_enc_stop;
+static int32_t           g_enc_tid[ENC_WORKERS];
+static int32_t           g_enc_main_tid;
+static uint32_t          g_enc_workers;                /* 0 = one core */
+static bool              g_enc_broken;                 /* a worker missed a frame: stay on one core */
+static uint64_t          g_enc_band_ticks[ENC_BANDS_MAX];
+static uint32_t          g_enc_frames_mt;
+
+static void enc_run_band(uint32_t b)
+{
+    enc_job_t *j = &g_enc_job;
+    uint64_t t0 = lantern_cntvct();
+    j->len[b] = s5rv_codec_encode_rows(j->codec, j->flags, j->src, j->width, j->y0[b], j->y1[b], j->stride,
+                                       j->out[b], j->cap[b], j->want_stats ? &j->st[b] : NULL, b == 0U);
+    uint64_t t1 = lantern_cntvct();
+    g_enc_band_ticks[b] += (t1 > t0) ? (t1 - t0) : 0ULL;
+}
+
+#ifndef LANTERN_HOST_TEST
+typedef int32_t (*enc_cre_tsk_fn)(const void *pk_ctsk);
+typedef int32_t (*enc_sta_tsk_fn)(int32_t tskid, int32_t stacd);
+typedef void    (*enc_exd_tsk_fn)(void);
+typedef int32_t (*enc_slp_tsk_fn)(int32_t tmout);
+typedef int32_t (*enc_tid_fn)(int32_t tskid);
+typedef int32_t (*enc_get_tid_fn)(void);
+#define ENC_TK_WUP_TSK_VA  0x10F959E60UL  /* svc 0x801C0100: tk_wup_tsk(tskid) */
+#define ENC_TK_CAN_WUP_VA  0x10F959420UL  /* svc 0x801D0100: tk_can_wup(tskid), 0 = self */
+#define ENC_TK_GET_TID_VA  0x10F959A40UL  /* svc 0x800D0000: tk_get_tid() */
+
+typedef struct {
+    void     *exinf;
+    uint32_t  tskatr;
+    uint32_t  _pad0;
+    void    (*task)(int32_t stacd, void *exinf);
+    int32_t   itskpri;
+    int32_t   stksz;
+    int32_t   sstksz;
+    uint32_t  _pad1;
+    void     *bufptr;
+    uint64_t  ttbr0;
+    uint32_t  asid;
+    int32_t   slicetime;
+    uint32_t  domid;
+    uint32_t  _pad2;
+    uint64_t  assprc;
+    char      dsname[8];
+} enc_T_CTSK;
+
+static void enc_worker_entry(int32_t stacd, void *exinf)
+{
+    (void)exinf;
+    uint32_t w = (uint32_t)stacd;
+    uint32_t seen = __atomic_load_n(&g_enc_seq, __ATOMIC_ACQUIRE);
+    enc_slp_tsk_fn slp = (enc_slp_tsk_fn)S5II_TK_SLP_TSK_VA;
+    enc_tid_fn wup = (enc_tid_fn)ENC_TK_WUP_TSK_VA;
+    __atomic_store_n(&g_enc_alive[w], 1U, __ATOMIC_RELEASE);
+    for (;;) {
+        uint32_t seq = __atomic_load_n(&g_enc_seq, __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&g_enc_stop, __ATOMIC_ACQUIRE)) break;
+        if (seq == seen) {
+            (void)slp(20);  /* woken by tk_wup_tsk; the timeout only covers a lost wakeup */
+            continue;
+        }
+        seen = seq;
+        enc_run_band(w + 1U);
+        __atomic_store_n(&g_enc_done[w], seq, __ATOMIC_RELEASE);
+        (void)wup(g_enc_main_tid);
+    }
+    __atomic_store_n(&g_enc_alive[w], 0U, __ATOMIC_RELEASE);
+    enc_exd_tsk_fn exd = (enc_exd_tsk_fn)S5II_TK_EXD_TSK_VA;
+    exd();
+    for (;;) {}
+}
+#endif
+
+static void enc_pool_stop(void)
+{
+#ifndef LANTERN_HOST_TEST
+    if (g_enc_workers == 0U) return;
+    __atomic_store_n(&g_enc_stop, 1U, __ATOMIC_RELEASE);
+    enc_tid_fn wup = (enc_tid_fn)ENC_TK_WUP_TSK_VA;
+    for (uint32_t w = 0; w < g_enc_workers; w++) (void)wup(g_enc_tid[w]);
+    for (uint32_t ms = 0; ms < 500U; ms++) {
+        bool any = false;
+        for (uint32_t w = 0; w < g_enc_workers; w++) any |= __atomic_load_n(&g_enc_alive[w], __ATOMIC_ACQUIRE) != 0U;
+        if (!any) break;
+        kern_sleep_ms(1);
+    }
+    enc_tid_fn can = (enc_tid_fn)ENC_TK_CAN_WUP_VA;
+    (void)can(0);
+#endif
+    g_enc_workers = 0U;
+}
+
+/* Starts the worker tasks for one take. Returns the number of cores used (1..3). */
+static uint32_t enc_pool_start(void)
+{
+    memset(g_enc_band_ticks, 0, sizeof(g_enc_band_ticks));
+    g_enc_frames_mt = 0U;
+    g_enc_broken = false;
+#ifndef LANTERN_HOST_TEST
+    if (g_enc_workers != 0U) return g_enc_workers + 1U;
+    __atomic_store_n(&g_enc_stop, 0U, __ATOMIC_RELEASE);
+    g_enc_main_tid = ((enc_get_tid_fn)ENC_TK_GET_TID_VA)();
+    if (g_enc_main_tid <= 0) {
+        lantern_log_printf("RAWENC: no task id (%d), encoding on one core\n", (int)g_enc_main_tid);
+        return 1U;
+    }
+    enc_cre_tsk_fn cre = (enc_cre_tsk_fn)S5II_TK_CRE_TSK_VA;
+    enc_sta_tsk_fn sta = (enc_sta_tsk_fn)S5II_TK_STA_TSK_VA;
+    for (uint32_t w = 0; w < ENC_WORKERS; w++) {
+        enc_T_CTSK c;
+        memset(&c, 0, sizeof(c));
+        c.tskatr  = 0x00000043U;  /* TA_HLNG | TA_SSTKSZ | TA_DSNAME, no FP (general regs only) */
+        c.task    = enc_worker_entry;
+        c.itskpri = 120;          /* same as the Lightbulb task, below USB/DFS/ISP */
+        c.sstksz  = 0x4000;
+        memcpy(c.dsname, w == 0U ? "LBENC1\0\0" : "LBENC2\0\0", 8);
+        __atomic_store_n(&g_enc_done[w], __atomic_load_n(&g_enc_seq, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+        int32_t tid = cre(&c);
+        if (tid <= 0) {
+            lantern_log_printf("RAWENC: worker %u not created (%d)\n", (unsigned)w, (int)tid);
+            break;
+        }
+        int32_t rc = sta(tid, (int32_t)w);
+        if (rc != 0) {
+            lantern_log_printf("RAWENC: worker %u not started (%d)\n", (unsigned)w, (int)rc);
+            break;
+        }
+        g_enc_tid[w] = tid;
+        g_enc_workers = w + 1U;
+    }
+    lantern_log_printf("RAWENC: encoding on %u core%s\n", (unsigned)(g_enc_workers + 1U), g_enc_workers ? "s" : "");
+    return g_enc_workers + 1U;
+#else
+    return ENC_BANDS_MAX;  /* host: bands run one after another, same split and layout */
+#endif
+}
+
+static void merge_stats(s5rv_exposure_stats_t *dst, const s5rv_exposure_stats_t *src, uint32_t n)
+{
+    memset(dst, 0, sizeof(*dst));
+    for (uint32_t b = 0; b < n; b++) {
+        for (uint32_t i = 0; i < 16U; i++) dst->hist16[i] += src[b].hist16[i];
+        dst->sample_count  += src[b].sample_count;
+        dst->clipped_count += src[b].clipped_count;
+        if (src[b].peak_12b > dst->peak_12b) dst->peak_12b = src[b].peak_12b;
+    }
+    dst->clip_pct_x10 = dst->sample_count
+        ? (uint16_t)(((uint64_t)dst->clipped_count * 1000ULL) / dst->sample_count) : 0U;
+}
+
+/* Encodes one frame, on all cores when the codec allows it. out_cap must be at least
+ * height * s5rv_codec_row_bound() for DPCM codecs. Returns the payload length or 0. */
+static size_t enc_frame(s5rv_codec_t codec, uint32_t flags, const uint16_t *src, uint32_t width,
+                        uint32_t height, uint32_t stride, uint8_t *out, size_t out_cap,
+                        s5rv_exposure_stats_t *stats)
+{
+    size_t rb = s5rv_codec_row_bound(codec, width);
+#ifndef LANTERN_HOST_TEST
+    uint32_t nb = (g_enc_broken || rb == 0U) ? 1U : g_enc_workers + 1U;
+#else
+    uint32_t nb = (rb == 0U) ? 1U : ENC_BANDS_MAX;
+#endif
+    if (rb == 0U) return s5rv_codec_encode_ex(codec, src, width, height, stride, out, out_cap, stats);
+    if ((size_t)height * rb > out_cap) return 0;
+    if (nb == 1U) {
+        size_t n = s5rv_codec_encode_rows(codec, flags, src, width, 0U, height, stride, out, out_cap, stats, true);
+        return n;
+    }
+    enc_job_t *j = &g_enc_job;
+    j->codec = codec;
+    j->flags = flags;
+    j->src = src;
+    j->width = width;
+    j->stride = stride;
+    j->want_stats = stats != NULL;
+    for (uint32_t b = 0; b < nb; b++) {
+        uint32_t y0 = (uint32_t)(((uint64_t)height * b / nb) & ~1ULL);
+        uint32_t y1 = (b + 1U == nb) ? height : (uint32_t)(((uint64_t)height * (b + 1U) / nb) & ~1ULL);
+        j->y0[b] = y0;
+        j->y1[b] = y1;
+        j->out[b] = out + (size_t)y0 * rb;
+        j->cap[b] = (size_t)(y1 - y0) * rb;
+        j->len[b] = 0U;
+        memset(&j->st[b], 0, sizeof(j->st[b]));
+    }
+#ifndef LANTERN_HOST_TEST
+    uint32_t seq = __atomic_load_n(&g_enc_seq, __ATOMIC_ACQUIRE) + 1U;
+    __atomic_store_n(&g_enc_seq, seq, __ATOMIC_RELEASE);
+    __asm__ volatile("dsb ish" ::: "memory");
+    enc_tid_fn wup = (enc_tid_fn)ENC_TK_WUP_TSK_VA;
+    for (uint32_t w = 0; w < g_enc_workers; w++) (void)wup(g_enc_tid[w]);
+    enc_run_band(0U);
+    uint64_t t0 = lantern_cntvct();
+    enc_slp_tsk_fn slp = (enc_slp_tsk_fn)S5II_TK_SLP_TSK_VA;
+    for (;;) {
+        bool all = true;
+        for (uint32_t w = 0; w < g_enc_workers; w++)
+            all &= __atomic_load_n(&g_enc_done[w], __ATOMIC_ACQUIRE) == seq;
+        if (all) break;
+        if (lantern_cntvct() - t0 > 3000ULL * S5II_TICKS_PER_MS) {
+            /* A worker never ran: it may still write into this buffer, so stop the take. */
+            lantern_log_printf("RAWENC: worker did not finish a frame in 3 s, stopping\n");
+            g_enc_broken = true;
+            return 0;
+        }
+        kern_raw_keepalive_tick();
+        (void)slp(1);
+    }
+    enc_tid_fn can = (enc_tid_fn)ENC_TK_CAN_WUP_VA;
+    (void)can(0);  /* drop wakeups that arrived while this task was busy */
+#else
+    for (uint32_t b = 0; b < nb; b++) enc_run_band(b);
+#endif
+    size_t pos = 0;
+    for (uint32_t b = 0; b < nb; b++) {
+        if (j->len[b] == 0U) return 0;
+        if (b > 0U) memmove(out + pos, j->out[b], j->len[b]);
+        pos += j->len[b];
+    }
+    if (stats) merge_stats(stats, j->st, nb);
+    g_enc_frames_mt++;
+    return pos;
+}
+
 static inline size_t align_up_sz(size_t v, size_t a)
 {
     return (v + (a - 1U)) & ~(a - 1U);
@@ -537,6 +790,9 @@ static volatile uint8_t  g_aud_peak_hold     = 0;
 static volatile uint8_t  g_aud_peak_hold_r   = 0;
 static uint32_t          g_txt_audio_chunks  = 0; /* for the clip TXT of the segment being closed */
 static uint8_t           g_txt_audio_4ch     = 0;
+static uint8_t           g_txt_enc_cores     = 1;
+static uint8_t           g_txt_auto_q        = 0;
+static uint32_t          g_txt_q_frames[4];    /* frames per LOG9/8/7/6 in AUTO quality */
 static volatile uint32_t g_aud_hud_epoch     = 0;
 static uint32_t          g_aud_cb_seen_epoch = 0;
 
@@ -980,6 +1236,15 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
                                     (unsigned)g_txt_audio_chunks,
                                     g_txt_audio_4ch ? "4CH_PAGES_CH12" : "STEREO");
         if (pos > cap) pos = cap;
+        if (pos < cap)
+            pos += (size_t)snprintf(g_raw_txt + pos, cap - pos, "ENCODE_CORES=%u\n", (unsigned)g_txt_enc_cores);
+        if (pos > cap) pos = cap;
+        if (pos < cap && g_txt_auto_q)
+            pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
+                                    "AUTO_QUALITY=1\nFRAMES_LOG9=%u\nFRAMES_LOG8=%u\nFRAMES_LOG7=%u\nFRAMES_LOG6=%u\n",
+                                    (unsigned)g_txt_q_frames[0], (unsigned)g_txt_q_frames[1],
+                                    (unsigned)g_txt_q_frames[2], (unsigned)g_txt_q_frames[3]);
+        if (pos > cap) pos = cap;
     }
 
     char actual_txt[64];
@@ -1139,6 +1404,11 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
      * [ring_off .. g_raw_pool_cap)    : N full DMA Bayer frame banks */
     size_t stage_cap = (g_raw_pool_cap >= 20U * 1048576U) ? (4U * 1048576U) : 16384U;
     size_t enc_bound = s5rv_codec_bound((s5rv_codec_t)cfg->codec_id, g.w_px, height);
+    {
+        /* Band encoding lays rows out at row_bound strides before packing them together. */
+        size_t band_bound = (size_t)height * s5rv_codec_row_bound((s5rv_codec_t)cfg->codec_id, g.w_px);
+        if (band_bound > enc_bound) enc_bound = band_bound;
+    }
     size_t scratch_cap = align_up_sz(enc_bound + 4096U, 4096U);
     if (scratch_cap == 0U || (2U * stage_cap + scratch_cap) >= g_raw_pool_cap) {
         snprintf(res.detail, sizeof(res.detail), "Frame pool too small for %ux%u", (unsigned)g.w_px, (unsigned)height);
@@ -1256,6 +1526,8 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     __atomic_store_n(&g_aud_peak_hold_r, 0U, __ATOMIC_RELEASE);
     g_txt_audio_chunks = 0U;
     g_txt_audio_4ch    = 0U;
+    g_txt_auto_q       = 0U;
+    memset(g_txt_q_frames, 0, sizeof(g_txt_q_frames));
     __atomic_store_n(&g_aud_cb_hits,   0U, __ATOMIC_RELEASE);
     __atomic_store_n(&g_aud_overflow,  0U, __ATOMIC_RELEASE);
     __atomic_store_n(&g_aud_first_ticks, 0ULL, __ATOMIC_RELEASE);
@@ -1310,8 +1582,9 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     fhdr.cntvct_hz    = (uint32_t)S5II_CNTVCT_HZ;
     fhdr.p2m_ctl      = g.p2m_ctl;
     fhdr.p2m_ofs      = g.p2m_ofs;
+    const uint32_t codec_flags = s5rv_codec_is_dpcm((s5rv_codec_t)cfg->codec_id) ? S5RV_FLAG_DPCM_XBLK : 0U;
     fhdr.flags        = (cfg->enable_payload_crc ? S5RV_FLAG_PAYLOAD_CRC : 0U) |
-                        (audio_started ? S5RV_FLAG_AUDIO_CHUNKS : 0U);
+                        (audio_started ? S5RV_FLAG_AUDIO_CHUNKS : 0U) | codec_flags;
     fhdr.start_ticks  = t_rec_start;
     fhdr.fps_num      = fps_num;
     fhdr.fps_den      = fps_den;
@@ -1350,6 +1623,21 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     uint32_t seg_audio_chunks0 = 0; /* ad.chunks when the current segment started */
     uint8_t  last_hist16[16];
     memset(last_hist16, 0, sizeof(last_hist16));
+    const uint32_t enc_cores = enc_pool_start();
+
+    /* AUTO quality: when the card cannot keep up, the next frames use the next smaller LOG
+     * codec (each frame header says which), and climb back once the card has caught up. */
+    static const uint8_t k_ladder[4] = { S5RV_CODEC_LOG9_DPCM, S5RV_CODEC_LOG8_DPCM,
+                                         S5RV_CODEC_LOG7_DPCM, S5RV_CODEC_LOG6_DPCM };
+    int32_t q_top = -1;
+    if (cfg->auto_quality) {
+        for (int32_t i = 0; i < 4; i++) if (k_ladder[i] == cfg->codec_id) q_top = i;
+    }
+    int32_t  q_lvl = q_top;
+    uint32_t q_hold = 0U, q_calm = 0U, q_downs = 0U;
+    uint32_t q_frames[4] = { 0U, 0U, 0U, 0U };
+    uint64_t q_wait_prev = 0ULL, q_wait_ema = 0ULL;
+    uint32_t q_overruns_prev = 0U;
 
     if (cfg->rec_mode == S5RV_REC_BURST) {
         /* ==================== BURST MODE (DDR Max-FPS) ==================== */
@@ -1398,9 +1686,9 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
 #endif
             s5rv_exposure_stats_t exp_st;
             uint64_t e0 = lantern_cntvct();
-            size_t plen = s5rv_codec_encode_ex((s5rv_codec_t)cfg->codec_id,
-                                               (const uint16_t *)bptr, g.w_px, height,
-                                               g.row_stride, scratch, scratch_cap, &exp_st);
+            size_t plen = enc_frame((s5rv_codec_t)cfg->codec_id, codec_flags,
+                                    (const uint16_t *)bptr, g.w_px, height,
+                                    g.row_stride, scratch, scratch_cap, &exp_st);
             uint64_t e1 = lantern_cntvct();
             uint32_t enc_us = (uint32_t)((e1 > e0 ? (e1 - e0) : 0ULL) / S5II_TICKS_PER_US);
             sum_enc_us += enc_us;
@@ -1504,10 +1792,11 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             }
 #endif
             s5rv_exposure_stats_t exp_st;
+            uint8_t codec_now = (q_lvl >= 0) ? k_ladder[q_lvl] : cfg->codec_id;
             uint64_t e0 = lantern_cntvct();
-            size_t plen = s5rv_codec_encode_ex((s5rv_codec_t)cfg->codec_id,
-                                               (const uint16_t *)banks[cur], g.w_px, height,
-                                               g.row_stride, scratch, scratch_cap, &exp_st);
+            size_t plen = enc_frame((s5rv_codec_t)codec_now, codec_flags,
+                                    (const uint16_t *)banks[cur], g.w_px, height,
+                                    g.row_stride, scratch, scratch_cap, &exp_st);
             uint64_t e1 = lantern_cntvct();
             uint32_t enc_us = (uint32_t)((e1 > e0 ? (e1 - e0) : 0ULL) / S5II_TICKS_PER_US);
             sum_enc_us += enc_us;
@@ -1527,7 +1816,8 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             fr.payload_bytes = (uint32_t)plen;
             fr.payload_crc32 = cfg->enable_payload_crc ? s5rv_crc32(scratch, plen) : 0U;
             fr.encode_us     = (enc_us > 65535U) ? 65535U : (uint16_t)enc_us;
-            fr.flags         = cfg->enable_payload_crc ? 1U : 0U;
+            fr.flags         = (uint16_t)((cfg->enable_payload_crc ? S5RV_FRAME_FLAG_CRC : 0U) |
+                                          (q_lvl >= 0 ? ((uint32_t)codec_now + 1U) << S5RV_FRAME_CODEC_SHIFT : 0U));
             fr.header_crc32  = s5rv_crc32(&fr, offsetof(s5rv_frame_hdr_t, header_crc32));
 
             if (aw_append(&aw, &fr, sizeof(fr)) != 0 || aw_append(&aw, scratch, plen) != 0) {
@@ -1536,6 +1826,39 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             }
             logical_bytes += sizeof(fr) + plen;
             if (audio_started) logical_bytes += aud_drain(&aw, &ad, false);
+
+            if (q_lvl >= 0) {
+                /* Time this frame spent waiting for the card, smoothed over ~8 frames (writes
+                 * complete in 4 MiB chunks, so single frames are bursty). */
+                uint64_t period = sensor_hz_x100 ? (S5II_CNTVCT_HZ * 100ULL) / sensor_hz_x100 : S5II_CNTVCT_HZ / 24ULL;
+                uint64_t wd = aw.sd_wait_ticks - q_wait_prev;
+                q_wait_prev = aw.sd_wait_ticks;
+                q_wait_ema = (q_wait_ema * 7ULL + wd) / 8ULL;
+                bool missed = overruns != q_overruns_prev;
+                q_overruns_prev = overruns;
+                q_frames[q_lvl]++;
+                if (q_hold > 0U) {
+                    q_hold--;
+                } else if (q_lvl < 3 && (q_wait_ema > period / 8ULL || (missed && wd > 0ULL))) {
+                    q_lvl++;
+                    q_downs++;
+                    q_hold = 12U;
+                    q_calm = 0U;
+                    lantern_log_printf("RAWREC: card behind (wait %u ms/frame) -> %s from F%u\n",
+                                       (unsigned)(q_wait_ema / S5II_TICKS_PER_MS),
+                                       s5rv_codec_name((s5rv_codec_t)k_ladder[q_lvl]), (unsigned)frames);
+                } else if (q_lvl > q_top && q_wait_ema < period / 64ULL) {
+                    if (++q_calm >= 96U) {
+                        q_lvl--;
+                        q_calm = 0U;
+                        q_hold = 24U;
+                        lantern_log_printf("RAWREC: card caught up -> %s from F%u\n",
+                                           s5rv_codec_name((s5rv_codec_t)k_ladder[q_lvl]), (unsigned)frames);
+                    }
+                } else {
+                    q_calm = 0U;
+                }
+            }
             if (frames == 0U) first_frame_ticks = t_done;
             if (seg_frames == 0U) {
                 seg_first_ticks = t_done;
@@ -1602,6 +1925,9 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 uint32_t seg_mbps10 = (uint32_t)((aw.total_written * 240ULL) / seg_dt);
                 g_txt_audio_chunks = ad.chunks - seg_audio_chunks0;
                 g_txt_audio_4ch    = ad.four_ch ? 1U : 0U;
+                g_txt_enc_cores    = (uint8_t)enc_cores;
+                g_txt_auto_q       = q_top >= 0 ? 1U : 0U;
+                memcpy(g_txt_q_frames, q_frames, sizeof(q_frames));
                 seg_audio_chunks0  = ad.chunks;
                 write_clip_sidecar_txt(txt_req, res.clip_path, cfg,
                                        res.width_px, res.height_lines,
@@ -1652,7 +1978,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 seg_first_ticks = 0ULL;
                 seg_first_bytes = 0ULL;
                 fhdr.flags        = (cfg->enable_payload_crc ? S5RV_FLAG_PAYLOAD_CRC : 0U) | S5RV_FLAG_SPLIT_CONT |
-                                    (audio_started ? S5RV_FLAG_AUDIO_CHUNKS : 0U);
+                                    (audio_started ? S5RV_FLAG_AUDIO_CHUNKS : 0U) | codec_flags;
                 fhdr.start_ticks  = t_seg_start;
                 fhdr.sensor_meta  = (sensor_hz_x100 & 0x00FFFFFFU) | ((uint32_t)seg_idx << 24);
                 fhdr.header_crc32 = s5rv_crc32(&fhdr, offsetof(s5rv_file_hdr_t, header_crc32));
@@ -1698,6 +2024,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 prog.audio_active   = audio_started ? 1U : 0U;
                 prog.audio_peak_pct = hud_vu_pct;
                 prog.overruns       = overruns;
+                prog.codec_now      = codec_now;
                 prog.audio_rem_sec  = 0xFFFFU;
                 prog.audio_peak_r_pct = hud_vu_pct_r;
                 prog.clip_idx       = (uint16_t)clip_idx;
@@ -1725,6 +2052,26 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         sro_restore_ch(p2m0, pwch0, &sv0);
         sro_restore_ch(p2m0 + 0x100UL, pwch0 + 0x100UL, &sv1);
     }
+
+    enc_pool_stop();
+    if (g_enc_frames_mt > 0U) {
+        uint32_t nb = enc_cores > ENC_BANDS_MAX ? ENC_BANDS_MAX : enc_cores;
+        char bt[48];
+        size_t bp = 0;
+        for (uint32_t b = 0; b < nb && bp < sizeof(bt); b++)
+            bp += (size_t)snprintf(bt + bp, sizeof(bt) - bp, "%s%u", b ? "/" : "",
+                                   (unsigned)(g_enc_band_ticks[b] / g_enc_frames_mt / S5II_TICKS_PER_US / 100U));
+        lantern_log_printf("RAWENC: %u frames on %u cores, band time %s (x0.1 ms)\n",
+                           (unsigned)g_enc_frames_mt, (unsigned)nb, bt);
+    }
+    if (q_top >= 0) {
+        lantern_log_printf("RAWREC: AUTO quality frames LOG9 %u, LOG8 %u, LOG7 %u, LOG6 %u (%u step%s down)\n",
+                           (unsigned)q_frames[0], (unsigned)q_frames[1], (unsigned)q_frames[2], (unsigned)q_frames[3],
+                           (unsigned)q_downs, q_downs == 1U ? "" : "s");
+    }
+    g_txt_enc_cores = (uint8_t)enc_cores;
+    g_txt_auto_q    = q_top >= 0 ? 1U : 0U;
+    memcpy(g_txt_q_frames, q_frames, sizeof(q_frames));
 
     /* Unconditionally stop audio capture BEFORE writing WAV sidecar! */
     if (audio_started) {

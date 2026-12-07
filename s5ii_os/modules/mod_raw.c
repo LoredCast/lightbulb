@@ -30,7 +30,10 @@ enum { ROW_REC, ROW_MODE, ROW_CODEC, ROW_CROP, ROW_AUDIO, ROW_SPLIT, ROW_HUD, RO
 static int     g_sel         = ROW_REC;
 /* Loaded from / saved to BULBCFG.TXT through the kernel settings (raw_*). */
 static uint8_t g_rec_mode    = S5RV_REC_STREAM;
-static uint8_t g_rec_codec   = S5RV_CODEC_LOG7_DPCM; /* Default: 5:1 Lossy HQ (fast + V30!) */
+/* Codec choice: an s5rv_codec_t, or RAW_CODEC_AUTO | top codec for AUTO quality (the recorder
+ * steps down to LOG7/LOG6 per frame when the card falls behind, then climbs back). */
+#define RAW_CODEC_AUTO 0x80U
+static uint8_t g_rec_codec   = RAW_CODEC_AUTO | S5RV_CODEC_LOG8_DPCM;
 static uint8_t g_rec_crop    = S5RV_CROP_1080P;      /* Default: 1080P (guaranteed 24p on V30!) */
 static uint8_t g_rec_audio   = 1U;                   /* Default: ON (48 kHz audio inside the clip) */
 static uint8_t g_rec_split   = 0U;                   /* Default: one file per take */
@@ -47,7 +50,7 @@ static void raw_load_settings(void)
 {
     const lantern_settings_t *s = (g_svc && g_svc->get_settings) ? g_svc->get_settings() : NULL;
     if (!s) return;
-    if (s->raw_codec < S5RV_CODEC_COUNT) g_rec_codec = s->raw_codec;
+    if ((s->raw_codec & 0x7FU) < S5RV_CODEC_COUNT) g_rec_codec = s->raw_codec;
     if (s->raw_crop < S5RV_CROP_COUNT)   g_rec_crop  = s->raw_crop;
     if (s->raw_mode < S5RV_REC_COUNT)    g_rec_mode  = s->raw_mode;
     g_rec_audio = s->raw_audio ? 1U : 0U;
@@ -82,21 +85,24 @@ static lantern_raw_rec_result_t  g_rec;
 static char g_diag_msg[96];
 
 /* Order codecs in user-friendly filmmaker progression */
-static const uint8_t k_codec_order[S5RV_CODEC_COUNT] = {
-    S5RV_CODEC_LOG7_DPCM,   /* 5:1 Lossy HQ (recommended V30 24p) */
-    S5RV_CODEC_LOG6_DPCM,   /* 6:1 Compact Lossy (smallest files) */
-    S5RV_CODEC_LOG8_DPCM,   /* 4:1 Log-RAW HQ (70 dB) */
+#define K_CODEC_CHOICES (S5RV_CODEC_COUNT + 2U)
+static const uint8_t k_codec_order[K_CODEC_CHOICES] = {
+    RAW_CODEC_AUTO | S5RV_CODEC_LOG8_DPCM, /* never drops frames for the card: LOG8, LOG7, LOG6 */
+    RAW_CODEC_AUTO | S5RV_CODEC_LOG9_DPCM, /* same, starting at LOG9 (fast cards) */
+    S5RV_CODEC_LOG8_DPCM,   /* 8-bit Log-RAW */
+    S5RV_CODEC_LOG7_DPCM,   /* 7-bit (shows banding in dim scenes) */
+    S5RV_CODEC_LOG6_DPCM,   /* 6-bit, smallest */
+    S5RV_CODEC_LOG9_DPCM,   /* 9-bit shadows */
+    S5RV_CODEC_LOSSLESS12,  /* Bit-exact 12-bit DPCM */
     S5RV_CODEC_LOG8_RAW,    /* Ultra-fast 8-bit Log (no DPCM) */
     S5RV_CODEC_HW12P,       /* Hardware 12-bit packed (0 ms CPU!) */
-    S5RV_CODEC_LOSSLESS12,  /* Bit-exact 12-bit DPCM */
-    S5RV_CODEC_LOG9_DPCM,   /* 9-bit 1:1 shadows */
     S5RV_CODEC_RAW12P,      /* Uncompressed 12-bit packed */
     S5RV_CODEC_RAW16,       /* Uncompressed 16-bit */
 };
 
 static uint32_t codec_order_idx(uint8_t c)
 {
-    for (uint32_t i = 0; i < S5RV_CODEC_COUNT; i++) {
+    for (uint32_t i = 0; i < K_CODEC_CHOICES; i++) {
         if (k_codec_order[i] == c) return i;
     }
     return 0U;
@@ -104,14 +110,16 @@ static uint32_t codec_order_idx(uint8_t c)
 
 static const char *codec_friendly_label(uint8_t c)
 {
+    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_LOG8_DPCM)) return "AUTO 8>7>6 (CARD-SAFE)";
+    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_LOG9_DPCM)) return "AUTO 9>8>7>6 (FAST CARD)";
     switch ((s5rv_codec_t)c) {
-        case S5RV_CODEC_LOG7_DPCM:  return "LOG7 5:1 HQ (V30)";
-        case S5RV_CODEC_LOG6_DPCM:  return "LOG6 6:1 COMPACT";
-        case S5RV_CODEC_LOG8_DPCM:  return "LOG8 4:1 HQ";
+        case S5RV_CODEC_LOG7_DPCM:  return "LOG7 COMPACT";
+        case S5RV_CODEC_LOG6_DPCM:  return "LOG6 SMALLEST";
+        case S5RV_CODEC_LOG8_DPCM:  return "LOG8 HQ";
         case S5RV_CODEC_LOG8_RAW:   return "LOG8 FAST";
         case S5RV_CODEC_HW12P:      return "HW12P 12-BIT";
         case S5RV_CODEC_LOSSLESS12: return "LOSSLESS 12-BIT";
-        case S5RV_CODEC_LOG9_DPCM:  return "LOG9 1:1 SHADOWS";
+        case S5RV_CODEC_LOG9_DPCM:  return "LOG9 SHADOWS";
         case S5RV_CODEC_RAW12P:     return "RAW12P UNCOMP";
         case S5RV_CODEC_RAW16:      return "RAW16 UNCOMP";
         default:                    return "UNKNOWN";
@@ -141,11 +149,12 @@ static uint32_t est_mbps_24p(uint8_t codec, uint8_t crop)
     /* Approximate bits/pixel * 10 */
     uint32_t bpp_x10 = 41U;
     switch ((s5rv_codec_t)codec) {
-        case S5RV_CODEC_LOG6_DPCM:  bpp_x10 = 27U; break;
-        case S5RV_CODEC_LOG7_DPCM:  bpp_x10 = 33U; break;
-        case S5RV_CODEC_LOG8_DPCM:  bpp_x10 = 41U; break;
-        case S5RV_CODEC_LOG9_DPCM:  bpp_x10 = 50U; break;
-        case S5RV_CODEC_LOSSLESS12: bpp_x10 = 60U; break;
+        /* cross-block DPCM, between a dim room (low) and a noisy detailed scene (high) */
+        case S5RV_CODEC_LOG6_DPCM:  bpp_x10 = 20U; break;
+        case S5RV_CODEC_LOG7_DPCM:  bpp_x10 = 25U; break;
+        case S5RV_CODEC_LOG8_DPCM:  bpp_x10 = 31U; break;
+        case S5RV_CODEC_LOG9_DPCM:  bpp_x10 = 40U; break;
+        case S5RV_CODEC_LOSSLESS12: bpp_x10 = 52U; break;
         case S5RV_CODEC_LOG8_RAW:   bpp_x10 = 80U; break;
         case S5RV_CODEC_RAW12P:
         case S5RV_CODEC_HW12P:      bpp_x10 = 120U; break;
@@ -168,14 +177,14 @@ static void raw_refresh_summary(void)
         snprintf(g_summary, sizeof(g_summary), "SD Sustained: %u.%u MB/s (64M:%u.%u) | %s %s",
                  (unsigned)(g_bench.mbps_x10 / 10U), (unsigned)(g_bench.mbps_x10 % 10U),
                  (unsigned)(g_bench.sustained_64m_mbps_x10 / 10U), (unsigned)(g_bench.sustained_64m_mbps_x10 % 10U),
-                 s5rv_codec_name((s5rv_codec_t)g_rec_codec),
+                 s5rv_codec_name((s5rv_codec_t)(g_rec_codec & 0x7FU)),
                  s5rv_crop_name((s5rv_crop_t)g_rec_crop));
     } else {
         snprintf(g_summary, sizeof(g_summary), "Ready: %s | %s | %s (est ~%u MB/s)",
                  s5rv_rec_mode_name((s5rv_rec_mode_t)g_rec_mode),
-                 s5rv_codec_name((s5rv_codec_t)g_rec_codec),
+                 s5rv_codec_name((s5rv_codec_t)(g_rec_codec & 0x7FU)),
                  s5rv_crop_name((s5rv_crop_t)g_rec_crop),
-                 (unsigned)est_mbps_24p(g_rec_codec, g_rec_crop));
+                 (unsigned)est_mbps_24p(g_rec_codec & 0x7FU, g_rec_crop));
     }
 }
 
@@ -296,6 +305,11 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
         n += (size_t)snprintf(bot + n, sizeof(bot) - n, "%u.%ufps %u.%uM/s ",
                               (unsigned)(fps10 / 10U), (unsigned)(fps10 % 10U),
                               (unsigned)(mbps10 / 10U), (unsigned)(mbps10 % 10U));
+    }
+    if ((g_rec_codec & RAW_CODEC_AUTO) && prog && n < sizeof(bot)) {
+        /* AUTO quality: which LOG depth the card allows right now */
+        const char *cn = s5rv_codec_name((s5rv_codec_t)prog->codec_now);
+        n += (size_t)snprintf(bot + n, sizeof(bot) - n, "%.4s ", cn);
     }
     if (n < sizeof(bot)) {
         if (prog && prog->split_on) {
@@ -500,7 +514,7 @@ static void raw_render(void)
     g_svc->disp_fill_rect(0, 50, 720, 2, th->accent);
     g_svc->disp_draw_text_ex(18, 16, "RAW VIDEO", th->fg, LCOL_TRANSP, 2, 2);
 
-    uint32_t est = est_mbps_24p(g_rec_codec, g_rec_crop);
+    uint32_t est = est_mbps_24p(g_rec_codec & 0x7FU, g_rec_crop);
     char badge[24];
     if (g_rec_mode == S5RV_REC_BURST) {
         snprintf(badge, sizeof(badge), "BURST DDR");
@@ -601,7 +615,8 @@ static void raw_do_record(void)
 
     lantern_raw_rec_cfg_t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.codec_id           = g_rec_codec;
+    cfg.codec_id           = g_rec_codec & 0x7FU;
+    cfg.auto_quality       = (g_rec_codec & RAW_CODEC_AUTO) ? 1U : 0U;
     cfg.crop_id            = g_rec_crop;
     cfg.rec_mode           = g_rec_mode;
     cfg.enable_payload_crc = (g_rec_mode == S5RV_REC_BURST) ? 1U : 0U;
@@ -690,7 +705,7 @@ static void cycle_option(int dir)
         g_cfg_dirty = true;
     } else if (g_sel == ROW_CODEC) {
         uint32_t idx = codec_order_idx(g_rec_codec);
-        idx = (idx + S5RV_CODEC_COUNT + (uint32_t)dir) % S5RV_CODEC_COUNT;
+        idx = (idx + K_CODEC_CHOICES + (uint32_t)dir) % K_CODEC_CHOICES;
         g_rec_codec = k_codec_order[idx];
         g_cfg_dirty = true;
     } else if (g_sel == ROW_CROP) {

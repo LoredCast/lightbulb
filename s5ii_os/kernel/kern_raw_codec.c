@@ -327,11 +327,16 @@ static uint32_t dpcm_bits_for_codec(s5rv_codec_t codec)
     }
 }
 
-static size_t encode_block16(s5rv_codec_t codec,
-                             const uint16_t *src_u16, uint32_t width, uint32_t height,
+/* Rows [y0, y1) of a frame. Every row is self-contained (byte-aligned, own block header),
+ * so bands encoded separately and concatenated in row order equal a one-pass encode.
+ * xblk (S5RV_FLAG_DPCM_XBLK): the first two pixels of a block are predicted from the last two
+ * of the previous block instead of being stored as literals (~25% smaller). keepalive: only the
+ * recorder's own task may tick the display keepalive (worker cores must not). */
+static size_t encode_block16(s5rv_codec_t codec, bool xblk,
+                             const uint16_t *src_u16, uint32_t width, uint32_t y0, uint32_t y1,
                              uint32_t row_stride_bytes,
                              uint8_t *out, size_t out_cap,
-                             s5rv_exposure_stats_t *stats_out)
+                             s5rv_exposure_stats_t *stats_out, bool keepalive)
 {
     uint32_t bits = dpcm_bits_for_codec(codec);
     uint32_t nb = (width + 15U) / 16U;
@@ -348,11 +353,14 @@ static size_t encode_block16(s5rv_codec_t codec,
     uint32_t s_samples = 0U, s_clipped = 0U, s_peak = 0U;
     if (stats_out) memset(s_hist, 0, sizeof(s_hist));
 
-    for (uint32_t y = 0; y < height; y++) {
+    (void)keepalive;
+    const uint32_t mid = 1U << (bits - 1U);
+    for (uint32_t y = y0; y < y1; y++) {
 #ifndef LANTERN_HOST_TEST
-        if ((y & 127U) == 127U) kern_raw_keepalive_tick();
+        if (keepalive && (y & 127U) == 127U) kern_raw_keepalive_tick();
 #endif
         if (pos + row_max > out_cap) return 0;
+        uint32_t pv0 = mid, pv1 = mid;  /* xblk: last two codes of the previous block */
         uint8_t *hdr = out + pos;
         uint8_t *dst = hdr + hb;
         uint64_t acc = 0ULL;
@@ -361,7 +369,9 @@ static size_t encode_block16(s5rv_codec_t codec,
 
         const uint16_t *row = (const uint16_t *)((const uint8_t *)src_u16 + (size_t)y * row_stride_bytes);
         bool row_aligned8 = (((uintptr_t)row & 7U) == 0U);
-        bool do_sample = (stats_out != NULL) && ((y & 3U) == 0U);
+        /* Rows 4n and 4n+1: the brighter of the block's first two pixels, so all four CFA
+         * colours are seen (R/G on even rows, G/B on odd rows). */
+        bool do_sample = (stats_out != NULL) && ((y & 3U) <= 1U);
         uint32_t full_b = width >> 4;
 
         /* Ultra-fast specialized loop for full 16-pixel blocks:
@@ -422,14 +432,24 @@ static size_t encode_block16(s5rv_codec_t codec,
             }
 
             if (do_sample) {
+                uint32_t sp2 = (uint32_t)(rp[1] >> 4);
+                if (sp2 > sp12) sp12 = sp2;
                 s_hist[hlut[sp12] >> 2]++;
                 s_samples++;
-                if (sp12 >= 4048U) s_clipped++;
+                if (sp12 >= S5RV_CLIP_12B) s_clipped++;
                 if (sp12 > s_peak) s_peak = sp12;
             }
 
             uint32_t zz[16];
             uint32_t mask = 0U;
+            uint8_t nib;
+            if (xblk) {
+                int32_t d0 = (int32_t)v[0] - (int32_t)pv0;
+                int32_t d1 = (int32_t)v[1] - (int32_t)pv1;
+                zz[0] = (uint32_t)((d0 << 1) ^ (d0 >> 31));
+                zz[1] = (uint32_t)((d1 << 1) ^ (d1 >> 31));
+                mask = zz[0] | zz[1];
+            }
             for (uint32_t i = 2U; i < 16U; i++) {
                 int32_t d = (int32_t)v[i] - (int32_t)v[i - 2U];
                 uint32_t u = (uint32_t)((d << 1) ^ (d >> 31));
@@ -438,8 +458,44 @@ static size_t encode_block16(s5rv_codec_t codec,
             }
 
             uint32_t k = mask ? (32U - (uint32_t)__builtin_clz(mask)) : 0U;
-            uint8_t nib;
-            if (k < bits && k < 15U) {
+            if (xblk) {
+                pv0 = v[14];
+                pv1 = v[15];
+                if (k < bits && k < 15U) {
+                    nib = (uint8_t)k;
+                    if (k == 0U) {
+                        /* flat block: header only */
+                    } else if (k <= 4U) {
+                        /* 2 groups of 8: 8*k <= 32 bits; nbits <= 31 -> <= 63 bits */
+                        uint32_t k2 = k + k, k3 = k2 + k, k4 = k2 + k2, k5 = k4 + k, k6 = k3 + k3, k7 = k6 + k;
+                        uint64_t lo = (uint64_t)zz[0]
+                                    | ((uint64_t)zz[1] << k)
+                                    | ((uint64_t)zz[2] << k2)
+                                    | ((uint64_t)zz[3] << k3)
+                                    | ((uint64_t)zz[4] << k4)
+                                    | ((uint64_t)zz[5] << k5)
+                                    | ((uint64_t)zz[6] << k6)
+                                    | ((uint64_t)zz[7] << k7);
+                        BW_PUT_FAST(lo, k7 + k);
+                        uint64_t hi = (uint64_t)zz[8]
+                                    | ((uint64_t)zz[9] << k)
+                                    | ((uint64_t)zz[10] << k2)
+                                    | ((uint64_t)zz[11] << k3)
+                                    | ((uint64_t)zz[12] << k4)
+                                    | ((uint64_t)zz[13] << k5)
+                                    | ((uint64_t)zz[14] << k6)
+                                    | ((uint64_t)zz[15] << k7);
+                        BW_PUT_FAST(hi, k7 + k);
+                    } else {
+                        for (uint32_t i = 0U; i < 16U; i++) BW_PUT_FAST(zz[i], k);
+                    }
+                } else {
+                    nib = 0x0FU;
+                    for (uint32_t i = 0; i < 16U; i += 2U) {
+                        BW_PUT_FAST((uint64_t)v[i] | ((uint64_t)v[i + 1U] << bits), 2U * bits);
+                    }
+                }
+            } else if (k < bits && k < 15U) {
                 nib = (uint8_t)k;
                 /* Emit both literals in one shot (2*bits <= 24, nbits <= 31 -> <= 55 < 64) */
                 BW_PUT_FAST((uint64_t)v[0] | ((uint64_t)v[1] << bits), 2U * bits);
@@ -497,6 +553,15 @@ static size_t encode_block16(s5rv_codec_t codec,
                 for (uint32_t i = 0; i < z; i++) v[i] = (uint32_t)(row[x0 + i] >> 4);
             }
             uint32_t mask = 0U;
+            uint32_t r0 = 2U;
+            if (xblk) {
+                int32_t d0 = (int32_t)v[0] - (int32_t)pv0;
+                int32_t d1 = (int32_t)v[1] - (int32_t)pv1;
+                zz[0] = (uint32_t)((d0 << 1) ^ (d0 >> 31));
+                zz[1] = (uint32_t)((d1 << 1) ^ (d1 >> 31));
+                mask = zz[0] | zz[1];
+                r0 = 0U;
+            }
             for (uint32_t i = 2U; i < z; i++) {
                 int32_t d = (int32_t)v[i] - (int32_t)v[i - 2U];
                 uint32_t u = (uint32_t)((d << 1) ^ (d >> 31));
@@ -504,15 +569,17 @@ static size_t encode_block16(s5rv_codec_t codec,
                 mask |= u;
             }
             uint32_t k = mask ? (32U - (uint32_t)__builtin_clz(mask)) : 0U;
-            uint32_t cb_bits = 2U * bits + (z - 2U) * k;
+            uint32_t cb_bits = (xblk ? 0U : 2U * bits) + (z - r0) * k;
             uint32_t rb_bits = z * bits;
             uint8_t nib;
             if (k < 15U && cb_bits < rb_bits) {
                 nib = (uint8_t)k;
-                BW_PUT_FAST(v[0], bits);
-                BW_PUT_FAST(v[1], bits);
+                if (!xblk) {
+                    BW_PUT_FAST(v[0], bits);
+                    BW_PUT_FAST(v[1], bits);
+                }
                 if (k > 0U) {
-                    for (uint32_t i = 2U; i < z; i++) BW_PUT_FAST(zz[i], k);
+                    for (uint32_t i = r0; i < z; i++) BW_PUT_FAST(zz[i], k);
                 }
             } else {
                 nib = 0x0FU;
@@ -549,7 +616,7 @@ static size_t encode_block16(s5rv_codec_t codec,
 }
 #undef BW_PUT_FAST
 
-static int decode_block16(s5rv_codec_t codec,
+static int decode_block16(s5rv_codec_t codec, bool xblk,
                           const uint8_t *in, size_t in_len,
                           uint16_t *dst_u16, uint32_t width, uint32_t height)
 {
@@ -566,6 +633,7 @@ static int decode_block16(s5rv_codec_t codec,
 
         br_t br = { in, pos, in_len, 0ULL, 0U };
         uint16_t *row = dst_u16 + (size_t)y * width;
+        uint32_t pv0 = 1U << (bits - 1U), pv1 = pv0;
 
         for (uint32_t b = 0; b < nb; b++) {
             uint32_t x0 = b * 16U;
@@ -581,16 +649,25 @@ static int decode_block16(s5rv_codec_t codec,
                 }
             } else {
                 if (h > bits + 1U) return -4;
-                if (!br_get(&br, bits, &v[0])) return -3;
-                if (!br_get(&br, bits, &v[1])) return -3;
-                for (uint32_t i = 2U; i < z; i++) {
+                uint32_t i0 = 0U;
+                if (!xblk) {
+                    if (!br_get(&br, bits, &v[0])) return -3;
+                    if (!br_get(&br, bits, &v[1])) return -3;
+                    i0 = 2U;
+                }
+                for (uint32_t i = i0; i < z; i++) {
                     uint32_t u = 0;
                     if (!br_get(&br, h, &u)) return -3;
                     int32_t d = (int32_t)((u >> 1) ^ (uint32_t)(-(int32_t)(u & 1U)));
-                    int32_t s = (int32_t)v[i - 2U] + d;
+                    int32_t pred = (i >= 2U) ? (int32_t)v[i - 2U] : (int32_t)(i == 0U ? pv0 : pv1);
+                    int32_t s = pred + d;
                     if (s < 0 || (uint32_t)s > max_code) return -5;
                     v[i] = (uint32_t)s;
                 }
+            }
+            if (z >= 2U) {
+                pv0 = v[z - 2U];
+                pv1 = v[z - 1U];
             }
 
             if (codec == S5RV_CODEC_LOG8_DPCM) {
@@ -623,7 +700,7 @@ static void sample_stats_u16(const uint16_t *src_u16, uint32_t width, uint32_t h
             uint32_t p12 = (uint32_t)(row[x] >> 4);
             st->hist16[hlut[p12] >> 2]++;
             samples++;
-            if (p12 >= 4048U) clipped++;
+            if (p12 >= S5RV_CLIP_12B) clipped++;
             if (p12 > peak) peak = p12;
         }
     }
@@ -646,7 +723,7 @@ static void sample_stats_hw12p(const uint8_t *src, uint32_t width, uint32_t heig
             uint32_t p12 = (uint32_t)p[0] | (((uint32_t)p[1] & 0x0FU) << 8);
             st->hist16[hlut[p12] >> 2]++;
             samples++;
-            if (p12 >= 4048U) clipped++;
+            if (p12 >= S5RV_CLIP_12B) clipped++;
             if (p12 > peak) peak = p12;
         }
     }
@@ -758,10 +835,38 @@ size_t s5rv_codec_encode_ex(s5rv_codec_t codec,
         codec == S5RV_CODEC_LOG9_DPCM ||
         codec == S5RV_CODEC_LOG7_DPCM ||
         codec == S5RV_CODEC_LOG6_DPCM) {
-        return encode_block16(codec, src_u16, width, height, row_stride_bytes, out, out_cap, stats_out);
+        return encode_block16(codec, false, src_u16, width, 0U, height, row_stride_bytes, out, out_cap, stats_out, true);
     }
 
     return 0;
+}
+
+bool s5rv_codec_is_dpcm(s5rv_codec_t codec)
+{
+    return codec == S5RV_CODEC_LOSSLESS12 || codec == S5RV_CODEC_LOG8_DPCM || codec == S5RV_CODEC_LOG9_DPCM ||
+           codec == S5RV_CODEC_LOG7_DPCM || codec == S5RV_CODEC_LOG6_DPCM;
+}
+
+size_t s5rv_codec_row_bound(s5rv_codec_t codec, uint32_t width)
+{
+    if (!s5rv_codec_is_dpcm(codec) || width < 16U || (width & 1U)) return 0;
+    size_t nb = (width + 15U) / 16U;
+    size_t hb = (nb + 1U) / 2U;
+    /* +8: the encoder checks room for a worst-case row before starting it */
+    return hb + ((size_t)width * dpcm_bits_for_codec(codec) + 7U) / 8U + 8U;
+}
+
+size_t s5rv_codec_encode_rows(s5rv_codec_t codec, uint32_t flags,
+                              const uint16_t *src_u16, uint32_t width, uint32_t y0, uint32_t y1,
+                              uint32_t row_stride_bytes,
+                              uint8_t *out, size_t out_cap,
+                              s5rv_exposure_stats_t *stats_out, bool keepalive)
+{
+    if (!g_codec_inited) s5rv_codec_init();
+    if (!src_u16 || !out || !s5rv_codec_is_dpcm(codec) || y1 <= y0 || width < 16U || (width & 1U)) return 0;
+    if (row_stride_bytes < width * 2U) return 0;
+    return encode_block16(codec, (flags & S5RV_FLAG_DPCM_XBLK) != 0U, src_u16, width, y0, y1,
+                          row_stride_bytes, out, out_cap, stats_out, keepalive);
 }
 
 size_t s5rv_codec_encode(s5rv_codec_t codec,
@@ -775,6 +880,13 @@ size_t s5rv_codec_encode(s5rv_codec_t codec,
 int s5rv_codec_decode(s5rv_codec_t codec,
                       const uint8_t *in, size_t in_len,
                       uint16_t *dst_u16, uint32_t width, uint32_t height)
+{
+    return s5rv_codec_decode_ex(codec, 0U, in, in_len, dst_u16, width, height);
+}
+
+int s5rv_codec_decode_ex(s5rv_codec_t codec, uint32_t flags,
+                         const uint8_t *in, size_t in_len,
+                         uint16_t *dst_u16, uint32_t width, uint32_t height)
 {
     if (!g_codec_inited) s5rv_codec_init();
     if (!in || !dst_u16 || !valid_dims(width, height)) return -1;
@@ -816,7 +928,7 @@ int s5rv_codec_decode(s5rv_codec_t codec,
         codec == S5RV_CODEC_LOG9_DPCM ||
         codec == S5RV_CODEC_LOG7_DPCM ||
         codec == S5RV_CODEC_LOG6_DPCM) {
-        return decode_block16(codec, in, in_len, dst_u16, width, height);
+        return decode_block16(codec, (flags & S5RV_FLAG_DPCM_XBLK) != 0U, in, in_len, dst_u16, width, height);
     }
 
     return -1;
