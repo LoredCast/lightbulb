@@ -258,14 +258,14 @@ bool BeginCard(const char* id, ImVec2 size, bool highlight) {
 }
 void EndCard() { ImGui::EndChild(); }
 
-bool SegmentedTabs(const char* id, const std::vector<const char*>& labels, int* current, float height) {
+bool SegmentedTabs(const char* id, const std::vector<const char*>& labels, int* current, float height, float gap) {
   ImGui::PushID(id);
   bool changed = false;
   float sc = ImGui::GetStyle().FontScaleDpi;
   auto* dl = ImGui::GetWindowDrawList();
   ImGui::PushFont(fonts().bold, size::Body + 1);
   for (int i = 0; i < int(labels.size()); ++i) {
-    if (i) ImGui::SameLine(0, 28 * sc);
+    if (i) ImGui::SameLine(0, gap > 0 ? gap : 28 * sc);
     ImVec2 ts = ImGui::CalcTextSize(labels[i]);
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::PushID(i);

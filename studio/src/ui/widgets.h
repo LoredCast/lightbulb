@@ -43,7 +43,7 @@ void Progress(float fraction, ImVec2 size, const char* overlay = nullptr);
 // Layout
 bool BeginCard(const char* id, ImVec2 size = {0, 0}, bool highlight = false);
 void EndCard();
-bool SegmentedTabs(const char* id, const std::vector<const char*>& labels, int* current, float height);
+bool SegmentedTabs(const char* id, const std::vector<const char*>& labels, int* current, float height, float gap = 0);
 bool Segmented(const char* id, const std::vector<const char*>& labels, int* current);
 float RightAlign(float width);  // moves the cursor so `width` ends at the right edge
 

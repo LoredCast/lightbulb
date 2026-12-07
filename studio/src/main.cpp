@@ -106,9 +106,12 @@ struct TouchScroll {
   std::vector<Sample> samples;
   Uint64 glide_t = 0;
 
+  // The nearest window a finger may scroll: windows that refuse the mouse wheel
+  // (cards, the root with its pinned header and footer) refuse a finger too.
   static ImGuiWindow* scrollable(ImGuiWindow* w) {
-    while (w && w->ScrollMax.y <= 0 && (w->Flags & ImGuiWindowFlags_ChildWindow)) w = w->ParentWindow;
-    return w && w->ScrollMax.y > 0 ? w : nullptr;
+    auto can = [](ImGuiWindow* x) { return x->ScrollMax.y > 0 && !(x->Flags & ImGuiWindowFlags_NoScrollWithMouse); };
+    while (w && !can(w) && (w->Flags & ImGuiWindowFlags_ChildWindow)) w = w->ParentWindow;
+    return w && can(w) ? w : nullptr;
   }
   bool moving() const { return pressed || velocity != 0; }
 
@@ -418,7 +421,7 @@ int main(int argc, char** argv) {
     constexpr int kActiveWait = 16;
 #endif
     bool done = false;
-    int frame = 0;
+    int frame = 0, idle_run = 0;
     int follow_up = 3;  // frames still to draw right away
     Uint64 start = SDL_GetTicks();
     while (!done) {
@@ -447,7 +450,9 @@ int main(int argc, char** argv) {
       fr.render();
       ++frame;
       if (ImGui::GetCurrentContext()->InputEventsQueue.Size > 0) follow_up = std::max(follow_up, 2);  // a fast click spans frames
-      if (!args.screenshot.empty() && frame >= args.frames && (app.idle() || SDL_GetTicks() - start > 8000)) {
+      // A job's result is applied on the frame after it ends: wait until a few frames in a row were idle.
+      idle_run = app.idle() ? idle_run + 1 : 0;
+      if (!args.screenshot.empty() && frame >= args.frames && (idle_run >= 3 || SDL_GetTicks() - start > 8000)) {
         int fw = 0, fh = 0;
         SDL_GetWindowSizeInPixels(window, &fw, &fh);
         if (!lb::ui::save_framebuffer_png(args.screenshot, fw, fh)) {
