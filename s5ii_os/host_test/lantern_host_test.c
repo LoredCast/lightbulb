@@ -773,6 +773,99 @@ int main(int argc, char **argv)
             CHECK(frames_decode, "RAW LAB: STREAM frames are cross-block DPCM, band-encoded, and decode cleanly");
         }
 
+        /* S5RAW 2 codec suite: LOSSLESS10 (10-bit bit-exact), S5R2_LL12 (12-bit bit-exact),
+         * noise-matched S5R2_HQ/STD/CMP/V30, 3-band equivalence, raw-slice escape, truncation safety,
+         * and full STREAM recording in LOSSLESS10 + S5R2_STD smooth AUTO! */
+        {
+            const uint32_t W = 256U, H = 132U;
+            static uint16_t s5_src[256U * 132U];
+            static uint16_t s5_dec[256U * 132U];
+            static uint8_t  s5_enc[256U * 132U * 3U];
+            static uint8_t  s5_band[256U * 132U * 3U];
+            uint32_t rng = 0x12345678U;
+            for (uint32_t y = 0; y < H; y++) {
+                for (uint32_t x = 0; x < W; x++) {
+                    rng = rng * 1664525U + 1013904223U;
+                    uint32_t base = 512U + ((x * 200U + y * 120U) & 0xEFFFU);
+                    int32_t noise = (int32_t)((rng >> 24) & 31U) - 16;
+                    int32_t val = (int32_t)base + noise;
+                    if (val < 0) val = 0;
+                    if (val > 65535) val = 65535;
+                    s5_src[y * W + x] = (uint16_t)val;
+                }
+            }
+
+            /* 1) Bit-exact 10-bit LOSSLESS10 */
+            s5rv_exposure_stats_t st10;
+            size_t n10 = s5rv_codec_encode_ex(S5RV_CODEC_LOSSLESS10, s5_src, W, H, W * 2U, s5_enc, sizeof(s5_enc), &st10);
+            int rc10 = s5rv_codec_decode_ex(S5RV_CODEC_LOSSLESS10, 0U, s5_enc, n10, s5_dec, W, H);
+            bool exact10 = (n10 > 0U && n10 < (size_t)W * H * 2U && rc10 == 0);
+            for (size_t i = 0; exact10 && i < (size_t)W * H; i++) {
+                if (s5_dec[i] != (uint16_t)((s5_src[i] >> 6) << 6)) exact10 = false;
+            }
+            CHECK(exact10 && st10.sample_count > 0U, "S5RAW2: LOSSLESS10 10-bit compressed RAW round-trips bit-exact with fused stats");
+
+            /* 2) Bit-exact 12-bit S5R2_LL12 + 3-band parallel equivalence */
+            size_t n12 = s5rv_codec_encode_ex(S5RV_CODEC_S5R2_LL12, s5_src, W, H, W * 2U, s5_enc, sizeof(s5_enc), NULL);
+            int rc12 = s5rv_codec_decode_ex(S5RV_CODEC_S5R2_LL12, 0U, s5_enc, n12, s5_dec, W, H);
+            bool exact12 = (n12 > 0U && rc12 == 0);
+            for (size_t i = 0; exact12 && i < (size_t)W * H; i++) {
+                if (s5_dec[i] != (uint16_t)((s5_src[i] >> 4) << 4)) exact12 = false;
+            }
+            size_t bpos = 0U;
+            for (uint32_t b = 0; b < 3U; b++) {
+                uint32_t y0 = (uint32_t)(((uint64_t)H * b / 3U) & ~1ULL);
+                uint32_t y1 = (b == 2U) ? H : (uint32_t)(((uint64_t)H * (b + 1U) / 3U) & ~1ULL);
+                size_t bn = s5rv_codec_encode_rows(S5RV_CODEC_S5R2_LL12, 0U, s5_src, W, y0, y1, W * 2U,
+                                                   s5_band + bpos, sizeof(s5_band) - bpos, NULL, false);
+                if (bn == 0U) exact12 = false;
+                bpos += bn;
+            }
+            int rc12_b = s5rv_codec_decode_ex(S5RV_CODEC_S5R2_LL12, 0U, s5_band, bpos, s5_dec, W, H);
+            for (size_t i = 0; exact12 && i < (size_t)W * H; i++) {
+                if (s5_dec[i] != (uint16_t)((s5_src[i] >> 4) << 4)) exact12 = false;
+            }
+            CHECK(exact12 && rc12_b == 0, "S5RAW2: S5R2_LL12 12-bit lossless + 3-core band encode decode bit-exact");
+
+            /* 3) Noise-matched lossy ratios: HQ (0.75s), STD (1.0s), CMP (1.5s), V30 (2.0s) monotonic sizes */
+            static const s5rv_codec_t lcodecs[4] = {
+                S5RV_CODEC_S5R2_HQ, S5RV_CODEC_S5R2_STD, S5RV_CODEC_S5R2_CMP, S5RV_CODEC_S5R2_V30
+            };
+            size_t lsizes[4] = { 0, 0, 0, 0 };
+            bool lossy_ok = true;
+            for (int ci = 0; ci < 4; ci++) {
+                lsizes[ci] = s5rv_codec_encode_ex(lcodecs[ci], s5_src, W, H, W * 2U, s5_enc, sizeof(s5_enc), NULL);
+                if (lsizes[ci] == 0U || s5rv_codec_decode_ex(lcodecs[ci], 0U, s5_enc, lsizes[ci], s5_dec, W, H) != 0)
+                    lossy_ok = false;
+            }
+            CHECK(lossy_ok && lsizes[0] >= lsizes[1] && lsizes[1] >= lsizes[2] && lsizes[2] >= lsizes[3],
+                  "S5RAW2: Noise-matched HQ/STD/CMP/V30 decode cleanly with monotonic compression ratios");
+
+            /* 4) Truncation rejection & raw-slice fallback on incompressible white noise */
+            bool trunc_rej = (s5rv_codec_decode_ex(S5RV_CODEC_LOSSLESS10, 0U, s5_enc, lsizes[3] / 2U, s5_dec, W, H) < 0);
+            for (size_t i = 0; i < (size_t)W * H; i++) {
+                rng = rng * 1664525U + 1013904223U;
+                s5_src[i] = (uint16_t)(rng >> 16);
+            }
+            size_t n_rnd = s5rv_codec_encode_ex(S5RV_CODEC_LOSSLESS10, s5_src, W, H, W * 2U, s5_enc, sizeof(s5_enc), NULL);
+            int rc_rnd = s5rv_codec_decode_ex(S5RV_CODEC_LOSSLESS10, 0U, s5_enc, n_rnd, s5_dec, W, H);
+            bool rnd_exact = (n_rnd > 0U && n_rnd <= s5rv_codec_bound(S5RV_CODEC_LOSSLESS10, W, H) && rc_rnd == 0);
+            for (size_t i = 0; rnd_exact && i < (size_t)W * H; i++) {
+                if (s5_dec[i] != (uint16_t)((s5_src[i] >> 6) << 6)) rnd_exact = false;
+            }
+            CHECK(trunc_rej && rnd_exact, "S5RAW2: rejects truncated payloads and raw-slice escape preserves random noise bit-exact");
+
+            /* 5) Full STREAM recorder in LOSSLESS10 (FULL OG) and S5R2_STD smooth AUTO */
+            lantern_raw_rec_cfg_t c10 = { S5RV_CODEC_LOSSLESS10, S5RV_CROP_FULL, S5RV_REC_STREAM, 0U, 3U, 0ULL, 1U, 0U };
+            lantern_raw_rec_result_t r10;
+            CHECK(kern_raw_record(&c10, &r10, NULL, NULL) == 0 && r10.frames_recorded == 3U,
+                  "S5RAW2: STREAM recorder captured 3 LOSSLESS10 Open Gate frames cleanly");
+            lantern_raw_rec_cfg_t ca = { S5RV_CODEC_S5R2_STD, S5RV_CROP_FULL, S5RV_REC_STREAM, 0U, 3U, 0ULL, 1U, 1U };
+            lantern_raw_rec_result_t ra;
+            CHECK(kern_raw_record(&ca, &ra, NULL, NULL) == 0 && ra.frames_recorded == 3U,
+                  "S5RAW2: STREAM recorder captured 3 S5R2_STD smooth-AUTO Open Gate frames cleanly");
+        }
+
         /* Seamless automatic segment splitting + read-only Audio-In probe */
         lantern_raw_rec_cfg_t split_cfg = { S5RV_CODEC_RAW16, S5RV_CROP_FULL, S5RV_REC_STREAM, 0U, 6U, 20000ULL };
         lantern_raw_rec_result_t split_res;

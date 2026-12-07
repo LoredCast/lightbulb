@@ -10,8 +10,20 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#if !defined(__ANDROID__) && !defined(_WIN32)
+#include <csignal>
+#include <sys/wait.h>
+#include <unistd.h>
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 #include "core/card_io.h"
+#include "core/log.h"
+#include "platform/platform.h"
 #include "imgui.h"
 #include "ui/theme.h"
 #include "ui/widgets.h"
@@ -863,6 +875,144 @@ void App::pick_raw_clip() {
   });
 }
 
+fs::path App::vdng_binary() const {
+#ifdef __ANDROID__
+  return {};
+#else
+  fs::path exe = platform::executable_dir();
+#ifdef _WIN32
+  const char* name = "lightbulb-vdng.exe";
+#else
+  const char* name = "lightbulb-vdng";
+#endif
+  for (auto p : {exe / name, exe / ".." / "bin" / name}) {
+    std::error_code ec;
+    if (fs::exists(p, ec)) return p;
+  }
+  return {};
+#endif
+}
+
+void App::vdng_unmount() {
+#if defined(__ANDROID__)
+  return;
+#elif defined(_WIN32)
+  if (vdng_proc_handle_ != -1) {
+    HANDLE h = reinterpret_cast<HANDLE>(static_cast<intptr_t>(vdng_proc_handle_));
+    TerminateProcess(h, 0);
+    WaitForSingleObject(h, 2000);
+    CloseHandle(h);
+    vdng_proc_handle_ = -1;
+  }
+  vdng_mounted_ = false;
+  vdng_status_.clear();
+#else
+  if (!vdng_mount_dir_.empty() && vdng_mounted_) {
+    std::string m = vdng_mount_dir_.string();
+#if defined(__APPLE__)
+    (void)platform::run_process({"umount", m}, {}, std::chrono::milliseconds(3000));
+#else
+    if (!platform::run_process({"fusermount3", "-u", m}, {}, std::chrono::milliseconds(3000))) {
+      (void)platform::run_process({"fusermount", "-u", m}, {}, std::chrono::milliseconds(3000));
+    }
+#endif
+  }
+  if (vdng_proc_handle_ > 0) {
+    pid_t pid = static_cast<pid_t>(vdng_proc_handle_);
+    ::kill(pid, SIGTERM);
+    int st = 0;
+    for (int i = 0; i < 20; ++i) {
+      if (::waitpid(pid, &st, WNOHANG) != 0) break;
+      ::usleep(50000);
+    }
+    vdng_proc_handle_ = -1;
+  }
+  vdng_mounted_ = false;
+  vdng_status_.clear();
+#endif
+}
+
+void App::vdng_mount(const fs::path& source_dir, const fs::path& mount_dir) {
+#if defined(__ANDROID__)
+  (void)source_dir; (void)mount_dir;
+  return;
+#else
+  vdng_unmount();
+  fs::path bin = vdng_binary();
+  if (bin.empty()) {
+#if defined(_WIN32)
+    vdng_status_ = "lightbulb-vdng.exe not found (install WinFsp and rebuild Studio)";
+#elif defined(__APPLE__)
+    vdng_status_ = "lightbulb-vdng not found (install macFUSE and rebuild Studio)";
+#else
+    vdng_status_ = "lightbulb-vdng not found (install fuse3 and rebuild Studio)";
+#endif
+    return;
+  }
+  static const char* kFmts[] = {"12", "lj92-12", "lj92-10", "16", "8"};
+  const char* fmt = kFmts[std::clamp(vdng_format_idx_, 0, 4)];
+  std::error_code ec;
+#if !defined(_WIN32)
+  fs::create_directories(mount_dir, ec);
+  if (ec) {
+    vdng_status_ = "Could not create mount folder: " + ec.message();
+    return;
+  }
+  pid_t pid = ::fork();
+  if (pid < 0) {
+    vdng_status_ = "Could not spawn lightbulb-vdng";
+    return;
+  }
+  if (pid == 0) {
+    std::vector<std::string> args = {bin.string(), "--foreground", "--format", fmt};
+    if (!raw_deband_) args.push_back("--no-deband");
+    if (!raw_export_fill_gaps_) args.push_back("--no-fill-gaps");
+    args.push_back(source_dir.string());
+    args.push_back(mount_dir.string());
+    std::vector<char*> argv;
+    for (auto& s : args) argv.push_back(s.data());
+    argv.push_back(nullptr);
+    ::execv(bin.c_str(), argv.data());
+    ::_exit(127);
+  }
+  vdng_proc_handle_ = static_cast<int64_t>(pid);
+  // Brief check that FUSE mounted cleanly without exiting immediately
+  ::usleep(250000);
+  int st = 0;
+  if (::waitpid(pid, &st, WNOHANG) != 0) {
+    vdng_proc_handle_ = -1;
+    vdng_mounted_ = false;
+    vdng_status_ = "Mount exited early (is fuse3 / macFUSE available and mount folder empty?)";
+    return;
+  }
+  vdng_mount_dir_ = mount_dir;
+  vdng_mounted_ = true;
+  vdng_status_ = "Mounted (" + std::string(fmt) + ")";
+  log_ok("Virtual CinemaDNG mounted at " + mount_dir.string());
+#else
+  std::string cmd = "\"" + bin.string() + "\" --foreground --format " + fmt;
+  if (!raw_deband_) cmd += " --no-deband";
+  if (!raw_export_fill_gaps_) cmd += " --no-fill-gaps";
+  cmd += " \"" + source_dir.string() + "\" \"" + mount_dir.string() + "\"";
+  STARTUPINFOA si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  std::vector<char> buf(cmd.begin(), cmd.end());
+  buf.push_back('\0');
+  if (!CreateProcessA(nullptr, buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    vdng_status_ = "Could not start lightbulb-vdng.exe (is WinFsp installed?)";
+    return;
+  }
+  CloseHandle(pi.hThread);
+  vdng_proc_handle_ = static_cast<int64_t>(reinterpret_cast<intptr_t>(pi.hProcess));
+  vdng_mount_dir_ = mount_dir;
+  vdng_mounted_ = true;
+  vdng_status_ = "Mounted (" + std::string(fmt) + ")";
+  log_ok("Virtual CinemaDNG mounted at " + mount_dir.string());
+#endif
+#endif
+}
+
 void App::draw_raw_fullscreen() {
   if (!raw_clip_ || raw_gl_tex_ == 0 || raw_gl_w_ == 0 || raw_gl_h_ == 0) {
     raw_fullscreen_ = false;
@@ -1571,7 +1721,10 @@ void App::tab_raw() {
   if (raw_clip_) {
     const auto& info = raw_clip_->info;
     int n_sel = std::max(1, raw_trim_out_ - raw_trim_in_ + 1);
-    uint64_t est_bytes = static_cast<uint64_t>(n_sel) * info.width * info.height * 2ULL;
+    double bpp_est = raw_export_dng_lj92_
+                         ? (raw_export_dng_bits_ == 10 ? 0.42 : 0.58)
+                         : (raw_export_dng_bits_ == 8 ? 1.0 : (raw_export_dng_bits_ == 12 ? 1.5 : 2.0));
+    uint64_t est_bytes = static_cast<uint64_t>(static_cast<double>(n_sel) * info.width * info.height * bpp_est);
 
     if (ImGui::BeginTable("##exp_spec", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoPadOuterX)) {
       ImGui::TableNextRow();
@@ -1645,22 +1798,35 @@ void App::tab_raw() {
     VSpace(6);
     {
       const double mpx = static_cast<double>(info.width) * info.height / 1e6;
-      char l16[64], l12[64], l8[64];
-      std::snprintf(l16, sizeof(l16), "16-bit (%.1f MB/frame, any app)", mpx * 2.0);
-      std::snprintf(l12, sizeof(l12), "12-bit packed (%.1f MB/frame, same picture)", mpx * 1.5);
-      std::snprintf(l8, sizeof(l8), "8-bit LOG + table (%.1f MB/frame, as recorded)", mpx);
-      const char* kDepth[] = {l16, l12, l8};
-      int di = raw_export_dng_bits_ == 12 ? 1 : (raw_export_dng_bits_ == 8 ? 2 : 0);
-      TextSmallDim("DNG Sample Depth");
+      char l_lj12[80], l_lj10[80], l12[80], l16[80], l8[80];
+      std::snprintf(l_lj12, sizeof(l_lj12), "12-bit LJ92 compressed (~%.1f MB/f, Blackmagic CinemaDNG)", mpx * 0.58);
+      std::snprintf(l_lj10, sizeof(l_lj10), "10-bit LJ92 compressed (~%.1f MB/f, exact for LOSSLESS10)", mpx * 0.42);
+      std::snprintf(l12,    sizeof(l12),    "12-bit packed (%.1f MB/f, uncompressed, exact)", mpx * 1.5);
+      std::snprintf(l16,    sizeof(l16),    "16-bit uncompressed (%.1f MB/f, maximum compat)", mpx * 2.0);
+      std::snprintf(l8,     sizeof(l8),     "8-bit LOG + table (%.1f MB/f, as recorded)", mpx);
+      const char* kDepth[] = {l_lj12, l_lj10, l12, l16, l8};
+      int di = 0;
+      if (raw_export_dng_lj92_ && raw_export_dng_bits_ == 12) di = 0;
+      else if (raw_export_dng_lj92_ && raw_export_dng_bits_ == 10) di = 1;
+      else if (!raw_export_dng_lj92_ && raw_export_dng_bits_ == 12) di = 2;
+      else if (!raw_export_dng_lj92_ && raw_export_dng_bits_ == 16) di = 3;
+      else if (!raw_export_dng_lj92_ && raw_export_dng_bits_ == 8) di = 4;
+      TextSmallDim("CinemaDNG Format");
       if (ImGui::IsItemHovered())
-        Tooltip("16-bit: works everywhere.\n"
-                "12-bit: a quarter smaller; every codec but RAW16 records 12 bits, so nothing is lost.\n"
-                "8-bit: half the size; stores the LOG8/LOG7/LOG6 codes as recorded with a LinearizationTable "
-                "(no de-band). Other codecs are written as 12-bit.");
+        Tooltip("12-bit LJ92: Lossless JPEG (TIFF Compression 7), the exact Blackmagic CinemaDNG format — 50-70%% smaller and bit-exact for Resolve/Premiere/ACR.\n"
+                "10-bit LJ92: Lossless 10-bit JPEG — bit-exact for LOSSLESS10 recordings.\n"
+                "12-bit packed: Uncompressed 12-bit, 25%% smaller than 16-bit.\n"
+                "16-bit uncompressed: Baseline format supported everywhere.\n"
+                "8-bit LOG + table: Stores LOG8/7/6 codes as recorded with LinearizationTable.");
       ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-      if (ImGui::Combo("##dng_bits", &di, kDepth, 3)) {
-        raw_export_dng_bits_ = di == 1 ? 12 : (di == 2 ? 8 : 16);
+      if (ImGui::Combo("##dng_bits", &di, kDepth, 5)) {
+        if (di == 0)      { raw_export_dng_bits_ = 12; raw_export_dng_lj92_ = true; }
+        else if (di == 1) { raw_export_dng_bits_ = 10; raw_export_dng_lj92_ = true; }
+        else if (di == 2) { raw_export_dng_bits_ = 12; raw_export_dng_lj92_ = false; }
+        else if (di == 3) { raw_export_dng_bits_ = 16; raw_export_dng_lj92_ = false; }
+        else              { raw_export_dng_bits_ = 8;  raw_export_dng_lj92_ = false; }
         settings_.raw_export_dng_bits = raw_export_dng_bits_;
+        settings_.raw_export_dng_lj92 = raw_export_dng_lj92_;
         save_settings();
       }
     }
@@ -1686,6 +1852,7 @@ void App::tab_raw() {
       opt.write_audio = raw_export_audio_;
       opt.fill_gaps = raw_export_fill_gaps_;
       opt.dng_bits = static_cast<uint8_t>(raw_export_dng_bits_);
+      opt.dng_lj92 = raw_export_dng_lj92_;
       opt.deband = raw_deband_;
       opt.wb_gain_r = raw_preview_.wb_gain_r;  // what the player shows is what Resolve gets as shot
       opt.wb_gain_b = raw_preview_.wb_gain_b;
@@ -1705,6 +1872,7 @@ void App::tab_raw() {
         opt.write_audio = raw_export_audio_;
         opt.fill_gaps = raw_export_fill_gaps_;
         opt.dng_bits = static_cast<uint8_t>(raw_export_dng_bits_);
+        opt.dng_lj92 = raw_export_dng_lj92_;
         opt.deband = raw_deband_;
         opt.wb_gain_r = raw_preview_.wb_gain_r;
         opt.wb_gain_b = raw_preview_.wb_gain_b;
@@ -1734,6 +1902,63 @@ void App::tab_raw() {
     TextSmallWrappedDim("Select a clip from the library or open a .BIN file to configure and export a DaVinci Resolve-ready Panasonic DC-S5M2 CinemaDNG 1.4 sequence.");
   }
   EndCard();
+
+#ifndef __ANDROID__
+  // =========================================================================
+  // 2B. VIRTUAL CINEMADNG MOUNT (Linux FUSE3 / macOS macFUSE / Windows WinFsp)
+  // =========================================================================
+  VSpace(10);
+  SectionLabel("VIRTUAL CINEMADNG MOUNT (ZERO DISK COPY)");
+  BeginCard("raw_vdng", {0, 0});
+  TextSmallWrappedDim("Mounts .BIN masters directly as virtual CinemaDNG folders + Broadcast WAVs so DaVinci Resolve grades straight from compact clips without duplicating DNGs on disk.");
+  VSpace(6);
+  {
+    static const char* kVdngFmts[] = {
+        "12-bit packed (instant browse, O(1) stat)",
+        "12-bit LJ92 (Blackmagic lossless JPEG)",
+        "10-bit LJ92 (lossless 10-bit JPEG)",
+        "16-bit uncompressed (instant browse)",
+        "8-bit LOG + table (instant browse)",
+    };
+    TextSmallDim("Virtual DNG Format");
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    ImGui::Combo("##vdng_fmt", &vdng_format_idx_, kVdngFmts, 5);
+  }
+  VSpace(6);
+  {
+    fs::path src_dir;
+    if (card) src_dir = card->vol.mount;
+    else if (raw_clip_) src_dir = raw_clip_->info.path.parent_path();
+    bool have_bin = !vdng_binary().empty();
+    if (!vdng_mounted_) {
+      const char* why = !have_bin ? "lightbulb-vdng helper not built (install fuse3 / macFUSE / WinFsp)"
+                      : src_dir.empty() ? "Insert SD card or open a .BIN clip first" : nullptr;
+      if (SecondaryButton("Mount Virtual DNG Folder...", {0, 0}, !why, why)) {
+        fs::path def_mnt = platform::data_dir() / "VirtualDNG";
+        vdng_mount(src_dir, def_mnt);
+      }
+      Flow(ButtonWidth("Choose Mount Folder..."));
+      if (SecondaryButton("Choose Mount Folder...", {0, 0}, !why, why)) {
+        folder_picked([src_dir](App& a, std::string picked) {
+          if (!picked.empty()) a.vdng_mount(src_dir, fs::path(picked));
+        });
+      }
+    } else {
+      TextColored(col::Ok, "Mounted: %s", vdng_mount_dir_.string().c_str());
+      VSpace(4);
+      if (PrimaryButton("Open Mounted Folder")) platform::reveal_in_file_manager(vdng_mount_dir_);
+      Flow(ButtonWidth("Copy Path"));
+      if (SecondaryButton("Copy Path")) copy_text(vdng_mount_dir_.string(), "virtual DNG mount path");
+      Flow(ButtonWidth("Unmount"));
+      if (DangerButton("Unmount")) vdng_unmount();
+    }
+    if (!vdng_status_.empty() && !vdng_mounted_) {
+      VSpace(4);
+      TextColored(col::Warn, "%s", vdng_status_.c_str());
+    }
+  }
+  EndCard();
+#endif
 
   // =========================================================================
   // 3. SCIENTIFIC TELEMETRY TABLE & FRAME PACING FIGURE

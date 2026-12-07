@@ -89,6 +89,7 @@ endif()
 # Core: pure C++ (no UI, no SDL). Everything testable lives here.
 # ---------------------------------------------------------------------------
 add_library(lb_core STATIC
+  ../s5ii_os/kernel/s5raw2_codec.c
   src/core/catalog.cpp
   src/core/modes.cpp
   src/core/camera_modes.cpp
@@ -100,8 +101,10 @@ add_library(lb_core STATIC
   src/core/native_boot.cpp
   src/core/camera.cpp
   src/core/sd_card.cpp
+  src/core/lj92.cpp
   src/core/raw_dng.cpp
   src/core/raw_prefetch.cpp
+  src/core/virtual_dng.cpp
   src/core/bulbcfg.cpp
   src/core/sha256.cpp
   src/core/support_bundle.cpp
@@ -111,7 +114,8 @@ add_library(lb_core STATIC
   src/core/jobs.cpp
   src/core/log.cpp
   ${LB_PLATFORM_SOURCES})
-target_include_directories(lb_core PUBLIC src third_party)
+target_include_directories(lb_core PUBLIC src third_party ../s5ii_os/include)
+target_compile_definitions(lb_core PRIVATE LB_STUDIO_BUILD)
 
 # Native USB (libusb-1.0). Without it the app still builds and uses the Python helper.
 if(WIN32)
@@ -230,6 +234,61 @@ if(NOT ANDROID AND NOT WIN32 AND NOT APPLE)
   install(TARGETS lightbulb-studio RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   install(FILES helper/lb_usb_helper.py DESTINATION ${CMAKE_INSTALL_DATADIR}/lightbulb-studio)
   install(FILES packaging/linux/org.s5iiunlock.LightbulbStudio.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+endif()
+
+# ---------------------------------------------------------------------------
+# Virtual CinemaDNG Mount Daemon (Linux FUSE3/2, macOS macFUSE, Windows WinFsp)
+# ---------------------------------------------------------------------------
+option(LB_BUILD_VDNG "Build the lightbulb-vdng Virtual CinemaDNG filesystem helper" ON)
+if(LB_BUILD_VDNG AND NOT ANDROID)
+  set(LB_HAVE_FUSE OFF)
+  if(WIN32)
+    set(WINFSP_ROOT "$ENV{ProgramFiles\(x86\)}/WinFsp" CACHE PATH "WinFsp installation directory")
+    find_path(WINFSP_INCLUDE_DIR fuse.h PATHS "${WINFSP_ROOT}/inc/fuse" "C:/Program Files (x86)/WinFsp/inc/fuse")
+    find_library(WINFSP_LIBRARY NAMES winfsp-x64 winfsp-x86 PATHS "${WINFSP_ROOT}/lib" "C:/Program Files (x86)/WinFsp/lib")
+    if(WINFSP_INCLUDE_DIR AND WINFSP_LIBRARY)
+      add_executable(lightbulb-vdng src/vdng/vdng_main.cpp)
+      target_include_directories(lightbulb-vdng PRIVATE "${WINFSP_INCLUDE_DIR}")
+      target_link_libraries(lightbulb-vdng PRIVATE lb_core "${WINFSP_LIBRARY}")
+      set(LB_HAVE_FUSE ON)
+      message(STATUS "Virtual CinemaDNG (lightbulb-vdng): WinFsp")
+    endif()
+  elseif(APPLE)
+    find_path(MACFUSE_INCLUDE_DIR fuse.h PATHS /usr/local/include/fuse /opt/homebrew/include/fuse /Library/Frameworks/macFUSE.framework/Headers)
+    find_library(MACFUSE_LIBRARY NAMES fuse macfuse PATHS /usr/local/lib /opt/homebrew/lib /Library/Frameworks)
+    if(MACFUSE_INCLUDE_DIR AND MACFUSE_LIBRARY)
+      add_executable(lightbulb-vdng src/vdng/vdng_main.cpp)
+      target_include_directories(lightbulb-vdng PRIVATE "${MACFUSE_INCLUDE_DIR}")
+      target_link_libraries(lightbulb-vdng PRIVATE lb_core "${MACFUSE_LIBRARY}")
+      set(LB_HAVE_FUSE ON)
+      message(STATUS "Virtual CinemaDNG (lightbulb-vdng): macFUSE")
+    endif()
+  else()
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+      pkg_check_modules(FUSE3 IMPORTED_TARGET fuse3)
+      if(FUSE3_FOUND)
+        add_executable(lightbulb-vdng src/vdng/vdng_main.cpp)
+        target_compile_definitions(lightbulb-vdng PRIVATE LB_VDNG_FUSE3)
+        target_link_libraries(lightbulb-vdng PRIVATE lb_core PkgConfig::FUSE3)
+        set(LB_HAVE_FUSE ON)
+        message(STATUS "Virtual CinemaDNG (lightbulb-vdng): libfuse3")
+      else()
+        pkg_check_modules(FUSE2 IMPORTED_TARGET fuse)
+        if(FUSE2_FOUND)
+          add_executable(lightbulb-vdng src/vdng/vdng_main.cpp)
+          target_link_libraries(lightbulb-vdng PRIVATE lb_core PkgConfig::FUSE2)
+          set(LB_HAVE_FUSE ON)
+          message(STATUS "Virtual CinemaDNG (lightbulb-vdng): libfuse2")
+        endif()
+      endif()
+    endif()
+  endif()
+  if(LB_HAVE_FUSE AND NOT WIN32 AND NOT APPLE)
+    install(TARGETS lightbulb-vdng RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  elseif(NOT LB_HAVE_FUSE)
+    message(STATUS "Virtual CinemaDNG (lightbulb-vdng): skipped (install fuse3 / macFUSE / WinFsp to enable)")
+  endif()
 endif()
 
 if(NOT ANDROID)

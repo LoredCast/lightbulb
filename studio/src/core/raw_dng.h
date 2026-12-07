@@ -168,10 +168,14 @@ struct RawExportOptions {
   float wb_gain_r = 0, wb_gain_b = 0;    // white balance written as AsShotNeutral; 0 = daylight
   bool fill_gaps = true;                 // repeat the last frame over dropped frames (keeps real time)
   bool write_audio = true;               // write <STEM>.wav (from the clip's audio or its WAV sidecar)
-  // DNG sample depth: 16 = most compatible; 12 = packed, 25% smaller and exact for every codec
-  // but RAW16; 8 = the recorded LOG8/7/6 codes plus a LinearizationTable, half the size and
-  // exact (frames of other codecs fall back to 12).
+  // DNG sample depth:
+  //   12 + dng_lj92=true  : Blackmagic CinemaDNG Lossless JPEG (TIFF Compression=7, 12-bit, ~50-65% smaller, exact!)
+  //   10 + dng_lj92=true  : 10-bit Lossless JPEG (exact for LOSSLESS10, smallest lossless linear DNG)
+  //   16 + dng_lj92=false : Uncompressed 16-bit (baseline, opens everywhere)
+  //   12 + dng_lj92=false : 12-bit packed (25% smaller, exact for every codec except RAW16)
+  //   8  + dng_lj92=false : 8-bit LOG codes + LinearizationTable (half size, exact for LOG8/7/6)
   uint8_t dng_bits = 16;
+  bool dng_lj92 = false;                 // true = Lossless JPEG (LJ92, TIFF Compression = 7)
   bool deband = true;                    // smooth LOG7/LOG6 quantisation steps (16- and 12-bit only)
   bool timecode = true;                  // write SMPTE TimeCodes and ReelName (Resolve's audio sync)
 };
@@ -254,6 +258,36 @@ std::pair<float, float> s5m2_tungsten_gains();
 // threads: the four CFA colours can run in parallel (about 25 MB each for a 3K frame).
 void s5rv_deband(uint16_t* pixels, uint8_t codec_id, uint32_t width, uint32_t height, int threads = 1);
 
+// Build a single CinemaDNG 1.4 frame in memory (used by both disk export and Virtual DNG).
+// Supports 16-bit, 12-bit packed, 10-bit/12-bit/16-bit LJ92 (Compression=7), and 8-bit LOG+LUT.
+struct DngFrameParams {
+  uint32_t width = 0, height = 0;
+  uint16_t black_level = 512;
+  uint16_t white_level = 0;
+  uint8_t  cfa_phase = 0;
+  uint8_t  codec_id = 0;
+  int32_t  fps_num = 24, fps_den = 1;
+  float    wb_gain_r = 0, wb_gain_b = 0;
+  uint8_t  dng_bits = 16;
+  bool     dng_lj92 = false;
+  int64_t  timecode_frame = -1;
+  std::string reel;
+};
+
+// Exact byte size of an uncompressed CinemaDNG frame without decoding pixels (for O(1) Virtual DNG stat).
+uint64_t cinemadng_uncompressed_size(const DngFrameParams& p);
+
+// Materialize a complete CinemaDNG file (uncompressed or LJ92 lossless compressed) in memory.
+Result<std::vector<uint8_t>> build_cinemadng_frame(const DngFrameParams& p,
+                                                   const uint16_t* pixels_u16le,
+                                                   uint8_t* bits_used_out = nullptr);
+
+// Build a Broadcast WAV (RIFF WAVE + EBU Tech 3285 bext + fmt + data) from clip S5AU audio.
+std::vector<uint8_t> build_bwf_wav_header(uint64_t stereo_frames,
+                                          uint32_t sample_rate,
+                                          uint64_t time_reference_samples,
+                                          const std::string& description);
+
 // Write a single DaVinci Resolve-ready Adobe CinemaDNG 1.1 / DNG 1.4 16-bit CFA file.
 Status write_cinemadng_16bit(const std::filesystem::path& path,
                              const uint16_t* pixels_u16le,
@@ -263,6 +297,17 @@ Status write_cinemadng_16bit(const std::filesystem::path& path,
                              int32_t fps_num, int32_t fps_den,
                              float wb_gain_r = 0, float wb_gain_b = 0,
                              uint16_t white_level = 0);
+
+// Write a single Lossless JPEG (LJ92, TIFF Compression = 7) CinemaDNG file (Blackmagic format).
+Status write_cinemadng_lj92(const std::filesystem::path& path,
+                            const uint16_t* pixels_u16le,
+                            uint32_t width, uint32_t height,
+                            uint16_t black_level,
+                            uint8_t cfa_phase,
+                            int32_t fps_num, int32_t fps_den,
+                            uint8_t precision = 12,
+                            float wb_gain_r = 0, float wb_gain_b = 0,
+                            uint16_t white_level = 0);
 
 // Export an S5RV .BIN clip into <out_dir>/<STEM>_CinemaDNG/<STEM>_000000.dng ... + manifest.json
 Result<RawExportReport> export_s5rv_to_cinemadng(const std::filesystem::path& clip_path,

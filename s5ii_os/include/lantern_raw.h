@@ -30,7 +30,13 @@ typedef enum {
     S5RV_CODEC_HW12P      = 6,  /* Hardware 12-bit packed directly from SRO0_P2M (0 ms CPU!) */
     S5RV_CODEC_LOG7_DPCM  = 7,  /* 12->7-bit PWL Lossy RAW + Block-16 DPCM (5:1 Cinema HQ, V30!) */
     S5RV_CODEC_LOG6_DPCM  = 8,  /* 12->6-bit PWL Lossy RAW + Block-16 DPCM (6:1 Compact, V30!) */
-    S5RV_CODEC_COUNT      = 9,
+    S5RV_CODEC_LOSSLESS10 = 9,  /* Bit-exact 10-bit (px >> 6) S5RAW2 MED + adaptive Rice (3-core) */
+    S5RV_CODEC_S5R2_LL12  = 10, /* Bit-exact 12-bit (px >> 4) S5RAW2 MED + adaptive Rice (3-core) */
+    S5RV_CODEC_S5R2_HQ    = 11, /* S5RAW2 noise-matched 0.75 sigma (~5:1 HQ, 3-core) */
+    S5RV_CODEC_S5R2_STD   = 12, /* S5RAW2 noise-matched 1.00 sigma (~6:1 V60 OG, 3-core) */
+    S5RV_CODEC_S5R2_CMP   = 13, /* S5RAW2 noise-matched 1.50 sigma (~7:1 Compact, 3-core) */
+    S5RV_CODEC_S5R2_V30   = 14, /* S5RAW2 noise-matched 2.00 sigma (~8:1 V30 OG, 3-core) */
+    S5RV_CODEC_COUNT      = 15,
 } s5rv_codec_t;
 
 typedef enum {
@@ -51,6 +57,9 @@ typedef enum {
 #define S5RV_FLAG_SPLIT_CONT      (1U << 1)
 #define S5RV_FLAG_AUDIO_CHUNKS    (1U << 2) /* S5AU audio chunks are interleaved with frames */
 #define S5RV_FLAG_DPCM_XBLK       (1U << 3) /* DPCM blocks predict their first pixels from the previous block */
+/* Upper 16 bits of flags passed to s5rv_codec_encode_rows(): optional S5R2 k_x1000 override */
+#define S5RV_FLAG_S5R2_K_SHIFT    16U
+#define S5RV_FLAG_S5R2_K_MASK     0xFFFF0000U
 /* The S5II sensor saturates at ~63995 (16-bit), 3999 in the codecs' 12-bit domain. */
 #define S5RV_CLIP_12B               3984U
 /* Frame header flags (s5rv_frame_hdr_t.flags) */
@@ -132,10 +141,17 @@ typedef struct {
     uint32_t footer_crc32;  /* +0x1C: CRC-32/ISO-HDLC over bytes 0..27 */
 } s5rv_end_hdr_t;
 
+#ifndef __cplusplus
 _Static_assert(sizeof(s5rv_file_hdr_t)  == 64, "s5rv_file_hdr_t must be 64 B");
 _Static_assert(sizeof(s5rv_frame_hdr_t) == 32, "s5rv_frame_hdr_t must be 32 B");
 _Static_assert(sizeof(s5rv_end_hdr_t)   == 32, "s5rv_end_hdr_t must be 32 B");
 _Static_assert(sizeof(s5rv_audio_hdr_t) == 32, "s5rv_audio_hdr_t must be 32 B");
+#else
+static_assert(sizeof(s5rv_file_hdr_t)  == 64, "s5rv_file_hdr_t must be 64 B");
+static_assert(sizeof(s5rv_frame_hdr_t) == 32, "s5rv_frame_hdr_t must be 32 B");
+static_assert(sizeof(s5rv_end_hdr_t)   == 32, "s5rv_end_hdr_t must be 32 B");
+static_assert(sizeof(s5rv_audio_hdr_t) == 32, "s5rv_audio_hdr_t must be 32 B");
+#endif
 
 /* Pure-integer CRC-32/ISO-HDLC (zlib polynomial 0xEDB88320) */
 uint32_t s5rv_crc32(const void *data, size_t len);
