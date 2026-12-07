@@ -40,8 +40,10 @@ void App::tab_start() {
   // ---------------------------------------------------------------- hero
   BeginCard("##hero", {0, 0}, cam_connected_ && cam_.pre.ok);
   if (!cam_checked_) {
+    ImGui::PushFont(fonts().bold, size::Hero);
     Spinner(10);
-    ImGui::SameLine();
+    ImGui::PopFont();
+    ImGui::SameLine(0, 12 * sc);
     Hero("Looking for the camera");
     // The first check can take a few seconds (USB open, then reading status): say which step.
     auto v = jobs_.view();

@@ -9,7 +9,9 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 #include <sstream>
+#include <unordered_map>
 
 #include "nlohmann/json.hpp"
 
@@ -461,6 +463,17 @@ Result<RawClipInfo> inspect_s5rv_clip(const fs::path& clip_path) {
   return info;
 }
 
+namespace {
+struct CachedClipMeta {
+  uint64_t size = 0;
+  int64_t  mtime_ns = 0;
+  std::string wav_path;
+  RawClipInfo info;
+};
+std::mutex g_clip_cache_mu;
+std::unordered_map<std::string, CachedClipMeta> g_clip_cache;
+}  // namespace
+
 std::vector<RawClipInfo> scan_sd_raw_clips(const fs::path& sd_root) {
   std::vector<RawClipInfo> out;
   std::error_code ec;
@@ -473,12 +486,40 @@ std::vector<RawClipInfo> scan_sd_raw_clips(const fs::path& sd_root) {
     std::string up = nm;
     for (auto& ch : up) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
     if (up.rfind("RAW", 0) != 0 || up.size() < 8 || up.substr(up.size() - 4) != ".BIN") continue;
+
+    // Stat-keyed cache: avoid re-seeking hundreds of frames across every RAW*.BIN
+    // on each 2-second SD card poll (eliminates USB SD reader contention & UI freezes!).
+    std::error_code sec;
+    uint64_t fsz = ent.file_size(sec);
+    auto mtime = ent.last_write_time(sec);
+    int64_t mt_ns = sec ? 0 : static_cast<int64_t>(mtime.time_since_epoch().count());
+    fs::path w1 = ent.path(); w1.replace_extension(".WAV");
+    fs::path w2 = ent.path(); w2.replace_extension(".wav");
+    std::string wav_cur;
+    if (fs::is_regular_file(w1, sec)) wav_cur = w1.string();
+    else if (fs::is_regular_file(w2, sec)) wav_cur = w2.string();
+
+    const std::string key = ent.path().string();
+    {
+      std::lock_guard<std::mutex> lk(g_clip_cache_mu);
+      auto it = g_clip_cache.find(key);
+      if (it != g_clip_cache.end() && it->second.size == fsz &&
+          it->second.mtime_ns == mt_ns && it->second.wav_path == wav_cur) {
+        if (it->second.info.frame_count > 0) out.push_back(it->second.info);
+        continue;
+      }
+    }
+
     if (auto info = inspect_s5rv_clip(ent.path())) {
+      {
+        std::lock_guard<std::mutex> lk(g_clip_cache_mu);
+        g_clip_cache[key] = CachedClipMeta{fsz, mt_ns, wav_cur, *info};
+      }
       if (info->frame_count > 0) out.push_back(std::move(*info));
     }
   }
   std::sort(out.begin(), out.end(), [](const RawClipInfo& a, const RawClipInfo& b) {
-    return a.name > b.name;  // newest recorded clip first (RAW008.BIN -> RAW000.BIN)
+    return a.name > b.name;  // newest recorded clip first (RAW020.BIN -> RAW000.BIN)
   });
   return out;
 }
@@ -748,16 +789,61 @@ Status write_cinemadng_16bit(const fs::path& path,
 }
 
 Result<RawClipDetail> inspect_s5rv_clip_detailed(const fs::path& clip_path) {
-  auto base = inspect_s5rv_clip(clip_path);
-  if (!base) return err(base.error());
-
-  std::ifstream f(clip_path, std::ios::binary);
+  std::ifstream f(clip_path, std::ios::binary | std::ios::ate);
   if (!f) return err("Could not open " + clip_path.string());
+  auto fsz = static_cast<uint64_t>(f.tellg());
+  if (fsz < 64) return err("File smaller than 64-byte S5RV header");
+  f.seekg(0);
+
+  uint8_t hdr[64];
+  if (!f.read(reinterpret_cast<char*>(hdr), 64)) return err("Could not read S5RV header");
+  uint32_t magic = rd_u32(hdr);
+  uint16_t ver = rd_u16(hdr + 4);
+  uint16_t hsz = rd_u16(hdr + 6);
+  if (magic != kS5rvFileMagic || ver != 1 || hsz != 64) {
+    return err("Not an S5RV v1 RAW video clip");
+  }
+  if (crc32_iso(hdr, 60) != rd_u32(hdr + 60)) {
+    return err("S5RV file header CRC mismatch");
+  }
 
   RawClipDetail det;
-  det.info = *base;
-  det.frames.reserve(base->frame_count);
+  auto& info = det.info;
+  info.path        = clip_path;
+  info.name        = clip_path.filename().string();
+  info.stem        = clip_path.stem().string();
+  info.file_bytes  = fsz;
+  info.width       = rd_u32(hdr + 8);
+  info.height      = rd_u32(hdr + 12);
+  info.bits_in     = rd_u16(hdr + 16);
+  info.black_level = rd_u16(hdr + 18);
+  info.cfa_phase   = hdr[20];
+  info.codec_id    = hdr[21];
+  info.rec_mode    = hdr[22];
+  info.crop_id     = hdr[23];
+  info.cntvct_hz   = rd_u32(hdr + 24);
+  if (info.cntvct_hz == 0) info.cntvct_hz = 24000000U;
+  uint32_t hdr_fps_num = rd_u32(hdr + 48);
+  uint32_t hdr_fps_den = rd_u32(hdr + 52);
+  uint32_t hdr_smeta   = rd_u32(hdr + 56);
+  if (hdr_smeta != 0U) {
+    info.sensor_hz   = static_cast<double>(hdr_smeta & 0x00FFFFFFU) / 100.0;
+    info.segment_idx = static_cast<uint8_t>((hdr_smeta >> 24) & 0xFFU);
+  }
+  info.codec_name  = codec_name_str(info.codec_id);
+  info.cfa_name    = cfa_name_str(info.cfa_phase);
+  info.mode_name   = (info.rec_mode == 1) ? "BURST" : "STREAM";
 
+  // Auto-detect matching audio sidecar (RAWnnn.WAV / RAWnnn.wav) beside clip
+  {
+    std::error_code wec;
+    fs::path w1 = clip_path; w1.replace_extension(".WAV");
+    fs::path w2 = clip_path; w2.replace_extension(".wav");
+    if (fs::is_regular_file(w1, wec)) info.audio_wav_path = w1;
+    else if (fs::is_regular_file(w2, wec)) info.audio_wav_path = w2;
+  }
+
+  // Single-pass scan over frame records + footer (halves USB SD seeks vs double-pass!)
   uint64_t pos = 64;
   uint64_t prev_ticks = 0;
   uint64_t total_payload = 0;
@@ -765,11 +851,24 @@ Result<RawClipDetail> inspect_s5rv_clip_detailed(const fs::path& clip_path) {
   uint32_t max_enc_us = 0;
   uint8_t rec[32];
 
-  while (pos + 32 <= base->file_bytes) {
+  while (pos + 32 <= fsz) {
     f.seekg(static_cast<std::streamoff>(pos));
-    if (!f.read(reinterpret_cast<char*>(rec), 32)) break;
+    if (!f.read(reinterpret_cast<char*>(rec), 32)) {
+      info.truncated = true;
+      break;
+    }
     uint32_t m = rd_u32(rec);
-    if (m != kS5rvFrameMagic || crc32_iso(rec, 28) != rd_u32(rec + 28)) break;
+    if (m == kS5rvEndMagic) {
+      if (crc32_iso(rec, 28) == rd_u32(rec + 28)) {
+        info.has_footer = true;
+        info.dropped = rd_u32(rec + 24);
+      }
+      break;
+    }
+    if (m != kS5rvFrameMagic || crc32_iso(rec, 28) != rd_u32(rec + 28)) {
+      info.truncated = true;
+      break;
+    }
 
     RawFrameEntry fe;
     fe.seq            = rd_u32(rec + 4);
@@ -779,11 +878,14 @@ Result<RawClipDetail> inspect_s5rv_clip_detailed(const fs::path& clip_path) {
     fe.encode_us      = rd_u16(rec + 24);
     fe.flags          = rd_u16(rec + 26);
     fe.payload_offset = pos + 32;
-    if (fe.payload_offset + fe.payload_bytes > base->file_bytes) break;
+    if (fe.payload_offset + fe.payload_bytes > fsz) {
+      info.truncated = true;
+      break;
+    }
 
     if (!det.frames.empty() && fe.ticks > prev_ticks) {
       fe.dt_ms = static_cast<float>(static_cast<double>(fe.ticks - prev_ticks) * 1000.0 /
-                                    static_cast<double>(base->cntvct_hz));
+                                    static_cast<double>(info.cntvct_hz));
     }
     prev_ticks = fe.ticks;
     total_payload += fe.payload_bytes;
@@ -794,17 +896,29 @@ Result<RawClipDetail> inspect_s5rv_clip_detailed(const fs::path& clip_path) {
     pos = fe.payload_offset + fe.payload_bytes;
   }
 
+  info.frame_count = static_cast<uint32_t>(det.frames.size());
   if (!det.frames.empty()) {
     det.avg_encode_ms = (sum_enc_us / static_cast<double>(det.frames.size())) / 1000.0;
     det.max_encode_ms = static_cast<double>(max_enc_us) / 1000.0;
-    double raw16_total = static_cast<double>(base->width) * static_cast<double>(base->height) * 2.0 *
+    double raw16_total = static_cast<double>(info.width) * static_cast<double>(info.height) * 2.0 *
                          static_cast<double>(det.frames.size());
     if (total_payload > 0) det.compression_ratio = raw16_total / static_cast<double>(total_payload);
     if (det.frames.size() >= 2 && det.frames.back().ticks > det.frames.front().ticks) {
       double dur_s = static_cast<double>(det.frames.back().ticks - det.frames.front().ticks) /
-                     static_cast<double>(base->cntvct_hz);
-      if (dur_s > 0.0) det.avg_mbps = (static_cast<double>(total_payload) / 1e6) / dur_s;
+                     static_cast<double>(info.cntvct_hz);
+      if (dur_s > 0.0) {
+        info.fps_measured = static_cast<double>(det.frames.size() - 1) / dur_s;
+        det.avg_mbps = (static_cast<double>(total_payload) / 1e6) / dur_s;
+      }
     }
+  }
+  if (hdr_fps_num > 0 && hdr_fps_den > 0) {
+    info.fps_num = static_cast<int32_t>(hdr_fps_num);
+    info.fps_den = static_cast<int32_t>(hdr_fps_den);
+  } else {
+    auto [fn, fd] = snap_cinema_fps(info.fps_measured);
+    info.fps_num = fn;
+    info.fps_den = fd;
   }
 
   // Load optional sidecar RAWnnn.TXT if present alongside RAWnnn.BIN

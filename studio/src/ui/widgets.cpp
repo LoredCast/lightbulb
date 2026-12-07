@@ -178,7 +178,12 @@ bool SwitchRow(const char* label, bool* on) {
 void Dot(ImU32 color, float r, bool frame) {
   r *= ImGui::GetStyle().FontScaleDpi;
   ImVec2 p = ImGui::GetCursorScreenPos();
-  float h = frame ? ImGui::GetFrameHeight() : ImGui::GetTextLineHeight();
+  float lh = ImGui::GetTextLineHeight();
+  float h = frame ? std::max(ImGui::GetFrameHeight(), lh) : lh;
+  if (frame) {
+    ImGuiWindow* win = ImGui::GetCurrentWindow();
+    win->DC.CurrLineTextBaseOffset = std::max(win->DC.CurrLineTextBaseOffset, (h - lh) * 0.5f);
+  }
   ImGui::GetWindowDrawList()->AddCircleFilled({p.x + r, p.y + h * 0.5f}, r, color);
   ImGui::Dummy({r * 2, h});
 }
@@ -200,15 +205,22 @@ void Badge(const char* text, ImU32 color) {
 }
 
 void Spinner(float radius, ImU32 color) {
-  radius *= ImGui::GetStyle().FontScaleDpi;
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  float r = radius * sc;
+  float stroke = 2.5f * sc;
+  float d = r * 2.f + stroke;
+  float lh = ImGui::GetTextLineHeight();
+  float h = std::max({ImGui::GetFrameHeight(), lh, d});
+  // Align following SameLine() text vertically with the spinner's center on every row.
+  ImGuiWindow* win = ImGui::GetCurrentWindow();
+  win->DC.CurrLineTextBaseOffset = std::max(win->DC.CurrLineTextBaseOffset, (h - lh) * 0.5f);
   ImVec2 p = ImGui::GetCursorScreenPos();
-  float h = std::max(ImGui::GetFrameHeight(), radius * 2);
-  ImVec2 c{p.x + radius, p.y + h * 0.5f};
+  ImVec2 c{p.x + d * 0.5f, p.y + h * 0.5f};
   float t = float(ImGui::GetTime()) * 6.f;
   auto* dl = ImGui::GetWindowDrawList();
-  dl->PathArcTo(c, radius, t, t + 4.4f, 24);
-  dl->PathStroke(color ? color : col::Accent, 0, 2.5f * ImGui::GetStyle().FontScaleDpi);
-  ImGui::Dummy({radius * 2, h});
+  dl->PathArcTo(c, r, t, t + 4.4f, 24);
+  dl->PathStroke(color ? color : col::Accent, 0, stroke);
+  ImGui::Dummy({d, h});
 }
 
 void Progress(float f, ImVec2 size, const char* overlay) {

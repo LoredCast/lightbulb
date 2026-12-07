@@ -48,6 +48,7 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
   };
   jobs_.set_wake(wake);
   net_.set_wake(wake);
+  raw_io_.set_wake(wake);
   if (opt_.force_demo) settings_.demo_mode = true;
   tab_ = opt_.initial_tab;
   sel_ = settings_.patch_selection;
@@ -78,11 +79,13 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
 }
 
 App::~App() {
+  release_raw_audio();
   release_raw_texture();
   {
     std::lock_guard lk(dialog_link_->mu);
     dialog_link_->app = nullptr;  // a file dialog may still be open and answer later
   }
+  raw_io_.cancel();
   jobs_.cancel();
   net_.cancel();
 }
@@ -172,7 +175,7 @@ bool App::idle() const { return !jobs_.busy(); }
 bool App::animating() const {
   return busy() || net_.view().user_work ||
          (tab_ == TabSd && !cards_scanned_) ||
-         (tab_ == TabRaw && raw_playing_) ||
+         (tab_ == TabRaw && (raw_playing_ || raw_loading_)) ||
          (tab_ == TabStart && !cam_checked_);
 }
 
@@ -234,13 +237,16 @@ void App::prepare_demo_assets() {
 void App::frame() {
   jobs_.pump();
   net_.pump();
+  raw_io_.pump();
 
   // Background refresh:
-  //  - SD cards every 2 s on any tab that displays/uses SD cards (SD card, Patches -> SD, Diagnostics -> Card logs)
+  //  - SD cards every 2 s on any tab that displays/uses SD cards (skipped while RAW playback/load is active!)
   //  - Camera every 4 s on Patches (so idle polling doesn't contend with patch work), 2 s on Start/Diag, 5 s when disconnected
   auto now = Clock::now();
   if (!jobs_.busy()) {
-    bool need_sd = tab_ == TabSd || tab_ == TabRaw || (tab_ == TabPatches && patch_target_ == 1) || (tab_ == TabDiag && diag_tab_ == 1);
+    bool raw_active = (tab_ == TabRaw && (raw_playing_ || raw_loading_));
+    bool need_sd = tab_ == TabSd || (tab_ == TabRaw && !raw_active) ||
+                   (tab_ == TabPatches && patch_target_ == 1) || (tab_ == TabDiag && diag_tab_ == 1);
     if (need_sd && !scanning_ && now - last_scan_ > 2s) scan_cards(true);
     auto period = !cam_connected_ ? 5s : (tab_ == TabPatches ? 4s : 2s);
     if (tab_ != TabSd && !polling_ && now - last_poll_ > period) poll_camera();
@@ -839,6 +845,7 @@ void App::commit_settings_fields() {
 }
 
 void App::go_to_tab(int t) {
+  if (tab_ == TabRaw && t != TabRaw && raw_playing_) raw_set_playing(false);
   tab_ = t;
   if (t != TabSd) last_poll_ = {};  // refresh right away
   if (t == TabSd || (t == TabPatches && patch_target_ == 1) || (t == TabDiag && diag_tab_ == 1))
