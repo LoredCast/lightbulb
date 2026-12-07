@@ -101,8 +101,10 @@ struct RawClipInfo {
   uint16_t bits_in = 16;
   uint16_t black_level = 512;
   uint8_t cfa_phase = 0;       // 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR
-  uint8_t codec_id = 0;        // 0..8
+  uint8_t codec_id = 0;        // 0..8 (AUTO quality clips: the top codec; frames say their own)
   uint8_t rec_mode = 0;        // 0=STREAM, 1=BURST
+  uint32_t file_flags = 0;     // S5RV_FLAG_* (bit 3: cross-block DPCM)
+  bool auto_quality = false;   // frames carry their own codec (bits 8..11 of the frame flags)
   uint8_t crop_id = 0;
   uint32_t cntvct_hz = 24000000;
   uint32_t frame_count = 0;
@@ -166,6 +168,12 @@ struct RawExportOptions {
   float wb_gain_r = 0, wb_gain_b = 0;    // white balance written as AsShotNeutral; 0 = daylight
   bool fill_gaps = true;                 // repeat the last frame over dropped frames (keeps real time)
   bool write_audio = true;               // write <STEM>.wav (from the clip's audio or its WAV sidecar)
+  // DNG sample depth: 16 = most compatible; 12 = packed, 25% smaller and exact for every codec
+  // but RAW16; 8 = the recorded LOG8/7/6 codes plus a LinearizationTable, half the size and
+  // exact (frames of other codecs fall back to 12).
+  uint8_t dng_bits = 16;
+  bool deband = true;                    // smooth LOG7/LOG6 quantisation steps (16- and 12-bit only)
+  bool timecode = true;                  // write SMPTE TimeCodes and ReelName (Resolve's audio sync)
 };
 
 struct RawExportReport {
@@ -185,10 +193,20 @@ Result<RawClipInfo> inspect_s5rv_clip(const std::filesystem::path& clip_path);
 Result<RawClipDetail> inspect_s5rv_clip_detailed(const std::filesystem::path& clip_path);
 std::vector<RawClipInfo> scan_sd_raw_clips(const std::filesystem::path& sd_root);
 
+inline constexpr uint32_t kS5rvFlagDpcmXblk = 1U << 3;  // file header: DPCM continues across blocks
+
 // Decode a single S5RV compressed frame payload (codecs 0..8) into 16-bit LE Bayer pixels.
+// file_flags: the clip's header flags (cross-block DPCM changes the DPCM codecs' layout).
 Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
                                                   const uint8_t* payload, size_t len,
-                                                  uint32_t width, uint32_t height);
+                                                  uint32_t width, uint32_t height,
+                                                  uint32_t file_flags = 0);
+
+// The codec of one frame: frame flags bits 8..11 hold codec + 1 in AUTO quality clips.
+inline uint8_t s5rv_frame_codec(const RawClipInfo& info, uint16_t frame_flags) {
+  uint32_t c = (frame_flags >> 8) & 0xFU;
+  return c ? static_cast<uint8_t>(c - 1U) : info.codec_id;
+}
 
 // Fast random-access decode of one frame from an inspected S5RV clip. Pass a reader
 // to reuse an open file (decode threads keep one each).
@@ -211,13 +229,30 @@ Status write_wav_s16(const std::filesystem::path& path, const int16_t* samples, 
 // Fast 2x2 Bayer superpixel demosaic -> RGBA8 preview + 64-bin luma histogram.
 // wb_preset: 0=Daylight (D65), 1=Tungsten (3200K), 2=Auto Gray-World.
 // view_mode: 0=Rec.709 LUT (filmic sRGB), 1=Panasonic V-Log (flat wide-gamut log).
+// white_level: the decoded clip point (s5rv_white_level), 0 = the sensor's.
 RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
                                        uint32_t width, uint32_t height,
                                        uint16_t black_level,
                                        uint8_t cfa_phase,
                                        float exposure_ev = 0.0f,
                                        int wb_preset = 0,
-                                       int view_mode = 0);
+                                       int view_mode = 0,
+                                       uint16_t white_level = 0);
+
+// The decoded value of a sensor-clipped pixel in this codec (the DNG WhiteLevel). The sensor
+// saturates at ~63995; LOG codecs decode it to the middle of the top bin it falls in.
+uint16_t s5rv_white_level(uint8_t codec_id);
+
+// Camera R and B gains (G = 1) for a white surface in daylight (D65) and tungsten (2856 K),
+// from the DC-S5M2 colour matrix.
+std::pair<float, float> s5m2_daylight_gains();
+std::pair<float, float> s5m2_tungsten_gains();
+
+// LOG codecs: replaces each pixel by a local mean of its colour held inside its code's bin, so
+// smooth gradients lose their steps while every pixel still agrees with the recorded code.
+// Linear codecs are left alone.
+// threads: the four CFA colours can run in parallel (about 25 MB each for a 3K frame).
+void s5rv_deband(uint16_t* pixels, uint8_t codec_id, uint32_t width, uint32_t height, int threads = 1);
 
 // Write a single DaVinci Resolve-ready Adobe CinemaDNG 1.1 / DNG 1.4 16-bit CFA file.
 Status write_cinemadng_16bit(const std::filesystem::path& path,
@@ -226,7 +261,8 @@ Status write_cinemadng_16bit(const std::filesystem::path& path,
                              uint16_t black_level,
                              uint8_t cfa_phase,
                              int32_t fps_num, int32_t fps_den,
-                             float wb_gain_r = 0, float wb_gain_b = 0);
+                             float wb_gain_r = 0, float wb_gain_b = 0,
+                             uint16_t white_level = 0);
 
 // Export an S5RV .BIN clip into <out_dir>/<STEM>_CinemaDNG/<STEM>_000000.dng ... + manifest.json
 Result<RawExportReport> export_s5rv_to_cinemadng(const std::filesystem::path& clip_path,

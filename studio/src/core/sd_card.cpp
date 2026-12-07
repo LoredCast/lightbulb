@@ -23,7 +23,9 @@ namespace fs = std::filesystem;
 static CardBackend* g_backend = nullptr;
 void set_card_backend(CardBackend* b) { g_backend = b; }
 CardBackend* card_backend(const fs::path& p) {
-  return g_backend && p.generic_string().rfind("/saf/", 0) == 0 ? g_backend : nullptr;
+  if (!g_backend) return nullptr;
+  const std::string s = p.generic_string();
+  return s.rfind("/saf/", 0) == 0 || s.rfind("/downloads/", 0) == 0 ? g_backend : nullptr;
 }
 
 std::string human_bytes(uint64_t b) {
@@ -185,6 +187,26 @@ std::set<std::string> g_prev_mounts;
 
 }  // namespace
 
+// Android: "/saf/<hex of content://.../tree/<id>>" -> the tree's document id, e.g. "1A2B-3C4D:DATA"
+// (a folder of the card) or "1A2B-3C4D:" (its top folder). Empty for other paths.
+static std::string saf_tree_doc_id(const fs::path& p) {
+  std::string s = p.generic_string();
+  if (s.rfind("/saf/", 0) != 0) return {};
+  auto hexv = [](char c) { return c >= 'a' ? c - 'a' + 10 : c >= 'A' ? c - 'A' + 10 : c - '0'; };
+  std::string hex = s.substr(5, s.find('/', 5) == std::string::npos ? std::string::npos : s.find('/', 5) - 5);
+  std::string uri;
+  for (size_t i = 0; i + 1 < hex.size(); i += 2) uri += char(hexv(hex[i]) << 4 | hexv(hex[i + 1]));
+  auto t = uri.find("/tree/");
+  if (t == std::string::npos) return {};
+  std::string enc = uri.substr(t + 6, uri.find('/', t + 6) == std::string::npos ? std::string::npos : uri.find('/', t + 6) - t - 6);
+  std::string id;
+  for (size_t i = 0; i < enc.size(); ++i) {
+    if (enc[i] == '%' && i + 2 < enc.size()) { id += char(hexv(enc[i + 1]) << 4 | hexv(enc[i + 2])); i += 2; }
+    else id += enc[i];
+  }
+  return id;
+}
+
 std::vector<SdCard> scan_cards(const std::vector<fs::path>& manual_paths, bool reuse_hashes) {
   std::vector<SdCard> out;
   std::set<std::string> seen;
@@ -221,6 +243,13 @@ std::vector<SdCard> scan_cards(const std::vector<fs::path>& manual_paths, bool r
           : (!fs::is_directory(p, ec) || is_stale_mountpoint_dir(p))) continue;
     platform::Volume v;
     v.mount = p;
+    if (std::string id = saf_tree_doc_id(p); !id.empty()) {
+      auto colon = id.find(':');
+      std::string uuid = id.substr(0, colon);
+      // the whole card is open already (all files access): this folder of it is not a second card
+      if (seen.count("/storage/" + uuid)) continue;
+      v.folder_only = colon != std::string::npos && colon + 1 < id.size();
+    }
     v.label = b ? b->label(p.generic_string()) : p.filename().string();
     add(v, true);
   }

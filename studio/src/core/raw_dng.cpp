@@ -5,12 +5,16 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <thread>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <sstream>
+#include <tuple>
 #include <unordered_map>
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -476,6 +480,7 @@ Result<ClipWalk> walk_clip(const fs::path& clip_path, bool keep_frames) {
   info.rec_mode    = hdr[22];
   info.crop_id     = hdr[23];
   info.cntvct_hz   = rd_u32(hdr + 24);
+  info.file_flags  = rd_u32(hdr + 36);
   if (info.cntvct_hz == 0) info.cntvct_hz = 24000000U;
   uint32_t hdr_fps_num = rd_u32(hdr + 48);
   uint32_t hdr_fps_den = rd_u32(hdr + 52);
@@ -544,6 +549,7 @@ Result<ClipWalk> walk_clip(const fs::path& clip_path, bool keep_frames) {
     if (info.frame_count == 0) first_ticks = ticks;
     last_ticks = ticks;
     info.frame_count++;
+    if (rd_u16(rec + 26) & 0x0F00U) info.auto_quality = true;
     if (keep_frames) {
       RawFrameEntry fe;
       fe.seq            = rd_u32(rec + 4);
@@ -758,7 +764,9 @@ std::vector<RawClipInfo> scan_sd_raw_clips(const fs::path& sd_root) {
 
 Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
                                                   const uint8_t* payload, size_t len,
-                                                  uint32_t width, uint32_t height) {
+                                                  uint32_t width, uint32_t height,
+                                                  uint32_t file_flags) {
+  const bool xblk = (file_flags & kS5rvFlagDpcmXblk) != 0;
   if (!payload || width < 16 || height < 2 || (width & 1U) || (height & 1U)) {
     return err("Invalid S5RV frame geometry");
   }
@@ -801,6 +809,7 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
                         ((codec_id == 7) ? 7U :
                         ((codec_id == 8) ? 6U : 12U)));
   const uint32_t max_code = (1U << bits) - 1U;
+  const uint32_t mid = 1U << (bits - 1U);
   const uint32_t nb = (width + 15U) / 16U;
   const uint32_t hb = (nb + 1U) / 2U;
   const auto& l8 = lut_8to12();
@@ -830,6 +839,7 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
     };
 
     uint16_t* row = out.data() + static_cast<size_t>(y) * width;
+    uint32_t pv0 = mid, pv1 = mid;  // cross-block DPCM: the previous block's last two codes
     for (uint32_t b = 0; b < nb; ++b) {
       uint32_t x0 = b * 16U;
       uint32_t z = std::min<uint32_t>(16U, width - x0);
@@ -842,20 +852,26 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
         }
       } else {
         if (h > bits + 1U) return err("Invalid S5RV residual width");
-        if (!get_bits(bits, v[0]) || !get_bits(bits, v[1])) {
+        uint32_t first = 2U;
+        if (xblk) {
+          first = 0U;  // all 16 values are residuals; the first two predict from the last block
+        } else if (!get_bits(bits, v[0]) || !get_bits(bits, v[1])) {
           return err("Truncated S5RV block literals");
         }
-        for (uint32_t i = 2U; i < z; ++i) {
+        for (uint32_t i = first; i < z; ++i) {
           uint32_t u = 0;
           if (!get_bits(h, u)) return err("Truncated S5RV residual");
           int32_t d = static_cast<int32_t>((u >> 1) ^ static_cast<uint32_t>(-static_cast<int32_t>(u & 1U)));
-          int32_t s = static_cast<int32_t>(v[i - 2U]) + d;
+          uint32_t pred = (i >= 2U) ? v[i - 2U] : (i == 0U ? pv0 : pv1);
+          int32_t s = static_cast<int32_t>(pred) + d;
           if (s < 0 || static_cast<uint32_t>(s) > max_code) {
             return err("S5RV DPCM sample out of range");
           }
           v[i] = static_cast<uint32_t>(s);
         }
       }
+
+      if (z >= 2U) { pv0 = v[z - 2U]; pv1 = v[z - 1U]; }
 
       if (codec_id == 3) {
         for (uint32_t i = 0; i < z; ++i) row[x0 + i] = static_cast<uint16_t>(l8[v[i] & 0xFFU] << 4);
@@ -881,49 +897,292 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
 }
 
 // ---------------------------------------------------------------------------
-// DaVinci Resolve-Ready Adobe CinemaDNG 1.1 / DNG 1.4 Writer (34 sorted tags)
+// Calibration: white level, LOG quantisation bins, colour
 // ---------------------------------------------------------------------------
 namespace {
-// Everything of a CinemaDNG file before the 16-bit pixels.
-std::vector<uint8_t> cinemadng_header(uint32_t width, uint32_t height, uint16_t black_level, uint8_t cfa_phase,
-                                      int32_t fps_num, int32_t fps_den, float wb_gain_r, float wb_gain_b) {
-  const uint32_t pixel_bytes = width * height * 2U;
+// The bins of a LOG codec: each code covers [lo, hi] of the 12-bit linear range and decodes to
+// the middle of it. Built from the decode LUT, whose bins are contiguous from 0.
+struct LogBins {
+  std::array<uint16_t, 4096> lo{}, hi{};   // by 12-bit reconstruction value
+  std::array<int16_t, 4096> code{};        // by 12-bit reconstruction value, -1 = not a code
+  std::vector<uint16_t> rec;               // code -> 12-bit reconstruction
+};
 
-  struct IfdEntry { uint16_t tag, type; uint32_t count, val; };
+template <size_t N>
+LogBins build_bins(const std::array<uint16_t, N>& lut) {
+  LogBins b;
+  b.code.fill(-1);
+  b.rec.assign(lut.begin(), lut.end());
+  uint32_t start = 0;
+  for (size_t c = 0; c < N && start < 4096U; ++c) {
+    uint32_t r = lut[c];
+    uint32_t step = (r == start) ? 1U : 2U * (r - start);
+    uint32_t end = std::min<uint32_t>(4096U, start + step);
+    b.lo[r] = static_cast<uint16_t>(start);
+    b.hi[r] = static_cast<uint16_t>(end - 1U);
+    if (b.code[r] < 0) b.code[r] = static_cast<int16_t>(c);
+    start = end;
+  }
+  return b;
+}
+
+const LogBins* log_bins(uint8_t codec_id) {
+  static const LogBins b8 = build_bins(lut_8to12());
+  static const LogBins b7 = build_bins(lut_7to12());
+  static const LogBins b6 = build_bins(lut_6to12());
+  static const LogBins b9 = build_bins(lut_9to12());
+  switch (codec_id) {
+    case 3: case 5: return &b8;
+    case 4: return &b9;
+    case 7: return &b7;
+    case 8: return &b6;
+    default: return nullptr;
+  }
+}
+
+// The S5II sensor saturates at ~63995 of 65535 in the live tap (3999 in the codecs' 12-bit domain).
+constexpr uint32_t kSensorClip12 = 3999U;
+
+// Panasonic DC-S5M2 XYZ(D65) -> camera matrix x 10000, as used by LibRaw/dcraw (Adobe's D65 matrix):
+// https://github.com/LibRaw/LibRaw/blob/master/src/tables/colordata.cpp
+constexpr int32_t kS5M2XyzToCam[9] = {10308, -4206, -783, -4088, 12102, 2229, -125, 1051, 5912};
+
+using M3 = std::array<double, 9>;
+M3 m3_mul(const M3& a, const M3& b) {
+  M3 r{};
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j)
+      for (int k = 0; k < 3; ++k) r[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j];
+  return r;
+}
+M3 m3_inv(const M3& m) {
+  const double a = m[0], b = m[1], c = m[2], d = m[3], e = m[4], f = m[5], g = m[6], h = m[7], i = m[8];
+  const double A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+  const double det = a * A + b * B + c * C;
+  const double k = (std::fabs(det) > 1e-12) ? 1.0 / det : 0.0;
+  return {A * k, -(b * i - c * h) * k, (b * f - c * e) * k,
+          B * k, (a * i - c * g) * k, -(a * f - c * d) * k,
+          C * k, -(a * h - b * g) * k, (a * e - b * d) * k};
+}
+// RGB -> XYZ for primaries (x, y) with a D65 white.
+M3 rgb_to_xyz(double xr, double yr, double xg, double yg, double xb, double yb) {
+  auto col = [](double x, double y) { return std::array<double, 3>{x / y, 1.0, (1.0 - x - y) / y}; };
+  auto R = col(xr, yr), G = col(xg, yg), B = col(xb, yb);
+  M3 p = {R[0], G[0], B[0], R[1], G[1], B[1], R[2], G[2], B[2]};
+  auto W = col(0.3127, 0.3290);
+  M3 pi = m3_inv(p);
+  double s[3];
+  for (int i = 0; i < 3; ++i) s[i] = pi[i * 3] * W[0] + pi[i * 3 + 1] * W[1] + pi[i * 3 + 2] * W[2];
+  for (int r = 0; r < 3; ++r)
+    for (int c = 0; c < 3; ++c) p[r * 3 + c] *= s[c];
+  return p;
+}
+M3 xyz_to_cam() {
+  M3 m{};
+  for (int i = 0; i < 9; ++i) m[i] = kS5M2XyzToCam[i] / 10000.0;
+  return m;
+}
+// White-balanced camera RGB -> output RGB (rows sum to 1, so camera white stays white).
+M3 cam_to_rgb(const M3& rgb_xyz) {
+  M3 cam_rgb = m3_mul(xyz_to_cam(), rgb_xyz);
+  for (int r = 0; r < 3; ++r) {
+    double s = cam_rgb[r * 3] + cam_rgb[r * 3 + 1] + cam_rgb[r * 3 + 2];
+    for (int c = 0; c < 3; ++c) cam_rgb[r * 3 + c] /= s;
+  }
+  return m3_inv(cam_rgb);
+}
+// Camera R and B gains (G = 1) that make a white surface under this light neutral.
+std::pair<float, float> neutral_gains(double X, double Y, double Z) {
+  M3 m = xyz_to_cam();
+  double r = m[0] * X + m[1] * Y + m[2] * Z;
+  double g = m[3] * X + m[4] * Y + m[5] * Z;
+  double b = m[6] * X + m[7] * Y + m[8] * Z;
+  return {static_cast<float>(g / r), static_cast<float>(g / b)};
+}
+}  // namespace
+
+uint16_t s5rv_white_level(uint8_t codec_id) {
+  if (const LogBins* b = log_bins(codec_id)) {
+    for (uint32_t r = 0; r < 4096U; ++r) {
+      if (b->code[r] >= 0 && b->lo[r] <= kSensorClip12 && kSensorClip12 <= b->hi[r]) {
+        return static_cast<uint16_t>(r << 4);
+      }
+    }
+  }
+  return static_cast<uint16_t>(kSensorClip12 << 4);
+}
+
+std::pair<float, float> s5m2_daylight_gains() {
+  static const auto g = neutral_gains(0.95047, 1.0, 1.08883);   // D65
+  return g;
+}
+std::pair<float, float> s5m2_tungsten_gains() {
+  static const auto g = neutral_gains(1.09850, 1.0, 0.35585);   // illuminant A (2856 K)
+  return g;
+}
+
+void s5rv_deband(uint16_t* px, uint8_t codec_id, uint32_t width, uint32_t height, int threads) {
+  const LogBins* bins = log_bins(codec_id);
+  if (!bins || !px || width < 8 || height < 8) return;
+  const uint16_t white = s5rv_white_level(codec_id);
+  // Each CFA colour is its own plane; window sums come from integral images of the values and
+  // their squares. A window whose spread is at most about half a code step holds no more than
+  // one step of the curve: the step is quantisation, not detail, and the window's mean is a
+  // better estimate. Each pixel takes the mean of the largest such window (17x17, 5x5 or 3x3
+  // same-colour pixels); real detail fails all three and is left as it is, and so is a pixel
+  // whose code most of its 3x3 neighbours do not share (a hair, a thin line, grain). The result
+  // stays inside the pixel's own code bin, so it never disagrees with the recording.
+  const uint32_t pw = width / 2U, ph = height / 2U;
+  constexpr int kRadii[3] = {8, 2, 1};
+  const size_t IW = pw + 1U;
+  auto plane = [&](uint32_t oy, uint32_t ox) {
+      std::vector<uint64_t> integ(IW * (ph + 1U)), integ2(IW * (ph + 1U));
+      std::vector<uint16_t> out(static_cast<size_t>(pw) * ph);
+      auto at = [&](uint32_t x, uint32_t y) -> uint16_t& {
+        return px[static_cast<size_t>(y * 2U + oy) * width + x * 2U + ox];
+      };
+      for (uint32_t x = 0; x <= pw; ++x) integ[x] = integ2[x] = 0;
+      for (uint32_t y = 0; y < ph; ++y) {
+        uint64_t row = 0, row2 = 0;
+        uint64_t* dst = integ.data() + static_cast<size_t>(y + 1U) * IW;
+        uint64_t* dst2 = integ2.data() + static_cast<size_t>(y + 1U) * IW;
+        dst[0] = dst2[0] = 0;
+        for (uint32_t x = 0; x < pw; ++x) {
+          uint64_t v = at(x, y);
+          row += v;
+          row2 += v * v;
+          dst[x + 1U] = dst[x + 1U - IW] + row;
+          dst2[x + 1U] = dst2[x + 1U - IW] + row2;
+        }
+      }
+      struct Win { double mean, var; };
+      auto box = [&](int x, int y, int r, bool want_var) -> Win {
+        int x0 = std::max(0, x - r), x1 = std::min<int>(static_cast<int>(pw) - 1, x + r);
+        int y0 = std::max(0, y - r), y1 = std::min<int>(static_cast<int>(ph) - 1, y + r);
+        auto sum = [&](const std::vector<uint64_t>& I) {
+          return I[static_cast<size_t>(y1 + 1) * IW + (x1 + 1)] - I[static_cast<size_t>(y0) * IW + (x1 + 1)] -
+                 I[static_cast<size_t>(y1 + 1) * IW + x0] + I[static_cast<size_t>(y0) * IW + x0];
+        };
+        const double n = static_cast<double>((x1 - x0 + 1) * (y1 - y0 + 1));
+        const double m = static_cast<double>(sum(integ)) / n;
+        return {m, want_var ? std::max(0.0, static_cast<double>(sum(integ2)) / n - m * m) : 0.0};
+      };
+      for (uint32_t y = 0; y < ph; ++y) {
+        for (uint32_t x = 0; x < pw; ++x) {
+          uint16_t v = at(x, y);
+          uint32_t r12 = v >> 4;
+          size_t o = static_cast<size_t>(y) * pw + x;
+          out[o] = v;
+          if (v >= white || bins->code[r12] < 0) continue;
+          const double lo = bins->lo[r12] * 16.0, hi = bins->hi[r12] * 16.0 + 15.0;
+          const double step = hi - lo + 1.0;
+          if (step < 48.0) continue;  // fine bins: the noise already hides them
+          const int xi = static_cast<int>(x), yi = static_cast<int>(y);
+          int same = 0, seen = 0;
+          for (int dy = -1; dy <= 1; ++dy) {
+            int yy = yi + dy;
+            if (yy < 0 || yy >= static_cast<int>(ph)) continue;
+            for (int dx = -1; dx <= 1; ++dx) {
+              int xx = xi + dx;
+              if (xx < 0 || xx >= static_cast<int>(pw)) continue;
+              ++seen;
+              same += at(static_cast<uint32_t>(xx), static_cast<uint32_t>(yy)) == v;
+            }
+          }
+          if (same * 2 <= seen) continue;  // a minority code here: detail, keep it
+          const double max_var = (0.6 * step) * (0.6 * step);
+          for (int r : kRadii) {
+            Win w = box(xi, yi, r, true);
+            if (w.var <= max_var) {
+              out[o] = static_cast<uint16_t>(std::lround(std::clamp(w.mean, lo, hi)));
+              break;
+            }
+          }
+        }
+      }
+      for (uint32_t y = 0; y < ph; ++y)
+        for (uint32_t x = 0; x < pw; ++x) at(x, y) = out[static_cast<size_t>(y) * pw + x];
+  };
+  if (threads <= 1) {
+    for (uint32_t k = 0; k < 4U; ++k) plane(k >> 1, k & 1U);
+    return;
+  }
+  // Planes touch disjoint pixels (different CFA positions), so they can run at once.
+  std::vector<std::thread> pool;
+  std::atomic<uint32_t> next{0};
+  for (int t = 0; t < std::min(threads, 4); ++t) {
+    pool.emplace_back([&] {
+      for (uint32_t k; (k = next.fetch_add(1)) < 4U;) plane(k >> 1, k & 1U);
+    });
+  }
+  for (auto& t : pool) t.join();
+}
+
+// ---------------------------------------------------------------------------
+// DaVinci Resolve-ready Adobe CinemaDNG 1.1 / DNG 1.4 writer
+// ---------------------------------------------------------------------------
+namespace {
+struct DngLayout {
+  uint32_t width = 0, height = 0;
+  uint16_t black = 512;
+  uint8_t cfa_phase = 0;
+  int32_t fps_num = 24, fps_den = 1;
+  float wb_gain_r = 0, wb_gain_b = 0;
+  uint8_t bits = 16;                     // 16, 12 (packed MSB first) or 8 (codes + LinearizationTable)
+  uint32_t white = 63984;                // in linearised units
+  const std::vector<uint16_t>* lin = nullptr;  // 8-bit: code -> 16-bit linear
+  int64_t timecode_frame = -1;           // SMPTE TimeCodes tag (frames from 00:00:00:00), -1 = none
+  std::string reel;                      // CinemaDNG ReelName
+  uint64_t pixel_bytes() const { return uint64_t(width) * height * bits / 8U; }
+};
+
+// Everything of a CinemaDNG file before the pixels.
+std::vector<uint8_t> cinemadng_header(const DngLayout& L) {
+  struct IfdEntry { uint16_t tag, type; uint32_t count, val; bool rel; };
   std::vector<IfdEntry> entries;
-  entries.reserve(34);
+  entries.reserve(40);
   std::vector<uint8_t> extra;
-  extra.reserve(512);
-
-  constexpr uint32_t kIfdOff = 8;
-  constexpr uint32_t kNumEntries = 34;
-  constexpr uint32_t kExtraBase = kIfdOff + 2 + kNumEntries * 12 + 4;
+  extra.reserve(1024);
 
   auto add_extra = [&](const std::vector<uint8_t>& blob) -> uint32_t {
-    uint32_t off = kExtraBase + static_cast<uint32_t>(extra.size());
+    uint32_t off = static_cast<uint32_t>(extra.size());
     extra.insert(extra.end(), blob.begin(), blob.end());
     if (extra.size() & 1U) extra.push_back(0);
     return off;
   };
-  auto put_str = [&](uint16_t tag, const char* s) {
-    size_t n = std::strlen(s) + 1;
-    std::vector<uint8_t> b(s, s + n);
-    entries.push_back({tag, 2, static_cast<uint32_t>(n), add_extra(b)});
+  auto put_blob = [&](uint16_t tag, uint16_t type, uint32_t count, const std::vector<uint8_t>& b) {
+    if (b.size() <= 4) {
+      uint32_t v = 0;
+      for (size_t i = 0; i < b.size(); ++i) v |= static_cast<uint32_t>(b[i]) << (8 * i);
+      entries.push_back({tag, type, count, v, false});
+    } else {
+      entries.push_back({tag, type, count, add_extra(b), true});
+    }
   };
-  auto put_u16 = [&](uint16_t tag, uint16_t v) { entries.push_back({tag, 3, 1, v}); };
-  auto put_u32 = [&](uint16_t tag, uint32_t v) { entries.push_back({tag, 4, 1, v}); };
+  auto put_str = [&](uint16_t tag, const std::string& s) {
+    std::vector<uint8_t> b(s.begin(), s.end());
+    b.push_back(0);
+    put_blob(tag, 2, static_cast<uint32_t>(b.size()), b);
+  };
+  auto put_u16 = [&](uint16_t tag, uint16_t v) { entries.push_back({tag, 3, 1, v, false}); };
+  auto put_u32 = [&](uint16_t tag, uint32_t v) { entries.push_back({tag, 4, 1, v, false}); };
+  auto put_rational = [&](uint16_t tag, uint16_t type, const std::vector<std::pair<int32_t, int32_t>>& v) {
+    std::vector<uint8_t> b;
+    for (auto [n, d] : v) { wr_i32(b, n); wr_i32(b, d); }
+    put_blob(tag, type, static_cast<uint32_t>(v.size()), b);
+  };
 
-  auto cfa = cfa_pattern_bytes(cfa_phase);
+  auto cfa = cfa_pattern_bytes(L.cfa_phase);
   auto pack4b = [](uint8_t a, uint8_t b, uint8_t c, uint8_t d) -> uint32_t {
     return static_cast<uint32_t>(a) | (static_cast<uint32_t>(b) << 8) |
            (static_cast<uint32_t>(c) << 16) | (static_cast<uint32_t>(d) << 24);
   };
 
-  // Strictly ascending TIFF/CinemaDNG tag order:
+  // Strictly ascending tag order:
   put_u32(254, 0);                        // NewSubfileType = full-res RAW
-  put_u32(256, width);                    // ImageWidth
-  put_u32(257, height);                   // ImageLength
-  put_u16(258, 16);                       // BitsPerSample = 16
+  put_u32(256, L.width);                  // ImageWidth
+  put_u32(257, L.height);                 // ImageLength
+  put_u16(258, L.bits);                   // BitsPerSample
   put_u16(259, 1);                        // Compression = Uncompressed
   put_u16(262, 32803);                    // PhotometricInterpretation = CFA
   put_str(271, "Panasonic");              // Make
@@ -932,68 +1191,73 @@ std::vector<uint8_t> cinemadng_header(uint32_t width, uint32_t height, uint16_t 
   put_u32(273, 0);                        // StripOffsets (patched below)
   put_u16(274, 1);                        // Orientation = TopLeft
   put_u16(277, 1);                        // SamplesPerPixel = 1
-  put_u32(278, height);                   // RowsPerStrip
-  put_u32(279, pixel_bytes);              // StripByteCounts
+  put_u32(278, L.height);                 // RowsPerStrip
+  put_u32(279, static_cast<uint32_t>(L.pixel_bytes()));  // StripByteCounts
   put_str(305, "Lightbulb Studio CinemaDNG"); // Software
-  entries.push_back({33421, 3, 2, 0x00020002U});  // CFARepeatPatternDim = 2x2
-  entries.push_back({33422, 1, 4, pack4b(cfa[0], cfa[1], cfa[2], cfa[3])});  // CFAPattern
-  entries.push_back({50706, 1, 4, pack4b(1, 4, 0, 0)});  // DNGVersion = 1.4.0.0
-  entries.push_back({50707, 1, 4, pack4b(1, 4, 0, 0)});  // DNGBackwardVersion = 1.4.0.0
+  entries.push_back({33421, 3, 2, 0x00020002U, false});  // CFARepeatPatternDim = 2x2
+  entries.push_back({33422, 1, 4, pack4b(cfa[0], cfa[1], cfa[2], cfa[3]), false});  // CFAPattern
+  entries.push_back({50706, 1, 4, pack4b(1, 4, 0, 0), false});  // DNGVersion = 1.4.0.0
+  entries.push_back({50707, 1, 4, pack4b(1, 4, 0, 0), false});  // DNGBackwardVersion = 1.4.0.0
   put_str(50708, "Panasonic DC-S5M2");    // UniqueCameraModel
-  entries.push_back({50710, 1, 3, pack4b(0, 1, 2, 0)});  // CFAPlaneColor = RGB
+  entries.push_back({50710, 1, 3, pack4b(0, 1, 2, 0), false});  // CFAPlaneColor = RGB
   put_u16(50711, 1);                      // CFALayout = Rectangular
-  entries.push_back({50713, 3, 2, 0x00020002U});  // BlackLevelRepeatDim = 2x2
+  if (L.bits == 8 && L.lin && !L.lin->empty()) {
+    std::vector<uint8_t> t;
+    for (uint16_t v : *L.lin) wr_u16(t, v);
+    put_blob(50712, 3, static_cast<uint32_t>(L.lin->size()), t);  // LinearizationTable
+  }
+  entries.push_back({50713, 3, 2, 0x00020002U, false});  // BlackLevelRepeatDim = 2x2
   {
     std::vector<uint8_t> bl;
-    for (int i = 0; i < 4; ++i) wr_u32(bl, black_level);
-    entries.push_back({50714, 4, 4, add_extra(bl)});     // BlackLevel
+    for (int i = 0; i < 4; ++i) wr_u32(bl, L.black);
+    put_blob(50714, 4, 4, bl);                           // BlackLevel
   }
-  put_u32(50717, 65535U);                 // WhiteLevel (16-bit full scale)
+  put_u32(50717, L.white);                // WhiteLevel: the sensor's clip point after decoding
   {
     std::vector<uint8_t> co; wr_u32(co, 0); wr_u32(co, 0);
-    entries.push_back({50719, 4, 2, add_extra(co)});     // DefaultCropOrigin
+    put_blob(50719, 4, 2, co);                           // DefaultCropOrigin
   }
   {
-    std::vector<uint8_t> cs; wr_u32(cs, width); wr_u32(cs, height);
-    entries.push_back({50720, 4, 2, add_extra(cs)});     // DefaultCropSize
+    std::vector<uint8_t> cs; wr_u32(cs, L.width); wr_u32(cs, L.height);
+    put_blob(50720, 4, 2, cs);                           // DefaultCropSize
   }
-  // Dual-illuminant Panasonic DC-S5M2 / IMX410 ColorMatrix1 (StdA) & ColorMatrix2 (D65)
-  auto put_matrix = [&](uint16_t tag, const int32_t m[9]) {
-    std::vector<uint8_t> b;
-    for (int i = 0; i < 9; ++i) { wr_i32(b, m[i]); wr_i32(b, 10000); }
-    entries.push_back({tag, 10, 9, add_extra(b)});
-  };
-  static constexpr int32_t kCm1StdA[9] = {8242, -2698, -823, -4531, 12485, 2294, -982, 2058, 6182};
-  static constexpr int32_t kCm2D65[9]  = {7362, -2125, -674, -4328, 12286, 2298, -864, 1894, 6512};
-  put_matrix(50721, kCm1StdA);
-  put_matrix(50722, kCm2D65);
+  {
+    std::vector<std::pair<int32_t, int32_t>> cm;
+    for (int i = 0; i < 9; ++i) cm.push_back({kS5M2XyzToCam[i], 10000});
+    put_rational(50721, 10, cm);                         // ColorMatrix1 (D65)
+  }
   {
     // AsShotNeutral is the camera-space colour of white: 1/gain per channel (G = 1).
+    auto day = s5m2_daylight_gains();
     auto neutral = [](float gain) {
-      return static_cast<uint32_t>(std::lround(10000.0 / std::clamp(static_cast<double>(gain), 0.25, 8.0)));
+      return static_cast<int32_t>(std::lround(10000.0 / std::clamp(static_cast<double>(gain), 0.25, 8.0)));
     };
-    std::vector<uint8_t> wb;
-    wr_u32(wb, neutral(wb_gain_r > 0 ? wb_gain_r : 2.0f)); wr_u32(wb, 10000);
-    wr_u32(wb, 10000); wr_u32(wb, 10000);
-    wr_u32(wb, neutral(wb_gain_b > 0 ? wb_gain_b : 1.6f)); wr_u32(wb, 10000);
-    entries.push_back({50728, 5, 3, add_extra(wb)});     // AsShotNeutral
+    put_rational(50728, 5, {{neutral(L.wb_gain_r > 0 ? L.wb_gain_r : day.first), 10000},
+                            {10000, 10000},
+                            {neutral(L.wb_gain_b > 0 ? L.wb_gain_b : day.second), 10000}});  // AsShotNeutral
   }
+  put_rational(50730, 10, {{0, 100}});    // BaselineExposure = 0.0 EV
+  put_u16(50778, 21);                     // CalibrationIlluminant1 = D65
   {
-    std::vector<uint8_t> be; wr_i32(be, 0); wr_i32(be, 100);
-    entries.push_back({50730, 10, 1, add_extra(be)});    // BaselineExposure = 0.0 EV
+    std::vector<uint8_t> aa; wr_u32(aa, 0); wr_u32(aa, 0); wr_u32(aa, L.height); wr_u32(aa, L.width);
+    put_blob(50829, 4, 4, aa);                           // ActiveArea [T, L, B, R]
   }
-  put_u16(50778, 17);                     // CalibrationIlluminant1 = StdA
-  put_u16(50779, 21);                     // CalibrationIlluminant2 = D65
-  {
-    std::vector<uint8_t> aa; wr_u32(aa, 0); wr_u32(aa, 0); wr_u32(aa, height); wr_u32(aa, width);
-    entries.push_back({50829, 4, 4, add_extra(aa)});     // ActiveArea [T, L, B, R]
+  if (L.timecode_frame >= 0) {
+    // SMPTE 12M time code, BCD: frames, seconds, minutes, hours, then 4 bytes of user bits.
+    const int32_t base = std::max<int32_t>(1, static_cast<int32_t>(
+        std::lround(static_cast<double>(L.fps_num) / std::max<int32_t>(1, L.fps_den))));
+    int64_t f = L.timecode_frame;
+    int64_t ff = f % base, ss = (f / base) % 60, mm = (f / base / 60) % 60, hh = (f / base / 3600) % 24;
+    auto bcd = [](int64_t v) { return static_cast<uint8_t>(((v / 10) << 4) | (v % 10)); };
+    std::vector<uint8_t> tc = {bcd(ff), bcd(ss), bcd(mm), bcd(hh), 0, 0, 0, 0};
+    put_blob(51043, 1, 8, tc);                           // TimeCodes
   }
-  {
-    std::vector<uint8_t> fr; wr_i32(fr, fps_num); wr_i32(fr, fps_den > 0 ? fps_den : 1);
-    entries.push_back({51044, 10, 1, add_extra(fr)});    // CinemaDNG FrameRate (DaVinci Resolve!)
-  }
+  put_rational(51044, 10, {{L.fps_num, L.fps_den > 0 ? L.fps_den : 1}});  // FrameRate
+  if (!L.reel.empty()) put_str(51081, L.reel);           // ReelName
 
-  const uint32_t pixel_off = kExtraBase + static_cast<uint32_t>(extra.size());
+  constexpr uint32_t kIfdOff = 8;
+  const uint32_t extra_base = kIfdOff + 2 + static_cast<uint32_t>(entries.size()) * 12 + 4;
+  const uint32_t pixel_off = extra_base + static_cast<uint32_t>(extra.size());
   entries[strip_idx].val = pixel_off;
 
   std::vector<uint8_t> hdr;
@@ -1006,11 +1270,61 @@ std::vector<uint8_t> cinemadng_header(uint32_t width, uint32_t height, uint16_t 
     wr_u16(hdr, e.tag);
     wr_u16(hdr, e.type);
     wr_u32(hdr, e.count);
-    wr_u32(hdr, e.val);
+    wr_u32(hdr, e.rel ? e.val + extra_base : e.val);
   }
   wr_u32(hdr, 0);  // next IFD
   hdr.insert(hdr.end(), extra.begin(), extra.end());
   return hdr;
+}
+
+// A whole DNG file. 16-bit: the pixels as they are. 12-bit: px >> 4 packed MSB first (TIFF bit
+// order), exact for every codec but RAW16. 8-bit: LOG codes with the codec's LinearizationTable,
+// exactly what was recorded, so only for LOG8/7/6 frames.
+std::vector<uint8_t> build_dng(DngLayout L, const uint16_t* px, uint8_t codec_id, uint8_t* bits_out = nullptr) {
+  std::vector<uint16_t> lin;
+  const LogBins* bins = log_bins(codec_id);
+  if (L.bits == 8 && (!bins || bins->rec.size() > 256)) L.bits = 12;
+  if (L.bits == 8) {
+    for (uint16_t r : bins->rec) lin.push_back(static_cast<uint16_t>(r << 4));
+    L.lin = &lin;
+  } else if (L.bits == 12) {
+    L.black = static_cast<uint16_t>(L.black >> 4);
+    L.white >>= 4;
+  }
+  if (bits_out) *bits_out = L.bits;
+  auto out = cinemadng_header(L);
+  const size_t n = static_cast<size_t>(L.width) * L.height;
+  const size_t h = out.size();
+  out.resize(h + static_cast<size_t>(L.pixel_bytes()));
+  uint8_t* d = out.data() + h;
+  if (L.bits == 16) {
+    std::memcpy(d, px, n * 2);
+  } else if (L.bits == 12) {
+    for (size_t i = 0; i + 1 < n; i += 2) {
+      uint32_t a = px[i] >> 4, b = px[i + 1] >> 4;
+      d[0] = static_cast<uint8_t>(a >> 4);
+      d[1] = static_cast<uint8_t>(((a & 0xFU) << 4) | (b >> 8));
+      d[2] = static_cast<uint8_t>(b & 0xFFU);
+      d += 3;
+    }
+  } else {
+    for (size_t i = 0; i < n; ++i) {
+      int16_t c = bins->code[px[i] >> 4];
+      d[i] = static_cast<uint8_t>(c < 0 ? 0 : c);
+    }
+  }
+  return out;
+}
+
+Status write_file_bytes(const fs::path& path, const std::vector<uint8_t>& bytes) {
+  if (auto* b = card_backend(path)) return b->write(path.generic_string(), bytes);
+  std::error_code ec;
+  fs::create_directories(path.parent_path(), ec);
+  std::ofstream fo(path, std::ios::binary | std::ios::trunc);
+  if (!fo) return err("Could not create " + path.string());
+  fo.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  if (!fo) return err("Write failed for " + path.string());
+  return {};
 }
 }  // namespace
 
@@ -1020,24 +1334,14 @@ Status write_cinemadng_16bit(const fs::path& path,
                              uint16_t black_level,
                              uint8_t cfa_phase,
                              int32_t fps_num, int32_t fps_den,
-                             float wb_gain_r, float wb_gain_b) {
+                             float wb_gain_r, float wb_gain_b,
+                             uint16_t white_level) {
   if (!pixels_u16le || width < 2 || height < 2) return err("Invalid DNG dimensions");
-  const uint32_t pixel_bytes = width * height * 2U;
-  auto hdr = cinemadng_header(width, height, black_level, cfa_phase, fps_num, fps_den, wb_gain_r, wb_gain_b);
-  if (auto* b = card_backend(path)) {
-    std::vector<uint8_t> all(hdr);
-    all.resize(hdr.size() + pixel_bytes);
-    std::memcpy(all.data() + hdr.size(), pixels_u16le, pixel_bytes);
-    return b->write(path.generic_string(), all);
-  }
-  std::error_code ec;
-  fs::create_directories(path.parent_path(), ec);
-  std::ofstream fo(path, std::ios::binary | std::ios::trunc);
-  if (!fo) return err("Could not create " + path.string());
-  fo.write(reinterpret_cast<const char*>(hdr.data()), static_cast<std::streamsize>(hdr.size()));
-  fo.write(reinterpret_cast<const char*>(pixels_u16le), static_cast<std::streamsize>(pixel_bytes));
-  if (!fo) return err("Write failed for " + path.string());
-  return {};
+  DngLayout L;
+  L.width = width; L.height = height; L.black = black_level; L.cfa_phase = cfa_phase;
+  L.fps_num = fps_num; L.fps_den = fps_den; L.wb_gain_r = wb_gain_r; L.wb_gain_b = wb_gain_b;
+  L.white = white_level ? white_level : s5rv_white_level(0);
+  return write_file_bytes(path, build_dng(L, pixels_u16le, 0));
 }
 
 Result<RawClipDetail> inspect_s5rv_clip_detailed(const fs::path& clip_path) {
@@ -1085,8 +1389,8 @@ Result<std::vector<uint16_t>> decode_s5rv_frame_at(const RawClipDetail& clip, si
   if ((fe.flags & 1U) && crc32_iso(payload.data(), payload.size()) != fe.payload_crc32) {
     return err("Frame payload CRC mismatch");
   }
-  return decode_s5rv_payload(clip.info.codec_id, payload.data(), payload.size(),
-                             clip.info.width, clip.info.height);
+  return decode_s5rv_payload(s5rv_frame_codec(clip.info, fe.flags), payload.data(), payload.size(),
+                             clip.info.width, clip.info.height, clip.info.file_flags);
 }
 
 RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
@@ -1095,7 +1399,8 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
                                        uint8_t cfa_phase,
                                        float exposure_ev,
                                        int wb_preset,
-                                       int view_mode) {
+                                       int view_mode,
+                                       uint16_t white_level) {
   RawPreviewImage img;
   if (!pixels_u16le || width < 4 || height < 4) return img;
   uint32_t pw = width / 2U;
@@ -1105,7 +1410,8 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
   img.rgba.resize(static_cast<size_t>(pw) * ph * 4U);
 
   const float blk = static_cast<float>(black_level);
-  const float inv_range = 1.0f / std::max(1.0f, 65535.0f - blk);
+  const uint16_t white = white_level ? white_level : s5rv_white_level(0);
+  const float inv_range = 1.0f / std::max(1.0f, static_cast<float>(white) - blk);
 
   // CFA channel index inside a 2x2 Bayer cell [tl, tr, bl, br]: 0=R, 1=G, 2=B
   auto pat = cfa_pattern_bytes(cfa_phase);
@@ -1118,9 +1424,10 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
     else g1_idx = k;
   }
 
-  float wb_r = 2.0f, wb_g = 1.0f, wb_b = 1.6f;  // Daylight: the inverse of the DNG's default AsShotNeutral
-  if (wb_preset == 1) {  // Tungsten 3200K
-    wb_r = 1.38f; wb_g = 1.0f; wb_b = 2.35f;
+  float wb_r = s5m2_daylight_gains().first, wb_b = s5m2_daylight_gains().second;  // DNG default
+  const float wb_g = 1.0f;
+  if (wb_preset == 1) {  // Tungsten
+    std::tie(wb_r, wb_b) = s5m2_tungsten_gains();
   } else if (wb_preset == 2) {  // Auto Gray-World sampled on a 32x32 grid
     double sr = 1e-3, sg = 1e-3, sb = 1e-3;
     uint32_t sy_step = std::max<uint32_t>(1U, ph / 32U);
@@ -1135,6 +1442,8 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
             std::max(0.0f, static_cast<float>(r1[x * 2U]) - blk),
             std::max(0.0f, static_cast<float>(r1[x * 2U + 1U]) - blk),
         };
+        if (r0[x * 2U] >= white || r0[x * 2U + 1U] >= white || r1[x * 2U] >= white || r1[x * 2U + 1U] >= white)
+          continue;  // clipped cells are not grey
         sr += c[r_idx];
         sg += 0.5 * (c[g0_idx] + c[g1_idx]);
         sb += c[b_idx];
@@ -1144,7 +1453,10 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
     wb_b = std::clamp(static_cast<float>(sg / sb), 0.7f, 3.2f);
   }
 
-  const float gain = std::pow(2.0f, exposure_ev) * inv_range;
+  const float ev_gain = std::pow(2.0f, exposure_ev);
+  // After white balance every channel clips at the same level, so clipped highlights stay white
+  // instead of turning pink (the lowest gain, normally G's 1.0, sets it).
+  const float clip_lvl = std::min({wb_r, wb_g, wb_b});
   // Both views put the sensor's clip point at scene-linear 5.76 (V-Log's own scale), so 18% grey
   // sits about 5 stops under clip in both and EV means the same thing in each.
   // LUT view: extended Reinhard to a display white at that clip point, then the sRGB curve:
@@ -1177,10 +1489,13 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
   const bool is_vlog = (view_mode == 1);
   const auto& tone_lut = is_vlog ? vlog_lut : srgb_lut;
 
-  // Panasonic DC-S5M2 Camera RGB -> Rec.709/sRGB matrix (LUT) vs wide-gamut V-Gamut-style matrix (V-Log)
-  const float m00 = is_vlog ?  1.23f :  1.58f, m01 = is_vlog ? -0.19f : -0.48f, m02 = is_vlog ? -0.04f : -0.10f;
-  const float m10 = is_vlog ? -0.09f : -0.22f, m11 = is_vlog ?  1.15f :  1.38f, m12 = is_vlog ? -0.06f : -0.16f;
-  const float m20 = is_vlog ?  0.01f :  0.02f, m21 = is_vlog ? -0.18f : -0.44f, m22 = is_vlog ?  1.17f :  1.42f;
+  // White-balanced camera RGB -> Rec.709 (LUT view) or V-Gamut (V-Log view), from the DC-S5M2 matrix.
+  static const M3 k709 = cam_to_rgb(rgb_to_xyz(0.640, 0.330, 0.300, 0.600, 0.150, 0.060));
+  static const M3 kVGamut = cam_to_rgb(rgb_to_xyz(0.730, 0.280, 0.165, 0.840, 0.100, -0.030));
+  const M3& cm = is_vlog ? kVGamut : k709;
+  const float m00 = float(cm[0]), m01 = float(cm[1]), m02 = float(cm[2]);
+  const float m10 = float(cm[3]), m11 = float(cm[4]), m12 = float(cm[5]);
+  const float m20 = float(cm[6]), m21 = float(cm[7]), m22 = float(cm[8]);
 
   uint64_t clipped = 0;
   uint8_t* dst = img.rgba.data();
@@ -1189,16 +1504,16 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
     const uint16_t* r1 = r0 + width;
     for (uint32_t x = 0; x < pw; ++x) {
       uint16_t p0 = r0[x * 2U], p1 = r0[x * 2U + 1U], p2 = r1[x * 2U], p3 = r1[x * 2U + 1U];
-      if (p0 >= 64800U || p1 >= 64800U || p2 >= 64800U || p3 >= 64800U) ++clipped;
+      if (p0 >= white || p1 >= white || p2 >= white || p3 >= white) ++clipped;
       float c[4] = {
-          std::max(0.0f, static_cast<float>(p0) - blk) * gain,
-          std::max(0.0f, static_cast<float>(p1) - blk) * gain,
-          std::max(0.0f, static_cast<float>(p2) - blk) * gain,
-          std::max(0.0f, static_cast<float>(p3) - blk) * gain,
+          std::max(0.0f, static_cast<float>(p0) - blk) * inv_range,
+          std::max(0.0f, static_cast<float>(p1) - blk) * inv_range,
+          std::max(0.0f, static_cast<float>(p2) - blk) * inv_range,
+          std::max(0.0f, static_cast<float>(p3) - blk) * inv_range,
       };
-      float cr = c[r_idx] * wb_r;
-      float cg = 0.5f * (c[g0_idx] + c[g1_idx]) * wb_g;
-      float cb = c[b_idx] * wb_b;
+      float cr = std::min(c[r_idx] * wb_r, clip_lvl) * ev_gain;
+      float cg = std::min(0.5f * (c[g0_idx] + c[g1_idx]) * wb_g, clip_lvl) * ev_gain;
+      float cb = std::min(c[b_idx] * wb_b, clip_lvl) * ev_gain;
 
       float sr = std::clamp(m00 * cr + m01 * cg + m02 * cb, 0.0f, 1.0f);
       float sg = std::clamp(m10 * cr + m11 * cg + m12 * cb, 0.0f, 1.0f);
@@ -1332,20 +1647,36 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
   uint64_t prev_ticks = 0;
   fs::path prev_dng;
   std::vector<uint16_t> prev_pix;  // card folders cannot hard-link: rewrite the last frame
+  uint8_t prev_codec = info->codec_id;
   uint32_t out_idx = 0;
-  const uint64_t dng_bytes_each = [&] {
-    auto h = cinemadng_header(info->width, info->height, info->black_level, info->cfa_phase, use_fps_num,
-                              use_fps_den, opt.wb_gain_r, opt.wb_gain_b);
-    return static_cast<uint64_t>(h.size()) + uint64_t(info->width) * info->height * 2U;
-  }();
+  const uint8_t dng_bits = (opt.dng_bits == 8 || opt.dng_bits == 12) ? opt.dng_bits : 16;
+  const bool deband = opt.deband && dng_bits != 8;
+  const int deband_threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1U, 4U));
+  std::map<uint32_t, uint32_t> bits_used;  // depth -> frames
   auto dng_name = [&](uint32_t idx) {
     char fname[64];
     std::snprintf(fname, sizeof(fname), "%s_%06u.dng", info->stem.c_str(), static_cast<unsigned>(idx));
     return std::string(fname);
   };
-  auto write_dng = [&](const fs::path& p, const uint16_t* px) {
-    return write_cinemadng_16bit(p, px, info->width, info->height, info->black_level, info->cfa_phase,
-                                 use_fps_num, use_fps_den, opt.wb_gain_r, opt.wb_gain_b);
+  // Writes one DNG; returns its size, 0 on failure (err_out says why).
+  std::string err_out;
+  auto write_dng = [&](const fs::path& p, const uint16_t* px, uint8_t codec, uint32_t seq_no) -> uint64_t {
+    DngLayout L;
+    L.width = info->width; L.height = info->height; L.black = info->black_level; L.cfa_phase = info->cfa_phase;
+    L.fps_num = use_fps_num; L.fps_den = use_fps_den;
+    L.wb_gain_r = opt.wb_gain_r; L.wb_gain_b = opt.wb_gain_b;
+    L.bits = dng_bits;
+    L.white = s5rv_white_level(codec);
+    if (opt.timecode) {
+      L.timecode_frame = static_cast<int64_t>(start_f) + seq_no;
+      L.reel = info->stem;
+    }
+    uint8_t bps = 16;  // the depth used: 8-bit falls back to 12 for codecs with more than 256 codes
+    auto bytes = build_dng(L, px, codec, &bps);
+    auto st = write_file_bytes(p, bytes);
+    if (!st) { err_out = st.error(); return 0; }
+    bits_used[bps]++;
+    return bytes.size();
   };
 
   for (uint32_t i = start_f; i < end_f; ++i) {
@@ -1364,8 +1695,11 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     if ((fe.flags & 1U) && crc32_iso(payload.data(), payload.size()) != fe.payload_crc32) {
       return err("Payload CRC mismatch on frame " + std::to_string(fe.seq));
     }
-    auto pix = decode_s5rv_payload(info->codec_id, payload.data(), payload.size(), info->width, info->height);
+    const uint8_t fcodec = s5rv_frame_codec(*info, fe.flags);
+    auto pix = decode_s5rv_payload(fcodec, payload.data(), payload.size(),
+                                   info->width, info->height, info->file_flags);
     if (!pix) return err(pix.error());
+    if (deband) s5rv_deband(pix->data(), fcodec, info->width, info->height, deband_threads);
 
     if (opt.fill_gaps && period_ticks > 0 && !prev_dng.empty() && fe.ticks > prev_ticks) {
       int64_t missing = std::llround(static_cast<double>(fe.ticks - prev_ticks) / period_ticks) - 1;
@@ -1381,9 +1715,9 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
           ec.clear();
         }
         if (!linked) {
-          auto st = write_dng(rpath, prev_pix.data());
-          if (!st) return err(st.error());
-          rep.bytes_written += dng_bytes_each;
+          uint64_t n = write_dng(rpath, prev_pix.data(), prev_codec, out_idx);
+          if (n == 0) return err(err_out);
+          rep.bytes_written += n;
         }
         j_frames.push_back({{"seq", out_idx}, {"repeat_of", prev_dng.filename().string()}, {"file", rname}});
         ++out_idx;
@@ -1393,16 +1727,17 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
 
     std::string fname = dng_name(out_idx);
     fs::path dng_path = seq_dir / fname;
-    auto st = write_dng(dng_path, pix->data());
-    if (!st) return err(st.error());
+    uint64_t nbytes = write_dng(dng_path, pix->data(), fcodec, out_idx);
+    if (nbytes == 0) return err(err_out);
 
     rep.frames_exported++;
-    rep.bytes_written += dng_bytes_each;
+    rep.bytes_written += nbytes;
     j_frames.push_back({{"seq", out_idx}, {"source_seq", fe.seq}, {"ticks", fe.ticks},
                         {"payload_bytes", fe.payload_bytes}, {"file", fname}});
     ++out_idx;
     prev_ticks = fe.ticks;
     prev_dng = dng_path;
+    prev_codec = fcodec;
     if (to_card && opt.fill_gaps) prev_pix = std::move(*pix);
   }
 
@@ -1483,10 +1818,19 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
       {"audio_samples", rep.audio_samples},
       {"frame_count", rep.frames_exported},
       {"frames_repeated", rep.frames_repeated},
-      {"wb_gain_r", opt.wb_gain_r > 0 ? opt.wb_gain_r : 2.0f},
-      {"wb_gain_b", opt.wb_gain_b > 0 ? opt.wb_gain_b : 1.6f},
+      {"wb_gain_r", opt.wb_gain_r > 0 ? opt.wb_gain_r : s5m2_daylight_gains().first},
+      {"wb_gain_b", opt.wb_gain_b > 0 ? opt.wb_gain_b : s5m2_daylight_gains().second},
+      {"white_level", s5rv_white_level(info->codec_id)},
+      {"dng_bits", dng_bits},
+      {"deband", deband},
+      {"auto_quality", info->auto_quality},
       {"frames", j_frames},
   };
+  {
+    nlohmann::json bu = nlohmann::json::object();
+    for (auto [b, n] : bits_used) bu[std::to_string(b)] = n;
+    manifest["dng_bits_used"] = bu;
+  }
   {
     std::string js = manifest.dump(2) + "\n";
     (void)write_bytes(seq_dir / "manifest.json", std::vector<uint8_t>(js.begin(), js.end()));

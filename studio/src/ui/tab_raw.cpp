@@ -676,6 +676,7 @@ void App::raw_sync_audio_feed() {
 
 void App::raw_set_playing(bool playing) {
   if (!playing || !raw_clip_ || raw_clip_->frames.size() < 2) {
+    if (raw_playing_ && raw_deband_) raw_look_dirty_ = true;  // the paused frame gets de-banded
     raw_playing_ = false;
     raw_stop_audio();
     return;
@@ -757,12 +758,13 @@ void App::open_raw_clip(const fs::path& clip_path) {
   const float ev = raw_exposure_ev_;
   const int wb = raw_wb_preset_;
   const int vm = raw_view_mode_;
+  const bool deband = raw_deband_;
 
   // Fully asynchronous clip inspect + frame 0 decode + demosaic + WAV load:
   // ZERO UI freezes even on 400+ MB clips over USB SD card readers!
   raw_io_.submit(
       "Loading " + raw_loading_name_,
-      [this, gen, clip_path, ev, wb, vm](JobContext& ctx) -> Status {
+      [this, gen, clip_path, ev, wb, vm, deband](JobContext& ctx) -> Status {
         auto det = inspect_s5rv_clip_detailed(clip_path);
         if (!det) {
           std::string msg = det.error();
@@ -782,8 +784,11 @@ void App::open_raw_clip(const fs::path& clip_path) {
           auto pix = decode_s5rv_frame_at(*det, 0);
           if (pix) {
             f0_u16 = std::move(*pix);
+            const uint8_t codec = s5rv_frame_codec(det->info, det->frames[0].flags);
+            if (deband) s5rv_deband(f0_u16.data(), codec, det->info.width, det->info.height);
             f0_prev = demosaic_bayer_preview(f0_u16.data(), det->info.width, det->info.height,
-                                             det->info.black_level, det->info.cfa_phase, ev, wb, vm);
+                                             det->info.black_level, det->info.cfa_phase, ev, wb, vm,
+                                             s5rv_white_level(codec));
           } else {
             f0_err = pix.error();
           }
@@ -810,7 +815,7 @@ void App::open_raw_clip(const fs::path& clip_path) {
         auto bundle = std::make_shared<LoadedClip>(
             LoadedClip{std::move(*det), std::move(f0_u16), std::move(f0_prev), std::move(f0_err), std::move(wav)});
 
-        ctx.post([this, gen, ev, wb, vm, bundle] {
+        ctx.post([this, gen, ev, wb, vm, deband, bundle] {
           if (gen != raw_load_gen_) return;
           raw_loading_ = false;
           raw_clip_ = std::move(bundle->det);
@@ -829,7 +834,7 @@ void App::open_raw_clip(const fs::path& clip_path) {
 
           if (!bundle->f0_u16.empty()) {
             raw_decoded_idx_ = 0;
-            if (ev == raw_exposure_ev_ && wb == raw_wb_preset_ && vm == raw_view_mode_ &&
+            if (ev == raw_exposure_ev_ && wb == raw_wb_preset_ && vm == raw_view_mode_ && deband == raw_deband_ &&
                 !bundle->f0_prev.rgba.empty()) {
               raw_preview_ = std::move(bundle->f0_prev);
               upload_rgba_texture(raw_gl_tex_, raw_gl_w_, raw_gl_h_, raw_preview_);
@@ -1074,7 +1079,8 @@ void App::tab_raw() {
   if (raw_clip_ && !raw_clip_->frames.empty()) {
     const int n = static_cast<int>(raw_clip_->frames.size());
     raw_frame_idx_ = std::clamp(raw_frame_idx_, 0, n - 1);
-    RawLook look{raw_exposure_ev_, raw_wb_preset_, raw_view_mode_};
+    // De-band costs ~0.1 s per 3K frame: paused frames and the export get it, playback skips it.
+    RawLook look{raw_exposure_ev_, raw_wb_preset_, raw_view_mode_, raw_deband_ && !raw_playing_};
     if (raw_decoded_idx_ != raw_frame_idx_ || raw_look_dirty_ || raw_playing_) {
       std::vector<int> want{raw_frame_idx_};
       if (raw_playing_) {
@@ -1456,6 +1462,29 @@ void App::tab_raw() {
       ImGui::PopStyleVar(2);
       ImGui::PopFont();
 
+      // De-band: only does something on LOG codecs with coarse steps (LOG7/LOG6, LOG8 highlights)
+      {
+        const uint8_t c = raw_clip_ ? raw_clip_->info.codec_id : 0;
+        const bool is_log = c == 3 || c == 4 || c == 5 || c == 7 || c == 8;
+        if (is_log) {
+          float w = CheckWidth("De-band");
+          if (ImGui::GetContentRegionAvail().x > w + 12 * sc) {
+            ImGui::SameLine(0, 12 * sc);
+            ImGui::SetCursorPosY(row_y0 + lbl_dy);
+          } else {
+            VSpace(6);
+          }
+          if (Check("De-band", &raw_deband_)) {
+            settings_.raw_deband = raw_deband_;
+            save_settings();
+            raw_look_dirty_ = true;
+          }
+          if (ImGui::IsItemHovered())
+            Tooltip("Smooths the steps of LOG7/LOG6 shadows: every pixel stays inside the value range its "
+                    "recorded code stands for. Shown on paused frames and used for the CinemaDNG export.");
+        }
+      }
+
       if (!narrow_) ImGui::TableSetColumnIndex(1);
       else { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); VSpace(6); }
       draw_luma_histogram(raw_hist_plot_, raw_preview_.clipped_pct,
@@ -1612,6 +1641,29 @@ void App::tab_raw() {
       save_settings();
     }
     if (ImGui::IsItemHovered()) Tooltip("Repeats the previous frame where the camera dropped one, so picture and sound stay in sync");
+
+    VSpace(6);
+    {
+      const double mpx = static_cast<double>(info.width) * info.height / 1e6;
+      char l16[64], l12[64], l8[64];
+      std::snprintf(l16, sizeof(l16), "16-bit (%.1f MB/frame, any app)", mpx * 2.0);
+      std::snprintf(l12, sizeof(l12), "12-bit packed (%.1f MB/frame, same picture)", mpx * 1.5);
+      std::snprintf(l8, sizeof(l8), "8-bit LOG + table (%.1f MB/frame, as recorded)", mpx);
+      const char* kDepth[] = {l16, l12, l8};
+      int di = raw_export_dng_bits_ == 12 ? 1 : (raw_export_dng_bits_ == 8 ? 2 : 0);
+      TextSmallDim("DNG Sample Depth");
+      if (ImGui::IsItemHovered())
+        Tooltip("16-bit: works everywhere.\n"
+                "12-bit: a quarter smaller; every codec but RAW16 records 12 bits, so nothing is lost.\n"
+                "8-bit: half the size; stores the LOG8/LOG7/LOG6 codes as recorded with a LinearizationTable "
+                "(no de-band). Other codecs are written as 12-bit.");
+      ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+      if (ImGui::Combo("##dng_bits", &di, kDepth, 3)) {
+        raw_export_dng_bits_ = di == 1 ? 12 : (di == 2 ? 8 : 16);
+        settings_.raw_export_dng_bits = raw_export_dng_bits_;
+        save_settings();
+      }
+    }
     VSpace(6);
     auto jv = jobs_.view();
     bool exporting_raw = jv.busy && jv.title.rfind("Exporting CinemaDNG", 0) == 0;
@@ -1633,10 +1685,34 @@ void App::tab_raw() {
       opt.audio_wav_path = raw_attached_wav_;  // the clip's own audio unless a WAV was attached
       opt.write_audio = raw_export_audio_;
       opt.fill_gaps = raw_export_fill_gaps_;
+      opt.dng_bits = static_cast<uint8_t>(raw_export_dng_bits_);
+      opt.deband = raw_deband_;
       opt.wb_gain_r = raw_preview_.wb_gain_r;  // what the player shows is what Resolve gets as shot
       opt.wb_gain_b = raw_preview_.wb_gain_b;
       export_raw_clip(info, opt);
     }
+#ifdef __ANDROID__
+    if (!exporting_raw) {
+      VSpace(4);
+      if (SecondaryButton("Export to Downloads", {ImGui::GetContentRegionAvail().x, 0}, !busy())) {
+        RawExportOptions opt;
+        auto [fn, fd] = export_fps_preset(raw_export_fps_idx_);
+        opt.fps_num = fn;
+        opt.fps_den = fd;
+        opt.start_frame = static_cast<uint32_t>(raw_trim_in_);
+        opt.end_frame   = static_cast<uint32_t>(raw_trim_out_ + 1);
+        opt.audio_wav_path = raw_attached_wav_;
+        opt.write_audio = raw_export_audio_;
+        opt.fill_gaps = raw_export_fill_gaps_;
+        opt.dng_bits = static_cast<uint8_t>(raw_export_dng_bits_);
+        opt.deband = raw_deband_;
+        opt.wb_gain_r = raw_preview_.wb_gain_r;
+        opt.wb_gain_b = raw_preview_.wb_gain_b;
+        export_raw_clip(info, opt, "/downloads/Lightbulb");
+      }
+      if (ImGui::IsItemHovered()) Tooltip("Writes to Download/Lightbulb on the phone, no folder access needed");
+    }
+#endif
 
     if (last_raw_export_) {
       VSpace(4);
@@ -1650,7 +1726,9 @@ void App::tab_raw() {
                             static_cast<unsigned>(last_raw_export_->frames_repeated),
                             last_raw_export_->frames_repeated == 1 ? "" : "s");
       ImGui::SameLine(0, 8 * sc);
-      if (LinkButton("Copy path")) copy_text(last_raw_export_->out_dir.string(), "CinemaDNG folder path");
+      std::string out = last_raw_export_->out_dir.generic_string();
+      if (out.rfind("/downloads/", 0) == 0) out = "Download/" + out.substr(11);  // the phone's Download folder
+      if (LinkButton("Copy path")) copy_text(out, "CinemaDNG folder path");
     }
   } else {
     TextSmallWrappedDim("Select a clip from the library or open a .BIN file to configure and export a DaVinci Resolve-ready Panasonic DC-S5M2 CinemaDNG 1.4 sequence.");

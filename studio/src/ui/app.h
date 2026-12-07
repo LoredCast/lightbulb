@@ -124,6 +124,8 @@ class App {
   std::string raw_last_seen_newest_;  // auto-select newly recorded clip on card rescan
   bool raw_export_audio_ = true;      // write <STEM>.wav next to the DNGs
   bool raw_export_fill_gaps_ = true;  // repeat the last frame over dropped frames
+  int raw_export_dng_bits_ = 16;      // 16, 12 or 8
+  bool raw_deband_ = true;            // smooth LOG7/LOG6 steps (preview and export)
   int raw_export_fps_idx_ = 0; // 0=Auto, 1=23.976, 2=24, 3=25, 4=29.97, 5=30
   int raw_trim_in_ = 0;
   int raw_trim_out_ = 0;       // inclusive in UI (0..N-1)
@@ -287,7 +289,10 @@ class App {
   // ---- actions (each submits a job)
   void scan_cards(bool quiet);
   void deploy();
-  void export_raw_clip(const RawClipInfo& clip, const RawExportOptions& opt = {});
+  // to: a fixed output folder (e.g. /downloads/Lightbulb on Android); empty asks for one.
+  void export_raw_clip(const RawClipInfo& clip, const RawExportOptions& opt = {}, std::string to = {});
+  void save_bulb_to_downloads();  // Android: the card cannot be opened, the user copies it over
+  std::string bulb_download_note_;
   void eject();
   void rebuild();
   void poll_camera();

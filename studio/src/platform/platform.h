@@ -29,6 +29,9 @@ struct Volume {
   std::string fs_type;     // vfat, exfat, ...
   bool removable = false;  // the OS says this is removable media
   bool read_only = false;
+  // Android: only a folder of the card (Android 11+ refuses the card's top folder in its
+  // picker). Clips can be read; BULB.TXT, which must go in the top folder, cannot be installed.
+  bool folder_only = false;
 };
 
 // Mounted volumes that could be an SD card (FAT/exFAT or removable).

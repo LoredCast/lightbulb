@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <atomic>
 #include <functional>
 #include <thread>
@@ -746,6 +747,30 @@ static void test_document_card() {
   CHECK(text("BULB.TXT") == "old build" && !b.stat("/saf/1/BULB.NEW").exists);
   auto cards = lb::scan_cards({"/saf/1"});
   CHECK(!cards.empty() && cards[0].vol.label == "LUMIX" && cards[0].has_bulb && !cards[0].bulb_sha256.empty());
+  CHECK(!cards[0].vol.folder_only);
+  {
+    // Android 11+ hands out a folder of the card (DATA), never its top folder: such a card is
+    // for clips only, and BULB.TXT is not installed into it.
+    auto hex = [](const std::string& t) {
+      std::string o;
+      for (unsigned char c : t) { o += "0123456789abcdef"[c >> 4]; o += "0123456789abcdef"[c & 15]; }
+      return o;
+    };
+    std::string data_tree = "/saf/" + hex("content://com.android.externalstorage.documents/tree/1A2B-3C4D%3ADATA");
+    std::string top_tree = "/saf/" + hex("content://com.android.externalstorage.documents/tree/1A2B-3C4D%3A");
+    std::string bulb(b.files["/saf/1/BULB.TXT"].begin(), b.files["/saf/1/BULB.TXT"].end());
+    b.files[data_tree + "/RAW000.BIN"] = {'x'};
+    b.files[top_tree + "/BULB.TXT"] = {bulb.begin(), bulb.end()};
+    auto fc = lb::scan_cards({data_tree, top_tree});
+    const lb::SdCard* data_card = nullptr;
+    const lb::SdCard* top_card = nullptr;
+    for (auto& c : fc) {
+      if (c.vol.mount.generic_string() == data_tree) data_card = &c;
+      if (c.vol.mount.generic_string() == top_tree) top_card = &c;
+    }
+    CHECK(data_card && data_card->vol.folder_only);
+    CHECK(top_card && !top_card->vol.folder_only);
+  }
   CHECK(lb::write_bulbcfg("/saf/1", {{"patch.rec_cs6k", 1}}).ok());
   CHECK(lb::read_bulbcfg("/saf/1")->values.at("patch.rec_cs6k") == 1);
   CHECK(lb::list_sd_logs("/saf/1").size() == 1);
@@ -1588,8 +1613,14 @@ static void test_raw_dng() {
   CHECK(ntags == 34);
   uint16_t prev_tag = 0;
   bool has_framerate = false, has_cm1 = false, has_cm2 = false, has_active_area = false;
+  bool has_tc = false, has_reel = false;
+  uint32_t white = 0, illum1 = 0;
   for (uint16_t t = 0; t < ntags; ++t) {
     uint16_t tag = u16at(ifd_off + 2 + t * 12);
+    if (tag == 50717) white = u32at(ifd_off + 2 + t * 12 + 8);
+    if (tag == 50778) illum1 = u16at(ifd_off + 2 + t * 12 + 8);
+    if (tag == 51043) has_tc = true;
+    if (tag == 51081) has_reel = true;
     CHECK(tag > prev_tag);
     prev_tag = tag;
     if (tag == 51044) {
@@ -1601,7 +1632,10 @@ static void test_raw_dng() {
     if (tag == 50722) has_cm2 = true;
     if (tag == 50829) has_active_area = true;
   }
-  CHECK(has_framerate && has_cm1 && has_cm2 && has_active_area);
+  // One D65 colour matrix (the DC-S5M2's), white at the sensor's clip point, timecode and reel name.
+  CHECK(has_framerate && has_cm1 && !has_cm2 && has_active_area);
+  CHECK(white == 63984 && illum1 == 21);
+  CHECK(has_tc && has_reel);
   CHECK(dng.find("Panasonic") != std::string::npos);
   CHECK(dng.find("DC-S5M2") != std::string::npos);
 
@@ -1821,6 +1855,201 @@ static void test_raw_dng() {
   CHECK(exp2.ok() && exp2->frames_exported == 1 && exp2->fps_num == 30000 && exp2->fps_den == 1001);
 }
 
+
+// A test-side S5RV DPCM encoder for codes (not pixels): cross-block prediction, one residual
+// width per 16-pixel block, rows byte-aligned. Matches the camera's bitstream.
+static std::vector<uint8_t> xblk_encode_codes(const std::vector<uint16_t>& codes, uint32_t w, uint32_t h,
+                                              uint32_t bits) {
+  std::vector<uint8_t> out;
+  const uint32_t nb = (w + 15) / 16, hb = (nb + 1) / 2;
+  for (uint32_t y = 0; y < h; ++y) {
+    size_t hdr = out.size();
+    out.resize(out.size() + hb, 0);
+    uint64_t acc = 0;
+    uint32_t nbits = 0;
+    auto put = [&](uint32_t v, uint32_t k) {
+      if (!k) return;
+      acc |= static_cast<uint64_t>(v) << nbits;
+      nbits += k;
+      while (nbits >= 8) { out.push_back(static_cast<uint8_t>(acc)); acc >>= 8; nbits -= 8; }
+    };
+    uint32_t pv0 = 1U << (bits - 1), pv1 = pv0;
+    for (uint32_t b = 0; b < nb; ++b) {
+      uint32_t z = std::min<uint32_t>(16, w - b * 16);
+      const uint16_t* v = codes.data() + static_cast<size_t>(y) * w + b * 16;
+      uint32_t zz[16], k = 0;
+      for (uint32_t i = 0; i < z; ++i) {
+        int32_t pred = i >= 2 ? v[i - 2] : static_cast<int32_t>(i == 0 ? pv0 : pv1);
+        int32_t d = static_cast<int32_t>(v[i]) - pred;
+        zz[i] = static_cast<uint32_t>((d << 1) ^ (d >> 31));
+        while (k < 14 && (zz[i] >> k) != 0) ++k;
+      }
+      out[hdr + b / 2] |= static_cast<uint8_t>((b & 1) ? (k << 4) : k);
+      for (uint32_t i = 0; i < z; ++i) put(zz[i], k);
+      if (z >= 2) { pv0 = v[z - 2]; pv1 = v[z - 1]; }
+    }
+    if (nbits) out.push_back(static_cast<uint8_t>(acc));
+  }
+  return out;
+}
+
+static void test_raw_calibration() {
+  // White level: the decoded value of a sensor-clipped pixel (63995 -> 12-bit 3999) per codec.
+  CHECK(s5rv_white_level(0) == 63984 && s5rv_white_level(2) == 63984 && s5rv_white_level(6) == 63984);
+  CHECK(s5rv_white_level(3) == 63744);  // LOG8: top bin 3968..3999 decodes to 3984
+  CHECK(s5rv_white_level(7) == 64000);  // LOG7
+  CHECK(s5rv_white_level(8) == 64512);  // LOG6
+  CHECK(s5rv_white_level(4) == 63872);  // LOG9
+  auto day = s5m2_daylight_gains();
+  auto tung = s5m2_tungsten_gains();
+  CHECK(day.first > 2.1f && day.first < 2.4f && day.second > 1.3f && day.second < 1.6f);
+  CHECK(tung.first < day.first && tung.second > day.second);
+
+  // A cross-block LOG clip with a LOG8 frame and a LOG7 frame (AUTO quality): both decode, and
+  // the 8-bit export stores exactly the recorded codes.
+  TempDir td;
+  const uint32_t W = 64, H = 8, N = W * H;
+  std::vector<uint16_t> c8(N), c7(N);
+  for (uint32_t y = 0; y < H; ++y)
+    for (uint32_t x = 0; x < W; ++x) {
+      c8[y * W + x] = static_cast<uint16_t>(60 + ((x * 7 + y * 13) % 90) + (x & 1) * 5);
+      c7[y * W + x] = static_cast<uint16_t>(20 + ((x * 3 + y * 5) % 60));
+    }
+  std::vector<uint8_t> clip;
+  push_u32(clip, 0x56523553U); push_u16(clip, 1); push_u16(clip, 64);
+  push_u32(clip, W); push_u32(clip, H); push_u16(clip, 16); push_u16(clip, 512);
+  clip.push_back(0); clip.push_back(3); clip.push_back(0); clip.push_back(0);  // RGGB, LOG8, STREAM
+  push_u32(clip, 24000000U); push_u32(clip, 0); push_u32(clip, 0);
+  push_u32(clip, 1U << 3);  // flags: cross-block DPCM
+  push_u64(clip, 0); push_u32(clip, 24); push_u32(clip, 1); push_u32(clip, 2400U);
+  push_u32(clip, test_crc32(clip.data(), 60));
+  const std::vector<uint16_t>* cs[2] = {&c8, &c7};
+  const uint8_t codec[2] = {3, 7};
+  for (uint32_t fi = 0; fi < 2; ++fi) {
+    auto pl = xblk_encode_codes(*cs[fi], W, H, fi == 0 ? 8 : 7);
+    std::vector<uint8_t> fh;
+    push_u32(fh, 0x52463553U); push_u32(fh, fi); push_u64(fh, 1000000ULL * fi);
+    push_u32(fh, static_cast<uint32_t>(pl.size())); push_u32(fh, test_crc32(pl.data(), pl.size()));
+    push_u16(fh, 0); push_u16(fh, static_cast<uint16_t>(1U | ((codec[fi] + 1U) << 8)));
+    push_u32(fh, test_crc32(fh.data(), 28));
+    clip.insert(clip.end(), fh.begin(), fh.end());
+    clip.insert(clip.end(), pl.begin(), pl.end());
+  }
+  fs::path cp = td.p / "RAW040.BIN";
+  std::ofstream(cp, std::ios::binary).write(reinterpret_cast<const char*>(clip.data()), clip.size());
+  auto det = inspect_s5rv_clip_detailed(cp);
+  CHECK(det.ok() && det->frames.size() == 2 && det->info.auto_quality &&
+        (det->info.file_flags & kS5rvFlagDpcmXblk) != 0);
+  if (!det.ok() || det->frames.size() != 2) return;
+  CHECK(s5rv_frame_codec(det->info, det->frames[0].flags) == 3);
+  CHECK(s5rv_frame_codec(det->info, det->frames[1].flags) == 7);
+  auto f0 = decode_s5rv_frame_at(*det, 0);
+  auto f1 = decode_s5rv_frame_at(*det, 1);
+  CHECK(f0.ok() && f1.ok());
+  // without the cross-block flag the same payload is not the same picture
+  RawClipDetail legacy = *det;
+  legacy.info.file_flags = 0;
+  auto f0_legacy = decode_s5rv_frame_at(legacy, 0);
+  CHECK(!f0_legacy.ok() || *f0_legacy != *f0);
+
+  RawExportOptions o8;
+  o8.dng_bits = 8;
+  o8.write_audio = false;
+  auto e8 = export_s5rv_to_cinemadng(cp, td.p / "e8", nullptr, o8);
+  CHECK(e8.ok() && e8->frames_exported == 2);
+  RawExportOptions o12 = o8;
+  o12.dng_bits = 12;
+  o12.deband = false;
+  auto e12 = export_s5rv_to_cinemadng(cp, td.p / "e12", nullptr, o12);
+  CHECK(e12.ok());
+  if (e8.ok() && e12.ok() && f0.ok() && f1.ok()) {
+    for (uint32_t fi = 0; fi < 2; ++fi) {
+      std::string name = "RAW040_00000" + std::to_string(fi) + ".dng";
+      std::string d8 = read_file(e8->out_dir / name), d12 = read_file(e12->out_dir / name);
+      CHECK(d8.size() > N && d12.size() > N * 3 / 2);
+      // pixels are the last N bytes (8-bit codes) / N*1.5 bytes (12-bit, MSB first)
+      const uint8_t* p8 = reinterpret_cast<const uint8_t*>(d8.data()) + d8.size() - N;
+      bool codes_ok = true, lin_ok = true, p12_ok = true;
+      const auto& pix = fi == 0 ? *f0 : *f1;
+      for (uint32_t i = 0; i < N; ++i) codes_ok &= p8[i] == (*cs[fi])[i];
+      // LinearizationTable (50712) maps each code to the decoded value
+      size_t lt = d8.find(std::string("\x18\xC6\x03\x00", 4));
+      lin_ok = lt != std::string::npos;
+      if (lin_ok) {
+        uint32_t off = static_cast<uint8_t>(d8[lt + 8]) | (static_cast<uint8_t>(d8[lt + 9]) << 8) |
+                       (static_cast<uint8_t>(d8[lt + 10]) << 16);
+        for (uint32_t i = 0; i < N; ++i) {
+          uint32_t c = p8[i];
+          uint16_t v = static_cast<uint16_t>(static_cast<uint8_t>(d8[off + c * 2]) | (static_cast<uint8_t>(d8[off + c * 2 + 1]) << 8));
+          lin_ok &= v == pix[i];
+        }
+      }
+      const uint8_t* p12 = reinterpret_cast<const uint8_t*>(d12.data()) + d12.size() - N * 3 / 2;
+      for (uint32_t i = 0; i < N; i += 2, p12 += 3) {
+        uint32_t a = (p12[0] << 4) | (p12[1] >> 4), b = ((p12[1] & 0xFU) << 8) | p12[2];
+        p12_ok &= a == (pix[i] >> 4U) && b == (pix[i + 1] >> 4U);
+      }
+      CHECK(codes_ok && lin_ok && p12_ok);
+    }
+  }
+
+  // De-band: a slow LOG7 gradient cut into steps gets smooth, a linear codec is left alone.
+  {
+    const uint32_t GW = 512, GH = 64;
+    std::vector<uint16_t> codes(GW * GH);
+    for (uint32_t y = 0; y < GH; ++y)
+      for (uint32_t x = 0; x < GW; ++x) codes[y * GW + x] = static_cast<uint16_t>(30 + x / 64);  // 8 steps
+    std::vector<uint8_t> g;
+    push_u32(g, 0x56523553U); push_u16(g, 1); push_u16(g, 64);
+    push_u32(g, GW); push_u32(g, GH); push_u16(g, 16); push_u16(g, 512);
+    g.push_back(0); g.push_back(7); g.push_back(0); g.push_back(0);
+    push_u32(g, 24000000U); push_u32(g, 0); push_u32(g, 0); push_u32(g, 1U << 3);
+    push_u64(g, 0); push_u32(g, 24); push_u32(g, 1); push_u32(g, 2400U);
+    push_u32(g, test_crc32(g.data(), 60));
+    auto pl = xblk_encode_codes(codes, GW, GH, 7);
+    std::vector<uint8_t> fh;
+    push_u32(fh, 0x52463553U); push_u32(fh, 0); push_u64(fh, 0);
+    push_u32(fh, static_cast<uint32_t>(pl.size())); push_u32(fh, 0);
+    push_u16(fh, 0); push_u16(fh, 0); push_u32(fh, test_crc32(fh.data(), 28));
+    g.insert(g.end(), fh.begin(), fh.end());
+    g.insert(g.end(), pl.begin(), pl.end());
+    fs::path gp = td.p / "RAW041.BIN";
+    std::ofstream(gp, std::ios::binary).write(reinterpret_cast<const char*>(g.data()), g.size());
+    auto gd = inspect_s5rv_clip_detailed(gp);
+    auto gf = gd.ok() ? decode_s5rv_frame_at(*gd, 0) : Result<std::vector<uint16_t>>(err("no clip"));
+    CHECK(gf.ok());
+    if (gf.ok()) {
+      auto smooth = *gf;
+      s5rv_deband(smooth.data(), 7, GW, GH);
+      auto smooth4 = *gf;
+      s5rv_deband(smooth4.data(), 7, GW, GH, 4);
+      CHECK(smooth4 == smooth);
+      auto max_step = [&](const std::vector<uint16_t>& v) {
+        int m = 0;
+        for (uint32_t x = 2; x < GW; x += 2) m = std::max(m, std::abs(int(v[32 * GW + x]) - int(v[32 * GW + x - 2])));
+        return m;
+      };
+      size_t distinct_before = std::set<uint16_t>(gf->begin(), gf->end()).size();
+      size_t distinct_after = std::set<uint16_t>(smooth.begin(), smooth.end()).size();
+      CHECK(max_step(smooth) * 3 < max_step(*gf));
+      CHECK(distinct_after > distinct_before * 8);
+      // every pixel stays inside its code's step (between the neighbouring codes' values)
+      bool inside = true;
+      for (size_t i = 0; i < smooth.size(); ++i) {
+        int v = smooth[i];
+        int code = 30 + int(i % GW) / 64;
+        int prev = code > 30 ? (*gf)[(i / GW) * GW + (code - 31) * 64] : 0;
+        int next = code < 37 ? (*gf)[(i / GW) * GW + (code - 29) * 64] : 65535;
+        inside &= v > prev && v < next;
+      }
+      CHECK(inside);
+      auto lin = *gf;
+      s5rv_deband(lin.data(), 2, GW, GH);
+      CHECK(lin == *gf);
+    }
+  }
+}
+
 static void test_harness_suite() {
   // 1. Embedded test plan loads cleanly and validates 100% of patch variants, modes, and conflict orders.
   const TestPlan& plan = builtin_test_plan();
@@ -1996,6 +2225,7 @@ int main() {
       {"native USB: a lost reply does not restart a block write", test_write_block_resumes},
       {"commit program read back once per USB session", test_commit_program_once_per_session},
       {"direct RAW CinemaDNG 1.4 & SD speed benchmark", test_raw_dng},
+      {"RAW calibration, cross-block DPCM, 8/12-bit DNG, de-band", test_raw_calibration},
       {"bench test harness (plan, faults, recovery, resume, evidence)", test_harness_suite},
   };
   for (auto& t : tests) {

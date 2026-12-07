@@ -52,6 +52,9 @@ Settings Settings::load() {
     s.accent_kelvin = j.value("accent_kelvin", 6500.f);
     s.raw_export_audio = j.value("raw_export_audio", true);
     s.raw_export_fill_gaps = j.value("raw_export_fill_gaps", true);
+    s.raw_export_dng_bits = j.value("raw_export_dng_bits", 16);
+    if (s.raw_export_dng_bits != 8 && s.raw_export_dng_bits != 12) s.raw_export_dng_bits = 16;
+    s.raw_deband = j.value("raw_deband", true);
     s.show_stability_testing = j.value("show_stability_testing", false);
   } catch (const std::exception& e) {
     log_warn(std::string("Settings file was unreadable and has been reset: ") + e.what());
@@ -64,6 +67,7 @@ Status Settings::save() const {
          {"demo", demo_mode}, {"modes", modes},       {"warm_boot", warm_boot}, {"python_usb", python_usb},         {"manual_sd_paths", manual_sd_paths},
          {"last_sd", last_sd},           {"patch_selection", patch_selection}, {"ui_scale", ui_scale}, {"auto_update", auto_update}, {"accent_kelvin", accent_kelvin},
          {"raw_export_audio", raw_export_audio}, {"raw_export_fill_gaps", raw_export_fill_gaps},
+         {"raw_export_dng_bits", raw_export_dng_bits}, {"raw_deband", raw_deband},
          {"show_stability_testing", show_stability_testing}};
   std::error_code ec;
   fs::create_directories(file().parent_path(), ec);
