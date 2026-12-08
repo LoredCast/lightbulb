@@ -30,12 +30,12 @@ typedef enum {
     S5RV_CODEC_HW12P      = 6,  /* Hardware 12-bit packed directly from SRO0_P2M (0 ms CPU!) */
     S5RV_CODEC_LOG7_DPCM  = 7,  /* 12->7-bit PWL Lossy RAW + Block-16 DPCM (5:1 Cinema HQ, V30!) */
     S5RV_CODEC_LOG6_DPCM  = 8,  /* 12->6-bit PWL Lossy RAW + Block-16 DPCM (6:1 Compact, V30!) */
-    S5RV_CODEC_LOSSLESS10 = 9,  /* Bit-exact 10-bit (px >> 6) S5RAW2 MED + adaptive Rice (3-core) */
-    S5RV_CODEC_S5R2_LL12  = 10, /* Bit-exact 12-bit (px >> 4) S5RAW2 MED + adaptive Rice (3-core) */
-    S5RV_CODEC_S5R2_HQ    = 11, /* S5RAW2 noise-matched 0.75 sigma (~5:1 HQ, 3-core) */
-    S5RV_CODEC_S5R2_STD   = 12, /* S5RAW2 noise-matched 1.00 sigma (~6:1 V60 OG, 3-core) */
-    S5RV_CODEC_S5R2_CMP   = 13, /* S5RAW2 noise-matched 1.50 sigma (~7:1 Compact, 3-core) */
-    S5RV_CODEC_S5R2_V30   = 14, /* S5RAW2 noise-matched 2.00 sigma (~8:1 V30 OG, 3-core) */
+    S5RV_CODEC_LOSSLESS10 = 9,  /* S5RAW2 10-bit linear (px >> 6), lossless after the cut; bands in the shadows */
+    S5RV_CODEC_S5R2_LL12  = 10, /* S5RAW2 12-bit linear (px >> 4), lossless after the cut */
+    S5RV_CODEC_S5R2_HQ    = 11, /* S5RAW2 noise-matched 1.00 sigma (noise model v3; 0.75 before) */
+    S5RV_CODEC_S5R2_STD   = 12, /* S5RAW2 noise-matched 1.25 sigma (V60 at 3K open gate; 1.00 before) */
+    S5RV_CODEC_S5R2_CMP   = 13, /* S5RAW2 noise-matched 1.50 sigma */
+    S5RV_CODEC_S5R2_V30   = 14, /* S5RAW2 noise-matched 2.00 sigma */
     S5RV_CODEC_COUNT      = 15,
 } s5rv_codec_t;
 

@@ -168,15 +168,15 @@ struct RawExportOptions {
   float wb_gain_r = 0, wb_gain_b = 0;    // white balance written as AsShotNeutral; 0 = daylight
   bool fill_gaps = true;                 // repeat the last frame over dropped frames (keeps real time)
   bool write_audio = true;               // write <STEM>.wav (from the clip's audio or its WAV sidecar)
-  // DNG sample depth:
-  //   12 + dng_lj92=true  : Blackmagic CinemaDNG Lossless JPEG (TIFF Compression=7, 12-bit, ~50-65% smaller, exact!)
-  //   10 + dng_lj92=true  : 10-bit Lossless JPEG (exact for LOSSLESS10, smallest lossless linear DNG)
-  //   16 + dng_lj92=false : Uncompressed 16-bit (baseline, opens everywhere)
-  //   12 + dng_lj92=false : 12-bit packed (25% smaller, exact for every codec except RAW16)
+  // DNG sample depth (12 and 10: noise-matched curve + LinearizationTable, see DngFrameParams):
+  //   12 + dng_lj92=true  : Blackmagic CinemaDNG Lossless JPEG (TIFF Compression=7, ~50-65% smaller)
+  //   10 + dng_lj92=true  : 10-bit Lossless JPEG (smallest; exact for LOSSLESS10 unless debanded)
+  //   16 + dng_lj92=false : Uncompressed 16-bit linear (baseline, opens everywhere)
+  //   12 + dng_lj92=false : 12-bit packed (25% smaller)
   //   8  + dng_lj92=false : 8-bit LOG codes + LinearizationTable (half size, exact for LOG8/7/6)
   uint8_t dng_bits = 16;
   bool dng_lj92 = false;                 // true = Lossless JPEG (LJ92, TIFF Compression = 7)
-  bool deband = true;                    // smooth LOG7/LOG6 quantisation steps (16- and 12-bit only)
+  bool deband = true;                    // smooth steps coarser than the noise (not for 8-bit)
   bool timecode = true;                  // write SMPTE TimeCodes and ReelName (Resolve's audio sync)
 };
 
@@ -205,12 +205,20 @@ void forget_raw_clip_cache();
 
 inline constexpr uint32_t kS5rvFlagDpcmXblk = 1U << 3;  // file header: DPCM continues across blocks
 
-// Decode a single S5RV compressed frame payload (codecs 0..8) into 16-bit LE Bayer pixels.
+// A frame's quantisation curve ("curve key"): the codec id in bits 0..7, for S5RAW2 noise-matched
+// frames the frame's k in milli-sigma in bits 8..23 (AUTO changes it from frame to frame), and
+// kS5rvCurveV3 for noise model v3 frames. A bare codec id means that codec's default curve.
+inline constexpr uint32_t kS5rvCurveV3 = 1U << 24;
+inline uint8_t s5rv_curve_codec(uint32_t curve) { return static_cast<uint8_t>(curve & 0xFFU); }
+
+// Decode a single S5RV compressed frame payload into 16-bit LE Bayer pixels.
 // file_flags: the clip's header flags (cross-block DPCM changes the DPCM codecs' layout).
+// curve_out (optional): the frame's curve key, for s5rv_deband, s5rv_white_level and the DNG writer.
 Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
                                                   const uint8_t* payload, size_t len,
                                                   uint32_t width, uint32_t height,
-                                                  uint32_t file_flags = 0);
+                                                  uint32_t file_flags = 0,
+                                                  uint32_t* curve_out = nullptr);
 
 // The codec of one frame: frame flags bits 8..11 hold codec + 1 in AUTO quality clips.
 inline uint8_t s5rv_frame_codec(const RawClipInfo& info, uint16_t frame_flags) {
@@ -221,7 +229,8 @@ inline uint8_t s5rv_frame_codec(const RawClipInfo& info, uint16_t frame_flags) {
 // Fast random-access decode of one frame from an inspected S5RV clip. Pass a reader
 // to reuse an open file (decode threads keep one each).
 Result<std::vector<uint16_t>> decode_s5rv_frame_at(const RawClipDetail& clip, size_t frame_idx,
-                                                   RawFileReader* reader = nullptr);
+                                                   RawFileReader* reader = nullptr,
+                                                   uint32_t* curve_out = nullptr);
 
 // The audio sample (stereo index from the take's audio start) captured at CNTVCT `ticks`.
 // Sample 0 arrived in the first block at audio_start_ticks, so it was captured
@@ -249,29 +258,33 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
                                        int view_mode = 0,
                                        uint16_t white_level = 0);
 
-// The decoded value of a sensor-clipped pixel in this codec (the DNG WhiteLevel). The sensor
-// saturates at ~63995; LOG codecs decode it to the middle of the top bin it falls in.
-uint16_t s5rv_white_level(uint8_t codec_id);
+// The decoded value of a sensor-clipped pixel for this curve key or codec id (the DNG WhiteLevel).
+// The sensor saturates at ~63995; LOG codecs decode it to the middle of the top bin it falls in.
+uint16_t s5rv_white_level(uint32_t curve);
 
 // Camera R and B gains (G = 1) for a white surface in daylight (D65) and tungsten (2856 K),
 // from the DC-S5M2 colour matrix.
 std::pair<float, float> s5m2_daylight_gains();
 std::pair<float, float> s5m2_tungsten_gains();
 
-// LOG codecs: replaces each pixel by a local mean of its colour held inside its code's bin, so
-// smooth gradients lose their steps while every pixel still agrees with the recorded code.
-// Linear codecs are left alone.
+// LOG and noise-matched codecs (and 10-bit linear): replaces each pixel by a local mean of its
+// colour held inside its code's bin, so smooth gradients lose their steps while every pixel still
+// agrees with the recorded code. Bins the sensor noise already hides are left alone.
+// curve: the frame's curve key (decode_s5rv_payload's curve_out) or a codec id.
 // threads: the four CFA colours can run in parallel (about 25 MB each for a 3K frame).
-void s5rv_deband(uint16_t* pixels, uint8_t codec_id, uint32_t width, uint32_t height, int threads = 1);
+void s5rv_deband(uint16_t* pixels, uint32_t curve, uint32_t width, uint32_t height, int threads = 1);
 
 // Build a single CinemaDNG 1.4 frame in memory (used by both disk export and Virtual DNG).
-// Supports 16-bit, 12-bit packed, 10-bit/12-bit/16-bit LJ92 (Compression=7), and 8-bit LOG+LUT.
+// 16-bit linear; 12-bit and 10-bit as a noise-matched curve plus LinearizationTable (12-bit steps
+// are 0.2 sigma of the sensor noise, 10-bit 0.8 sigma; LOSSLESS10 clips stay linear and exact at
+// 10-bit unless debanded); uncompressed or LJ92 (Compression=7); 8-bit LOG codes for LOG clips.
 struct DngFrameParams {
   uint32_t width = 0, height = 0;
   uint16_t black_level = 512;
   uint16_t white_level = 0;
   uint8_t  cfa_phase = 0;
-  uint8_t  codec_id = 0;
+  uint32_t codec_id = 0;       // the frame's curve key (or a bare codec id)
+  bool     debanded = false;   // pixels went through s5rv_deband (10-bit then never cuts to linear)
   int32_t  fps_num = 24, fps_den = 1;
   float    wb_gain_r = 0, wb_gain_b = 0;
   uint8_t  dng_bits = 16;

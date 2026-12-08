@@ -584,6 +584,30 @@ void draw_compact_sd_panel(const SdBenchReport& sb, float sc, bool narrow, const
   EndCard();
 }
 
+RawExportOptions App::raw_export_options(bool whole_clip) const {
+  RawExportOptions opt;
+  auto [fn, fd] = export_fps_preset(raw_export_fps_idx_);
+  opt.fps_num = fn;
+  opt.fps_den = fd;
+  if (!whole_clip) {
+    opt.start_frame = static_cast<uint32_t>(raw_trim_in_);
+    opt.end_frame   = static_cast<uint32_t>(raw_trim_out_ + 1);
+    opt.audio_wav_path = raw_attached_wav_;  // the clip's own audio unless a WAV was attached
+    opt.wb_gain_r = raw_preview_.wb_gain_r;  // what the player shows is what Resolve gets as shot
+    opt.wb_gain_b = raw_preview_.wb_gain_b;
+  } else if (raw_wb_preset_ == 1) {
+    auto g = s5m2_tungsten_gains();
+    opt.wb_gain_r = g.first;
+    opt.wb_gain_b = g.second;
+  }
+  opt.write_audio = raw_export_audio_;
+  opt.fill_gaps = raw_export_fill_gaps_;
+  opt.dng_bits = static_cast<uint8_t>(raw_export_dng_bits_);
+  opt.dng_lj92 = raw_export_dng_lj92_;
+  opt.deband = raw_deband_;
+  return opt;
+}
+
 void App::release_raw_texture() {
   if (raw_gl_tex_ != 0) {
     const auto& gl = gl_api();
@@ -791,14 +815,14 @@ void App::open_raw_clip(const fs::path& clip_path) {
         RawPreviewImage f0_prev;
         std::string f0_err;
         if (!det->frames.empty()) {
-          auto pix = decode_s5rv_frame_at(*det, 0);
+          uint32_t curve = 0;
+          auto pix = decode_s5rv_frame_at(*det, 0, nullptr, &curve);
           if (pix) {
             f0_u16 = std::move(*pix);
-            const uint8_t codec = s5rv_frame_codec(det->info, det->frames[0].flags);
-            if (deband) s5rv_deband(f0_u16.data(), codec, det->info.width, det->info.height);
+            if (deband) s5rv_deband(f0_u16.data(), curve, det->info.width, det->info.height);
             f0_prev = demosaic_bayer_preview(f0_u16.data(), det->info.width, det->info.height,
                                              det->info.black_level, det->info.cfa_phase, ev, wb, vm,
-                                             s5rv_white_level(codec));
+                                             s5rv_white_level(curve));
           } else {
             f0_err = pix.error();
           }
@@ -1693,17 +1717,20 @@ void App::tab_raw() {
       ImGui::PopStyleVar(2);
       ImGui::PopFont();
 
-      // De-band: only does something on LOG codecs with coarse steps (LOG7/LOG6, LOG8 highlights)
+      // De-band: does something where the steps are coarser than the noise (LOG7/LOG6, LOG8
+      // highlights, 10-bit linear shadows, S5RAW2 at a high k)
       ImGui::TableNextColumn();
       const uint8_t cid = raw_clip_->info.codec_id;
       const bool is_log = cid == 3 || cid == 4 || cid == 5 || cid == 7 || cid == 8;
-      if (is_log) {
+      const bool can_deband = is_log || cid == 9 || (cid >= 11 && cid <= 14);
+      if (can_deband) {
         VSpace(4);
         SectionLabel("DE-BAND");
         StripCell db[2] = {
             {"Off", step_w * 1.8f, !raw_deband_, false, "Show the recorded codes as they are"},
             {"On",  step_w * 1.8f, raw_deband_, false,
-             "Smooths the steps of LOG7/LOG6 shadows: every pixel stays inside the value range its recorded "
+             "Smooths steps that are coarser than the sensor noise (LOG7/LOG6 and 10-bit linear shadows, "
+             "S5RAW2 when AUTO went to a high k): every pixel stays inside the value range its recorded "
              "code stands for. Shown on paused frames and used for the CinemaDNG export."},
         };
         int d = draw_control_strip("##deband", db, 2, ctrl_h, sc);
@@ -1814,6 +1841,45 @@ void App::tab_raw() {
         }
         ImGui::EndTable();
       }
+      // Batch: every clip on the card, whole, in the format chosen under Export.
+      VSpace(6);
+      auto jv = jobs_.view();
+      const bool batch_running = jv.busy && jv.title.rfind("Exporting CinemaDNG (", 0) == 0 &&
+                                 jv.title.find(" clips)") != std::string::npos;
+      if (batch_running) {
+        std::string st = jv.stage.empty() ? "Starting..." : jv.stage;
+        TextSmallDim("%s", st.c_str());
+        VSpace(3);
+        Progress(jv.fraction, {ImGui::GetContentRegionAvail().x, 8 * sc});
+        VSpace(4);
+        if (SecondaryButton("Cancel Export", {0, 0})) jobs_.cancel();
+      } else {
+        char lbl[64];
+        std::snprintf(lbl, sizeof lbl, "Export all %zu clips...", sd_clips->size());
+        const char* why = busy() ? "Wait for the current job to finish" : nullptr;
+        if (SecondaryButton(lbl, {ImGui::GetContentRegionAvail().x, 0}, !why, why))
+          export_raw_batch(*sd_clips, raw_export_options(true));
+        if (ImGui::IsItemHovered())
+          Tooltip("Pick a folder once: every clip goes into its own <clip>_CinemaDNG folder there, in the "
+                  "format set under Export. Clips already exported to that folder are skipped, so after "
+                  "shooting more, run it again to add only the new ones.");
+#ifdef __ANDROID__
+        VSpace(4);
+        if (SecondaryButton("Export all to Downloads", {ImGui::GetContentRegionAvail().x, 0}, !why, why))
+          export_raw_batch(*sd_clips, raw_export_options(true), "/downloads/Lightbulb");
+#endif
+        const char* fmt = raw_export_dng_bits_ == 16 ? "16-bit" :
+                          raw_export_dng_bits_ == 8  ? "8-bit LOG" :
+                          raw_export_dng_lj92_ ? (raw_export_dng_bits_ == 10 ? "10-bit LJ92" : "12-bit LJ92")
+                                               : "12-bit packed";
+        VSpace(2);
+        TextSmallDim("Whole clips as %s%s%s", fmt, raw_export_audio_ ? ", with audio" : "",
+                     raw_deband_ ? ", de-banded" : "");
+        if (!raw_batch_note_.empty()) {
+          VSpace(2);
+          TextColored(col::Ok, "%s", raw_batch_note_.c_str());
+        }
+      }
     } else {
       TextSmallWrappedDim("No RAW*.BIN clips on SD card yet. Record on camera in Lightbulb OS -> RAW VIDEO, or click Open .BIN...");
     }
@@ -1905,7 +1971,7 @@ void App::tab_raw() {
         char l_lj12[80], l_lj10[80], l12[80], l16[80], l8[80];
         std::snprintf(l_lj12, sizeof(l_lj12), "12-bit LJ92 compressed (~%.1f MB/f, Blackmagic CinemaDNG)", mpx * 0.58);
         std::snprintf(l_lj10, sizeof(l_lj10), "10-bit LJ92 compressed (~%.1f MB/f, exact for LOSSLESS10)", mpx * 0.42);
-        std::snprintf(l12,    sizeof(l12),    "12-bit packed (%.1f MB/f, uncompressed, exact)", mpx * 1.5);
+        std::snprintf(l12,    sizeof(l12),    "12-bit packed (%.1f MB/f, uncompressed)", mpx * 1.5);
         std::snprintf(l16,    sizeof(l16),    "16-bit uncompressed (%.1f MB/f, maximum compat)", mpx * 2.0);
         std::snprintf(l8,     sizeof(l8),     "8-bit LOG + table (%.1f MB/f, as recorded)", mpx);
         const char* kDepth[] = {l_lj12, l_lj10, l12, l16, l8};
@@ -1917,11 +1983,14 @@ void App::tab_raw() {
         else if (!raw_export_dng_lj92_ && raw_export_dng_bits_ == 8) di = 4;
         TextSmallDim("CinemaDNG Format");
         if (ImGui::IsItemHovered())
-          Tooltip("12-bit LJ92: Lossless JPEG (TIFF Compression 7), the exact Blackmagic CinemaDNG format — 50-70%% smaller and bit-exact for Resolve/Premiere/ACR.\n"
-                  "10-bit LJ92: Lossless 10-bit JPEG — bit-exact for LOSSLESS10 recordings.\n"
-                  "12-bit packed: Uncompressed 12-bit, 25%% smaller than 16-bit.\n"
-                  "16-bit uncompressed: Baseline format supported everywhere.\n"
-                  "8-bit LOG + table: Stores LOG8/7/6 codes as recorded with LinearizationTable.");
+          Tooltip("12-bit and 10-bit store a noise-matched curve with a LinearizationTable instead of cutting the "
+                  "linear values, so the shadows keep their gradation: a 12-bit step is a fifth of the sensor "
+                  "noise, a 10-bit step under it.\n"
+                  "12-bit LJ92: Lossless JPEG (TIFF Compression 7), the Blackmagic CinemaDNG format, 50-70%% smaller.\n"
+                  "10-bit LJ92: smallest; LOSSLESS10 recordings stay exactly as recorded unless de-banded.\n"
+                  "12-bit packed: uncompressed, 25%% smaller than 16-bit.\n"
+                  "16-bit uncompressed: linear, opens everywhere.\n"
+                  "8-bit LOG + table: LOG8/7/6 codes as recorded.");
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
         if (ImGui::Combo("##dng_bits", &di, kDepth, 5)) {
           if (di == 0)      { raw_export_dng_bits_ = 12; raw_export_dng_lj92_ = true; }
@@ -1946,41 +2015,13 @@ void App::tab_raw() {
         VSpace(4);
         if (SecondaryButton("Cancel Export", {0, 0})) jobs_.cancel();
       } else if (PrimaryButton("Export CinemaDNG Sequence...", {ImGui::GetContentRegionAvail().x, 0}, !busy())) {
-        RawExportOptions opt;
-        auto [fn, fd] = export_fps_preset(raw_export_fps_idx_);
-        opt.fps_num = fn;
-        opt.fps_den = fd;
-        opt.start_frame = static_cast<uint32_t>(raw_trim_in_);
-        opt.end_frame   = static_cast<uint32_t>(raw_trim_out_ + 1);
-        opt.audio_wav_path = raw_attached_wav_;  // the clip's own audio unless a WAV was attached
-        opt.write_audio = raw_export_audio_;
-        opt.fill_gaps = raw_export_fill_gaps_;
-        opt.dng_bits = static_cast<uint8_t>(raw_export_dng_bits_);
-        opt.dng_lj92 = raw_export_dng_lj92_;
-        opt.deband = raw_deband_;
-        opt.wb_gain_r = raw_preview_.wb_gain_r;  // what the player shows is what Resolve gets as shot
-        opt.wb_gain_b = raw_preview_.wb_gain_b;
-        export_raw_clip(info, opt);
+        export_raw_clip(info, raw_export_options(false));
       }
 #ifdef __ANDROID__
       if (!exporting_raw) {
         VSpace(4);
         if (SecondaryButton("Export to Downloads", {ImGui::GetContentRegionAvail().x, 0}, !busy())) {
-          RawExportOptions opt;
-          auto [fn, fd] = export_fps_preset(raw_export_fps_idx_);
-          opt.fps_num = fn;
-          opt.fps_den = fd;
-          opt.start_frame = static_cast<uint32_t>(raw_trim_in_);
-          opt.end_frame   = static_cast<uint32_t>(raw_trim_out_ + 1);
-          opt.audio_wav_path = raw_attached_wav_;
-          opt.write_audio = raw_export_audio_;
-          opt.fill_gaps = raw_export_fill_gaps_;
-          opt.dng_bits = static_cast<uint8_t>(raw_export_dng_bits_);
-          opt.dng_lj92 = raw_export_dng_lj92_;
-          opt.deband = raw_deband_;
-          opt.wb_gain_r = raw_preview_.wb_gain_r;
-          opt.wb_gain_b = raw_preview_.wb_gain_b;
-          export_raw_clip(info, opt, "/downloads/Lightbulb");
+          export_raw_clip(info, raw_export_options(false), "/downloads/Lightbulb");
         }
         if (ImGui::IsItemHovered()) Tooltip("Writes to Download/Lightbulb on the phone, no folder access needed");
       }

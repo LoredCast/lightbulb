@@ -107,6 +107,7 @@ Status VirtualDngFs::open(const fs::path& source, VirtualDngOptions opt) {
         fp.fps_num = info.fps_num; fp.fps_den = info.fps_den;
         fp.wb_gain_r = opt_.wb_gain_r; fp.wb_gain_b = opt_.wb_gain_b;
         fp.dng_bits = opt_.dng_bits; fp.dng_lj92 = false;
+        fp.debanded = opt_.deband && opt_.dng_bits != 8;
         fp.white_level = s5rv_white_level(fp.codec_id);
         if (opt_.timecode) {
           fp.timecode_frame = static_cast<int64_t>(out_idx);
@@ -227,28 +228,30 @@ std::shared_ptr<std::vector<uint8_t>> VirtualDngFs::materialize_dng(size_t clip_
   const auto& fe = vc.detail.frames[vf.src_idx];
 
   std::vector<uint16_t> pix;
+  uint32_t fcurve = s5rv_frame_codec(info, fe.flags);
   {
     // Serialize file reads to avoid seeking contention across FUSE worker threads
     std::lock_guard lk(io_mu_);
-    auto dec = decode_s5rv_frame_at(vc.detail, vf.src_idx);
+    auto dec = decode_s5rv_frame_at(vc.detail, vf.src_idx, nullptr, &fcurve);
     if (!dec) return nullptr;
     pix = std::move(*dec);
   }
 
-  const uint8_t fcodec = s5rv_frame_codec(info, fe.flags);
-  if (opt_.deband && opt_.dng_bits != 8) {
+  const bool debanded = opt_.deband && opt_.dng_bits != 8;
+  if (debanded) {
     int threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1U, 4U));
-    s5rv_deband(pix.data(), fcodec, info.width, info.height, threads);
+    s5rv_deband(pix.data(), fcurve, info.width, info.height, threads);
   }
 
   DngFrameParams fp;
   fp.width = info.width; fp.height = info.height;
   fp.black_level = info.black_level; fp.cfa_phase = info.cfa_phase;
-  fp.codec_id = fcodec;
+  fp.codec_id = fcurve;
+  fp.debanded = debanded;
   fp.fps_num = info.fps_num; fp.fps_den = info.fps_den;
   fp.wb_gain_r = opt_.wb_gain_r; fp.wb_gain_b = opt_.wb_gain_b;
   fp.dng_bits = opt_.dng_bits; fp.dng_lj92 = opt_.dng_lj92;
-  fp.white_level = s5rv_white_level(fcodec);
+  fp.white_level = s5rv_white_level(fcurve);
   if (opt_.timecode) {
     fp.timecode_frame = static_cast<int64_t>(vf.out_idx);
     fp.reel = vc.stem;

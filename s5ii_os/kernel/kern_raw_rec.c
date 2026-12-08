@@ -1874,7 +1874,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         if (q_top < 0 && s5r2_codec_is_s5r2((s5rv_codec_t)cfg->codec_id) &&
             s5r2_default_k_x1000((s5rv_codec_t)cfg->codec_id) > 0U) {
             uint16_t def_k = s5r2_default_k_x1000((s5rv_codec_t)cfg->codec_id);
-            s5r2_k_top = 4; /* 1.00 sigma default */
+            s5r2_k_top = 4; /* 1.00 sigma if the default is not on the ladder */
             for (int32_t i = 0; i < (int32_t)S5R2_K_STEPS; i++) {
                 if (s5r2_k_ladder[i] == def_k) { s5r2_k_top = i; break; }
             }
