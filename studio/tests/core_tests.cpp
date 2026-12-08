@@ -1,4 +1,5 @@
 // Core tests: no hardware, no UI. Run with ctest or ./lb_core_tests.
+#include <random>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -2640,6 +2641,114 @@ void test_s5raw2_lj92_vdng() {
     CHECK(vfs_lj.open(td.p / "card", vo_lj).ok());
     auto st_lj = vfs_lj.stat("/RAW099/RAW099_000000.dng");
     CHECK(st_lj.exists && st_lj.size > 200 && st_lj.size < st0.size);
+
+    // Mode C: anti-alias keeps the O(1) sizes (only the pixels change) and reads back whole
+    VirtualDngFs vfs_aa;
+    VirtualDngOptions vo_aa;
+    vo_aa.dng_bits = 12; vo_aa.dng_lj92 = false; vo_aa.antialias = kAntiAliasLight;
+    CHECK(vfs_aa.open(td.p / "card", vo_aa).ok());
+    auto st_aa = vfs_aa.stat("/RAW099/RAW099_000000.dng");
+    CHECK(st_aa.exists && st_aa.size == st0.size);
+    std::vector<uint8_t> aa_dng(st_aa.size);
+    size_t aa_got = 0;
+    while (aa_got < aa_dng.size()) {
+      int r = vfs_aa.read("/RAW099/RAW099_000000.dng", aa_got, aa_dng.data() + aa_got, aa_dng.size() - aa_got);
+      if (r <= 0) break;
+      aa_got += static_cast<size_t>(r);
+    }
+    CHECK(aa_got == aa_dng.size() && aa_dng[0] == 'I');
+  }
+}
+
+// Anti-alias: false colour from detail above the Bayer limit goes, flat noise and clipped
+// highlights stay as recorded, every CFA phase.
+void test_antialias() {
+  const uint32_t W = 256, H = 128;
+  const uint16_t black = 512;
+  std::mt19937 rng(7);
+  auto noisy = [&](double v) {
+    std::normal_distribution<double> nd(0.0, std::sqrt(36.0 + 0.45 * std::max(0.0, v - black)));
+    return static_cast<uint16_t>(std::clamp(std::lround(v + nd(rng)), 0L, 65535L));
+  };
+  // grey (equal raw R, G, B) diagonal grating just under the full-resolution limit: a Bayer
+  // sensor without a low-pass filter turns it into false colour
+  auto grating = [&](uint8_t phase, std::vector<uint16_t>& px) {
+    (void)phase;
+    px.resize(static_cast<size_t>(W) * H);
+    const double f = 0.40, ang = 0.35;
+    for (uint32_t y = 0; y < H; ++y)
+      for (uint32_t x = 0; x < W; ++x)
+        px[static_cast<size_t>(y) * W + x] = noisy(black + 6000.0 +
+            4000.0 * std::sin(2 * 3.14159265358979 * f * (x * std::cos(ang) + y * std::sin(ang))));
+  };
+  // bilinear demosaic false colour: mean |R - G| + |B - G| inside the frame
+  auto false_colour = [&](const std::vector<uint16_t>& px, uint8_t phase) {
+    const int ox = phase & 1, oy = (phase >> 1) & 1;
+    auto v = [&](int x, int y) { return static_cast<double>(px[static_cast<size_t>(y) * W + x]) - black; };
+    auto colour = [&](int x, int y) { int cx = (x + ox) & 1, cy = (y + oy) & 1; return cx == cy ? (cx ? 2 : 0) : 1; };
+    double sum = 0; int n = 0;
+    for (int y = 8; y < static_cast<int>(H) - 8; ++y)
+      for (int x = 8; x < static_cast<int>(W) - 8; ++x) {
+        double acc[3] = {0, 0, 0}, wsum[3] = {0, 0, 0};
+        for (int dy = -1; dy <= 1; ++dy)
+          for (int dx = -1; dx <= 1; ++dx) {
+            const int c = colour(x + dx, y + dy);
+            const double w = (dx ? 1 : 2) * (dy ? 1 : 2);
+            acc[c] += w * v(x + dx, y + dy); wsum[c] += w;
+          }
+        const double r = acc[0] / wsum[0], g = acc[1] / wsum[1], b = acc[2] / wsum[2];
+        sum += std::fabs(r - g) + std::fabs(b - g); ++n;
+      }
+    return sum / n;
+  };
+  for (uint8_t phase = 0; phase < 4; ++phase) {
+    std::vector<uint16_t> px;
+    grating(phase, px);
+    const double before = false_colour(px, phase);
+    auto light = px, strong = px;
+    s5rv_antialias(light.data(), S5RV_CODEC_LOSSLESS10, W, H, black, phase, kAntiAliasLight, 2);
+    s5rv_antialias(strong.data(), S5RV_CODEC_LOSSLESS10, W, H, black, phase, kAntiAliasStrong, 1);
+    const double fl = false_colour(light, phase), fs = false_colour(strong, phase);
+    std::printf("    anti-alias phase %u: false colour %.0f -> light %.0f, strong %.0f\n",
+                static_cast<unsigned>(phase), before, fl, fs);
+    CHECK(fl < 0.6 * before);
+    CHECK(fs < fl);
+  }
+  {  // flat noise: as recorded
+    std::vector<uint16_t> px(static_cast<size_t>(W) * H);
+    for (auto& p : px) p = noisy(black + 3000.0);
+    auto out = px;
+    s5rv_antialias(out.data(), S5RV_CODEC_LOSSLESS10, W, H, black, 0, kAntiAliasStrong, 3);
+    size_t changed = 0;
+    for (size_t i = 0; i < px.size(); ++i) changed += out[i] != px[i];
+    std::printf("    anti-alias flat noise: %.2f%% of pixels changed\n", 100.0 * changed / px.size());
+    CHECK(changed < px.size() / 50);
+  }
+  {  // clipped highlights and their surroundings stay
+    std::vector<uint16_t> px;
+    grating(0, px);
+    const uint16_t white = s5rv_white_level(S5RV_CODEC_LOSSLESS10);
+    for (uint32_t y = 40; y < 60; ++y)
+      for (uint32_t x = 100; x < 140; ++x) px[static_cast<size_t>(y) * W + x] = white;
+    auto out = px;
+    s5rv_antialias(out.data(), S5RV_CODEC_LOSSLESS10, W, H, black, 0, kAntiAliasStrong, 2);
+    bool kept = true, changed_far = false;
+    for (uint32_t y = 34; y < 66; ++y)
+      for (uint32_t x = 94; x < 146; ++x) kept &= out[static_cast<size_t>(y) * W + x] == px[static_cast<size_t>(y) * W + x];
+    for (uint32_t x = 0; x < 60; ++x) changed_far |= out[80 * W + x] != px[80 * W + x];
+    CHECK(kept);
+    CHECK(changed_far);
+    bool in_range = true;
+    for (size_t i = 0; i < out.size(); ++i) in_range &= out[i] <= white;
+    CHECK(in_range);
+  }
+  {  // off and tiny frames are left alone
+    std::vector<uint16_t> px;
+    grating(0, px);
+    auto out = px;
+    s5rv_antialias(out.data(), S5RV_CODEC_LOSSLESS10, W, H, black, 0, kAntiAliasOff, 2);
+    CHECK(out == px);
+    CHECK(std::string(antialias_name(kAntiAliasLight)) == "light");
   }
 }
 
@@ -2685,6 +2794,7 @@ int main() {
       {"direct RAW CinemaDNG 1.4 & SD speed benchmark", test_raw_dng},
       {"RAW calibration, cross-block DPCM, 8/12-bit DNG, de-band", test_raw_calibration},
       {"S5RAW2 10b/12b/lossy codecs, LJ92 CinemaDNG & VirtualDngFs", test_s5raw2_lj92_vdng},
+      {"anti-alias (false colour, flat noise, clipped highlights, CFA phases)", test_antialias},
       {"bench test harness (plan, faults, recovery, resume, evidence)", test_harness_suite},
   };
   for (auto& t : tests) {

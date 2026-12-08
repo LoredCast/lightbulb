@@ -107,7 +107,7 @@ Status VirtualDngFs::open(const fs::path& source, VirtualDngOptions opt) {
         fp.fps_num = info.fps_num; fp.fps_den = info.fps_den;
         fp.wb_gain_r = opt_.wb_gain_r; fp.wb_gain_b = opt_.wb_gain_b;
         fp.dng_bits = opt_.dng_bits; fp.dng_lj92 = false;
-        fp.debanded = opt_.deband && opt_.dng_bits != 8;
+        fp.debanded = (opt_.deband || opt_.antialias != kAntiAliasOff) && opt_.dng_bits != 8;
         fp.white_level = s5rv_white_level(fp.codec_id);
         fp.iso = opt_.iso ? opt_.iso : vc.detail.iso;  // the setting, else what Lightbulb recorded
         if (opt_.timecode) {
@@ -238,11 +238,13 @@ std::shared_ptr<std::vector<uint8_t>> VirtualDngFs::materialize_dng(size_t clip_
     pix = std::move(*dec);
   }
 
-  const bool debanded = opt_.deband && opt_.dng_bits != 8;
-  if (debanded) {
-    int threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1U, 4U));
-    s5rv_deband(pix.data(), fcurve, info.width, info.height, threads);
-  }
+  const int threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1U, 4U));
+  const bool deband = opt_.deband && opt_.dng_bits != 8;
+  const bool aa = opt_.antialias != kAntiAliasOff && opt_.antialias <= kAntiAliasStrong && opt_.dng_bits != 8;
+  if (deband) s5rv_deband(pix.data(), fcurve, info.width, info.height, threads);
+  if (aa) s5rv_antialias(pix.data(), fcurve, info.width, info.height, info.black_level, info.cfa_phase,
+                         opt_.antialias, threads);
+  const bool debanded = deband || aa;  // no longer the recorded codes
 
   DngFrameParams fp;
   fp.width = info.width; fp.height = info.height;

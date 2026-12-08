@@ -616,6 +616,7 @@ RawExportOptions App::raw_export_options(bool whole_clip) const {
   opt.dng_bits = static_cast<uint8_t>(raw_export_dng_bits_);
   opt.dng_lj92 = raw_export_dng_lj92_;
   opt.deband = raw_deband_;
+  opt.antialias = static_cast<uint8_t>(std::clamp(settings_.raw_export_antialias, 0, 2));
   opt.iso = static_cast<uint32_t>(std::max(0, settings_.raw_export_iso));
   return opt;
 }
@@ -805,12 +806,13 @@ void App::open_raw_clip(const fs::path& clip_path) {
   const int wb = raw_wb_preset_;
   const int vm = raw_view_mode_;
   const bool deband = raw_deband_;
+  const uint8_t aa = static_cast<uint8_t>(std::clamp(settings_.raw_export_antialias, 0, 2));
 
   // Fully asynchronous clip inspect + frame 0 decode + demosaic + WAV load:
   // ZERO UI freezes even on 400+ MB clips over USB SD card readers!
   raw_io_.submit(
       "Loading " + raw_loading_name_,
-      [this, gen, clip_path, ev, wb, vm, deband](JobContext& ctx) -> Status {
+      [this, gen, clip_path, ev, wb, vm, deband, aa](JobContext& ctx) -> Status {
         auto det = inspect_s5rv_clip_detailed(clip_path);
         if (!det) {
           std::string msg = det.error();
@@ -832,6 +834,9 @@ void App::open_raw_clip(const fs::path& clip_path) {
           if (pix) {
             f0_u16 = std::move(*pix);
             if (deband) s5rv_deband(f0_u16.data(), curve, det->info.width, det->info.height);
+            if (aa)
+              s5rv_antialias(f0_u16.data(), curve, det->info.width, det->info.height, det->info.black_level,
+                             det->info.cfa_phase, aa, 2);
             f0_prev = demosaic_bayer_preview(f0_u16.data(), det->info.width, det->info.height,
                                              det->info.black_level, det->info.cfa_phase, ev, wb, vm,
                                              s5rv_white_level(curve));
@@ -861,7 +866,7 @@ void App::open_raw_clip(const fs::path& clip_path) {
         auto bundle = std::make_shared<LoadedClip>(
             LoadedClip{std::move(*det), std::move(f0_u16), std::move(f0_prev), std::move(f0_err), std::move(wav)});
 
-        ctx.post([this, gen, ev, wb, vm, deband, bundle] {
+        ctx.post([this, gen, ev, wb, vm, deband, aa, bundle] {
           if (gen != raw_load_gen_) return;
           raw_loading_ = false;
           raw_clip_ = std::move(bundle->det);
@@ -881,7 +886,7 @@ void App::open_raw_clip(const fs::path& clip_path) {
           if (!bundle->f0_u16.empty()) {
             raw_decoded_idx_ = 0;
             if (ev == raw_exposure_ev_ && wb == raw_wb_preset_ && vm == raw_view_mode_ && deband == raw_deband_ &&
-                !bundle->f0_prev.rgba.empty()) {
+                aa == settings_.raw_export_antialias && !bundle->f0_prev.rgba.empty()) {
               raw_preview_ = std::move(bundle->f0_prev);
               upload_rgba_texture(raw_gl_tex_, raw_gl_w_, raw_gl_h_, raw_preview_);
               raw_hist_plot_.resize(raw_preview_.hist_luma.size());
@@ -1000,6 +1005,10 @@ void App::vdng_mount(const fs::path& source_dir, const fs::path& mount_dir) {
   if (pid == 0) {
     std::vector<std::string> args = {bin.string(), "--foreground", "--format", fmt};
     if (!raw_deband_) args.push_back("--no-deband");
+    if (settings_.raw_export_antialias > 0) {
+      args.push_back("--antialias");
+      args.push_back(antialias_name(static_cast<uint8_t>(settings_.raw_export_antialias)));
+    }
     if (!raw_export_fill_gaps_) args.push_back("--no-fill-gaps");
     if (settings_.raw_export_iso > 0) {
       args.push_back("--iso");
@@ -1030,6 +1039,8 @@ void App::vdng_mount(const fs::path& source_dir, const fs::path& mount_dir) {
 #else
   std::string cmd = "\"" + bin.string() + "\" --foreground --format " + fmt;
   if (!raw_deband_) cmd += " --no-deband";
+  if (settings_.raw_export_antialias > 0)
+    cmd += std::string(" --antialias ") + antialias_name(static_cast<uint8_t>(settings_.raw_export_antialias));
   if (!raw_export_fill_gaps_) cmd += " --no-fill-gaps";
   if (settings_.raw_export_iso > 0) cmd += " --iso " + std::to_string(settings_.raw_export_iso);
   cmd += " \"" + source_dir.string() + "\" \"" + mount_dir.string() + "\"";
@@ -1433,7 +1444,9 @@ void App::tab_raw() {
     raw_frame_idx_ = std::clamp(raw_frame_idx_, 0, n - 1);
     // De-band costs ~0.1 s per 3K frame: paused frames and the export get it, playback skips it.
     // Zoomed in fullscreen and paused: every sensor pixel, for checking focus and noise.
+    // Anti-alias (an export setting) is shown on paused frames too, so it can be judged zoomed in.
     RawLook look{raw_exposure_ev_, raw_wb_preset_, raw_view_mode_, raw_deband_ && !raw_playing_,
+                 static_cast<uint8_t>(raw_playing_ ? 0 : std::clamp(settings_.raw_export_antialias, 0, 2)),
                  raw_fullscreen_ && raw_fs_full_ && !raw_playing_};
     if (raw_gl_w_ > 0 && look.full != (raw_gl_w_ >= raw_clip_->info.width)) raw_look_dirty_ = true;
     if (raw_decoded_idx_ != raw_frame_idx_ || raw_look_dirty_ || raw_playing_) {
@@ -2009,8 +2022,11 @@ void App::tab_raw() {
                           raw_export_dng_lj92_ ? (raw_export_dng_bits_ == 10 ? "10-bit LJ92" : "12-bit LJ92")
                                                : "12-bit packed";
         VSpace(2);
-        TextSmallDim("Whole clips as %s%s%s", fmt, raw_export_audio_ ? ", with audio" : "",
-                     raw_deband_ ? ", de-banded" : "");
+        TextSmallDim("Whole clips as %s%s%s%s", fmt, raw_export_audio_ ? ", with audio" : "",
+                     raw_deband_ ? ", de-banded" : "",
+                     settings_.raw_export_antialias == 2   ? ", anti-alias strong"
+                     : settings_.raw_export_antialias == 1 ? ", anti-alias light"
+                                                           : "");
         if (!raw_batch_note_.empty()) {
           VSpace(2);
           TextColored(col::Ok, "%s", raw_batch_note_.c_str());
@@ -2134,6 +2150,31 @@ void App::tab_raw() {
         if (ImGui::InputTextWithHint("##iso_other", "Other ISO", other, sizeof other, ImGuiInputTextFlags_CharsDecimal)) {
           iso = std::clamp(std::atoi(other), 0, 409600);
           save_settings();
+        }
+      }
+
+      // Anti-alias: the S5 II has no optical low-pass filter; binned readouts alias on fine detail.
+      VSpace(6);
+      TextSmallDim("Anti-alias (stair steps, false colour)");
+      if (ImGui::IsItemHovered())
+        Tooltip("The S5 II has no optical low-pass filter, so fine detail (cranes, wires, scaffolding, "
+                "fabric) folds back as stair-stepped diagonals, false lines and coloured fringes that "
+                "crawl when anything moves.\n"
+                "Light: removes the false colour and most of the stair steps, a little softer at the "
+                "finest detail. Strong: smooth edges like a camera with a low-pass filter, visibly softer.\n"
+                "Only detail above the sensor noise is touched: skies, flat areas and grain stay as "
+                "recorded. Shown on paused frames (zoom in to judge it). Not for 8-bit LOG.");
+      {
+        static const char* kAaLbl[] = {"Off", "Light", "Strong"};
+        int& aa = settings_.raw_export_antialias;
+        for (int i = 0; i < 3; ++i) {
+          if (i) ImGui::SameLine(0, 4 * sc);
+          const bool on = aa == i;
+          if (on ? PrimaryButton(kAaLbl[i], {76 * sc, 0}) : SecondaryButton(kAaLbl[i], {76 * sc, 0})) {
+            aa = i;
+            save_settings();
+            raw_look_dirty_ = true;
+          }
         }
       }
 

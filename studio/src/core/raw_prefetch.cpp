@@ -124,6 +124,9 @@ void RawFramePrefetch::run() {
         auto pix = decode_s5rv_frame_at(*clip, static_cast<size_t>(f), reader.get(), &curve);
         if (pix) {
           if (look.deband) s5rv_deband(pix->data(), curve, clip->info.width, clip->info.height);
+          if (look.antialias)
+            s5rv_antialias(pix->data(), curve, clip->info.width, clip->info.height, clip->info.black_level,
+                           clip->info.cfa_phase, look.antialias, 2);
           img = demosaic_bayer_preview(pix->data(), clip->info.width, clip->info.height, clip->info.black_level,
                                        clip->info.cfa_phase, look.ev, look.wb, look.view,
                                        s5rv_white_level(curve), look.full);

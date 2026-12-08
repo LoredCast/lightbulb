@@ -10,7 +10,8 @@
 //   - Windows : WinFsp   (FUSE_USE_VERSION 28, mounts as drive letter or folder)
 //
 // Usage:
-//   lightbulb-vdng [--format lj92-12|lj92-10|12|16|8] [--no-deband] [--no-fill-gaps] [--iso N]
+//   lightbulb-vdng [--format lj92-12|lj92-10|12|16|8] [--no-deband] [--antialias light|strong]
+//                  [--no-fill-gaps] [--iso N]
 //                  [--cache N] [--foreground] <source_dir_or_bin> <mountpoint>
 
 #include <algorithm>
@@ -108,6 +109,7 @@ void print_usage(const char* prog) {
                "  --format <fmt>   12 (12-bit packed, default), 16 (16-bit), 8 (8-bit LOG),\n"
                "                   lj92-12 (Blackmagic lossless JPEG 12-bit), lj92-10 (10-bit LJ92)\n"
                "  --no-deband      Disable LOG de-banding\n"
+               "  --antialias <s>  off, light or strong: soften stair-stepping and false colour\n"
                "  --no-fill-gaps   Do not repeat dropped frames\n"
                "  --iso N          ISO as shot, written to the DNGs (EXIF)\n"
                "  --cache <N>      LRU frame cache count (default: 24)\n"
@@ -131,6 +133,9 @@ int main(int argc, char** argv) {
       foreground = true;
     } else if (a == "--no-deband") {
       opt.deband = false;
+    } else if (a == "--antialias" && i + 1 < argc) {
+      std::string s = argv[++i];
+      opt.antialias = s == "strong" ? lb::kAntiAliasStrong : s == "light" ? lb::kAntiAliasLight : lb::kAntiAliasOff;
     } else if (a == "--no-fill-gaps") {
       opt.fill_gaps = false;
     } else if (a == "--iso" && i + 1 < argc) {
