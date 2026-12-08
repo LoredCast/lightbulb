@@ -14,7 +14,7 @@
  * ============================================================================ */
 
 #define LANTERN_SVC_ABI_MAJOR   0U
-#define LANTERN_SVC_ABI_MINOR   6U
+#define LANTERN_SVC_ABI_MINOR   7U
 
 #define LANTERN_SVC_DISP        (1U << 0)
 #define LANTERN_SVC_INPUT       (1U << 1)
@@ -388,6 +388,18 @@ typedef struct {
     char     detail[64];
 } lantern_sd_bench_result_t;
 
+/* Copy of the Linux images that stay in RAM (kernel, DTB, both rootfs) to \DATA\LX*.BIN.
+ * Read-only: every page is checked with AT S1E1R before it is read. */
+typedef struct {
+    uint32_t regions_total;
+    uint32_t regions_ok;         /* written, re-read equal, size as expected */
+    uint32_t regions_changed;    /* memory changed while it was copied (still written) */
+    uint32_t total_bytes;
+    uint32_t total_ms;
+    char     out_path[64];       /* manifest \DATA\LXDUMP.TXT */
+    char     detail[64];
+} lantern_linux_dump_result_t;
+
 typedef struct {
     uint32_t width_px;
     uint32_t height_lines;
@@ -506,6 +518,7 @@ typedef enum {
     LANTERN_JOB_KIND_RAW_TAP   = 8,
     LANTERN_JOB_KIND_RAW_FMT   = 9,
     LANTERN_JOB_KIND_RAW_REC   = 10,
+    LANTERN_JOB_KIND_LINUX_DUMP = 11,
 } lantern_job_kind_t;
 
 /* B8: First-class result vocabulary (unknown is NEVER zero!) */
@@ -647,6 +660,9 @@ typedef struct lantern_svc_table {
     int      (*settings_apply)(const lantern_settings_t *next);
     void     (*get_isp_status)(lantern_isp_status_t *out);
     int      (*settings_save_sd)(void);
+
+    /* LANTERN_SVC_CAPTURE, ABI 0.7: appended so the older layout stays valid */
+    int      (*capture_linux_dump)(lantern_linux_dump_result_t *out, lantern_progress_cb_t cb, void *ctx);
 } lantern_svc_table_t;
 
 #endif /* LANTERN_SVC_H */

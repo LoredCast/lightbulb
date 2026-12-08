@@ -1263,6 +1263,281 @@ int kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out)
 }
 
 /* ============================================================================
+ * Linux image dump (USB-SSD research, step S0-1 in docs/raw/USB_SSD_RAW_PIPE.md)
+ *
+ * The Linux core boots from images that stay in RAM for the whole session:
+ * zboot + Image.gz, the DTB, and the two RAM-backed squashfs root file systems
+ * (slram0/slram1). This copies them to \DATA\LX*.BIN plus a manifest, so the
+ * USB host modules (dwc3-milbeaut.ko, xhci-plat-hcd.ko, uhadev.ko) and the
+ * kernel configuration can be studied on a computer.
+ *
+ * Read-only: nothing outside the frame pool and the export buffer is written.
+ * Every 4 KiB page is checked with AT S1E1R first; a page that is not mapped
+ * as normal memory stops that region before it is touched. After each chunk
+ * is written, the source is compared with the copy again, so a region that
+ * changed while it was copied is reported instead of silently mixed.
+ * ============================================================================ */
+
+#define LXD_SPAN_VA     0x100180000ULL                   /* first byte any region can use */
+#define LXD_SPAN_END    0x103700000ULL                   /* Linux RAM starts here */
+#define LXD_VA_TO_PA    0x300000000ULL                   /* 0x1_xxxx_xxxx -> 0x4_xxxx_xxxx */
+#define LXD_CHUNK       (4U * 1048576U)
+
+typedef enum { LXD_FIXED = 0, LXD_FDT = 1, LXD_SQFS = 2 } lxd_kind_t;
+
+typedef struct {
+    const char *name;
+    const char *path;
+    uint64_t    va;
+    uint32_t    max_len;
+    uint8_t     kind;
+} lxd_region_t;
+
+/* Addresses: docs/S5II_MEMORY_MAP.md (Linux boot images rows). */
+static const lxd_region_t k_lxd_regions[] = {
+    { "kernel",  "\\DATA\\LXKERN.BIN", 0x100180000ULL, 0x01110000U, LXD_FIXED }, /* zboot + Image.gz */
+    { "dtb",     "\\DATA\\LXDTB.BIN",  0x101290000ULL, 0x00010000U, LXD_FDT   },
+    { "rootfs1", "\\DATA\\LXRFS1.BIN", 0x1012A0000ULL, 0x00400000U, LXD_SQFS  }, /* slram0 */
+    { "rootfs2", "\\DATA\\LXRFS2.BIN", 0x1016A0000ULL, 0x02060000U, LXD_SQFS  }, /* slram1 */
+};
+#define LXD_REGION_COUNT (sizeof(k_lxd_regions) / sizeof(k_lxd_regions[0]))
+
+#ifdef LANTERN_HOST_TEST
+static const uint8_t *g_lxd_test_base = NULL;
+static size_t         g_lxd_test_len  = 0;
+
+void kern_inst_linux_dump_set_test_image(const uint8_t *base, size_t len)
+{
+    g_lxd_test_base = base;
+    g_lxd_test_len  = len;
+}
+#endif
+
+/* Pointer to read `va` through, or NULL when it is outside the dump span. */
+static const uint8_t *lxd_src(uint64_t va)
+{
+    if (va < LXD_SPAN_VA || va >= LXD_SPAN_END) return NULL;
+#ifdef LANTERN_HOST_TEST
+    if (!g_lxd_test_base || va - LXD_SPAN_VA >= g_lxd_test_len) return NULL;
+    return g_lxd_test_base + (va - LXD_SPAN_VA);
+#else
+    return (const uint8_t *)(uintptr_t)va;
+#endif
+}
+
+/* True when every 4 KiB page of [va, va + len) translates to normal memory. */
+static bool lxd_pages_normal(uint64_t va, uint64_t len)
+{
+    if (len == 0 || va + len < va || va + len > LXD_SPAN_END) return false;
+#ifdef LANTERN_HOST_TEST
+    return lxd_src(va) != NULL && lxd_src(va + len - 1U) != NULL;
+#else
+    for (uint64_t p = va & ~0xFFFULL; p < va + len; p += 0x1000ULL) {
+        uint64_t par;
+        __asm__ volatile("at s1e1r, %1\n\tisb\n\tmrs %0, par_el1" : "=r"(par) : "r"(p) : "memory");
+        if (par & 1ULL) return false;                   /* translation fault */
+        if (((par >> 56) & 0xF0ULL) == 0ULL) return false; /* device memory */
+    }
+    return true;
+#endif
+}
+
+static uint32_t g_lxd_crc_tab[256];
+
+static uint32_t lxd_crc32_update(uint32_t crc, const uint8_t *p, size_t n)
+{
+    if (g_lxd_crc_tab[1] == 0U) {
+        for (uint32_t i = 0; i < 256U; i++) {
+            uint32_t c = i;
+            for (int b = 0; b < 8; b++) c = (c >> 1) ^ (0xEDB88320U & (uint32_t)-(int32_t)(c & 1U));
+            g_lxd_crc_tab[i] = c;
+        }
+    }
+    crc = ~crc;
+    for (size_t i = 0; i < n; i++) crc = g_lxd_crc_tab[(crc ^ p[i]) & 0xFFU] ^ (crc >> 8);
+    return ~crc;
+}
+
+static inline uint32_t lxd_be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+static inline uint64_t lxd_le64(const uint8_t *p)
+{
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; i--) v = (v << 8) | p[i];
+    return v;
+}
+
+/* Bytes to copy for one region; 0 when its header is missing. `magic` gets a short note for the manifest. */
+static uint32_t lxd_region_len(const lxd_region_t *r, char *magic, size_t magic_cap)
+{
+    if (!lxd_pages_normal(r->va, 0x1000U)) {
+        snprintf(magic, magic_cap, "unmapped");
+        return 0;
+    }
+    const uint8_t *h = lxd_src(r->va);
+    if (r->kind == LXD_FDT) {
+        uint32_t size = lxd_be32(h + 4);
+        if (lxd_be32(h) != 0xD00DFEEDU || size < 0x40U || size > r->max_len) {
+            snprintf(magic, magic_cap, "no-fdt(%08x,%u)", (unsigned)lxd_be32(h), (unsigned)size);
+            return 0;
+        }
+        snprintf(magic, magic_cap, "fdt");
+        return size;
+    }
+    if (r->kind == LXD_SQFS) {
+        uint64_t used = lxd_le64(h + 0x28);
+        if (memcmp(h, "hsqs", 4) != 0 || used < 0x60U || used > r->max_len) {
+            snprintf(magic, magic_cap, "no-squashfs(%02x%02x%02x%02x,%llu)",
+                     h[0], h[1], h[2], h[3], (unsigned long long)used);
+            return 0;
+        }
+        snprintf(magic, magic_cap, "squashfs:%llu", (unsigned long long)used);
+        return (uint32_t)((used + 0xFFFULL) & ~0xFFFULL); /* squashfs pads to 4 KiB */
+    }
+    /* Fixed span: zboot at +0, Image.gz at +0x80000. Dumped either way; the manifest says
+     * whether the gzip header was still there. */
+    const uint8_t *gz = lxd_pages_normal(r->va + 0x80000ULL, 4U) ? lxd_src(r->va + 0x80000ULL) : NULL;
+    snprintf(magic, magic_cap, "%s", (gz && gz[0] == 0x1FU && gz[1] == 0x8BU) ? "gzip@0x80000" : "no-gzip@0x80000");
+    return r->max_len;
+}
+
+int kern_inst_linux_dump(lantern_linux_dump_result_t *out, lantern_progress_cb_t cb, void *ctx)
+{
+    lantern_linux_dump_result_t res;
+    memset(&res, 0, sizeof(res));
+    res.regions_total = (uint32_t)LXD_REGION_COUNT;
+    /* 4 MiB chunks on the camera; smaller when the pool is smaller (host tests). */
+    uint32_t chunk = (g_frame_pool_cap >= LXD_CHUNK) ? LXD_CHUNK : (uint32_t)(g_frame_pool_cap & ~0xFFFFUL);
+    if (!g_frame_pool || chunk < 0x10000U || !g_export_buf || g_export_cap < 4096U) {
+        snprintf(res.detail, sizeof(res.detail), "LINUX DUMP ERR: no buffers");
+        if (out) *out = res;
+        return -1;
+    }
+    lantern_job_t *job = alloc_job(LANTERN_JOB_KIND_LINUX_DUMP, false);
+
+    /* Sizes first, so progress covers the whole job. */
+    uint32_t lens[LXD_REGION_COUNT];
+    char     magic[LXD_REGION_COUNT][40];
+    uint64_t all_bytes = 0;
+    for (uint32_t i = 0; i < LXD_REGION_COUNT; i++) {
+        lens[i] = lxd_region_len(&k_lxd_regions[i], magic[i], sizeof(magic[i]));
+        all_bytes += lens[i];
+    }
+
+    size_t pos = 0, cap = g_export_cap;
+    pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
+        "# Lightbulb: Linux images kept in RAM (USB-SSD research S0-1)\n"
+        "SCHEMA=lxdump-v1\n"
+        "FW_ID=%s\n"
+        "# REGION NAME FILE VA PA BYTES HEADER CRC32 STATUS\n",
+        LANTERN_FW_ID_STR);
+
+    uint64_t t0 = lantern_cntvct();
+    uint64_t done_all = 0;
+    int first_err = 0;
+    for (uint32_t i = 0; i < LXD_REGION_COUNT; i++) {
+        const lxd_region_t *r = &k_lxd_regions[i];
+        const char *status = "OK";
+        uint32_t crc = 0, wrote_tot = 0;
+        int rc = 0;
+        bool changed = false;
+        char used_path[64];
+        used_path[0] = '\0';
+
+        if (lens[i] == 0U) {
+            status = "SKIPPED";
+            rc = -2;
+        } else {
+            int fd = kern_broker_file_open(r->path, LANTERN_FMODE_WRITE, used_path, sizeof(used_path));
+            if (fd < 1) {
+                status = "OPEN_FAILED";
+                rc = fd ? fd : -1;
+            } else {
+                for (uint32_t off = 0; off < lens[i]; off += chunk) {
+                    uint32_t n = lens[i] - off;
+                    if (n > chunk) n = chunk;
+                    uint64_t va = r->va + off;
+                    if (!lxd_pages_normal(va, n)) { status = "UNMAPPED"; rc = -14; break; }
+                    const uint8_t *src = lxd_src(va);
+                    memcpy(g_frame_pool, src, n);
+                    crc = lxd_crc32_update(crc, g_frame_pool, n);
+                    size_t wrote = 0;
+                    rc = kern_broker_file_write_fd_chunk(fd, g_frame_pool, n, chunk, &wrote);
+                    if (rc == 0 && wrote != n) rc = -6;
+                    if (rc != 0) { status = "WRITE_FAILED"; break; }
+                    wrote_tot += (uint32_t)wrote;
+                    if (memcmp(src, g_frame_pool, n) != 0) changed = true;
+                    done_all += n;
+                    if (cb) cb((size_t)done_all, (size_t)all_bytes, ctx);
+#ifndef LANTERN_HOST_TEST
+                    kern_disp_anti_clear_tick();
+#endif
+                }
+                int crc_rc = kern_broker_file_close(fd);
+                if (rc == 0 && crc_rc != 0) { rc = crc_rc; status = "CLOSE_FAILED"; }
+            }
+        }
+        if (rc == 0 && changed) {
+            status = "CHANGED_WHILE_COPYING";
+            res.regions_changed++;
+        } else if (rc == 0) {
+            res.regions_ok++;
+        }
+        if (rc != 0 && rc != -2 && first_err == 0) first_err = rc;
+        res.total_bytes += wrote_tot;
+        if (pos + 200U < cap) {
+            pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
+                "REGION %s %s 0x%llx 0x%llx %u %s 0x%08x %s\n",
+                r->name, used_path[0] ? used_path : r->path,
+                (unsigned long long)r->va, (unsigned long long)(r->va + LXD_VA_TO_PA),
+                (unsigned)wrote_tot, magic[i], (unsigned)crc, status);
+        }
+        lantern_log_printf("INST: linux_dump %s %u B %s rc=%d\n", r->name, (unsigned)wrote_tot, status, rc);
+    }
+    uint64_t t1 = lantern_cntvct();
+    res.total_ms = (uint32_t)(((t1 > t0) ? (t1 - t0) : 1ULL) / S5II_TICKS_PER_MS);
+    if (pos + 96U < cap) {
+        pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
+            "TOTAL_BYTES=%u\nTOTAL_MS=%u\nREGIONS_OK=%u/%u\n# END_LXDUMP\n",
+            (unsigned)res.total_bytes, (unsigned)res.total_ms,
+            (unsigned)res.regions_ok, (unsigned)res.regions_total);
+    }
+
+    char rep_path[64];
+    rep_path[0] = '\0';
+    int wrc = kern_broker_file_write("\\DATA\\LXDUMP.TXT", g_export_buf, pos, rep_path, sizeof(rep_path));
+    strncpy(res.out_path, rep_path[0] ? rep_path : "\\DATA\\LXDUMP.TXT", sizeof(res.out_path) - 1);
+    int result = wrc ? wrc : first_err;
+    if (wrc != 0) {
+        snprintf(res.detail, sizeof(res.detail), "LINUX DUMP ERR: manifest rc=%d", wrc);
+    } else if (res.regions_ok == res.regions_total) {
+        snprintf(res.detail, sizeof(res.detail), "LINUX DUMP OK %u/%u %uMB %ums",
+                 (unsigned)res.regions_ok, (unsigned)res.regions_total,
+                 (unsigned)(res.total_bytes >> 20), (unsigned)res.total_ms);
+    } else {
+        snprintf(res.detail, sizeof(res.detail), "LINUX DUMP FAIL %u/%u ok, %u changed: LXDUMP.TXT",
+                 (unsigned)res.regions_ok, (unsigned)res.regions_total, (unsigned)res.regions_changed);
+        if (result == 0) result = -5;
+    }
+
+    if (job) {
+        job->state         = (result == 0) ? (uint8_t)LANTERN_JOB_DONE : (uint8_t)LANTERN_JOB_FAILED;
+        job->finished_ms   = kern_time_ms();
+        job->result_code   = result;
+        job->export_state  = (wrc == 0) ? (uint8_t)LANTERN_EXPORT_DONE : (uint8_t)LANTERN_EXPORT_FAILED;
+        job->result_vocab  = (result == 0) ? (uint8_t)LANTERN_RES_OK : (uint8_t)LANTERN_RES_PIPELINE_ERROR;
+        job->bytes_written = res.total_bytes;
+        strncpy(job->detail, res.detail, sizeof(job->detail) - 1);
+    }
+    lantern_log_printf("INST: linux_dump %s\n", res.detail);
+    if (out) *out = res;
+    return result;
+}
+
+/* ============================================================================
  * Direct Internal Bayer RAW — Gate G2 Safe 1-Frame Parallel Bayer Tap
  *
  * Tests idle SRO0_P2M0/1 + SRO0_PWCH0/1 first (then idle SEN_P2M0/1 + PWCH0/1)
