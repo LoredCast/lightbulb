@@ -178,6 +178,7 @@ struct RawExportOptions {
   bool dng_lj92 = false;                 // true = Lossless JPEG (LJ92, TIFF Compression = 7)
   bool deband = true;                    // smooth steps coarser than the noise (not for 8-bit)
   bool timecode = true;                  // write SMPTE TimeCodes and ReelName (Resolve's audio sync)
+  uint32_t iso = 0;                      // ISO as shot (EXIF ISOSpeedRatings); 0 = not written
 };
 
 struct RawExportReport {
@@ -249,6 +250,8 @@ Status write_wav_s16(const std::filesystem::path& path, const int16_t* samples, 
 // wb_preset: 0=Daylight (D65), 1=Tungsten (3200K), 2=Auto Gray-World.
 // view_mode: 0=Rec.709 LUT (filmic sRGB), 1=Panasonic V-Log (flat wide-gamut log).
 // white_level: the decoded clip point (s5rv_white_level), 0 = the sensor's.
+// full_res: one RGB pixel per sensor pixel (bilinear from the 3x3 Bayer neighbourhood) for
+// inspecting focus and noise; same colour, slower (several threads).
 RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
                                        uint32_t width, uint32_t height,
                                        uint16_t black_level,
@@ -256,7 +259,8 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
                                        float exposure_ev = 0.0f,
                                        int wb_preset = 0,
                                        int view_mode = 0,
-                                       uint16_t white_level = 0);
+                                       uint16_t white_level = 0,
+                                       bool full_res = false);
 
 // The decoded value of a sensor-clipped pixel for this curve key or codec id (the DNG WhiteLevel).
 // The sensor saturates at ~63995; LOG codecs decode it to the middle of the top bin it falls in.
@@ -291,6 +295,7 @@ struct DngFrameParams {
   bool     dng_lj92 = false;
   int64_t  timecode_frame = -1;
   std::string reel;
+  uint32_t iso = 0;            // ISO as shot, 0 = none
 };
 
 // Exact byte size of an uncompressed CinemaDNG frame without decoding pixels (for O(1) Virtual DNG stat).

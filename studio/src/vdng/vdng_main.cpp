@@ -10,9 +10,10 @@
 //   - Windows : WinFsp   (FUSE_USE_VERSION 28, mounts as drive letter or folder)
 //
 // Usage:
-//   lightbulb-vdng [--format lj92-12|lj92-10|12|16|8] [--no-deband] [--no-fill-gaps]
+//   lightbulb-vdng [--format lj92-12|lj92-10|12|16|8] [--no-deband] [--no-fill-gaps] [--iso N]
 //                  [--cache N] [--foreground] <source_dir_or_bin> <mountpoint>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -108,6 +109,7 @@ void print_usage(const char* prog) {
                "                   lj92-12 (Blackmagic lossless JPEG 12-bit), lj92-10 (10-bit LJ92)\n"
                "  --no-deband      Disable LOG de-banding\n"
                "  --no-fill-gaps   Do not repeat dropped frames\n"
+               "  --iso N          ISO as shot, written to the DNGs (EXIF)\n"
                "  --cache <N>      LRU frame cache count (default: 24)\n"
                "  --foreground|-f  Stay in foreground\n",
                prog);
@@ -131,6 +133,8 @@ int main(int argc, char** argv) {
       opt.deband = false;
     } else if (a == "--no-fill-gaps") {
       opt.fill_gaps = false;
+    } else if (a == "--iso" && i + 1 < argc) {
+      opt.iso = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     } else if (a == "--format" && i + 1 < argc) {
       std::string f = argv[++i];
       if (f == "lj92-12" || f == "lj92") { opt.dng_bits = 12; opt.dng_lj92 = true; }

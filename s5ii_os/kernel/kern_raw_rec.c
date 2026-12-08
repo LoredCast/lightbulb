@@ -970,6 +970,12 @@ static uint32_t          g_txt_hud_skips     = 0;  /* redraws put off because th
 static uint32_t          g_txt_hud_max_us    = 0;
 static uint32_t          g_txt_loop_max_us   = 0;  /* frame done -> back waiting for the next one */
 static uint32_t          g_txt_late_frames   = 0;  /* loops longer than one frame period */
+/* Where a frame's time goes: frame done -> loop awake, encode, copy into the write ring. */
+static uint32_t          g_txt_wake_max_us   = 0;
+static uint32_t          g_txt_append_max_us = 0;
+static uint64_t          g_txt_late_wake_us  = 0;  /* sums over the late loops */
+static uint64_t          g_txt_late_enc_us   = 0;
+static uint64_t          g_txt_late_app_us   = 0;
 static volatile uint32_t g_aud_hud_epoch     = 0;
 static uint32_t          g_aud_cb_seen_epoch = 0;
 
@@ -1485,10 +1491,16 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
         if (pos > cap) pos = cap;
         if (pos < cap && (g_txt_hud_draws > 0U || g_txt_loop_max_us > 0U))
             pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
-                                    "HUD_DRAWS=%u\nHUD_SKIPS=%u\nHUD_MAX_US=%u\nLOOP_MAX_US=%u\nLATE_LOOPS=%u\n",
+                                    "HUD_DRAWS=%u\nHUD_SKIPS=%u\nHUD_MAX_US=%u\nLOOP_MAX_US=%u\nLATE_LOOPS=%u\n"
+                                    "WAKE_MAX_US=%u\nAPPEND_MAX_US=%u\n"
+                                    "LATE_AVG_WAKE_US=%u\nLATE_AVG_ENCODE_US=%u\nLATE_AVG_APPEND_US=%u\n",
                                     (unsigned)g_txt_hud_draws, (unsigned)g_txt_hud_skips,
                                     (unsigned)g_txt_hud_max_us, (unsigned)g_txt_loop_max_us,
-                                    (unsigned)g_txt_late_frames);
+                                    (unsigned)g_txt_late_frames,
+                                    (unsigned)g_txt_wake_max_us, (unsigned)g_txt_append_max_us,
+                                    (unsigned)(g_txt_late_frames ? g_txt_late_wake_us / g_txt_late_frames : 0U),
+                                    (unsigned)(g_txt_late_frames ? g_txt_late_enc_us / g_txt_late_frames : 0U),
+                                    (unsigned)(g_txt_late_frames ? g_txt_late_app_us / g_txt_late_frames : 0U));
         if (pos > cap) pos = cap;
     }
 
@@ -1786,6 +1798,11 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     g_txt_hud_max_us   = 0U;
     g_txt_loop_max_us  = 0U;
     g_txt_late_frames  = 0U;
+    g_txt_wake_max_us  = 0U;
+    g_txt_append_max_us = 0U;
+    g_txt_late_wake_us = 0ULL;
+    g_txt_late_enc_us  = 0ULL;
+    g_txt_late_app_us  = 0ULL;
     __atomic_store_n(&g_aud_cb_hits,   0U, __ATOMIC_RELEASE);
     __atomic_store_n(&g_aud_overflow,  0U, __ATOMIC_RELEASE);
     __atomic_store_n(&g_aud_first_ticks, 0ULL, __ATOMIC_RELEASE);
@@ -2037,6 +2054,9 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 continue;
             }
             timeouts_in_row = 0U;
+            const uint64_t t_awake = lantern_cntvct();
+            const uint32_t wake_us = (uint32_t)((t_awake > t_done ? t_awake - t_done : 0ULL) / S5II_TICKS_PER_US);
+            if (wake_us > g_txt_wake_max_us) g_txt_wake_max_us = wake_us;
 
             /* Check stop button / USB stop before re-arming next bank */
             bool user_stop = poll_user_stop_btn();
@@ -2126,6 +2146,9 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             logical_bytes += sizeof(fr) + plen;
             if (audio_started) logical_bytes += aud_drain(&aw, &ad, false);
             aw_pump(&aw);
+            const uint64_t t_app = lantern_cntvct();
+            const uint32_t app_us = (uint32_t)((t_app > e1 ? t_app - e1 : 0ULL) / S5II_TICKS_PER_US);
+            if (app_us > g_txt_append_max_us) g_txt_append_max_us = app_us;
 
             if (q_lvl >= 0 || s5r2_k_idx >= 0) {
                 /* Time this frame spent waiting for the card, smoothed over ~8 frames (writes
@@ -2412,7 +2435,12 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 const uint64_t loop = (t_l > t_done) ? (t_l - t_done) : 0ULL;
                 const uint32_t l_us = (uint32_t)(loop / S5II_TICKS_PER_US);
                 if (l_us > g_txt_loop_max_us) g_txt_loop_max_us = l_us;
-                if (loop > frame_ticks) g_txt_late_frames++;
+                if (loop > frame_ticks) {
+                    g_txt_late_frames++;
+                    g_txt_late_wake_us += wake_us;
+                    g_txt_late_enc_us  += enc_us;
+                    g_txt_late_app_us  += app_us;
+                }
             }
             if (!will_cont) break;
         }

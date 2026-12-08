@@ -1379,6 +1379,7 @@ struct DngLayout {
   const std::vector<uint16_t>* lin = nullptr;  // code -> 16-bit linear (LinearizationTable), none = linear
   int64_t timecode_frame = -1;           // SMPTE TimeCodes tag (frames from 00:00:00:00), -1 = none
   std::string reel;                      // CinemaDNG ReelName
+  uint32_t iso = 0;                      // ISOSpeedRatings (IFD0 per TIFF/EP, and an EXIF IFD); 0 = none
   uint64_t pixel_bytes() const { return lj92 ? uint64_t(strip_bytes) : (uint64_t(width) * height * bits / 8U); }
 };
 
@@ -1442,6 +1443,17 @@ std::vector<uint8_t> cinemadng_header(const DngLayout& L) {
   put_str(305, "Lightbulb Studio CinemaDNG"); // Software
   entries.push_back({33421, 3, 2, 0x00020002U, false});  // CFARepeatPatternDim = 2x2
   entries.push_back({33422, 1, 4, pack4b(cfa[0], cfa[1], cfa[2], cfa[3]), false});  // CFAPattern
+  if (L.iso > 0) {
+    // The camera cannot report it yet: the value comes from the export settings. Both places,
+    // since readers differ in where they look (LibRaw takes IFD0, most tools the EXIF IFD).
+    const uint16_t iso16 = static_cast<uint16_t>(std::min<uint32_t>(L.iso, 65535U));
+    std::vector<uint8_t> exif;
+    wr_u16(exif, 1);                                  // one entry
+    wr_u16(exif, 34855); wr_u16(exif, 3); wr_u32(exif, 1); wr_u16(exif, iso16); wr_u16(exif, 0);
+    wr_u32(exif, 0);                                  // no next IFD
+    entries.push_back({34665, 4, 1, add_extra(exif), true});  // ExifIFD
+    put_u16(34855, iso16);                                     // ISOSpeedRatings (TIFF/EP)
+  }
   entries.push_back({50706, 1, 4, pack4b(1, 4, 0, 0), false});  // DNGVersion = 1.4.0.0
   entries.push_back({50707, 1, 4, pack4b(1, 4, 0, 0), false});  // DNGBackwardVersion = 1.4.0.0
   put_str(50708, "Panasonic DC-S5M2");    // UniqueCameraModel
@@ -1637,6 +1649,7 @@ DngLayout layout_from_params(const DngFrameParams& p) {
   L.white = p.white_level ? p.white_level : s5rv_white_level(p.codec_id);
   L.timecode_frame = p.timecode_frame;
   L.reel = p.reel;
+  L.iso = p.iso;
   return L;
 }
 
@@ -1810,14 +1823,15 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
                                        float exposure_ev,
                                        int wb_preset,
                                        int view_mode,
-                                       uint16_t white_level) {
+                                       uint16_t white_level,
+                                       bool full_res) {
   RawPreviewImage img;
   if (!pixels_u16le || width < 4 || height < 4) return img;
   uint32_t pw = width / 2U;
   uint32_t ph = height / 2U;
-  img.width = pw;
-  img.height = ph;
-  img.rgba.resize(static_cast<size_t>(pw) * ph * 4U);
+  img.width = full_res ? width : pw;
+  img.height = full_res ? height : ph;
+  img.rgba.resize(static_cast<size_t>(img.width) * img.height * 4U);
 
   const float blk = static_cast<float>(black_level);
   const uint16_t white = white_level ? white_level : s5rv_white_level(0);
@@ -1906,6 +1920,65 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
   const float m00 = float(cm[0]), m01 = float(cm[1]), m02 = float(cm[2]);
   const float m10 = float(cm[3]), m11 = float(cm[4]), m12 = float(cm[5]);
   const float m20 = float(cm[6]), m21 = float(cm[7]), m22 = float(cm[8]);
+
+  if (full_res) {
+    // Bilinear: each colour is the 1-2-1 weighted mean of its own sites in the 3x3 around the
+    // pixel, which is the site itself where it has that colour (edges mirror).
+    const int chan_of[4] = {pat[0], pat[1], pat[2], pat[3]};  // 0=R 1=G 2=B per 2x2 position
+    const float wbg[3] = {wb_r, wb_g, wb_b};
+    const unsigned nt = std::clamp(std::thread::hardware_concurrency(), 1U, 8U);
+    std::vector<std::array<uint32_t, 64>> hists(nt);
+    std::vector<uint64_t> clips(nt, 0);
+    auto band = [&](unsigned t) {
+      auto& hist = hists[t];
+      hist.fill(0);
+      const uint32_t y0 = height * t / nt, y1 = height * (t + 1) / nt;
+      for (uint32_t y = y0; y < y1; ++y) {
+        const uint32_t ys[3] = {y ? y - 1 : 1U, y, y + 1 < height ? y + 1 : height - 2};
+        uint8_t* d = img.rgba.data() + static_cast<size_t>(y) * width * 4U;
+        for (uint32_t x = 0; x < width; ++x) {
+          const uint32_t xs[3] = {x ? x - 1 : 1U, x, x + 1 < width ? x + 1 : width - 2};
+          float sum[3] = {0, 0, 0}, wsum[3] = {0, 0, 0};
+          for (int j = 0; j < 3; ++j) {
+            const uint16_t* row = pixels_u16le + static_cast<size_t>(ys[j]) * width;
+            for (int i = 0; i < 3; ++i) {
+              const int ch = chan_of[((ys[j] & 1U) << 1) | (xs[i] & 1U)];
+              const float w = float((j == 1 ? 2 : 1) * (i == 1 ? 2 : 1));
+              sum[ch] += w * std::max(0.0f, static_cast<float>(row[xs[i]]) - blk);
+              wsum[ch] += w;
+            }
+          }
+          const uint16_t own = pixels_u16le[static_cast<size_t>(y) * width + x];
+          if (own >= white) ++clips[t];
+          float c3[3];
+          for (int k = 0; k < 3; ++k)
+            c3[k] = std::min(sum[k] / wsum[k] * inv_range * wbg[k], clip_lvl) * ev_gain;
+          float sr = std::clamp(m00 * c3[0] + m01 * c3[1] + m02 * c3[2], 0.0f, 1.0f);
+          float sg = std::clamp(m10 * c3[0] + m11 * c3[1] + m12 * c3[2], 0.0f, 1.0f);
+          float sb = std::clamp(m20 * c3[0] + m21 * c3[1] + m22 * c3[2], 0.0f, 1.0f);
+          uint8_t R = tone_lut[static_cast<size_t>(sr * 4095.0f)];
+          uint8_t G = tone_lut[static_cast<size_t>(sg * 4095.0f)];
+          uint8_t B = tone_lut[static_cast<size_t>(sb * 4095.0f)];
+          d[0] = R; d[1] = G; d[2] = B; d[3] = 255;
+          d += 4;
+          hist[std::min<size_t>(63U, ((77U * R + 150U * G + 29U * B) >> 8) >> 2)]++;
+        }
+      }
+    };
+    std::vector<std::thread> th;
+    for (unsigned t = 1; t < nt; ++t) th.emplace_back(band, t);
+    band(0);
+    for (auto& t : th) t.join();
+    uint64_t clipped_all = 0;
+    for (unsigned t = 0; t < nt; ++t) {
+      clipped_all += clips[t];
+      for (size_t i = 0; i < 64; ++i) img.hist_luma[i] += hists[t][i];
+    }
+    img.clipped_pct = 100.0f * static_cast<float>(clipped_all) / static_cast<float>(static_cast<size_t>(width) * height);
+    img.wb_gain_r = wb_r;
+    img.wb_gain_b = wb_b;
+    return img;
+  }
 
   uint64_t clipped = 0;
   uint8_t* dst = img.rgba.data();
@@ -2073,6 +2146,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     L.width = info->width; L.height = info->height; L.black = info->black_level; L.cfa_phase = info->cfa_phase;
     L.fps_num = use_fps_num; L.fps_den = use_fps_den;
     L.wb_gain_r = opt.wb_gain_r; L.wb_gain_b = opt.wb_gain_b;
+    L.iso = opt.iso;
     L.bits = dng_bits;
     L.lj92 = dng_lj92;
     L.white = s5rv_white_level(curve);

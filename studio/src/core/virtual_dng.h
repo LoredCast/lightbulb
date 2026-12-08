@@ -30,6 +30,7 @@ struct VirtualDngOptions {
   bool    timecode = true;
   float   wb_gain_r = 0.0f;   // 0 = daylight D65
   float   wb_gain_b = 0.0f;
+  uint32_t iso = 0;           // ISO as shot (EXIF), 0 = none
   size_t  cache_frames = 24;  // LRU materialized DNG frames kept in RAM
 };
 

@@ -44,6 +44,7 @@ struct AppOptions {
   bool demo_deploy = false;  // --demo-deploy: run the SD install once the card is found (screenshots)
   bool show_activity = false; // --activity: open the activity log panel (screenshots)
   bool raw_fullscreen = false; // --raw-fullscreen: open the first clip in the fullscreen player, window unchanged (screenshots)
+  float raw_zoom = 0.f;        // --raw-zoom F: fullscreen zoom (1 = fit), with --raw-fullscreen (screenshots)
   int raw_panel = -1;          // --raw-panel N: RAW tab section below the player, 0 Grade .. 3 Details (screenshots)
 };
 
@@ -262,6 +263,7 @@ class App {
   Clock::time_point raw_fs_touched_{};
   float raw_fs_zoom_ = 1.f;
   ImVec2 raw_fs_pan_{0, 0};
+  bool raw_fs_full_ = false;  // fullscreen is zoomed in: decode paused frames at full resolution
   bool raw_fs_window_ = false;
   bool raw_sidecar_open_ = false;
   bool compact_ = false;         // column < 470 px: phone-sized, single column everything

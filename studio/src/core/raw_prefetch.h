@@ -25,6 +25,7 @@ struct RawLook {
   int wb = 0;
   int view = 0;
   bool deband = false;
+  bool full = false;  // one RGB pixel per sensor pixel (zoomed in), else half resolution
   bool operator==(const RawLook&) const = default;
 };
 
