@@ -964,6 +964,7 @@ static uint8_t           g_txt_auto_q        = 0;
 static uint32_t          g_txt_q_frames[4];    /* frames per LOG9/8/7/6 in AUTO quality */
 static uint16_t          g_txt_s5r2_k_min    = 0;
 static uint16_t          g_txt_s5r2_k_max    = 0;
+static const char       *g_txt_iso_src       = "MANUAL";  /* ISO_SOURCE in RAWnnn.TXT */
 /* STREAM loop timing: the HUD is redrawn only while the frame still has room for it. */
 static uint32_t          g_txt_hud_draws     = 0;
 static uint32_t          g_txt_hud_skips     = 0;  /* redraws put off because the frame ran late */
@@ -1490,13 +1491,15 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
                                     (unsigned)g_txt_s5r2_k_min, (unsigned)g_txt_s5r2_k_max);
         if (pos > cap) pos = cap;
         if (pos < cap) {
-            /* ISO as set in Lightbulb (the camera's own ISO is not read yet). */
+            /* The camera's ISO (read at the start) or the one set in the RAW module. */
             uint8_t im = s5r2_encode_noise_model();
             if (im)
-                pos += (size_t)snprintf(g_raw_txt + pos, cap - pos, "ISO=%u\nNOISE_MODEL=ISO%u\n",
-                                        (unsigned)s5r2_iso_of_model(im), (unsigned)s5r2_iso_of_model(im));
+                pos += (size_t)snprintf(g_raw_txt + pos, cap - pos, "ISO=%u\nISO_SOURCE=%s\nNOISE_MODEL=ISO%u\n",
+                                        (unsigned)s5r2_iso_of_model(im), g_txt_iso_src,
+                                        (unsigned)s5r2_iso_of_model(im));
             else
-                pos += (size_t)snprintf(g_raw_txt + pos, cap - pos, "ISO=0\nNOISE_MODEL=V3\n");
+                pos += (size_t)snprintf(g_raw_txt + pos, cap - pos, "ISO=0\nISO_SOURCE=%s\nNOISE_MODEL=V3\n",
+                                        g_txt_iso_src);
         }
         if (pos > cap) pos = cap;
         if (pos < cap && (g_txt_hud_draws > 0U || g_txt_loop_max_us > 0U))
@@ -1629,8 +1632,20 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         return -22;
     }
     /* Noise-matched S5RAW 2 codecs quantise to the noise of the ISO the camera is set to;
-     * the clip's slices name it. Not set: noise model v3. Before any encoder runs. */
-    s5r2_set_encode_noise_model(cfg->iso_model <= S5R2_ISO_STEPS ? cfg->iso_model : 0U);
+     * the clip's slices name it. Not set or unreadable: noise model v3. Before any encoder runs. */
+    {
+        uint8_t im = cfg->iso_model;
+        g_txt_iso_src = "MANUAL";
+        if (im == LRAW_ISO_CAMERA) {
+            uint32_t ci = kern_inst_camera_iso();
+            im = s5r2_iso_model_of(ci);
+            g_txt_iso_src = ci ? "CAMERA" : "CAMERA_UNREADABLE";
+            lantern_log_printf("RAWREC: camera ISO %u%s\n", (unsigned)ci, ci ? "" : " (unreadable: noise model v3)");
+        } else if (im > S5R2_ISO_STEPS) {
+            im = 0U;
+        }
+        s5r2_set_encode_noise_model(im);
+    }
 
     if (sro_pair_is_busy()) {
         res.stop_reason = 4U;

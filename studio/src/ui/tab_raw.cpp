@@ -2106,8 +2106,9 @@ void App::tab_raw() {
       TextSmallDim("ISO as shot (metadata)");
       if (ImGui::IsItemHovered())
         Tooltip("Written into every DNG (EXIF ISOSpeedRatings) so Resolve and other tools show it. "
-                "\"As recorded\" uses the ISO set in Lightbulb's RAW module when the clip was shot "
-                "(none for older clips); pick a value to override it. It does not change the picture.");
+                "\"As recorded\" uses the ISO Lightbulb read from the camera (or the RAW module's manual "
+                "ISO) when the clip was shot; older clips have none. Pick a value to override it. "
+                "It does not change the picture.");
       {
         const int kIsos[] = {0, 640, 4000};
         char rec_lbl[32];

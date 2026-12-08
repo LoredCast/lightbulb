@@ -460,7 +460,8 @@ int kern_settings_save_sd(void)
         "raw_audio=%u\n"
         "raw_split=%u\n"
         "raw_hud=%u\n"
-        "raw_iso=%u\n",
+        "raw_iso=%u\n"
+        "raw_iso_camera=%u\n",
         (unsigned)g_settings.audio_enabled,
         (unsigned)g_settings.speaker_vol,
         (unsigned)g_settings.hide_gr1,
@@ -485,7 +486,8 @@ int kern_settings_save_sd(void)
         (unsigned)g_settings.raw_audio,
         (unsigned)g_settings.raw_split,
         (unsigned)g_settings.raw_hud,
-        (unsigned)s5r2_iso_of_model(g_settings.raw_iso_model));
+        (unsigned)s5r2_iso_of_model(g_settings.raw_iso_model),
+        (unsigned)g_settings.raw_iso_camera);
     if (n <= 0 || (size_t)n >= CFG_BUF_BYTES) return -1;
 
     /* Dynamically persist every registered built-in & SD-loaded patch choice */
@@ -575,6 +577,7 @@ int kern_settings_load_sd(void)
         else if (strcmp(k, "raw_split") == 0)                s.raw_split                = v ? 1U : 0U;
         else if (strcmp(k, "raw_hud") == 0)                  s.raw_hud                  = (uint8_t)(v & LRAW_HUD_DEFAULT);
         else if (strcmp(k, "raw_iso") == 0)                  s.raw_iso_model            = s5r2_iso_model_of(v);
+        else if (strcmp(k, "raw_iso_camera") == 0)           s.raw_iso_camera           = v ? 1U : 0U;
         else if (strcmp(k, "patch_tdnr_alpha_bypass") == 0)  s.patch_tdnr_alpha_bypass  = v ? 1U : 0U;
         else if (strcmp(k, "patch_r2y_ynr_off") == 0)        s.patch_r2y_ynr_off        = v ? 1U : 0U;
         else if (strcmp(k, "patch_r2y_edge_off") == 0)       s.patch_r2y_edge_off       = v ? 1U : 0U;
@@ -635,6 +638,7 @@ int kern_apply_settings(const lantern_settings_t *next)
     if (s.raw_mode >= S5RV_REC_COUNT) s.raw_mode = S5RV_REC_STREAM;
     s.raw_hud &= LRAW_HUD_DEFAULT;
     if (s.raw_iso_model > S5R2_ISO_STEPS) s.raw_iso_model = 0U;
+    s.raw_iso_camera = s.raw_iso_camera ? 1U : 0U;
     s.keep_boot_hook = 0U; /* always clean-unload; never re-arm boot hook */
 
     bool gr1_changed  = (s.hide_gr1 != g_settings.hide_gr1);
@@ -1492,7 +1496,8 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     g_settings.raw_audio         = 1U;
     g_settings.raw_split         = 0U;               /* one file per take (exFAT) */
     g_settings.raw_hud           = LRAW_HUD_DEFAULT;
-    g_settings.raw_iso_model     = s5r2_iso_model_of(640U); /* V-Log base ISO; set it to the camera's */
+    g_settings.raw_iso_model     = s5r2_iso_model_of(640U); /* used when the camera's ISO is unreadable */
+    g_settings.raw_iso_camera    = 1U;                      /* follow the camera's ISO */
     rebuild_active_theme();
 
     uint32_t dur_sec = (uint32_t)(param0 & LANTERN_PARAM_DUR_MASK);

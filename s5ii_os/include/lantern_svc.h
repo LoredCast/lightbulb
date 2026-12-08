@@ -179,8 +179,11 @@ typedef struct {
     uint8_t raw_audio;                /* 1 = record mic audio into the clip */
     uint8_t raw_split;                /* 0 = one file per take, 1 = new file every 3.5 GB (~4 min) */
     uint8_t raw_hud;                  /* LRAW_HUD_* bits shown on the REC HUD */
-    uint8_t raw_iso_model;            /* ISO the camera is set to, as s5r2_iso_model_of (0 = not set) */
+    uint8_t raw_iso_model;            /* manual ISO, as s5r2_iso_model_of (0 = not set) */
+    uint8_t raw_iso_camera;           /* 1 = follow the camera's ISO (raw_iso_model when unreadable) */
 } lantern_settings_t;
+
+#define LRAW_ISO_CAMERA 0xFFU         /* lantern_raw_rec_cfg_t.iso_model: read the camera's ISO */
 
 /* REC HUD items (lantern_settings_t.raw_hud) */
 #define LRAW_HUD_TIMECODE   (1U << 0) /* HH:MM:SS:FF record-run timecode (else MM:SS) */
@@ -452,7 +455,8 @@ typedef struct {
     uint64_t split_bytes;        /* 0 = one file per take; else roll over at this size (3.5 GiB ~ 4 min) */
     uint8_t  enable_audio;       /* 1=record 48kHz 16-bit stereo as S5AU chunks inside the clip */
     uint8_t  auto_quality;       /* 1=step down LOG9/8 -> 7 -> 6 per frame when the card falls behind */
-    uint8_t  iso_model;          /* camera ISO as an S5RAW 2 noise model id (s5r2_iso_model_of), 0 = not set */
+    uint8_t  iso_model;          /* ISO as an S5RAW 2 noise model id (s5r2_iso_model_of), 0 = not set,
+                                  * LRAW_ISO_CAMERA = read the camera's ISO when recording starts */
     uint8_t  _pad_cfg[5];
 } lantern_raw_rec_cfg_t;
 

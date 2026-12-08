@@ -9,6 +9,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "lantern_internal.h"
+#include "s5raw2_codec.h"
 
 #define DATASET_STORE_MAGIC 0x4C445332U  /* "LDS2" */
 #define SNAP_MAGIC          0x534E4150U  /* "SNAP" */
@@ -1590,6 +1591,37 @@ static const uint8_t *msnap_page(uint64_t page_va)
     if (((par >> 56) & 0xF0ULL) == 0ULL) return NULL;   /* device memory */
     return (const uint8_t *)(uintptr_t)page_va;
 #endif
+}
+
+/* The ISO the camera is set to, from the RTOS exposure state (FW 3.7; found with memory
+ * snapshots at ISO 640 / 800 / 1000 / 4000 / 640 on 2026-12-08, tools/memsnap_diff.py):
+ * the ISO twice at 0x1_15CA_5EAC / 5EB0, once more at 0x1_15CA_B704, and at 0x1_15CA_5EC0 its
+ * 1/6-stop index from ISO 40 (= 2 x the s5r2 model id). Returns 0 unless all four agree on a
+ * 1/3-stop ISO (Auto ISO in between steps, another firmware or a moved structure: not trusted). */
+#define CAM_ISO_VA_A   0x115CA5EACULL
+#define CAM_ISO_VA_B   0x115CA5EB0ULL
+#define CAM_ISO_VA_C   0x115CAB704ULL
+#define CAM_ISO_VA_IDX 0x115CA5EC0ULL
+
+static bool cam_read_u32(uint64_t va, uint32_t *out)
+{
+    const uint8_t *page = msnap_page(va & ~0xFFFULL);
+    if (!page) return false;
+    const volatile uint32_t *p = (const volatile uint32_t *)(const void *)(page + (va & 0xFFFULL));
+    *out = *p;
+    return true;
+}
+
+uint32_t kern_inst_camera_iso(void)
+{
+    uint32_t a = 0, b = 0, c = 0, idx = 0;
+    if (!cam_read_u32(CAM_ISO_VA_A, &a) || !cam_read_u32(CAM_ISO_VA_B, &b) ||
+        !cam_read_u32(CAM_ISO_VA_C, &c) || !cam_read_u32(CAM_ISO_VA_IDX, &idx))
+        return 0U;
+    if (a != b || a != c) return 0U;
+    uint8_t m = s5r2_iso_model_of(a);
+    if (m == 0U || s5r2_iso_of_model(m) != a || idx != 2U * m) return 0U;
+    return a;
 }
 
 int kern_inst_memsnap(uint32_t iso_label, lantern_memsnap_result_t *out, lantern_progress_cb_t cb, void *ctx)

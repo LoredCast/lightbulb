@@ -160,6 +160,7 @@ int      kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out);
 int      kern_inst_linux_dump(lantern_linux_dump_result_t *out, lantern_progress_cb_t cb, void *ctx);
 typedef struct { const char *name; uint64_t va; uint32_t len; } lantern_memsnap_region_t;
 int      kern_inst_memsnap(uint32_t iso_label, lantern_memsnap_result_t *out, lantern_progress_cb_t cb, void *ctx);
+uint32_t kern_inst_camera_iso(void);   /* the camera's ISO from RTOS state, 0 = not readable */
 #ifdef LANTERN_HOST_TEST
 /* regions NULL: the camera's table again. hole_page_va: one page that reads as unmapped. */
 void     kern_inst_memsnap_set_test(const lantern_memsnap_region_t *regions, size_t count,
