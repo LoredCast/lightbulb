@@ -148,6 +148,8 @@ Raised separately from the burst/flash work, recorded here so it is not silently
 
 `[CORRECTION — user decision]` Target is fixed: **10-bit HEIF in both 4:2:2 and 4:2:0, with an optional V-Log curve**. No 8-bit variant, and it is not framed as a substitute for shooting RAW. The earlier "JPEG + V-Log" reading is withdrawn.
 
+`[KEY FACT]` UPD payload keys are **per-model**, not per-family (confirmed: public catalogue `open-camera-firmware` holds only GM1/GM5 `encMode=3` keys; S5M2's key fails on S1R II `MC8244`). So porting from another body requires that body's key first — the route is blocked at evidence stage, not at code stage.
+
 `[NOTE]` A cross-body port route is also on the table: S1R II firmware v1.2 added HEIF 4:2:0 10-bit (plus HLG stills), and S5M2 already encodes 10-bit 4:2:0 HEVC in video — so the missing pieces are the still-side 10-bit path and the ISOBMFF container, not the codec. Cross-generation SoC/ABI differences are the main risk. Nothing has been extracted or compared yet; recorded here so the idea is not lost.
 
 ## 10. Tooling
