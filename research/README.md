@@ -9,7 +9,8 @@ Everything learned about the S5 II (firmware 3.7) so far.
 5. [RESEARCH_LOG_B25.md](RESEARCH_LOG_B25.md): noise reduction and sharpening checked against the dump, setup-path and 3DNR weight patches
 6. [RESEARCH_LOG_B26_FLASH_BURST.md](RESEARCH_LOG_B26_FLASH_BURST.md): flash-coupled burst interval and release lag, external report, QEMU-verified, not measured here
 7. [RESEARCH_LOG_B27_FLASH_DISPATCH.md](RESEARCH_LOG_B27_FLASH_DISPATCH.md): who dispatches into that handler, a prior-generation frame-count model, QEMU-verified
-8. [RESEARCH_LOG_B28_EMU_RECIPE.md](RESEARCH_LOG_B28_EMU_RECIPE.md): minimum emulator boot recipe, four flash sites re-verified on a second host, live write and restore (latest)
+8. [RESEARCH_LOG_B28_EMU_RECIPE.md](RESEARCH_LOG_B28_EMU_RECIPE.md): minimum emulator boot recipe, four flash sites re-verified on a second host, live write and restore
+9. [RESEARCH_LOG_B29_S5M2_HIGHSPEED_PROGRAM.md](RESEARCH_LOG_B29_S5M2_HIGHSPEED_PROGRAM.md): the six asks behind the flash-burst work, the five patch sites, and the one ask (200-frame ceiling / RAM overflow) argued to be out of reach without flash writes (latest)
 
 | Folder | What's inside |
 |---|---|
@@ -31,3 +32,4 @@ Everything learned about the S5 II (firmware 3.7) so far.
 
 **Missing files:** notes may name firmware extracts, `rtdump.bin`, clips or handoff packages. These are [not published](../README.md#not-in-this-repo).
 Paths and statuses in old notes can be out of date. Some scripts in `camera/` and `raw_encoder/` expect their original folder layout.
+
