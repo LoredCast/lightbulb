@@ -137,6 +137,15 @@ Hard constraint: pages taken for the extra pool must be released in pairs before
 
 All patches are RAM-resident and never persisted: power cycle restores stock. Per-site: the five step timeouts can be skipped individually, and the threshold is a single 16-bit field that reverts with the same write.
 
-## 9. Tooling
+## 9. Adjacent ask, not part of this patch: "HEIF stills with an optional V-Log curve"
+
+Raised separately from the burst/flash work, recorded here so it is not silently dropped. `[PROVEN — strings]` in the same V3.7 image:
+
+- **No HEIF at all**: zero hits for `HEIF / HEIC / ftyp / hvc1 / hev1`; the still encoder is JPEG only (`../camera_element/jpeg/src/ce_jpeg.c`, `CE_JPEG_Encode_Start: IM_JPEG_Start_Enc`, `CE_JPEG_Set_Encode_Param: jpeg_enc_param->format / mode / thinning`). HEVC appears only as video profiles (`hevcf30hi…`). So a HEIF still container does not exist to "switch on" — a RAM-only patch cannot add an encoder.
+- **V-Log exists, but as a monitor LUT**: `V-Log / V-LogL / V-Gamut` strings plus `Usage: %s output(0:LCD 1:EVF 2:TV) type(0:OFF 1:V-LOG 2:HLG) id(0-4)` — that command attaches a LUT to LCD/EVF/TV output, not to a still capture curve.
+
+`[INFERRED]` Therefore the workable version of this ask is **"JPEG stills with an optional V-Log curve"**, because a JPEG can carry any gamma and post latitude comes from the curve, not the container. The open questions are: (1) whether the still path uses the same gamma module as video (if so, adding a V-Log id to the photo-style enum is enough); (2) whether `CE_JPEG_Set_Encode_Param` can do 10-bit / 4:2:2, otherwise part of V-Log's latitude is lost to 8-bit quantisation; (3) whether the LCD/EVF LUT follows automatically, so review does not look washed out. Out of scope for PR #1; filed as its own track in the private repo.
+
+## 10. Tooling
 
 The patch tool (`--sched`, `--meter-tol`, `--audit` on top of `--burstfix`), the 17/17 offline suite and the handoff sheet live outside this repo. They are kept separate because they carry no firmware, keys or dumps. If a tool is wanted here, say which form (vendored script vs link) and it will be provided in that form.
