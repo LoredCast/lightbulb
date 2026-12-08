@@ -964,6 +964,12 @@ static uint8_t           g_txt_auto_q        = 0;
 static uint32_t          g_txt_q_frames[4];    /* frames per LOG9/8/7/6 in AUTO quality */
 static uint16_t          g_txt_s5r2_k_min    = 0;
 static uint16_t          g_txt_s5r2_k_max    = 0;
+/* STREAM loop timing: the HUD is redrawn only while the frame still has room for it. */
+static uint32_t          g_txt_hud_draws     = 0;
+static uint32_t          g_txt_hud_skips     = 0;  /* redraws put off because the frame ran late */
+static uint32_t          g_txt_hud_max_us    = 0;
+static uint32_t          g_txt_loop_max_us   = 0;  /* frame done -> back waiting for the next one */
+static uint32_t          g_txt_late_frames   = 0;  /* loops longer than one frame period */
 static volatile uint32_t g_aud_hud_epoch     = 0;
 static uint32_t          g_aud_cb_seen_epoch = 0;
 
@@ -1477,6 +1483,13 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
                                     "S5R2_K_MIN=%u\nS5R2_K_MAX=%u\n",
                                     (unsigned)g_txt_s5r2_k_min, (unsigned)g_txt_s5r2_k_max);
         if (pos > cap) pos = cap;
+        if (pos < cap && (g_txt_hud_draws > 0U || g_txt_loop_max_us > 0U))
+            pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
+                                    "HUD_DRAWS=%u\nHUD_SKIPS=%u\nHUD_MAX_US=%u\nLOOP_MAX_US=%u\nLATE_LOOPS=%u\n",
+                                    (unsigned)g_txt_hud_draws, (unsigned)g_txt_hud_skips,
+                                    (unsigned)g_txt_hud_max_us, (unsigned)g_txt_loop_max_us,
+                                    (unsigned)g_txt_late_frames);
+        if (pos > cap) pos = cap;
     }
 
     char actual_txt[64];
@@ -1768,6 +1781,11 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     memset(g_txt_q_frames, 0, sizeof(g_txt_q_frames));
     g_txt_s5r2_k_min   = 0U;
     g_txt_s5r2_k_max   = 0U;
+    g_txt_hud_draws    = 0U;
+    g_txt_hud_skips    = 0U;
+    g_txt_hud_max_us   = 0U;
+    g_txt_loop_max_us  = 0U;
+    g_txt_late_frames  = 0U;
     __atomic_store_n(&g_aud_cb_hits,   0U, __ATOMIC_RELEASE);
     __atomic_store_n(&g_aud_overflow,  0U, __ATOMIC_RELEASE);
     __atomic_store_n(&g_aud_first_ticks, 0ULL, __ATOMIC_RELEASE);
@@ -1986,6 +2004,13 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         uint32_t cur = 0U;
         uint32_t max_f = cfg->max_frames; /* 0 = unlimited until user stops */
         uint32_t timeouts_in_row = 0U;    /* a long take may see a few; only a stalled sensor stops it */
+        /* The loop must be back waiting before the next frame lands (two DMA banks): a HUD
+         * redraw that would not fit is put off to a later frame, at most ~3 s. */
+        const uint64_t frame_ticks = sensor_hz_x100 ? (S5II_CNTVCT_HZ * 100ULL) / sensor_hz_x100
+                                                    : S5II_CNTVCT_HZ / 24ULL;
+        uint64_t hud_cost = 4ULL * S5II_TICKS_PER_MS; /* estimate, follows what redraws take */
+        bool     hud_owed = false;
+        uint32_t hud_put_off = 0U;
 
         sro_arm_bank(bpas[0], g.row_stride);
 
@@ -2293,7 +2318,21 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 lantern_log_printf("RAWREC: auto-split -> seg %u (%s)\n", (unsigned)seg_idx, res.clip_path);
             }
 
-            if (cb && ((frames <= 2U) || (frames % 3U) == 0U || !will_cont)) {
+            bool hud_now = false;
+            if (cb && (hud_owed || (frames <= 2U) || (frames % 3U) == 0U || !will_cont)) {
+                uint64_t t_h = lantern_cntvct();
+                uint64_t spent = (t_h > t_done) ? (t_h - t_done) : 0ULL;
+                if (!will_cont || hud_put_off >= 72U ||
+                    spent + hud_cost + 2ULL * S5II_TICKS_PER_MS < frame_ticks) {
+                    hud_now = true;
+                } else {
+                    hud_owed = true;
+                    hud_put_off++;
+                    g_txt_hud_skips++;
+                }
+            }
+            if (hud_now) {
+                const uint64_t t_hud0 = lantern_cntvct();
                 if (audio_started) {
                     uint8_t blk_peak   = __atomic_load_n(&g_aud_peak_hold, __ATOMIC_ACQUIRE);
                     uint8_t blk_peak_r = __atomic_load_n(&g_aud_peak_hold_r, __ATOMIC_ACQUIRE);
@@ -2345,9 +2384,25 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                     }
                 }
                 memcpy(prog.hist16, last_hist16, sizeof(prog.hist16));
-                if (!cb(&prog, cb_ctx)) break;
+                const bool go_on = cb(&prog, cb_ctx);
+                const uint64_t t_hud1 = lantern_cntvct();
+                const uint64_t c = (t_hud1 > t_hud0) ? (t_hud1 - t_hud0) : 0ULL;
+                hud_cost = (c > hud_cost) ? c : (hud_cost * 7ULL + c) / 8ULL;
+                const uint32_t c_us = (uint32_t)(c / S5II_TICKS_PER_US);
+                if (c_us > g_txt_hud_max_us) g_txt_hud_max_us = c_us;
+                g_txt_hud_draws++;
+                hud_owed = false;
+                hud_put_off = 0U;
+                if (!go_on) break;
             }
             kern_raw_keepalive_tick();
+            {
+                const uint64_t t_l = lantern_cntvct();
+                const uint64_t loop = (t_l > t_done) ? (t_l - t_done) : 0ULL;
+                const uint32_t l_us = (uint32_t)(loop / S5II_TICKS_PER_US);
+                if (l_us > g_txt_loop_max_us) g_txt_loop_max_us = l_us;
+                if (loop > frame_ticks) g_txt_late_frames++;
+            }
             if (!will_cont) break;
         }
 

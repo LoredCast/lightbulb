@@ -1440,6 +1440,14 @@ void App::tab_raw() {
                     info.fps_measured, raw_clip_->avg_mbps);
     }
     const char* crc_lbl = crc_ok ? "CRC OK" : "Partial";
+    // Previous / next clip in the card's list (newest first), like the Up and Down keys.
+    int clip_i = -1;
+    if (sd_clips)
+      for (size_t i = 0; i < sd_clips->size(); ++i)
+        if ((*sd_clips)[i].path == info.path) clip_i = static_cast<int>(i);
+    const bool clip_nav = clip_i >= 0 && sd_clips->size() > 1;
+    const float nav_ib = TouchSize(ImGui::GetFrameHeight() / sc);
+    const float nav_w = clip_nav ? 2 * nav_ib + 4 * sc + 10 * sc : 0.0f;
     {
       float y0 = ImGui::GetCursorPosY();
       ImGui::PushFont(fonts().bold, size::Body);
@@ -1454,9 +1462,27 @@ void App::tab_raw() {
       Pill(crc_lbl, crc_ok ? col::Ok : col::Warn);
       if (ImGui::IsItemHovered())
         Tooltip("%s", crc_ok ? "The clip ends with its footer and every checksum matched." : "The clip was cut short: no footer, or a truncated last frame.");
+      if (clip_nav) {
+        // Right end of the name line; the metadata below never runs under them.
+        ImVec2 back = ImGui::GetCursorPos();
+        float ry = y0 + (name_h - nav_ib) * 0.5f;
+        ImGui::SetCursorScreenPos({RightEdge() - 2 * nav_ib - 4 * sc, ImGui::GetWindowPos().y + ry - ImGui::GetScrollY()});
+        const int n_clips = static_cast<int>(sd_clips->size());
+        const bool can_prev = clip_i > 0, can_next = clip_i + 1 < n_clips;
+        ImGui::BeginDisabled(!can_prev || raw_loading_);
+        if (IconButton("##clip_prev", Icon::ChevronLeft, TouchUi() ? "Previous clip" : "Previous clip (Up)", nav_ib))
+          open_raw_clip((*sd_clips)[static_cast<size_t>(clip_i - 1)].path);
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, 4 * sc);
+        ImGui::BeginDisabled(!can_next || raw_loading_);
+        if (IconButton("##clip_next", Icon::ChevronRight, TouchUi() ? "Next clip" : "Next clip (Down)", nav_ib))
+          open_raw_clip((*sd_clips)[static_cast<size_t>(clip_i + 1)].path);
+        ImGui::EndDisabled();
+        ImGui::SetCursorPos(back);
+      }
       ImGui::PushFont(fonts().mono, size::Small);
       float meta_w = ImGui::CalcTextSize(meta_buf).x;
-      if (!narrow_ && ImGui::GetItemRectMax().x + 14 * sc + meta_w <= RightEdge()) {
+      if (!narrow_ && ImGui::GetItemRectMax().x + 14 * sc + meta_w <= RightEdge() - nav_w) {
         ImGui::SameLine(0, 14 * sc);
         ImGui::SetCursorPosY(y0 + (name_h - ImGui::GetTextLineHeight()) * 0.5f);
         TextDim("%s", meta_buf);
@@ -1790,10 +1816,17 @@ void App::tab_raw() {
       float tbl_h = need_scroll ? 180.0f * sc : 0.0f;
       // A phone shows clip, codec and size; raster and frame rate are in Details.
       const bool slim = compact_;
-      float row_h = TouchUi() ? 40 * sc : 0.f;
+      // Rows fit the tick box; cells are centred on them.
+      float row_h = TouchUi() ? 40 * sc : ImGui::GetFrameHeight() + 2 * sc;
       if (need_scroll) tbl_h = (row_h > 0 ? row_h + 2 * sc : 26 * sc) * 6.5f;
-      if (ImGui::BeginTable("##clips_tbl", slim ? 3 : 5, kTbl, {0, tbl_h})) {
+      // Ticked clips are what "Export selected" writes; a row click still opens the clip.
+      std::erase_if(raw_export_sel_, [&](const std::string& p) {
+        return std::none_of(sd_clips->begin(), sd_clips->end(), [&](const RawClipInfo& c) { return c.path.string() == p; });
+      });
+      const float sel_w = ImGui::GetFrameHeight() + 6 * sc;
+      if (ImGui::BeginTable("##clips_tbl", slim ? 4 : 6, kTbl, {0, tbl_h})) {
         if (need_scroll) ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("##sel",  ImGuiTableColumnFlags_WidthFixed, sel_w);
         ImGui::TableSetupColumn("Clip",   ImGuiTableColumnFlags_WidthStretch, 1.25f);
         if (!slim) ImGui::TableSetupColumn("Raster", ImGuiTableColumnFlags_WidthStretch, 1.35f);
         ImGui::TableSetupColumn("Codec",  ImGuiTableColumnFlags_WidthStretch, 1.15f);
@@ -1806,20 +1839,26 @@ void App::tab_raw() {
           bool is_open = (raw_clip_ && raw_clip_->info.path == cl.path);
           ImGui::TableNextRow();
           if (is_open) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, accent_alpha(28));
-          ImGui::TableSetColumnIndex(0);
+          ImGui::TableSetColumnIndex(1);
           ImGui::PushFont(is_open ? fonts().bold : fonts().body, size::Small);
-          char sel_lbl[64];
-          std::snprintf(sel_lbl, sizeof sel_lbl, "%s##c%zu", cl.name.c_str(), i);
-          if (ImGui::Selectable(sel_lbl, is_open, ImGuiSelectableFlags_SpanAllColumns, {0, row_h})) {
+          char sel_lbl[32];
+          std::snprintf(sel_lbl, sizeof sel_lbl, "##c%zu", i);
+          const ImVec2 name_at = ImGui::GetCursorPos();
+          const float text_h = ImGui::GetFontSize() * 1.2f;  // every cell is in the small size
+          if (ImGui::Selectable(sel_lbl, is_open,
+                                ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap, {0, row_h})) {
             open_raw_clip(cl.path);
           }
+          ImGui::SameLine(0, 0);
+          ImGui::SetCursorPos({name_at.x, name_at.y + (row_h - text_h) * 0.5f});
+          ImGui::TextUnformatted(cl.name.c_str());
           ImGui::PopFont();
           // Other cells: text centered on the (taller, on touch) row.
           auto cell = [&](int col_idx) {
             ImGui::TableSetColumnIndex(col_idx);
-            if (row_h > 0) ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (row_h - ImGui::GetFontSize() * 1.2f) * 0.5f);
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (row_h - text_h) * 0.5f);
           };
-          int ci = 1;
+          int ci = 2;
           if (!slim) {
             cell(ci++);
             ImGui::PushFont(fonts().mono, size::Small);
@@ -1838,6 +1877,20 @@ void App::tab_raw() {
           }
           cell(ci++);
           right_aligned_mono(human_bytes(cl.file_bytes).c_str());
+          // The tick box comes last: a framed widget lowers the text baseline of later cells.
+          ImGui::TableSetColumnIndex(0);
+          {
+            const std::string key = cl.path.string();
+            bool ticked = raw_export_sel_.count(key) > 0;
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (row_h - ImGui::GetFrameHeight()) * 0.5f);
+            char cb_id[32];
+            std::snprintf(cb_id, sizeof cb_id, "##sel%zu", i);
+            if (ImGui::Checkbox(cb_id, &ticked)) {
+              if (ticked) raw_export_sel_.insert(key);
+              else raw_export_sel_.erase(key);
+            }
+            if (ImGui::IsItemHovered()) Tooltip("Tick clips to export several at once");
+          }
         }
         ImGui::EndTable();
       }
@@ -1854,20 +1907,33 @@ void App::tab_raw() {
         VSpace(4);
         if (SecondaryButton("Cancel Export", {0, 0})) jobs_.cancel();
       } else {
+        // The ticked clips in list order, or all of them when none is ticked.
+        std::vector<RawClipInfo> batch;
+        for (const auto& c : *sd_clips)
+          if (raw_export_sel_.empty() || raw_export_sel_.count(c.path.string())) batch.push_back(c);
+        const bool some = !raw_export_sel_.empty();
         char lbl[64];
-        std::snprintf(lbl, sizeof lbl, "Export all %zu clips...", sd_clips->size());
+        if (some) std::snprintf(lbl, sizeof lbl, "Export %zu selected clip%s...", batch.size(), batch.size() == 1 ? "" : "s");
+        else std::snprintf(lbl, sizeof lbl, "Export all %zu clips...", batch.size());
         const char* why = busy() ? "Wait for the current job to finish" : nullptr;
-        if (SecondaryButton(lbl, {ImGui::GetContentRegionAvail().x, 0}, !why, why))
-          export_raw_batch(*sd_clips, raw_export_options(true));
+        if (PrimaryButton(lbl, {ImGui::GetContentRegionAvail().x, 0}, !why))
+          export_raw_batch(batch, raw_export_options(true));
         if (ImGui::IsItemHovered())
-          Tooltip("Pick a folder once: every clip goes into its own <clip>_CinemaDNG folder there, in the "
+          Tooltip("Pick a folder once: each clip goes into its own <clip>_CinemaDNG folder there, in the "
                   "format set under Export. Clips already exported to that folder are skipped, so after "
                   "shooting more, run it again to add only the new ones.");
 #ifdef __ANDROID__
         VSpace(4);
-        if (SecondaryButton("Export all to Downloads", {ImGui::GetContentRegionAvail().x, 0}, !why, why))
-          export_raw_batch(*sd_clips, raw_export_options(true), "/downloads/Lightbulb");
+        if (SecondaryButton(some ? "Export selected to Downloads" : "Export all to Downloads",
+                            {ImGui::GetContentRegionAvail().x, 0}, !why, why))
+          export_raw_batch(batch, raw_export_options(true), "/downloads/Lightbulb");
 #endif
+        VSpace(2);
+        if (some) {
+          if (LinkButton("Clear selection", Icon::Close)) raw_export_sel_.clear();
+        } else {
+          TextSmallDim("Tick clips in the list to export only those.");
+        }
         const char* fmt = raw_export_dng_bits_ == 16 ? "16-bit" :
                           raw_export_dng_bits_ == 8  ? "8-bit LOG" :
                           raw_export_dng_lj92_ ? (raw_export_dng_bits_ == 10 ? "10-bit LJ92" : "12-bit LJ92")

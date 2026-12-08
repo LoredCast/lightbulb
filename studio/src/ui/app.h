@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -102,7 +103,8 @@ class App {
   std::map<std::string, SdBenchReport> card_sdbench_;
   std::map<std::string, std::vector<RawClipInfo>> card_raw_clips_;
   std::optional<RawExportReport> last_raw_export_;
-  std::string raw_batch_note_;       // outcome of the last "Export all clips"
+  std::string raw_batch_note_;       // outcome of the last batch export
+  std::set<std::string> raw_export_sel_;  // clip paths ticked for batch export (empty = all)
 
   // RAW Video tab (player, inspector, synced WAV audio, CinemaDNG export)
   std::optional<RawClipDetail> raw_clip_;
