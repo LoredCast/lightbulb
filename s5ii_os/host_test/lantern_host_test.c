@@ -579,6 +579,63 @@ int main(int argc, char **argv)
           strstr(sb->out_path, "SDBENCH.TXT") != NULL,
           "RAW LAB: Gate G3 Multi-Chunk & 64M Sustained SD Write Bench exported \\DATA\\SDBENCH.TXT");
 
+    /* Linux image dump: a fake RAM span with the four headers where the camera keeps them. */
+    {
+        const size_t span = 0x3580000U;              /* 0x1_0018_0000 .. 0x1_0370_0000 */
+        uint8_t *img = (uint8_t *)malloc(span);
+        CHECK(img != NULL, "LINUX DUMP: test image allocated");
+        if (img) {
+            for (size_t i = 0; i < span; i++) img[i] = (uint8_t)((i * 2654435761U) >> 13);
+            img[0x80000] = 0x1F; img[0x80001] = 0x8B;                   /* Image.gz */
+            uint8_t *dtb = img + 0x1110000;                              /* 0x1_0129_0000 */
+            dtb[0] = 0xD0; dtb[1] = 0x0D; dtb[2] = 0xFE; dtb[3] = 0xED;
+            dtb[4] = 0; dtb[5] = 0; dtb[6] = 0x67; dtb[7] = 0x14;       /* totalsize 26,388 */
+            uint8_t *r1 = img + 0x1120000, *r2 = img + 0x1520000;        /* slram0 / slram1 */
+            memcpy(r1, "hsqs", 4); memset(r1 + 0x28, 0, 8); r1[0x28] = 0x23; r1[0x29] = 0x51;
+            memcpy(r2, "hsqs", 4); memset(r2 + 0x28, 0, 8);
+            r2[0x28] = 0x56; r2[0x29] = 0x34; r2[0x2A] = 0x12;           /* 0x123456 -> 0x124000 */
+            kern_inst_linux_dump_set_test_image(img, span);
+
+            lantern_linux_dump_result_t ld;
+            memset(&ld, 0, sizeof(ld));
+            size_t last_done = 0;
+            int lrc = kern_inst_linux_dump(&ld, NULL, &last_done);
+            CHECK(lrc == 0 && ld.regions_ok == 4U && ld.regions_changed == 0U &&
+                  ld.total_bytes == 0x1110000U + 0x6714U + 0x6000U + 0x124000U &&
+                  strstr(ld.out_path, "LXDUMP.TXT") != NULL && strstr(ld.detail, "OK 4/4") != NULL,
+                  "LINUX DUMP: kernel, DTB, rootfs1 and rootfs2 written with the sizes from their headers");
+
+            char lp[512];
+            snprintf(lp, sizeof(lp), "%s/DATA/LXRFS2.BIN", sd_dir);
+            FILE *lf = fopen(lp, "rb");
+            uint8_t *back = (uint8_t *)malloc(0x124000U);
+            size_t got = (lf && back) ? fread(back, 1, 0x124000U, lf) : 0;
+            if (lf) fclose(lf);
+            CHECK(got == 0x124000U && memcmp(back, r2, 0x124000U) == 0,
+                  "LINUX DUMP: LXRFS2.BIN is byte-identical to the RAM span");
+            free(back);
+
+            snprintf(lp, sizeof(lp), "%s/DATA/LXDUMP.TXT", sd_dir);
+            lf = fopen(lp, "rb");
+            char man[2048];
+            size_t mn = lf ? fread(man, 1, sizeof(man) - 1, lf) : 0;
+            if (lf) fclose(lf);
+            man[mn] = '\0';
+            CHECK(strstr(man, "SCHEMA=lxdump-v1") && strstr(man, "REGION kernel") &&
+                  strstr(man, "gzip@0x80000") && strstr(man, "0x4016a0000") &&
+                  strstr(man, "REGIONS_OK=4/4") && strstr(man, "# END_LXDUMP"),
+                  "LINUX DUMP: manifest lists every region with PA, header check and totals");
+
+            dtb[0] = 0x00;                               /* a missing DTB is skipped, not guessed */
+            memset(&ld, 0, sizeof(ld));
+            lrc = kern_inst_linux_dump(&ld, NULL, NULL);
+            CHECK(lrc != 0 && ld.regions_ok == 3U && strstr(ld.detail, "FAIL 3/4") != NULL,
+                  "LINUX DUMP: a region without its header is skipped and reported");
+            kern_inst_linux_dump_set_test_image(NULL, 0);
+            free(img);
+        }
+    }
+
     /* Set SRO0_PWCH0/1 idle (trg=2, paen=0) and run Row 4: Gate G2 1-Frame Parallel Bayer Tap */
     host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL, 2U);
     host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x04UL, 0U);

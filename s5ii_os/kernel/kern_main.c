@@ -810,6 +810,7 @@ static void build_module_svc_table(lantern_svc_table_t *t, uint32_t mask, uint32
         t->capture_raw_fmt_probe    = kern_raw_fmt_probe;
         t->capture_raw_record       = kern_raw_record;
         t->capture_audio_in_probe   = kern_raw_audio_in_probe;
+        t->capture_linux_dump       = kern_inst_linux_dump;
     }
     if (mask & LANTERN_SVC_DATASET) {
         t->dataset_count       = kern_inst_dataset_count;

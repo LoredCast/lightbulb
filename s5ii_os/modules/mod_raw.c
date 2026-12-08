@@ -40,7 +40,8 @@ static uint8_t g_rec_split   = 0U;                   /* Default: one file per ta
 static uint8_t g_rec_hud     = LRAW_HUD_DEFAULT;
 static uint8_t g_hud_item    = 0U;                   /* HUD row: which item L/R points at */
 static bool    g_cfg_dirty   = false;
-static uint8_t g_diag_sel    = 0; /* 0=1-Frame Tap, 1=HW Packing Probe, 2=Sensor, 3=Audio-In */
+static uint8_t g_diag_sel    = 0; /* 0=1-Frame Tap, 1=HW Packing Probe, 2=Sensor, 3=Audio-In, 4=Linux dump */
+#define RAW_DIAG_COUNT 5U
 
 static const char *const k_hud_item_lbl[LRAW_HUD_COUNT] = {
     "TIMECODE", "CLIP NAME", "AUDIO L/R", "HISTOGRAM", "TECH STATS", "FRAME LINES",
@@ -552,11 +553,12 @@ static void raw_render(void)
                    (est <= 60U) ? LCOL_YELLOW : LCOL_ORANGE;
     g_svc->disp_draw_text_ex(484, 16, badge, bcol, LCOL_TRANSP, 2, 2);
 
-    static const char *const k_diag_lbl[4] = {
+    static const char *const k_diag_lbl[RAW_DIAG_COUNT] = {
         "1-FRAME TAP",
         "HW 12B PROBE",
         "SENSOR PROBE",
         "AUDIO-IN PROBE",
+        "LINUX DUMP",
     };
 
     char rows[ROW_COUNT][44];
@@ -675,6 +677,34 @@ static void raw_do_sd_bench(void)
     raw_refresh_summary();
 }
 
+/* Progress screen for the Linux image dump (about 40 MB to the card). */
+static void raw_lxdump_progress_cb(size_t done, size_t total, void *ctx)
+{
+    uint32_t *last_pct = (uint32_t *)ctx;
+    if (!g_svc || !last_pct) return;
+    uint32_t pct = total ? (uint32_t)((done * 100U) / total) : 100U;
+    if (pct == *last_pct) return;
+    *last_pct = pct;
+
+    const lantern_theme_t *th = g_svc->get_theme ? g_svc->get_theme() : NULL;
+    uint8_t acc = th ? th->accent : LCOL_CYAN;
+    g_svc->disp_clear(th ? th->bg : LCOL_BLACK);
+    g_svc->disp_fill_rect(0, 0, 720, 48, th ? th->header_bg : LCOL_BLACK);
+    g_svc->disp_fill_rect(0, 48, 720, 2, acc);
+    g_svc->disp_draw_text_ex(18, 15, "LINUX DUMP TO SD", th ? th->fg : LCOL_WHITE, LCOL_TRANSP, 2, 2);
+    char line[48];
+    snprintf(line, sizeof(line), "COPYING %u / %u MB", (unsigned)(done >> 20), (unsigned)(total >> 20));
+    g_svc->disp_draw_text_ex(24, 80, line, acc, LCOL_TRANSP, 2, 2);
+    g_svc->disp_fill_rect(24, 120, 672, 22, th ? th->panel_bg : LCOL_BLACK);
+    g_svc->disp_draw_rect(24, 120, 672, 22, th ? th->border : LCOL_DIM_GRAY);
+    g_svc->disp_fill_rect(26, 122, (int)((pct * 668U) / 100U), 18, acc);
+    g_svc->disp_draw_text_ex(24, 170, "KERNEL, DTB, ROOTFS1, ROOTFS2", th ? th->fg_dim : LCOL_DIM_GRAY,
+                             LCOL_TRANSP, 2, 2);
+    g_svc->disp_draw_text_ex(24, 200, "READ-ONLY. KEEP THE CARD IN.", th ? th->fg_dim : LCOL_DIM_GRAY,
+                             LCOL_TRANSP, 2, 2);
+    g_svc->disp_commit();
+}
+
 static void raw_do_diag(void)
 {
     if (!g_svc) return;
@@ -702,6 +732,13 @@ static void raw_do_diag(void)
         strncpy(g_diag_msg, r.detail, sizeof(g_diag_msg) - 1);
     } else if (g_diag_sel == 3 && g_svc->capture_audio_in_probe) {
         (void)g_svc->capture_audio_in_probe(g_diag_msg, sizeof(g_diag_msg));
+    } else if (g_diag_sel == 4 && g_svc->abi_minor >= 7U && g_svc->capture_linux_dump) {
+        lantern_linux_dump_result_t r;
+        uint32_t last_pct = 0xFFFFFFFFU;
+        memset(&r, 0, sizeof(r));
+        (void)g_svc->capture_linux_dump(&r, raw_lxdump_progress_cb, &last_pct);
+        kern_disp_set_force_full(true);
+        strncpy(g_diag_msg, r.detail, sizeof(g_diag_msg) - 1);
     }
     if (!g_diag_msg[0]) snprintf(g_diag_msg, sizeof(g_diag_msg), "DIAG COMPLETE");
     g_have_diag        = true;
@@ -746,7 +783,7 @@ static void cycle_option(int dir)
     } else if (g_sel == ROW_HUD) {
         g_hud_item = (uint8_t)((g_hud_item + LRAW_HUD_COUNT + (uint32_t)dir) % LRAW_HUD_COUNT);
     } else if (g_sel == ROW_DIAG) {
-        g_diag_sel = (uint8_t)((g_diag_sel + 4U + (uint32_t)dir) % 4U);
+        g_diag_sel = (uint8_t)((g_diag_sel + RAW_DIAG_COUNT + (uint32_t)dir) % RAW_DIAG_COUNT);
     }
     raw_refresh_summary();
 }
