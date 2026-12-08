@@ -626,7 +626,7 @@ int kern_apply_settings(const lantern_settings_t *next)
          (s.raw_codec & 0x7FU) != S5RV_CODEC_S5R2_HQ &&
          (s.raw_codec & 0x7FU) != S5RV_CODEC_LOG8_DPCM &&
          (s.raw_codec & 0x7FU) != S5RV_CODEC_LOG9_DPCM))
-        s.raw_codec = 0x80U | S5RV_CODEC_S5R2_STD;   /* S5RAW 2 smooth AUTO from 1.0s */
+        s.raw_codec = 0x80U | S5RV_CODEC_S5R2_STD;   /* S5RAW 2 AUTO from STD (1.25 sigma) */
     if (s.raw_crop >= S5RV_CROP_COUNT) s.raw_crop = S5RV_CROP_FULL;
     if (s.raw_mode >= S5RV_REC_COUNT) s.raw_mode = S5RV_REC_STREAM;
     s.raw_hud &= LRAW_HUD_DEFAULT;
@@ -1480,7 +1480,7 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     g_settings.tdnr_keep_on_exit = 0U;                /* Restore stock on full exit */
     g_settings.keep_boot_hook    = 0U;                /* Safe mode: ALWAYS cleanly unload & unhook on exit */
     g_settings.show_isp_bar      = 1U;
-    g_settings.raw_codec         = 0x80U | S5RV_CODEC_S5R2_STD;  /* S5RAW 2 smooth AUTO 1.0s */
+    g_settings.raw_codec         = 0x80U | S5RV_CODEC_S5R2_STD;  /* S5RAW 2 AUTO from STD (1.25 sigma) */
     g_settings.raw_crop          = S5RV_CROP_FULL;               /* FULL 3:2 Open Gate */
     g_settings.raw_mode          = S5RV_REC_STREAM;
     g_settings.raw_audio         = 1U;

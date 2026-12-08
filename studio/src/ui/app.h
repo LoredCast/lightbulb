@@ -43,6 +43,7 @@ struct AppOptions {
   bool demo_deploy = false;  // --demo-deploy: run the SD install once the card is found (screenshots)
   bool show_activity = false; // --activity: open the activity log panel (screenshots)
   bool raw_fullscreen = false; // --raw-fullscreen: open the first clip in the fullscreen player, window unchanged (screenshots)
+  int raw_panel = -1;          // --raw-panel N: RAW tab section below the player, 0 Grade .. 3 Details (screenshots)
 };
 
 struct RawAudioPcm {
@@ -101,6 +102,7 @@ class App {
   std::map<std::string, SdBenchReport> card_sdbench_;
   std::map<std::string, std::vector<RawClipInfo>> card_raw_clips_;
   std::optional<RawExportReport> last_raw_export_;
+  std::string raw_batch_note_;       // outcome of the last "Export all clips"
 
   // RAW Video tab (player, inspector, synced WAV audio, CinemaDNG export)
   std::optional<RawClipDetail> raw_clip_;
@@ -323,6 +325,11 @@ class App {
   void deploy();
   // to: a fixed output folder (e.g. /downloads/Lightbulb on Android); empty asks for one.
   void export_raw_clip(const RawClipInfo& clip, const RawExportOptions& opt = {}, std::string to = {});
+  // Exports every clip whole, each into <stem>_CinemaDNG in one folder; clips already exported
+  // there (a manifest.json, written last) are skipped, so it can be run again after shooting more.
+  void export_raw_batch(std::vector<RawClipInfo> clips, const RawExportOptions& opt, std::string to = {});
+  // Export options from the Export panel; whole_clip ignores the trim range.
+  RawExportOptions raw_export_options(bool whole_clip) const;
   void save_bulb_to_downloads();  // Android: the card cannot be opened, the user copies it over
   void draw_save_to_downloads();
   std::string bulb_download_note_;

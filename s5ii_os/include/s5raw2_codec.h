@@ -8,11 +8,16 @@
  * -mstrict-align safe) and Lightbulb Studio (Desktop / Android / Virtual DNG).
  *
  * Supports:
- *   - LOSSLESS10 : Bit-exact 10-bit linear (px >> 6) + MED + adaptive Rice
- *   - S5R2_LL12  : Bit-exact 12-bit linear (px >> 4) + MED + adaptive Rice
- *   - S5R2_LOSSY : Noise-matched variance-stabilising LUT (per k in 0.5..3.0s)
- *                  + MED + adaptive Golomb-Rice with bounded escapes & raw
- *                  slice fallback. Zero shadow banding at <= 1.0 sigma!
+ *   - LOSSLESS10 : 10-bit linear (px >> 6), lossless after the cut. Bands in the
+ *                  shadows (one step is 4-9 sigma of the real noise there).
+ *   - S5R2_LL12  : 12-bit linear (px >> 4), lossless after the cut.
+ *   - S5R2_HQ/STD/CMP/V30 : noise-matched quantiser, step = k x sigma(level).
+ *
+ * Slices written today (flag BRICE) use same-colour left prediction and
+ * block-adaptive Rice coding: one Rice parameter per 16 samples, plus a raw and
+ * an all-zero block mode. The noise-matched codecs use noise model v3, measured
+ * on the 16-bit tap (2026-12-08): sigma^2 = 36 + 0.45 * (v - 512), 16-bit units.
+ * Older slices (BLK16, noise v1/v2) still decode.
  *
  * Every slice (up to 64 rows, always even) is self-contained with a 16-byte
  * header, enabling 3-core parallel encoding on the S5 II and multi-threaded
@@ -34,7 +39,16 @@ extern "C" {
 #define S5R2_SLICE_FLAG_NOISE_V1 (1U << 1)/* legacy noise model v1 (10x var, decode compat) */
 #define S5R2_SLICE_FLAG_10B_LIN  (1U << 2)/* lossless 10-bit linear (px >> 6, << 6) */
 #define S5R2_SLICE_FLAG_BLK16    (1U << 3)/* ultra-fast branchless 16-px cross-block modulo DPCM */
-#define S5R2_SLICE_FLAG_NOISE_V2 (1U << 4)/* true S5 II noise model v2: 1.13 + 0.194*sig */
+#define S5R2_SLICE_FLAG_NOISE_V2 (1U << 4)/* noise model v2: 1.13 + 0.194*sig (12-bit DN), too coarse */
+#define S5R2_SLICE_FLAG_NOISE_V3 (1U << 5)/* noise model v3 on the 16-bit value (see s5r2_v3_index) */
+#define S5R2_SLICE_FLAG_BRICE    (1U << 6)/* block-adaptive Rice rows (see s5raw2_codec.c) */
+
+/* Noise model v3, 16-bit units: sigma^2 = A + B * max(0, v - black). */
+#define S5R2_V3_BLACK        512U
+#define S5R2_V3_A_X1000      36000U
+#define S5R2_V3_B_X1000      450U
+#define S5R2_V3_LUT_SIZE     16384U       /* encoder table entries, one per 4 units */
+#define S5R2_V3_MAX_CODES    2048U
 
 #define S5R2_K_STEPS         16U
 
@@ -60,7 +74,7 @@ typedef struct {
     s5r2_slice_hdr_t hdr;
 } s5r2_slice_info_t;
 
-/* Precomputed smooth k ladder in milli-sigma (0.50s .. 3.00s) for S5R2 AUTO rate control */
+/* k ladder in milli-sigma (0.50 .. 3.60) for S5R2 AUTO rate control */
 extern const uint16_t s5r2_k_ladder[S5R2_K_STEPS];
 
 /* Initialize precomputed noise-matched LUTs (idempotent, ~0.4 ms, 0 heap allocs). */
@@ -78,6 +92,28 @@ uint32_t s5r2_build_noise_lut(uint16_t k_x1000,
 
 /* Default k_x1000 for an S5RV S5R2 codec preset (0 for lossless10 / s5r2_ll12). */
 uint16_t s5r2_default_k_x1000(s5rv_codec_t codec);
+
+/* The same for clips recorded before noise model v3 (their k was relative to model v2). */
+uint16_t s5r2_v2_default_k_x1000(s5rv_codec_t codec);
+
+/* Noise model v3 table index of a 16-bit value: one entry per 4 units (bin edges fall on
+ * multiples of 4; the encoder needs a single shift). */
+static inline uint32_t s5r2_v3_index(uint32_t v16)
+{
+    return v16 >> 2;
+}
+
+/* Build the v3 quantiser for k_x1000. enc_out (optional, S5R2_V3_LUT_SIZE entries):
+ * s5r2_v3_index(v) -> code. dec_out (optional, S5R2_V3_MAX_CODES entries): code -> 16-bit
+ * midpoint. lo_out (optional, S5R2_V3_MAX_CODES entries): code -> lowest 16-bit value of
+ * its bin (bins are contiguous, so bin c is [lo[c], lo[c + 1] - 1]). Returns the code count.
+ * Bin edges follow the ideal k x sigma steps exactly and are rounded to the 4-unit grid, so
+ * near black, where a step is 1-3 grid units, the bins alternate in width but average right. */
+uint32_t s5r2_build_v3_lut(uint16_t k_x1000, uint16_t *enc_out, uint16_t *dec_out,
+                           uint16_t *lo_out, uint8_t *code_bits_out);
+
+/* k_x1000 and flags of the first slice of an encoded frame. Returns false if unreadable. */
+bool s5r2_frame_params(const uint8_t *in, size_t in_len, uint16_t *k_x1000_out, uint8_t *flags_out);
 
 /* True for LOSSLESS10, S5R2_LL12, S5R2_HQ, S5R2_STD, S5R2_CMP, S5R2_V30. */
 bool s5r2_codec_is_s5r2(s5rv_codec_t codec);
@@ -115,8 +151,11 @@ int s5r2_decode_slice(const uint8_t *frame_in, size_t frame_len,
 int s5r2_decode_frame(const uint8_t *in, size_t in_len,
                       uint16_t *dst_u16, uint32_t width, uint32_t height);
 
-/* Return the sensor clip value (16-bit domain) for an S5R2 codec + k_x1000. */
+/* Return the sensor clip value (16-bit domain) for an S5R2 codec + k_x1000 (model v2 clips). */
 uint16_t s5r2_white_level(s5rv_codec_t codec, uint16_t k_x1000);
+
+/* The same for a noise model v3 frame. */
+uint16_t s5r2_white_level_v3(uint16_t k_x1000);
 
 #ifdef __cplusplus
 }

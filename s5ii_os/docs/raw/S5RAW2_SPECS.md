@@ -126,6 +126,17 @@ Fit for green, low levels: **σ²(x) ≈ 290 + 3.1·(x − 512)** in 16-bit unit
 
 Above about 4,000 (16-bit) the estimate includes scene texture, so it is an upper bound.
 
+**Correction, 2026-12-08 [M] RAWTEST.BIN (16-bit tap, 2984×1992):** the table above is about 2.4× too high. Second differences in low-activity areas still pick up texture. Measured from the full 16-bit tap with flat-patch statistics:
+
+| Level above black (16-bit) | σ R/G | σ B |
+|---|---:|---:|
+| 0 | ≈ 7 | 5–6 |
+| 64–128 | 9–10 | 8–9 |
+| 256–512 | 13–17 | 12–15 |
+| ≈ 1024 | 26–38 | 26–30 |
+
+**Noise model v3** (used by the codec since 2026-12-08): **σ² = 36 + 0.45·(v − 512)** in 16-bit units, the lower edge of the per-channel fits (36…49 + 0.45…0.55·x). In 12-bit DN that is σ ≈ 0.38 DN at black: the 12-bit linear cut (step 16) is already 2.3σ there, and the 10-bit cut (step 64) 4–9σ. That is why LOSSLESS10 bands in the shadows and why v2 STD/CMP/V30 (labelled 1.0/1.5/2.0σ) were really about 2.5–3.5σ / 3–6σ / 4–8σ.
+
 Needed for the format [?]:
 - this model for every ISO, per channel, for both native gain stages;
 - black level per channel and its drift with temperature;
@@ -346,13 +357,27 @@ Codes come from the variance-stabilising transform of the measured noise model, 
 
 ### 6.3 Quality levels (user-facing)
 
-| Level | Step | Expected bpp (noisy 3K frame) | Use |
-|---|---|---:|---|
-| Lossless 12 | exact 12-bit | 4.2 | V90 at 3K, V60 at 2K/1080p |
-| HQ | 0.5 σ | 3.8 | V90 |
-| Standard | 1.0 σ | 2.8 | V60 at 3K OG |
-| Compact | 1.5 σ | 2.3 | V60 margin, V30 with crops |
-| Light | 2–3 σ | 1.5–2.0 | V30 at 3K OG; Studio de-band on by default |
+As built (format v3, 2026-12-08). Steps are in σ of noise model v3. bpp measured on RAWTEST (dark, real 16-bit) and on two bright 3K OG scenes (RAW097/RAW094 LOSSLESS10 frames with the lost bits refilled by noise, so an overestimate). MB/s at 3K OG 23.976p = bpp × 17.8.
+
+| Level | Step | bpp RAWTEST | bpp bright scenes | Use |
+|---|---|---:|---:|---|
+| 10-bit linear (LOSSLESS10) | px >> 6 | 1.68 | 2.4–2.7 | bands in the shadows |
+| 12-bit linear (LL12) | px >> 4 | 2.87 | 3.9–4.3 | V90 |
+| HQ | 1.0 σ | 3.59 | 3.9–4.3 | V90 |
+| STD (AUTO default) | 1.25 σ | 3.29 | 3.6–4.0 | V60 at 3K OG, AUTO steps up when the card falls behind |
+| CMP | 1.5 σ | 3.03 | 3.3–3.7 | V60 margin |
+| V30 | 2.0 σ | 2.68 | 3.0–3.4 | V30 needs AUTO up to about 3σ at 3K OG |
+
+AUTO ladder (milli-σ): 500 600 750 850 1000 1100 1250 1400 1500 1700 2000 2250 2500 2800 3200 3600.
+
+### 6.3.1 Format v3 as built
+
+- Slice flags `NOISE_V3` (1<<5) and `BRICE` (1<<6); older slices (BLK16, noise v1/v2) still decode.
+- Quantiser: one 16384-entry table per ladder step, indexed by v >> 2. Bin edges follow k·σ(v) exactly and are rounded to the 4-unit grid. Decode gives the bin middle in 16-bit units; at most 2048 codes (code_bits ≤ 11).
+- Coder: same-colour left prediction, residual zigzagged (no modulo). Per 16-sample block a nibble selects Rice k = 0..13, raw (code_bits + 1 bits per sample) or all-zero. k is the JPEG-LS choice from the block sum, which bounds a block's unary part to 48 bits. A Rice block writes all quotients in unary first, then the k low bits.
+- Row: seeds (u32), payload length (u32), nibbles padded to 4 bytes, LSB-first 32-bit words.
+- Speed (x86 host, scalar, no vectorisation): STD 2.4 ns/px vs 1.86 for v2 BLK16 (+30%); LOSSLESS10 1.7 vs 1.45. Camera v2 STD took 28–33 ms per 3K OG frame on 3 cores (budget 41.7 ms), so v3 needs a camera measurement (AVG_ENCODE_US in RAWnnn.TXT).
+- Studio: frames carry their k into de-band and white level (curve key). 12-bit and 10-bit DNG export store a noise-matched curve (0.2σ and 0.8σ steps) with a LinearizationTable. dcraw reads them within 0.17σ (12-bit) and 0.4σ (10-bit) of the 16-bit export.
 
 ### 6.4 Rate control
 

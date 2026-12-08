@@ -91,6 +91,7 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
   if (opt_.demo_boot) boot(false);
   if (opt_.open_settings) open_settings();
   show_activity_ = opt_.show_activity;
+  if (opt_.raw_panel >= 0 && opt_.raw_panel <= 3) raw_panel_ = opt_.raw_panel;
 }
 
 App::~App() {
@@ -1414,6 +1415,59 @@ void App::export_raw_clip(const RawClipInfo& clip, const RawExportOptions& opt, 
           if (!r) return err(r.error());
           auto rep = *r;
           ctx.post([&a, rep] { a.last_raw_export_ = rep; });
+          return {};
+        },
+        false, true);
+  };
+  if (!to.empty()) run(*this, to);
+  else folder_picked(std::move(run));
+}
+
+void App::export_raw_batch(std::vector<RawClipInfo> clips, const RawExportOptions& opt, std::string to) {
+  if (clips.empty()) return;
+  auto run = [clips = std::move(clips), opt](App& a, std::string out_dir) {
+    a.raw_batch_note_.clear();
+    a.last_raw_export_.reset();
+    a.jobs_.submit(
+        "Exporting CinemaDNG (" + std::to_string(clips.size()) + " clips)",
+        [&a, clips, opt, dst = fs::path(out_dir)](JobContext& ctx) -> Status {
+          const size_t n = clips.size();
+          size_t done = 0, skipped = 0;
+          uint64_t bytes = 0;
+          std::vector<std::string> failed;
+          for (size_t i = 0; i < n; ++i) {
+            const auto& clip = clips[i];
+            // A finished export ends with its manifest; card-backed folders (Android Downloads)
+            // cannot be looked into, so those are always exported.
+            fs::path seq = dst / (clip.stem + "_CinemaDNG");
+            std::error_code ec;
+            if (!card_backend(seq) && fs::exists(seq / "manifest.json", ec)) {
+              ++skipped;
+              continue;
+            }
+            const std::string head = "Clip " + std::to_string(i + 1) + " of " + std::to_string(n) + " (" + clip.name + ")";
+            auto r = export_s5rv_to_cinemadng(clip.path, dst, [&](const std::string& st, float f) {
+              ctx.progress(head + ": " + st, (static_cast<float>(i) + std::clamp(f, 0.0f, 1.0f)) / static_cast<float>(n));
+              return !ctx.cancelled();
+            }, opt);
+            if (ctx.cancelled()) return err("Export cancelled after " + std::to_string(done) + " clips");
+            if (!r) {
+              log_warn(clip.name + ": " + r.error());
+              failed.push_back(clip.name);
+              continue;
+            }
+            ++done;
+            bytes += r->bytes_written;
+          }
+          std::string note = "Exported " + std::to_string(done) + " clip" + (done == 1 ? "" : "s") + " (" +
+                             human_bytes(bytes) + ")";
+          if (skipped) note += ", " + std::to_string(skipped) + " already there";
+          if (!failed.empty()) {
+            note += ", " + std::to_string(failed.size()) + " failed:";
+            for (const auto& f : failed) note += " " + f;
+          }
+          log_ok(note + " -> " + dst.generic_string());
+          ctx.post([&a, note] { a.raw_batch_note_ = note; });
           return {};
         },
         false, true);

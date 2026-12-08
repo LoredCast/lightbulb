@@ -802,8 +802,10 @@ std::vector<RawClipInfo> scan_sd_raw_clips(const fs::path& sd_root) {
 Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
                                                   const uint8_t* payload, size_t len,
                                                   uint32_t width, uint32_t height,
-                                                  uint32_t file_flags) {
+                                                  uint32_t file_flags,
+                                                  uint32_t* curve_out) {
   const bool xblk = (file_flags & kS5rvFlagDpcmXblk) != 0;
+  if (curve_out) *curve_out = codec_id;
   if (!payload || width < 16 || height < 2 || (width & 1U) || (height & 1U)) {
     return err("Invalid S5RV frame geometry");
   }
@@ -842,6 +844,14 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
     s5r2_slice_info_t slices[128];
     int ns = s5r2_index_slices(payload, len, height, slices, 128);
     if (ns <= 0) return err("Malformed or truncated S5RAW2 slice payload");
+    if (curve_out) {
+      // The k of a noise-matched frame (AUTO steps it); every slice of a frame shares it.
+      const s5r2_slice_hdr_t& h = slices[0].hdr;
+      if (h.k_x1000 && (h.flags & S5R2_SLICE_FLAG_NOISE_V3))
+        *curve_out = codec_id | (static_cast<uint32_t>(h.k_x1000) << 8) | kS5rvCurveV3;
+      else if (h.k_x1000 && (h.flags & S5R2_SLICE_FLAG_NOISE_V2))
+        *curve_out = codec_id | (static_cast<uint32_t>(h.k_x1000) << 8);
+    }
     unsigned hw = std::thread::hardware_concurrency();
     int nthreads = (ns >= 4 && hw >= 2) ? static_cast<int>(std::min<unsigned>(4U, hw)) : 1;
     if (nthreads <= 1) {
@@ -997,7 +1007,8 @@ LogBins build_bins(const std::array<uint16_t, N>& lut) {
   return b;
 }
 
-LogBins build_s5r2_bins(s5rv_codec_t codec) {
+// k: the frame's k (noise model v2), 0 = the codec's default.
+LogBins build_s5r2_bins(s5rv_codec_t codec, uint16_t k = 0) {
   LogBins b;
   b.code.fill(-1);
   if (codec == S5RV_CODEC_LOSSLESS10) {
@@ -1011,7 +1022,7 @@ LogBins build_s5r2_bins(s5rv_codec_t codec) {
     }
     return b;
   }
-  uint16_t k = s5r2_default_k_x1000(codec);
+  if (k == 0U) k = s5r2_v2_default_k_x1000(codec);
   if (k == 0U) return b;
   uint16_t enc[4096], dec[1024];
   uint32_t nc = s5r2_build_noise_lut(k, enc, dec, nullptr);
@@ -1034,7 +1045,18 @@ LogBins build_s5r2_bins(s5rv_codec_t codec) {
   return b;
 }
 
-const LogBins* log_bins(uint8_t codec_id) {
+const LogBins* log_bins(uint32_t curve) {
+  if (curve & kS5rvCurveV3) return nullptr;  // see V3Bins
+  const uint8_t codec_id = s5rv_curve_codec(curve);
+  if (const uint16_t k = static_cast<uint16_t>(curve >> 8); k && codec_id >= 11 && codec_id <= 14) {
+    // A noise model v2 frame at a k of its own (AUTO): built once per k.
+    static std::mutex mu;
+    static std::map<uint16_t, std::unique_ptr<LogBins>> by_k;
+    std::lock_guard lk(mu);
+    auto& slot = by_k[k];
+    if (!slot) slot = std::make_unique<LogBins>(build_s5r2_bins(static_cast<s5rv_codec_t>(codec_id), k));
+    return slot.get();
+  }
   static const LogBins b8 = build_bins(lut_8to12());
   static const LogBins b7 = build_bins(lut_7to12());
   static const LogBins b6 = build_bins(lut_6to12());
@@ -1056,6 +1078,87 @@ const LogBins* log_bins(uint8_t codec_id) {
     case 14: return &b_v30;
     default: return nullptr;
   }
+}
+
+// The bins of a noise model v3 frame, in 16-bit units: code c covers [lo[c], lo[c + 1] - 1] and
+// decodes to rec[c]; enc maps v >> 2 to its code.
+struct V3Bins {
+  std::vector<uint16_t> enc, lo, rec;
+  uint32_t n = 0;
+  // The bin of a decoded value v as [lo, hi], or false if v is not a reconstruction value.
+  bool bin(uint16_t v, uint32_t& blo, uint32_t& bhi) const {
+    uint32_t c = enc[v >> 2];
+    if (c >= n || rec[c] != v) return false;
+    blo = lo[c];
+    bhi = (c + 1U < n) ? lo[c + 1U] - 1U : 65535U;
+    return true;
+  }
+};
+
+const V3Bins& v3_bins(uint16_t k) {
+  static std::mutex mu;
+  static std::map<uint16_t, std::unique_ptr<V3Bins>> by_k;
+  std::lock_guard lk(mu);
+  auto& slot = by_k[k];
+  if (!slot) {
+    auto b = std::make_unique<V3Bins>();
+    b->enc.resize(S5R2_V3_LUT_SIZE);
+    b->lo.resize(S5R2_V3_MAX_CODES);
+    b->rec.resize(S5R2_V3_MAX_CODES);
+    b->n = s5r2_build_v3_lut(k, b->enc.data(), b->rec.data(), b->lo.data(), nullptr);
+    slot = std::move(b);
+  }
+  return *slot;
+}
+
+// Sensor noise (model v3, 16-bit units) at a 16-bit value: sigma^2 = A + B * (v - black).
+double v3_sigma(double v) {
+  const double x = std::max(0.0, v - S5R2_V3_BLACK);
+  return std::sqrt((S5R2_V3_A_X1000 + S5R2_V3_B_X1000 * x) / 1000.0);
+}
+
+// The 12-bit and 10-bit DNG curves: every code is the same fraction of the sensor noise wide,
+// the fraction picked so the codes just fill the depth (12-bit about 0.2 sigma: nothing a grade can
+// find; 10-bit about 0.8 sigma, still under the noise). lin is the LinearizationTable.
+struct ExportCurve {
+  std::vector<uint16_t> lin;   // code -> 16-bit linear (middle of its range)
+  std::vector<uint16_t> enc;   // 16-bit value -> code
+};
+
+const ExportCurve& export_curve(uint8_t bits) {
+  auto build = [](uint32_t max_codes) {
+    auto count = [](double s, std::vector<uint32_t>* edges) {
+      uint32_t n = 0, pos = 0;
+      double ideal = 0.0;
+      while (pos < 65536U) {
+        ideal += std::max(1.0, s * v3_sigma(ideal));
+        uint32_t end = std::min<uint32_t>(65536U, std::max<uint32_t>(pos + 1U, static_cast<uint32_t>(std::lround(ideal))));
+        if (edges) edges->push_back(pos);
+        pos = end;
+        ++n;
+      }
+      return n;
+    };
+    double lo = 0.01, hi = 4.0;   // count falls as s grows
+    for (int i = 0; i < 60; ++i) {
+      double mid = 0.5 * (lo + hi);
+      (count(mid, nullptr) > max_codes ? lo : hi) = mid;
+    }
+    std::vector<uint32_t> edges;
+    count(hi, &edges);
+    ExportCurve c;
+    c.enc.resize(65536);
+    c.lin.resize(edges.size());
+    for (size_t i = 0; i < edges.size(); ++i) {
+      uint32_t a = edges[i], b = (i + 1 < edges.size()) ? edges[i + 1] : 65536U;
+      c.lin[i] = static_cast<uint16_t>((a + b - 1U) / 2U);
+      for (uint32_t v = a; v < b; ++v) c.enc[v] = static_cast<uint16_t>(i);
+    }
+    return c;
+  };
+  static const ExportCurve c12 = build(4096U);
+  static const ExportCurve c10 = build(1024U);
+  return bits == 10 ? c10 : c12;
 }
 
 // The S5II sensor saturates at ~63995 of 65535 in the live tap (3999 in the codecs' 12-bit domain).
@@ -1119,10 +1222,13 @@ std::pair<float, float> neutral_gains(double X, double Y, double Z) {
 }
 }  // namespace
 
-uint16_t s5rv_white_level(uint8_t codec_id) {
+uint16_t s5rv_white_level(uint32_t curve) {
+  const uint8_t codec_id = s5rv_curve_codec(curve);
+  const uint16_t k = static_cast<uint16_t>(curve >> 8);
+  if (curve & kS5rvCurveV3) return s5r2_white_level_v3(k);
   if (codec_id >= 9 && codec_id <= 14) {
     auto c = static_cast<s5rv_codec_t>(codec_id);
-    return s5r2_white_level(c, s5r2_default_k_x1000(c));
+    return s5r2_white_level(c, k ? k : s5r2_v2_default_k_x1000(c));
   }
   if (const LogBins* b = log_bins(codec_id)) {
     for (uint32_t r = 0; r < 4096U; ++r) {
@@ -1143,10 +1249,25 @@ std::pair<float, float> s5m2_tungsten_gains() {
   return g;
 }
 
-void s5rv_deband(uint16_t* px, uint8_t codec_id, uint32_t width, uint32_t height, int threads) {
-  const LogBins* bins = log_bins(codec_id);
-  if (!bins || !px || width < 8 || height < 8) return;
-  const uint16_t white = s5rv_white_level(codec_id);
+void s5rv_deband(uint16_t* px, uint32_t curve, uint32_t width, uint32_t height, int threads) {
+  const bool v3 = (curve & kS5rvCurveV3) != 0;
+  const LogBins* bins = v3 ? nullptr : log_bins(curve);
+  const V3Bins* vb = v3 ? &v3_bins(static_cast<uint16_t>(curve >> 8)) : nullptr;
+  if ((!bins && !vb) || !px || width < 8 || height < 8) return;
+  const uint16_t white = s5rv_white_level(curve);
+  // The bin [lo, hi] (16-bit) of a decoded value, false if it is not one.
+  auto bin_of = [&](uint16_t v, double& lo, double& hi) {
+    if (vb) {
+      uint32_t a, b;
+      if (!vb->bin(v, a, b)) return false;
+      lo = a; hi = b;
+      return true;
+    }
+    uint32_t r12 = v >> 4;
+    if (bins->code[r12] < 0) return false;
+    lo = bins->lo[r12] * 16.0; hi = bins->hi[r12] * 16.0 + 15.0;
+    return true;
+  };
   // Each CFA colour is its own plane; window sums come from integral images of the values and
   // their squares. A window whose spread is at most about half a code step holds no more than
   // one step of the curve: the step is quantisation, not detail, and the window's mean is a
@@ -1192,13 +1313,14 @@ void s5rv_deband(uint16_t* px, uint8_t codec_id, uint32_t width, uint32_t height
       for (uint32_t y = 0; y < ph; ++y) {
         for (uint32_t x = 0; x < pw; ++x) {
           uint16_t v = at(x, y);
-          uint32_t r12 = v >> 4;
           size_t o = static_cast<size_t>(y) * pw + x;
           out[o] = v;
-          if (v >= white || bins->code[r12] < 0) continue;
-          const double lo = bins->lo[r12] * 16.0, hi = bins->hi[r12] * 16.0 + 15.0;
+          double lo = 0, hi = 0;
+          if (v >= white || !bin_of(v, lo, hi)) continue;
           const double step = hi - lo + 1.0;
-          if (step < 48.0) continue;  // fine bins: the noise already hides them
+          // Fine bins: the noise already hides them. Model v3 bins are a known fraction of the
+          // noise; older curves keep the fixed limit they were tuned with.
+          if (vb ? (step <= 1.5 * v3_sigma(lo)) : (step < 48.0)) continue;
           const int xi = static_cast<int>(x), yi = static_cast<int>(y);
           int same = 0, seen = 0;
           for (int dy = -1; dy <= 1; ++dy) {
@@ -1250,11 +1372,11 @@ struct DngLayout {
   uint8_t cfa_phase = 0;
   int32_t fps_num = 24, fps_den = 1;
   float wb_gain_r = 0, wb_gain_b = 0;
-  uint8_t bits = 16;                     // 16, 12, 10, or 8 (codes + LinearizationTable)
+  uint8_t bits = 16;                     // 16, 12, 10, or 8 (12/10/8: codes + LinearizationTable)
   bool lj92 = false;                     // true -> TIFF Compression = 7 (Lossless JPEG)
   uint32_t strip_bytes = 0;              // explicit byte count when lj92 == true
   uint32_t white = 63984;                // in linearised units
-  const std::vector<uint16_t>* lin = nullptr;  // 8-bit: code -> 16-bit linear
+  const std::vector<uint16_t>* lin = nullptr;  // code -> 16-bit linear (LinearizationTable), none = linear
   int64_t timecode_frame = -1;           // SMPTE TimeCodes tag (frames from 00:00:00:00), -1 = none
   std::string reel;                      // CinemaDNG ReelName
   uint64_t pixel_bytes() const { return lj92 ? uint64_t(strip_bytes) : (uint64_t(width) * height * bits / 8U); }
@@ -1325,7 +1447,7 @@ std::vector<uint8_t> cinemadng_header(const DngLayout& L) {
   put_str(50708, "Panasonic DC-S5M2");    // UniqueCameraModel
   entries.push_back({50710, 1, 3, pack4b(0, 1, 2, 0), false});  // CFAPlaneColor = RGB
   put_u16(50711, 1);                      // CFALayout = Rectangular
-  if (L.bits == 8 && L.lin && !L.lin->empty()) {
+  if (L.lin && !L.lin->empty()) {
     std::vector<uint8_t> t;
     for (uint16_t v : *L.lin) wr_u16(t, v);
     put_blob(50712, 3, static_cast<uint32_t>(L.lin->size()), t);  // LinearizationTable
@@ -1401,45 +1523,80 @@ std::vector<uint8_t> cinemadng_header(const DngLayout& L) {
   return hdr;
 }
 
-// A whole DNG file.
-// Uncompressed: 16-bit LE, 12-bit packed MSB-first, or 8-bit LOG codes + LinearizationTable.
-// LJ92 (L.lj92 == true, TIFF Compression = 7): ITU-T T.81 Lossless JPEG (Blackmagic CinemaDNG)
-// at 12-bit, 10-bit, 16-bit, or 8-bit LOG + LinearizationTable!
-Result<std::vector<uint8_t>> build_dng(DngLayout L, const uint16_t* px, uint8_t codec_id, uint8_t* bits_out = nullptr) {
-  std::vector<uint16_t> lin;
-  const LogBins* bins = log_bins(codec_id);
-  if (L.bits == 8 && (!bins || bins->rec.size() > 256)) L.bits = 12;
-  if (L.bits == 10 && !L.lj92) L.bits = 12;  // 10-bit is LJ92 compressed; uncompressed falls back to 12-bit
+// How a frame's 16-bit pixels become DNG samples.
+enum class DngCoding { Linear16, Linear10, Curve, Log8 };
+struct DngDepth {
+  DngCoding coding = DngCoding::Linear16;
+  const ExportCurve* curve = nullptr;  // DngCoding::Curve
+  const LogBins* bins = nullptr;       // DngCoding::Log8
+  std::vector<uint16_t> lin8;          // DngCoding::Log8 table
+};
+
+// Settles the depth for a frame: sets L.bits, L.lin, and black and white in the samples' units.
+// Depends only on the codec, the requested depth, LJ92 and debanding, never on a frame's k, so
+// every frame of a clip has the same header size (Virtual DNG sizes files before decoding them).
+void settle_depth(DngLayout& L, uint32_t curve, bool debanded, DngDepth& d) {
+  const uint8_t codec = s5rv_curve_codec(curve);
   if (L.bits == 8) {
-    for (uint16_t r : bins->rec) lin.push_back(static_cast<uint16_t>(r << 4));
-    L.lin = &lin;
-  } else if (L.bits == 12) {
-    L.black = static_cast<uint16_t>(L.black >> 4);
-    L.white >>= 4;
-  } else if (L.bits == 10) {
+    // 8-bit stores the LOG codes themselves; the S5RAW2 codecs have too many codes.
+    const LogBins* bins = (codec >= 9 && codec <= 14) ? nullptr : log_bins(codec);
+    if (bins && !bins->rec.empty() && bins->rec.size() <= 256) {
+      d.coding = DngCoding::Log8;
+      d.bins = bins;
+      for (uint16_t r : bins->rec) d.lin8.push_back(static_cast<uint16_t>(r << 4));
+      L.lin = &d.lin8;
+      return;
+    }
+    L.bits = 12;
+  }
+  if (L.bits == 10 && !L.lj92) L.bits = 12;  // 10-bit is LJ92 only; uncompressed falls back to 12-bit
+  if (L.bits == 10 && codec == S5RV_CODEC_LOSSLESS10 && !debanded) {
+    // A LOSSLESS10 recording is already on the 10-bit linear grid: stored exactly as recorded.
+    d.coding = DngCoding::Linear10;
     L.black = static_cast<uint16_t>(L.black >> 6);
     L.white >>= 6;
+    return;
   }
+  if (L.bits == 12 || L.bits == 10) {
+    d.coding = DngCoding::Curve;
+    d.curve = &export_curve(L.bits);
+    L.lin = &d.curve->lin;
+    // Black and white stay in linear units (DNG applies them after the table); a clipped pixel
+    // reads back as its code's value.
+    L.white = d.curve->lin[d.curve->enc[std::min<uint32_t>(L.white, 65535U)]];
+    return;
+  }
+  L.bits = 16;
+  d.coding = DngCoding::Linear16;
+}
+
+uint16_t dng_sample(const DngDepth& d, uint16_t v) {
+  switch (d.coding) {
+    case DngCoding::Linear10: return static_cast<uint16_t>(v >> 6);
+    case DngCoding::Curve: return d.curve->enc[v];
+    case DngCoding::Log8: {
+      int16_t c = d.bins->code[v >> 4];
+      return static_cast<uint16_t>(c < 0 ? 0 : c);
+    }
+    default: return v;
+  }
+}
+
+// A whole DNG file, uncompressed (16-bit LE, 12-bit packed MSB-first, 8-bit) or LJ92
+// (L.lj92 == true, TIFF Compression = 7, ITU-T T.81 Lossless JPEG as Blackmagic CinemaDNG uses).
+Result<std::vector<uint8_t>> build_dng(DngLayout L, const uint16_t* px, uint32_t curve, bool debanded,
+                                       uint8_t* bits_out = nullptr) {
+  DngDepth d;
+  settle_depth(L, curve, debanded, d);
   if (bits_out) *bits_out = L.bits;
 
   const size_t n = static_cast<size_t>(L.width) * L.height;
   if (L.lj92) {
     std::vector<uint16_t> tmp;
     const uint16_t* src = px;
-    if (L.bits == 12) {
+    if (d.coding != DngCoding::Linear16) {
       tmp.resize(n);
-      for (size_t i = 0; i < n; ++i) tmp[i] = static_cast<uint16_t>(px[i] >> 4);
-      src = tmp.data();
-    } else if (L.bits == 10) {
-      tmp.resize(n);
-      for (size_t i = 0; i < n; ++i) tmp[i] = static_cast<uint16_t>(px[i] >> 6);
-      src = tmp.data();
-    } else if (L.bits == 8) {
-      tmp.resize(n);
-      for (size_t i = 0; i < n; ++i) {
-        int16_t c = bins->code[px[i] >> 4];
-        tmp[i] = static_cast<uint16_t>(c < 0 ? 0 : c);
-      }
+      for (size_t i = 0; i < n; ++i) tmp[i] = dng_sample(d, px[i]);
       src = tmp.data();
     }
     auto jpeg = lj92_encode_bayer(src, L.width, L.height, L.bits);
@@ -1453,22 +1610,19 @@ Result<std::vector<uint8_t>> build_dng(DngLayout L, const uint16_t* px, uint8_t 
   auto out = cinemadng_header(L);
   const size_t h = out.size();
   out.resize(h + static_cast<size_t>(L.pixel_bytes()));
-  uint8_t* d = out.data() + h;
+  uint8_t* o = out.data() + h;
   if (L.bits == 16) {
-    std::memcpy(d, px, n * 2);
+    std::memcpy(o, px, n * 2);
   } else if (L.bits == 12) {
     for (size_t i = 0; i + 1 < n; i += 2) {
-      uint32_t a = px[i] >> 4, b = px[i + 1] >> 4;
-      d[0] = static_cast<uint8_t>(a >> 4);
-      d[1] = static_cast<uint8_t>(((a & 0xFU) << 4) | (b >> 8));
-      d[2] = static_cast<uint8_t>(b & 0xFFU);
-      d += 3;
+      uint32_t a = dng_sample(d, px[i]), b = dng_sample(d, px[i + 1]);
+      o[0] = static_cast<uint8_t>(a >> 4);
+      o[1] = static_cast<uint8_t>(((a & 0xFU) << 4) | (b >> 8));
+      o[2] = static_cast<uint8_t>(b & 0xFFU);
+      o += 3;
     }
   } else {
-    for (size_t i = 0; i < n; ++i) {
-      int16_t c = bins->code[px[i] >> 4];
-      d[i] = static_cast<uint8_t>(c < 0 ? 0 : c);
-    }
+    for (size_t i = 0; i < n; ++i) o[i] = static_cast<uint8_t>(dng_sample(d, px[i]));
   }
   return out;
 }
@@ -1501,17 +1655,8 @@ Status write_file_bytes(const fs::path& path, const std::vector<uint8_t>& bytes)
 uint64_t cinemadng_uncompressed_size(const DngFrameParams& p) {
   DngLayout L = layout_from_params(p);
   L.lj92 = false;
-  std::vector<uint16_t> lin;
-  const LogBins* bins = log_bins(p.codec_id);
-  if (L.bits == 8 && (!bins || bins->rec.size() > 256)) L.bits = 12;
-  if (L.bits == 10) L.bits = 12;
-  if (L.bits == 8) {
-    for (uint16_t r : bins->rec) lin.push_back(static_cast<uint16_t>(r << 4));
-    L.lin = &lin;
-  } else if (L.bits == 12) {
-    L.black = static_cast<uint16_t>(L.black >> 4);
-    L.white >>= 4;
-  }
+  DngDepth d;
+  settle_depth(L, p.codec_id, p.debanded, d);
   return static_cast<uint64_t>(cinemadng_header(L).size()) + L.pixel_bytes();
 }
 
@@ -1519,7 +1664,7 @@ Result<std::vector<uint8_t>> build_cinemadng_frame(const DngFrameParams& p,
                                                    const uint16_t* pixels_u16le,
                                                    uint8_t* bits_used_out) {
   if (!pixels_u16le || p.width < 2 || p.height < 2) return err("Invalid DNG dimensions");
-  return build_dng(layout_from_params(p), pixels_u16le, p.codec_id, bits_used_out);
+  return build_dng(layout_from_params(p), pixels_u16le, p.codec_id, p.debanded, bits_used_out);
 }
 
 std::vector<uint8_t> build_bwf_wav_header(uint64_t stereo_frames,
@@ -1582,7 +1727,7 @@ Status write_cinemadng_16bit(const fs::path& path,
   L.width = width; L.height = height; L.black = black_level; L.cfa_phase = cfa_phase;
   L.fps_num = fps_num; L.fps_den = fps_den; L.wb_gain_r = wb_gain_r; L.wb_gain_b = wb_gain_b;
   L.white = white_level ? white_level : s5rv_white_level(0);
-  auto bytes = build_dng(L, pixels_u16le, 0);
+  auto bytes = build_dng(L, pixels_u16le, 0, false);
   if (!bytes) return err(bytes.error());
   return write_file_bytes(path, *bytes);
 }
@@ -1603,7 +1748,7 @@ Status write_cinemadng_lj92(const fs::path& path,
   L.bits = (precision == 10 || precision == 12 || precision == 16) ? precision : 12;
   L.lj92 = true;
   L.white = white_level ? white_level : s5rv_white_level(0);
-  auto bytes = build_dng(L, pixels_u16le, 0);
+  auto bytes = build_dng(L, pixels_u16le, 0, false);
   if (!bytes) return err(bytes.error());
   return write_file_bytes(path, *bytes);
 }
@@ -1636,7 +1781,8 @@ Result<RawClipDetail> inspect_s5rv_clip_detailed(const fs::path& clip_path) {
   return det;
 }
 
-Result<std::vector<uint16_t>> decode_s5rv_frame_at(const RawClipDetail& clip, size_t frame_idx, RawFileReader* reader) {
+Result<std::vector<uint16_t>> decode_s5rv_frame_at(const RawClipDetail& clip, size_t frame_idx, RawFileReader* reader,
+                                                   uint32_t* curve_out) {
   if (frame_idx >= clip.frames.size()) return err("Frame index out of range");
   const auto& fe = clip.frames[frame_idx];
   std::unique_ptr<RawFileReader> own;
@@ -1654,7 +1800,7 @@ Result<std::vector<uint16_t>> decode_s5rv_frame_at(const RawClipDetail& clip, si
     return err("Frame payload CRC mismatch");
   }
   return decode_s5rv_payload(s5rv_frame_codec(clip.info, fe.flags), payload.data(), payload.size(),
-                             clip.info.width, clip.info.height, clip.info.file_flags);
+                             clip.info.width, clip.info.height, clip.info.file_flags, curve_out);
 }
 
 RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
@@ -1908,7 +2054,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
   uint64_t prev_ticks = 0;
   fs::path prev_dng;
   std::vector<uint16_t> prev_pix;  // card folders cannot hard-link: rewrite the last frame
-  uint8_t prev_codec = info->codec_id;
+  uint32_t prev_curve = info->codec_id;
   uint32_t out_idx = 0;
   const uint8_t dng_bits = (opt.dng_bits == 8 || opt.dng_bits == 10 || opt.dng_bits == 12) ? opt.dng_bits : 16;
   const bool dng_lj92 = opt.dng_lj92;
@@ -1922,20 +2068,20 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
   };
   // Writes one DNG; returns its size, 0 on failure (err_out says why).
   std::string err_out;
-  auto write_dng = [&](const fs::path& p, const uint16_t* px, uint8_t codec, uint32_t seq_no) -> uint64_t {
+  auto write_dng = [&](const fs::path& p, const uint16_t* px, uint32_t curve, uint32_t seq_no) -> uint64_t {
     DngLayout L;
     L.width = info->width; L.height = info->height; L.black = info->black_level; L.cfa_phase = info->cfa_phase;
     L.fps_num = use_fps_num; L.fps_den = use_fps_den;
     L.wb_gain_r = opt.wb_gain_r; L.wb_gain_b = opt.wb_gain_b;
     L.bits = dng_bits;
     L.lj92 = dng_lj92;
-    L.white = s5rv_white_level(codec);
+    L.white = s5rv_white_level(curve);
     if (opt.timecode) {
       L.timecode_frame = static_cast<int64_t>(start_f) + seq_no;
       L.reel = info->stem;
     }
     uint8_t bps = 16;  // the depth used: 8-bit falls back to 12 for codecs with more than 256 codes
-    auto bytes = build_dng(L, px, codec, &bps);
+    auto bytes = build_dng(L, px, curve, deband, &bps);
     if (!bytes) { err_out = bytes.error(); return 0; }
     auto st = write_file_bytes(p, *bytes);
     if (!st) { err_out = st.error(); return 0; }
@@ -1960,10 +2106,11 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
       return err("Payload CRC mismatch on frame " + std::to_string(fe.seq));
     }
     const uint8_t fcodec = s5rv_frame_codec(*info, fe.flags);
+    uint32_t fcurve = fcodec;
     auto pix = decode_s5rv_payload(fcodec, payload.data(), payload.size(),
-                                   info->width, info->height, info->file_flags);
+                                   info->width, info->height, info->file_flags, &fcurve);
     if (!pix) return err(pix.error());
-    if (deband) s5rv_deband(pix->data(), fcodec, info->width, info->height, deband_threads);
+    if (deband) s5rv_deband(pix->data(), fcurve, info->width, info->height, deband_threads);
 
     if (opt.fill_gaps && period_ticks > 0 && !prev_dng.empty() && fe.ticks > prev_ticks) {
       int64_t missing = std::llround(static_cast<double>(fe.ticks - prev_ticks) / period_ticks) - 1;
@@ -1979,7 +2126,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
           ec.clear();
         }
         if (!linked) {
-          uint64_t n = write_dng(rpath, prev_pix.data(), prev_codec, out_idx);
+          uint64_t n = write_dng(rpath, prev_pix.data(), prev_curve, out_idx);
           if (n == 0) return err(err_out);
           rep.bytes_written += n;
         }
@@ -1991,7 +2138,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
 
     std::string fname = dng_name(out_idx);
     fs::path dng_path = seq_dir / fname;
-    uint64_t nbytes = write_dng(dng_path, pix->data(), fcodec, out_idx);
+    uint64_t nbytes = write_dng(dng_path, pix->data(), fcurve, out_idx);
     if (nbytes == 0) return err(err_out);
 
     rep.frames_exported++;
@@ -2001,7 +2148,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     ++out_idx;
     prev_ticks = fe.ticks;
     prev_dng = dng_path;
-    prev_codec = fcodec;
+    prev_curve = fcurve;
     if (to_card && opt.fill_gaps) prev_pix = std::move(*pix);
   }
 

@@ -54,6 +54,7 @@ Args parse(int argc, char** argv) {
     else if (s == "--settings") a.app.open_settings = true;
     else if (s == "--activity") a.app.show_activity = true;
     else if (s == "--raw-fullscreen") a.app.raw_fullscreen = true;
+    else if (s == "--raw-panel") a.app.raw_panel = std::atoi(next().c_str());
     else if (s == "--touch") lb::ui::ForceTouchUi(true);
     else if (s == "--tab") {
       std::string t = next();

@@ -1990,10 +1990,24 @@ static void test_raw_calibration() {
           lin_ok &= v == pix[i];
         }
       }
+      // 12-bit holds noise-matched codes: its LinearizationTable maps each back to within half a
+      // step (a step is about 0.2 sigma of the sensor noise) of the decoded value.
       const uint8_t* p12 = reinterpret_cast<const uint8_t*>(d12.data()) + d12.size() - N * 3 / 2;
-      for (uint32_t i = 0; i < N; i += 2, p12 += 3) {
+      size_t lt12 = d12.find(std::string("\x18\xC6\x03\x00", 4));
+      p12_ok = lt12 != std::string::npos;
+      const uint32_t n12 = p12_ok ? (static_cast<uint8_t>(d12[lt12 + 4]) | (static_cast<uint8_t>(d12[lt12 + 5]) << 8)) : 0;
+      const uint32_t off12 = p12_ok ? (static_cast<uint8_t>(d12[lt12 + 8]) | (static_cast<uint8_t>(d12[lt12 + 9]) << 8) |
+                                       (static_cast<uint8_t>(d12[lt12 + 10]) << 16)) : 0;
+      p12_ok &= n12 > 3500 && n12 <= 4096;
+      auto lin12 = [&](uint32_t c) {
+        return static_cast<int>(static_cast<uint8_t>(d12[off12 + c * 2]) | (static_cast<uint8_t>(d12[off12 + c * 2 + 1]) << 8));
+      };
+      for (uint32_t i = 0; p12_ok && i < N; i += 2, p12 += 3) {
         uint32_t a = (p12[0] << 4) | (p12[1] >> 4), b = ((p12[1] & 0xFU) << 8) | p12[2];
-        p12_ok &= a == (pix[i] >> 4U) && b == (pix[i + 1] >> 4U);
+        for (auto [c, v] : {std::pair<uint32_t, int>{a, pix[i]}, {b, pix[i + 1]}}) {
+          double sig = std::sqrt(36.0 + 0.45 * std::max(0, v - 512));
+          p12_ok &= c < n12 && std::abs(lin12(c) - v) <= 0.15 * sig + 1.0;
+        }
       }
       CHECK(codes_ok && lin_ok && p12_ok);
     }
@@ -2295,6 +2309,51 @@ void test_s5raw2_lj92_vdng() {
       auto dl = decode_s5rv_payload(cid, enc_buf.data(), nl, W, H, 0);
       CHECK(nl > 0 && dl.ok() && dl->size() == N && nl <= prev_sz);
       prev_sz = nl;
+    }
+
+    // Noise model v3: a frame at its own k (AUTO) reports it, decodes to its bins' middles,
+    // de-bands inside its bins, and gives every frame the same uncompressed DNG size.
+    std::vector<uint16_t> enc3(S5R2_V3_LUT_SIZE), rec3(S5R2_V3_MAX_CODES), lo3(S5R2_V3_MAX_CODES);
+    for (uint16_t k : {uint16_t(1250), uint16_t(2800)}) {
+      size_t nl = s5r2_encode_rows(S5RV_CODEC_S5R2_STD, k, raw16.data(), W, 0, H, W * 2, enc_buf.data(), enc_buf.size(), nullptr, false);
+      uint32_t curve = 0;
+      auto dl = decode_s5rv_payload(12, enc_buf.data(), nl, W, H, 0, &curve);
+      CHECK(dl.ok() && curve == (12U | (uint32_t(k) << 8) | kS5rvCurveV3));
+      const uint32_t nc = s5r2_build_v3_lut(k, enc3.data(), rec3.data(), lo3.data(), nullptr);
+      bool mid_ok = dl.ok() && nc > 100;
+      for (size_t i = 0; mid_ok && i < N; ++i) mid_ok = (*dl)[i] == rec3[enc3[s5r2_v3_index(raw16[i])]];
+      CHECK(mid_ok);
+      CHECK(s5rv_white_level(curve) == rec3[enc3[s5r2_v3_index(3999U << 4)]]);
+      if (dl.ok()) {
+        std::vector<uint16_t> db = *dl;
+        s5rv_deband(db.data(), curve, W, H);
+        bool inside = true;
+        for (size_t i = 0; inside && i < N; ++i) inside = enc3[s5r2_v3_index(db[i])] == enc3[s5r2_v3_index((*dl)[i])];
+        CHECK(inside);
+        if (k == 2800) {
+          // A gentle, noise-free ramp in the shadows shows 2.8 sigma steps, and de-band smooths them.
+          std::vector<uint16_t> ramp(N);
+          for (uint32_t y = 0; y < H; ++y)
+            for (uint32_t x = 0; x < W; ++x) ramp[y * W + x] = static_cast<uint16_t>(600U + x * 3U);
+          size_t nr = s5r2_encode_rows(S5RV_CODEC_S5R2_STD, k, ramp.data(), W, 0, H, W * 2, enc_buf.data(), enc_buf.size(), nullptr, false);
+          uint32_t rc = 0;
+          auto dr = decode_s5rv_payload(12, enc_buf.data(), nr, W, H, 0, &rc);
+          CHECK(dr.ok());
+          if (dr.ok()) {
+            std::vector<uint16_t> sm = *dr;
+            s5rv_deband(sm.data(), rc, W, H);
+            bool in_bins = true;
+            for (size_t i = 0; in_bins && i < N; ++i) in_bins = enc3[s5r2_v3_index(sm[i])] == enc3[s5r2_v3_index((*dr)[i])];
+            CHECK(sm != *dr && in_bins);
+          }
+        }
+        DngFrameParams fp;
+        fp.width = W; fp.height = H; fp.dng_bits = 12; fp.codec_id = curve; fp.debanded = true;
+        auto u12 = build_cinemadng_frame(fp, db.data());
+        DngFrameParams fp0 = fp;
+        fp0.codec_id = 12;  // Virtual DNG sizes a frame before decoding it, from the codec alone
+        CHECK(u12.ok() && u12->size() == cinemadng_uncompressed_size(fp0));
+      }
     }
   }
 
