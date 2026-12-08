@@ -2157,6 +2157,8 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
   const uint8_t dng_bits = (opt.dng_bits == 8 || opt.dng_bits == 10 || opt.dng_bits == 12) ? opt.dng_bits : 16;
   const bool dng_lj92 = opt.dng_lj92;
   const bool deband = opt.deband && dng_bits != 8;
+  const uint8_t antialias = dng_bits != 8 && opt.antialias <= kAntiAliasStrong ? opt.antialias : kAntiAliasOff;
+  const bool reworked = deband || antialias != kAntiAliasOff;  // pixels are no longer the codes
   const int deband_threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1U, 4U));
   std::map<uint32_t, uint32_t> bits_used;  // depth -> frames
   auto dng_name = [&](uint32_t idx) {
@@ -2180,7 +2182,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
       L.reel = info->stem;
     }
     uint8_t bps = 16;  // the depth used: 8-bit falls back to 12 for codecs with more than 256 codes
-    auto bytes = build_dng(L, px, curve, deband, &bps);
+    auto bytes = build_dng(L, px, curve, reworked, &bps);
     if (!bytes) { err_out = bytes.error(); return 0; }
     auto st = write_file_bytes(p, *bytes);
     if (!st) { err_out = st.error(); return 0; }
@@ -2210,6 +2212,9 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
                                    info->width, info->height, info->file_flags, &fcurve);
     if (!pix) return err(pix.error());
     if (deband) s5rv_deband(pix->data(), fcurve, info->width, info->height, deband_threads);
+    if (antialias != kAntiAliasOff)
+      s5rv_antialias(pix->data(), fcurve, info->width, info->height, info->black_level, info->cfa_phase,
+                     antialias, deband_threads);
 
     if (opt.fill_gaps && period_ticks > 0 && !prev_dng.empty() && fe.ticks > prev_ticks) {
       int64_t missing = std::llround(static_cast<double>(fe.ticks - prev_ticks) / period_ticks) - 1;
@@ -2337,6 +2342,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
       {"dng_bits", dng_bits},
       {"dng_lj92", dng_lj92},
       {"deband", deband},
+      {"antialias", antialias_name(antialias)},
       {"auto_quality", info->auto_quality},
       {"frames", j_frames},
   };
@@ -2351,6 +2357,183 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
   }
   if (progress) progress("Done", 1.0f);
   return rep;
+}
+
+
+// ---- Anti-alias ------------------------------------------------------------------------------
+namespace {
+
+inline int reflect101(int i, int n) {
+  if (n <= 1) return 0;
+  while (i < 0 || i >= n) {
+    if (i < 0) i = -i;
+    if (i >= n) i = 2 * n - 2 - i;
+  }
+  return i;
+}
+
+// Separable filter of a rows x w float buffer (reflect101 at every edge), taps -r..r.
+void sep_filter(const float* in, float* tmp, float* out, int rows, int w, const float* k, int r) {
+  for (int y = 0; y < rows; ++y) {
+    const float* s = in + static_cast<size_t>(y) * w;
+    float* d = tmp + static_cast<size_t>(y) * w;
+    for (int x = 0; x < w; ++x) {
+      float acc = 0;
+      if (x >= r && x + r < w) {
+        for (int t = -r; t <= r; ++t) acc += k[t + r] * s[x + t];
+      } else {
+        for (int t = -r; t <= r; ++t) acc += k[t + r] * s[reflect101(x + t, w)];
+      }
+      d[x] = acc;
+    }
+  }
+  for (int y = 0; y < rows; ++y) {
+    float* d = out + static_cast<size_t>(y) * w;
+    for (int x = 0; x < w; ++x) d[x] = 0;
+    for (int t = -r; t <= r; ++t) {
+      const float* s = tmp + static_cast<size_t>(reflect101(y + t, rows)) * w;
+      const float kk = k[t + r];
+      for (int x = 0; x < w; ++x) d[x] += kk * s[x];
+    }
+  }
+}
+
+struct AaParams {
+  float luma_a;       // 3-tap [a, 1-2a, a] per axis: light passes half at the Bayer limit, strong none
+  float noise_mabs;   // mean |G - lowpass(G)| of pure noise, in sigma
+};
+
+}  // namespace
+
+const char* antialias_name(uint8_t strength) {
+  return strength == kAntiAliasStrong ? "strong" : strength == kAntiAliasLight ? "light" : "off";
+}
+
+void s5rv_antialias(uint16_t* px, uint32_t curve, uint32_t width, uint32_t height,
+                    uint16_t black_level, uint8_t cfa_phase, uint8_t strength, int threads) {
+  if (!px || strength == kAntiAliasOff || width < 16 || height < 16) return;
+  const AaParams P = strength == kAntiAliasStrong ? AaParams{0.25f, 0.64f} : AaParams{0.125f, 0.38f};
+  const int W = static_cast<int>(width), H = static_cast<int>(height);
+  const int ox = cfa_phase & 1, oy = (cfa_phase >> 1) & 1;
+  const uint8_t model = s5rv_curve_noise_model(curve);
+  const float black = static_cast<float>(black_level);
+  const uint16_t white = s5rv_white_level(curve);
+  const uint16_t clip_at = static_cast<uint16_t>(white - std::max(1, (white - black_level) / 64));
+  constexpr float kEps = 60.0f;   // keeps the colour ratios steady near black (16-bit units)
+  constexpr int kHalo = 10;       // >= demosaic 2 + low-pass 1 + Gaussian 3, and the clip guard 6
+  constexpr int kStrip = 64;      // even: strips keep the CFA phase
+  constexpr int kGuard = 6;
+  const float lk[3] = {P.luma_a, 1.0f - 2.0f * P.luma_a, P.luma_a};
+  float gk[7];
+  {
+    float sum = 0;
+    for (int t = -3; t <= 3; ++t) sum += gk[t + 3] = std::exp(-0.5f * static_cast<float>(t * t));
+    for (float& v : gk) v /= sum;
+  }
+  // sigma of the noise per 16-bit level, tabulated every 64 codes
+  std::vector<float> sig(1025);
+  for (size_t i = 0; i < sig.size(); ++i)
+    sig[i] = static_cast<float>(model_sigma(model, static_cast<double>(i * 64)));
+
+  std::vector<uint16_t> orig(px, px + static_cast<size_t>(W) * H);
+  const int nstrips = (H + kStrip - 1) / kStrip;
+  std::atomic<int> next{0};
+
+  auto work = [&]() {
+    const int rows = kStrip + 2 * kHalo;
+    const size_t n = static_cast<size_t>(rows) * W;
+    std::vector<float> src(n), R(n), G(n), B(n), Rl(n), Gl(n), Bl(n), tmp(n), a(n), b(n), c(n), d(n);
+    std::vector<uint8_t> clip(n);
+    std::vector<int> col(static_cast<size_t>(W) + 1);
+    for (int s; (s = next.fetch_add(1)) < nstrips;) {
+      const int y0 = s * kStrip;
+      const int nout = std::min(kStrip, H - y0);
+      for (int r = 0; r < rows; ++r) {
+        const int gy = reflect101(y0 - kHalo + r, H);
+        const uint16_t* srow = orig.data() + static_cast<size_t>(gy) * W;
+        float* drow = src.data() + static_cast<size_t>(r) * W;
+        uint8_t* crow = clip.data() + static_cast<size_t>(r) * W;
+        for (int x = 0; x < W; ++x) { drow[x] = srow[x] - black; crow[x] = srow[x] >= clip_at; }
+      }
+      // Malvar-He-Cutler demosaic. Strips start on even rows, so a buffer row's parity is the
+      // image row's (reflect101 keeps parity too).
+      auto at = [&](int x, int y) { return src[static_cast<size_t>(reflect101(y, rows)) * W + reflect101(x, W)]; };
+      for (int y = 0; y < rows; ++y) {
+        const int cy = (y + oy) & 1;
+        for (int x = 0; x < W; ++x) {
+          const int cx = (x + ox) & 1;
+          const size_t i = static_cast<size_t>(y) * W + x;
+          const float c0 = src[i];
+          const float N = at(x, y - 1), S = at(x, y + 1), E = at(x + 1, y), Wv = at(x - 1, y);
+          const float N2 = at(x, y - 2), S2 = at(x, y + 2), E2 = at(x + 2, y), W2 = at(x - 2, y);
+          const float diag = at(x - 1, y - 1) + at(x + 1, y - 1) + at(x - 1, y + 1) + at(x + 1, y + 1);
+          const float far4 = N2 + S2 + E2 + W2;
+          if (cx == cy) {   // R (0,0) or B (1,1)
+            const float g = (4 * c0 + 2 * (N + S + E + Wv) - far4) * 0.125f;
+            const float o = (6 * c0 + 2 * diag - 1.5f * far4) * 0.125f;
+            G[i] = g;
+            if (cx == 0) { R[i] = c0; B[i] = o; } else { B[i] = c0; R[i] = o; }
+          } else {          // G: its row's colour left/right, the other colour above/below
+            const float hz = (5 * c0 + 4 * (E + Wv) - (E2 + W2) - diag + 0.5f * (N2 + S2)) * 0.125f;
+            const float vt = (5 * c0 + 4 * (N + S) - (N2 + S2) - diag + 0.5f * (E2 + W2)) * 0.125f;
+            G[i] = c0;
+            if (cy == 0) { R[i] = hz; B[i] = vt; } else { B[i] = hz; R[i] = vt; }
+          }
+        }
+      }
+      sep_filter(R.data(), tmp.data(), Rl.data(), rows, W, lk, 1);
+      sep_filter(G.data(), tmp.data(), Gl.data(), rows, W, lk, 1);
+      sep_filter(B.data(), tmp.data(), Bl.data(), rows, W, lk, 1);
+      // colour ratios over a Gaussian (sigma 1), and the detail above the low-pass
+      for (size_t i = 0; i < n; ++i) {
+        a[i] = std::max(Gl[i], 0.0f) + kEps;
+        R[i] = std::max(Rl[i], 0.0f) + kEps;
+        B[i] = std::max(Bl[i], 0.0f) + kEps;
+        c[i] = std::fabs(G[i] - Gl[i]);
+      }
+      sep_filter(a.data(), tmp.data(), b.data(), rows, W, gk, 3);    // b = blur(G)
+      sep_filter(R.data(), tmp.data(), a.data(), rows, W, gk, 3);    // a = blur(R)
+      sep_filter(B.data(), tmp.data(), R.data(), rows, W, gk, 3);    // R = blur(B)
+      sep_filter(c.data(), tmp.data(), d.data(), rows, W, gk, 3);    // d = detail
+      // clip guard: any clipped pixel within kGuard (separable box via prefix counts)
+      for (int y = 0; y < rows; ++y) {
+        const uint8_t* cr = clip.data() + static_cast<size_t>(y) * W;
+        col[0] = 0;
+        for (int x = 0; x < W; ++x) col[x + 1] = col[x] + cr[x];
+        float* t = tmp.data() + static_cast<size_t>(y) * W;
+        for (int x = 0; x < W; ++x)
+          t[x] = static_cast<float>(col[std::min(W, x + kGuard + 1)] - col[std::max(0, x - kGuard)]);
+      }
+      for (int r = kHalo; r < kHalo + nout; ++r) {
+        const int cy = (r + oy) & 1;
+        uint16_t* out = px + static_cast<size_t>(y0 + r - kHalo) * W;
+        for (int x = 0; x < W; ++x) {
+          bool near_clip = false;
+          for (int t = -kGuard; t <= kGuard && !near_clip; ++t)
+            near_clip = tmp[static_cast<size_t>(r + t) * W + x] > 0;
+          if (near_clip) continue;
+          const size_t i = static_cast<size_t>(r) * W + x;
+          const int cx = (x + ox) & 1;
+          const float gl = Gl[i];
+          float f;
+          if (cx != cy) f = gl;
+          else if (cx == 0) f = (gl + kEps) * a[i] / b[i] - kEps;
+          else f = (gl + kEps) * R[i] / b[i] - kEps;
+          const float level = std::clamp(gl + black, 0.0f, 65535.0f);
+          const float sg = sig[static_cast<size_t>(level) >> 6] * P.noise_mabs;
+          // none at 1.5x the noise's own detail, all from 3x
+          const float wgt = std::clamp((d[i] / std::max(sg, 1e-3f) - 1.5f) / 1.5f, 0.0f, 1.0f);
+          const float v = src[i] + wgt * (f - src[i]) + black;
+          out[x] = static_cast<uint16_t>(std::lround(std::clamp(v, 0.0f, static_cast<float>(white))));
+        }
+      }
+    }
+  };
+  const int nt = std::clamp(threads, 1, 16);
+  std::vector<std::thread> pool;
+  for (int t = 1; t < nt; ++t) pool.emplace_back(work);
+  work();
+  for (auto& t : pool) t.join();
 }
 
 }  // namespace lb

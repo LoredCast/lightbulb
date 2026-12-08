@@ -26,6 +26,7 @@ struct VirtualDngOptions {
   uint8_t dng_bits = 12;      // 16, 12, 10, or 8
   bool    dng_lj92 = false;   // false = O(1) instant stat (12b/16b/8b); true = LJ92 compressed (Blackmagic)
   bool    deband = true;
+  uint8_t antialias = 0;      // s5rv_antialias strength (not for 8-bit)
   bool    fill_gaps = true;
   bool    timecode = true;
   float   wb_gain_r = 0.0f;   // 0 = daylight D65

@@ -180,6 +180,7 @@ struct RawExportOptions {
   uint8_t dng_bits = 16;
   bool dng_lj92 = false;                 // true = Lossless JPEG (LJ92, TIFF Compression = 7)
   bool deband = true;                    // smooth steps coarser than the noise (not for 8-bit)
+  uint8_t antialias = 0;                 // s5rv_antialias strength (not for 8-bit)
   bool timecode = true;                  // write SMPTE TimeCodes and ReelName (Resolve's audio sync)
   uint32_t iso = 0;                      // ISO as shot (EXIF ISOSpeedRatings); 0 = not written
 };
@@ -286,6 +287,19 @@ std::pair<float, float> s5m2_tungsten_gains();
 // threads: the four CFA colours can run in parallel (about 25 MB each for a 3K frame).
 void s5rv_deband(uint16_t* pixels, uint32_t curve, uint32_t width, uint32_t height, int threads = 1);
 
+// Anti-alias (an export option). The S5 II has no optical low-pass filter and its 2x2 binned
+// readout keeps detail up to the Bayer limit: finer detail folds back as stair-stepped
+// diagonals, false lines and false colour that crawl when anything moves (RAW100's crane).
+// This demosaics the frame, softens the luma just below the Bayer limit (where the folded detail
+// lands), smooths the colour ratios (false colour) and writes it back as the same Bayer mosaic,
+// so any debayer gets cleaner input. It acts only where there is detail above the sensor noise:
+// flat areas and grain stay as recorded (no banding at 10-bit). Pixels near clipped ones stay
+// untouched. strength: kAntiAliasOff / Light / Strong. curve: the frame's curve key (noise model).
+inline constexpr uint8_t kAntiAliasOff = 0, kAntiAliasLight = 1, kAntiAliasStrong = 2;
+void s5rv_antialias(uint16_t* pixels, uint32_t curve, uint32_t width, uint32_t height,
+                    uint16_t black_level, uint8_t cfa_phase, uint8_t strength, int threads = 1);
+const char* antialias_name(uint8_t strength);  // "off", "light", "strong"
+
 // Build a single CinemaDNG 1.4 frame in memory (used by both disk export and Virtual DNG).
 // 16-bit linear; 12-bit and 10-bit as a noise-matched curve plus LinearizationTable (12-bit steps
 // are 0.2 sigma of the sensor noise, 10-bit 0.8 sigma; LOSSLESS10 clips stay linear and exact at
@@ -296,7 +310,8 @@ struct DngFrameParams {
   uint16_t white_level = 0;
   uint8_t  cfa_phase = 0;
   uint32_t codec_id = 0;       // the frame's curve key (or a bare codec id)
-  bool     debanded = false;   // pixels went through s5rv_deband (10-bit then never cuts to linear)
+  bool     debanded = false;   // pixels went through s5rv_deband or s5rv_antialias (no longer the
+                               // recorded codes: 10-bit then never cuts to linear)
   int32_t  fps_num = 24, fps_den = 1;
   float    wb_gain_r = 0, wb_gain_b = 0;
   uint8_t  dng_bits = 16;

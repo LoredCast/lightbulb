@@ -25,6 +25,7 @@ struct RawLook {
   int wb = 0;
   int view = 0;
   bool deband = false;
+  uint8_t antialias = 0;  // s5rv_antialias strength
   bool full = false;  // one RGB pixel per sensor pixel (zoomed in), else half resolution
   bool operator==(const RawLook&) const = default;
 };
