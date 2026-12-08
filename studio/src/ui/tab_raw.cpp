@@ -83,6 +83,17 @@ const GlTexApi& gl_api() {
   return api;
 }
 
+constexpr unsigned kGlNearest = 0x2600;
+
+// Magnified texels: sharp squares (pixel peeping) or smooth. Object state, so the last call
+// before rendering wins for every draw of the texture in that frame.
+void set_texture_sharp(unsigned tex, bool sharp) {
+  const auto& gl = gl_api();
+  if (!gl.ready() || tex == 0) return;
+  gl.bind_tex(kGlTexture2D, tex);
+  gl.tex_param(kGlTexture2D, kGlTexMagFilter, static_cast<int>(sharp ? kGlNearest : kGlLinear));
+}
+
 void upload_rgba_texture(unsigned& tex, uint32_t& tex_w, uint32_t& tex_h, const RawPreviewImage& img) {
   const auto& gl = gl_api();
   if (!gl.ready() || img.width == 0 || img.height == 0 || img.rgba.empty()) return;
@@ -605,6 +616,7 @@ RawExportOptions App::raw_export_options(bool whole_clip) const {
   opt.dng_bits = static_cast<uint8_t>(raw_export_dng_bits_);
   opt.dng_lj92 = raw_export_dng_lj92_;
   opt.deband = raw_deband_;
+  opt.iso = static_cast<uint32_t>(std::max(0, settings_.raw_export_iso));
   return opt;
 }
 
@@ -989,6 +1001,10 @@ void App::vdng_mount(const fs::path& source_dir, const fs::path& mount_dir) {
     std::vector<std::string> args = {bin.string(), "--foreground", "--format", fmt};
     if (!raw_deband_) args.push_back("--no-deband");
     if (!raw_export_fill_gaps_) args.push_back("--no-fill-gaps");
+    if (settings_.raw_export_iso > 0) {
+      args.push_back("--iso");
+      args.push_back(std::to_string(settings_.raw_export_iso));
+    }
     args.push_back(source_dir.string());
     args.push_back(mount_dir.string());
     std::vector<char*> argv;
@@ -1015,6 +1031,7 @@ void App::vdng_mount(const fs::path& source_dir, const fs::path& mount_dir) {
   std::string cmd = "\"" + bin.string() + "\" --foreground --format " + fmt;
   if (!raw_deband_) cmd += " --no-deband";
   if (!raw_export_fill_gaps_) cmd += " --no-fill-gaps";
+  if (settings_.raw_export_iso > 0) cmd += " --iso " + std::to_string(settings_.raw_export_iso);
   cmd += " \"" + source_dir.string() + "\" \"" + mount_dir.string() + "\"";
   STARTUPINFOA si{};
   si.cb = sizeof(si);
@@ -1077,8 +1094,13 @@ void App::draw_raw_fullscreen() {
     float aspect = static_cast<float>(raw_gl_h_) / static_cast<float>(raw_gl_w_);
     float fit_w = as.x, fit_h = fit_w * aspect;
     if (fit_h > as.y) { fit_h = as.y; fit_w = fit_h / aspect; }
+    // Zoom 1 = fit; the limit is 16 screen pixels per sensor pixel (at least 8x the fit).
+    const float fb_scale = std::max(1.0f, io.DisplayFramebufferScale.x);
+    const float px_per_sensor_fit = fit_w * fb_scale / static_cast<float>(info.width);
+    const float z_max = std::max(8.f, 16.f / px_per_sensor_fit);
+    const float z_one = 1.f / px_per_sensor_fit;  // one screen pixel per sensor pixel
     auto zoom_at = [&](float mul, ImVec2 at) {
-      float z = std::clamp(raw_fs_zoom_ * mul, 1.f, 8.f);
+      float z = std::clamp(raw_fs_zoom_ * mul, 1.f, z_max);
       float k = z / raw_fs_zoom_;
       ImVec2 c{ac.x + raw_fs_pan_.x, ac.y + raw_fs_pan_.y};
       c = {at.x - (at.x - c.x) * k, at.y - (at.y - c.y) * k};
@@ -1103,7 +1125,7 @@ void App::draw_raw_fullscreen() {
       fs_skip_release = true;
       if (touch) {
         if (raw_fs_zoom_ > 1.001f) { raw_fs_zoom_ = 1.f; raw_fs_pan_ = {0, 0}; }
-        else zoom_at(2.5f, io.MousePos);
+        else zoom_at(std::max(2.f, z_one), io.MousePos);  // 100%: one sensor pixel per screen pixel
       } else {
         raw_fullscreen_ = false;  // a mouse double-click leaves, like most players
       }
@@ -1127,7 +1149,16 @@ void App::draw_raw_fullscreen() {
     raw_fs_pan_.x = std::clamp(raw_fs_pan_.x, -max_px, max_px);
     raw_fs_pan_.y = std::clamp(raw_fs_pan_.y, -max_py, max_py);
     ImVec2 i0{ac.x + raw_fs_pan_.x - img_w * 0.5f, ac.y + raw_fs_pan_.y - img_h * 0.5f};
+    // Snap to whole screen pixels so magnified sensor pixels stay even squares.
+    i0 = {std::round(i0.x * fb_scale) / fb_scale, std::round(i0.y * fb_scale) / fb_scale};
+    if (raw_fs_full_ != (raw_fs_zoom_ > 1.001f)) {
+      raw_fs_full_ = raw_fs_zoom_ > 1.001f;
+      raw_look_dirty_ = true;  // decode the frame again at the other resolution
+    }
+    const float px_per_texel = img_w * fb_scale / static_cast<float>(raw_gl_w_);
+    set_texture_sharp(raw_gl_tex_, px_per_texel >= 1.5f);
     dl->AddImage(static_cast<ImTextureID>(static_cast<uintptr_t>(raw_gl_tex_)), i0, {i0.x + img_w, i0.y + img_h});
+    const int zoom_pct = static_cast<int>(std::lround(100.0 * raw_fs_zoom_ * px_per_sensor_fit));
 
     if (controls) {
       float m = 16 * sc;
@@ -1145,6 +1176,33 @@ void App::draw_raw_fullscreen() {
         if (IconButton("##fs_exit", Icon::ExitFullscreen, "Exit fullscreen (Esc)", ib)) raw_fullscreen_ = false;
         text_right = xp.x - 12 * sc;
       }
+      {
+        // Pixel view: 100% is one sensor pixel per screen pixel (200% / 400% when the screen
+        // is wider than the sensor); Fit goes back.
+        const bool zoomed = raw_fs_zoom_ > 1.001f;
+        float target = z_one;
+        while (target < 1.5f) target *= 2.f;
+        target = std::min(target, z_max);
+        char zl[24];
+        if (zoomed) std::snprintf(zl, sizeof zl, "Fit##fsz");
+        else std::snprintf(zl, sizeof zl, "%d%%##fsz", static_cast<int>(std::lround(100.0 * target * px_per_sensor_fit)));
+        ImGui::PushFont(fonts().bold, size::Small);
+        float zw = ImGui::CalcTextSize("400%").x + 28 * sc;
+        ImGui::PopFont();
+        ImVec2 zp{text_right - zw, a0.y + top_m};
+        ImGui::SetCursorScreenPos(zp);
+        if (SecondaryButton(zl, {zw, ib})) {
+          if (zoomed) {
+            raw_fs_zoom_ = 1.f;
+            raw_fs_pan_ = {0, 0};
+          } else {
+            zoom_at(target / raw_fs_zoom_, ac);
+          }
+        }
+        if (ImGui::IsItemHovered())
+          Tooltip("%s", zoomed ? "Fit the picture to the screen" : "Sensor pixels at full size (or wheel / pinch to zoom)");
+        text_right = zp.x - 12 * sc;
+      }
       float tx = a0.x + m;
       ImGui::PushFont(fonts().bold, size::Body);
       std::string name = Ellipsize(info.name.c_str(), text_right - tx);
@@ -1154,9 +1212,12 @@ void App::draw_raw_fullscreen() {
       float nw = ImGui::CalcTextSize(name.c_str()).x;
       ImGui::PopFont();
       char meta[160];
+      char zoom_s[48] = "";
+      if (raw_fs_zoom_ > 1.001f)
+        std::snprintf(zoom_s, sizeof zoom_s, "   %d%%%s", zoom_pct,
+                      raw_gl_w_ < info.width ? (raw_playing_ ? " (half res while playing)" : " (loading full res)") : "");
       std::snprintf(meta, sizeof meta, "%ux%u   %s   %s   %.2f fps%s", info.width, info.height, info.codec_name.c_str(),
-                    raw_view_mode_ == 1 ? "V-Log" : "LUT", info.fps_measured,
-                    raw_fs_zoom_ > 1.001f ? "   zoomed" : "");
+                    raw_view_mode_ == 1 ? "V-Log" : "LUT", info.fps_measured, zoom_s);
       ImGui::PushFont(fonts().mono, size::Small);
       float mx = tx + nw + 14 * sc;
       if (text_right - mx > 60 * sc) {
@@ -1289,6 +1350,7 @@ void App::tab_raw() {
     raw_fs_window_ = true;  // screenshots: leave the window as it is
     raw_fs_touched_ = Clock::now();
     raw_fullscreen_ = true;
+    raw_fs_zoom_ = std::max(1.f, opt_.raw_zoom);
   }
 
   // Keyboard shortcuts when RAW player is active (and no popup/text box owns keyboard)
@@ -1370,7 +1432,10 @@ void App::tab_raw() {
     const int n = static_cast<int>(raw_clip_->frames.size());
     raw_frame_idx_ = std::clamp(raw_frame_idx_, 0, n - 1);
     // De-band costs ~0.1 s per 3K frame: paused frames and the export get it, playback skips it.
-    RawLook look{raw_exposure_ev_, raw_wb_preset_, raw_view_mode_, raw_deband_ && !raw_playing_};
+    // Zoomed in fullscreen and paused: every sensor pixel, for checking focus and noise.
+    RawLook look{raw_exposure_ev_, raw_wb_preset_, raw_view_mode_, raw_deband_ && !raw_playing_,
+                 raw_fullscreen_ && raw_fs_full_ && !raw_playing_};
+    if (raw_gl_w_ > 0 && look.full != (raw_gl_w_ >= raw_clip_->info.width)) raw_look_dirty_ = true;
     if (raw_decoded_idx_ != raw_frame_idx_ || raw_look_dirty_ || raw_playing_) {
       std::vector<int> want{raw_frame_idx_};
       if (raw_playing_) {
@@ -1523,6 +1588,7 @@ void App::tab_raw() {
       }
       auto* dl = ImGui::GetWindowDrawList();
       float vid_rad = 10.0f * sc;
+      set_texture_sharp(raw_gl_tex_, false);
       dl->AddImageRounded(static_cast<ImTextureID>(static_cast<uintptr_t>(raw_gl_tex_)),
                           p0, p1, {0.0f, 0.0f}, {1.0f, 1.0f}, IM_COL32_WHITE, vid_rad);
       dl->AddRect(p0, p1, col::Line, vid_rad, 0, 1.0f);
@@ -2032,6 +2098,36 @@ void App::tab_raw() {
         save_settings();
       }
       if (ImGui::IsItemHovered()) Tooltip("Repeats the previous frame where the camera dropped one, so picture and sound stay in sync");
+
+      // ISO as shot: Lightbulb cannot read it from the camera yet, so it is set here.
+      VSpace(6);
+      TextSmallDim("ISO as shot (metadata)");
+      if (ImGui::IsItemHovered())
+        Tooltip("Written into every DNG (EXIF ISOSpeedRatings) so Resolve and other tools show it. "
+                "Lightbulb cannot read the camera's ISO yet, so set it to what you shot. "
+                "It does not change the picture.");
+      {
+        const int kIsos[] = {0, 640, 4000};
+        const char* kIsoLbl[] = {"Not set", "640", "4000"};
+        int& iso = settings_.raw_export_iso;
+        const float seg_w = 76 * sc;
+        for (int i = 0; i < 3; ++i) {
+          if (i) ImGui::SameLine(0, 4 * sc);
+          const bool on = iso == kIsos[i];
+          if (on ? PrimaryButton(kIsoLbl[i], {seg_w, 0}) : SecondaryButton(kIsoLbl[i], {seg_w, 0})) {
+            iso = kIsos[i];
+            save_settings();
+          }
+        }
+        ImGui::SameLine(0, 8 * sc);
+        ImGui::SetNextItemWidth(std::min(140 * sc, std::max(90 * sc, ImGui::GetContentRegionAvail().x)));
+        char other[12] = "";
+        if (iso > 0 && iso != 640 && iso != 4000) std::snprintf(other, sizeof other, "%d", iso);
+        if (ImGui::InputTextWithHint("##iso_other", "Other ISO", other, sizeof other, ImGuiInputTextFlags_CharsDecimal)) {
+          iso = std::clamp(std::atoi(other), 0, 409600);
+          save_settings();
+        }
+      }
 
       VSpace(6);
       {

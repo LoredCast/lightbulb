@@ -35,6 +35,7 @@ struct Settings {
   bool raw_export_audio = true;                // write <STEM>.wav next to exported DNGs
   bool raw_export_fill_gaps = true;            // repeat previous frame over dropped-frame gaps
   int raw_export_dng_bits = 12;                // 16, 12, 10 (LJ92) or 8 (LOG codes + table)
+  int raw_export_iso = 0;                      // ISO as shot for the DNGs (EXIF); 0 = not written
   bool raw_export_dng_lj92 = true;             // Lossless JPEG (LJ92, Blackmagic CinemaDNG)
   bool raw_deband = true;                      // smooth LOG7/LOG6 steps in preview and export
   bool show_stability_testing = false;         // opt-in Stability testing tab (off by default)

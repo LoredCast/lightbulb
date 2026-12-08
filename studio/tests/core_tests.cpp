@@ -1663,6 +1663,22 @@ static void test_raw_dng() {
       CHECK(prev_vlog.width == prev.width && prev_vlog.height == prev.height);
       CHECK(prev_vlog.rgba[0] >= 31 && prev_vlog.rgba[1] >= 31 && prev_vlog.rgba[2] >= 31);
       CHECK(prev_vlog.rgba != prev.rgba);
+
+      // Full resolution (zoomed player): one pixel per sensor pixel, and on a flat field every
+      // pixel has exactly the half-resolution colour (only the sampling differs).
+      auto full = demosaic_bayer_preview(f1->data(), W, H, 512, 0, 0.5f, 2, 0, 0, true);
+      CHECK(full.width == W && full.height == H && full.rgba.size() == size_t(W) * H * 4);
+      std::vector<uint16_t> flat(N);
+      for (uint32_t y = 0; y < H; ++y)
+        for (uint32_t x = 0; x < W; ++x) flat[size_t(y) * W + x] = uint16_t((y & 1) ? ((x & 1) ? 9000 : 15000) : ((x & 1) ? 15000 : 11000));
+      auto fh = demosaic_bayer_preview(flat.data(), W, H, 512, 0, 0.f, 0, 0);
+      auto ff = demosaic_bayer_preview(flat.data(), W, H, 512, 0, 0.f, 0, 0, 0, true);
+      bool same = ff.width == W;
+      for (uint32_t y = 0; same && y < H; y += 7)
+        for (uint32_t x = 0; same && x < W; x += 5)
+          for (int c = 0; c < 3; ++c)
+            same = same && ff.rgba[(size_t(y) * W + x) * 4 + c] == fh.rgba[(size_t(y / 2) * (W / 2) + x / 2) * 4 + c];
+      CHECK(same);
     }
   }
 

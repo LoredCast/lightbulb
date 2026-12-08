@@ -126,7 +126,7 @@ void RawFramePrefetch::run() {
           if (look.deband) s5rv_deband(pix->data(), curve, clip->info.width, clip->info.height);
           img = demosaic_bayer_preview(pix->data(), clip->info.width, clip->info.height, clip->info.black_level,
                                        clip->info.cfa_phase, look.ev, look.wb, look.view,
-                                       s5rv_white_level(curve));
+                                       s5rv_white_level(curve), look.full);
         } else {
           fail = "Frame " + std::to_string(f) + ": " + pix.error();
           reader.reset();  // reopen next time (card may have been reinserted)
