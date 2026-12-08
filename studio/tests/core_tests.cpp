@@ -2403,6 +2403,154 @@ void test_s5raw2_lj92_vdng() {
         CHECK(u12.ok() && u12->size() == cinemadng_uncompressed_size(fp0));
       }
     }
+
+    // ISO noise models: Lightbulb's ISO setting picks sigma^2 = 25 + ISO/4000 * (v - 512); every
+    // slice names it, decodes to that model's bins, and Studio keys bins, white level, export
+    // depth and the clip's ISO by it.
+    {
+      CHECK(s5r2_iso_model_of(640) == 12 && s5r2_iso_of_model(12) == 640);
+      CHECK(s5r2_iso_model_of(4000) == 20 && s5r2_iso_of_model(20) == 4000);
+      CHECK(s5r2_iso_model_of(700) == 12 && s5r2_iso_model_of(0) == 0 && s5r2_iso_of_model(0) == 0);
+      CHECK(s5r2_iso_model_of(1000000U) == S5R2_ISO_STEPS && s5r2_iso_of_model(S5R2_ISO_STEPS + 1) == 0);
+      std::vector<uint16_t> e(S5R2_V3_LUT_SIZE), r(S5R2_V3_MAX_CODES), l(S5R2_V3_MAX_CODES);
+      // Every model's codes fit, even ISO 50 at k 0.5 (its step widens until they do), and the
+      // last code reaches the top of the range.
+      bool fit = true;
+      for (uint32_t m = 0; m <= S5R2_ISO_STEPS; ++m) {
+        uint8_t cb = 0;
+        uint32_t n = s5r2_build_model_lut(static_cast<uint8_t>(m), 500, e.data(), r.data(), l.data(), &cb);
+        fit = fit && n >= 2 && n <= S5R2_V3_MAX_CODES && cb <= 12 && e[S5R2_V3_LUT_SIZE - 1] == n - 1;
+      }
+      CHECK(fit);
+      // Bins are k x the model's sigma wide (ISO 640 and 4000 at k 1.25, 20000 above black).
+      for (uint8_t m : {uint8_t(12), uint8_t(20)}) {
+        (void)s5r2_build_model_lut(m, 1250, e.data(), r.data(), l.data(), nullptr);
+        uint32_t c = e[s5r2_v3_index(20512U)];
+        double width = static_cast<double>(l[c + 1] - l[c]);
+        double sigma = std::sqrt(25.0 + 20000.0 * s5r2_iso_of_model(m) / 4000.0);
+        CHECK(std::abs(width - 1.25 * sigma) <= 5.0);
+      }
+
+      s5r2_set_encode_noise_model(12);
+      CHECK(s5r2_encode_noise_model() == 12);
+      size_t ni = s5r2_encode_rows(S5RV_CODEC_S5R2_STD, 1250, raw16.data(), W, 0, H, W * 2, enc_buf.data(), enc_buf.size(), nullptr, false);
+      std::vector<uint8_t> iso_frame(enc_buf.begin(), enc_buf.begin() + static_cast<std::ptrdiff_t>(ni));
+      s5r2_set_encode_noise_model(0);  // the decoder must not depend on the encoder's tables
+      std::vector<s5r2_slice_info_t> sl(128);
+      int ns = s5r2_index_slices(iso_frame.data(), iso_frame.size(), H, sl.data(), sl.size());
+      bool named = ns > 0;
+      for (int i = 0; named && i < ns; ++i)
+        named = (sl[i].hdr.flags & S5R2_SLICE_FLAG_NOISE_ISO) && !(sl[i].hdr.flags & S5R2_SLICE_FLAG_NOISE_V3) &&
+                sl[i].noise_model == 12 && sl[i].hdr.k_x1000 == 1250;
+      CHECK(named);
+      const uint32_t want_curve = 12U | (1250U << 8) | kS5rvCurveV3 | (12U << kS5rvCurveModelShift);
+      (void)s5r2_build_model_lut(12, 1250, e.data(), r.data(), l.data(), nullptr);
+      auto exact = [&](const std::vector<uint8_t>& f, uint32_t want, const std::vector<uint16_t>& ee,
+                       const std::vector<uint16_t>& rr) {
+        uint32_t curve = 0;
+        auto d = decode_s5rv_payload(12, f.data(), f.size(), W, H, 0, &curve);
+        bool ok = d.ok() && curve == want;
+        for (size_t i = 0; ok && i < N; ++i) ok = (*d)[i] == rr[ee[s5r2_v3_index(raw16[i])]];
+        return ok;
+      };
+      CHECK(exact(iso_frame, want_curve, e, r));
+      CHECK(s5rv_curve_noise_model(want_curve) == 12);
+      CHECK(s5rv_white_level(want_curve) == r[e[s5r2_v3_index(3999U << 4)]]);
+      // A model v3 frame between two ISO frames decodes with its own bins (per-thread table cache).
+      size_t n3 = s5r2_encode_rows(S5RV_CODEC_S5R2_STD, 1250, raw16.data(), W, 0, H, W * 2, enc_buf.data(), enc_buf.size(), nullptr, false);
+      std::vector<uint8_t> v3_frame(enc_buf.begin(), enc_buf.begin() + static_cast<std::ptrdiff_t>(n3));
+      std::vector<uint16_t> e3(S5R2_V3_LUT_SIZE), r3(S5R2_V3_MAX_CODES);
+      (void)s5r2_build_v3_lut(1250, e3.data(), r3.data(), nullptr, nullptr);
+      CHECK(exact(v3_frame, 12U | (1250U << 8) | kS5rvCurveV3, e3, r3));
+      CHECK(exact(iso_frame, want_curve, e, r));
+      CHECK(v3_frame.size() + static_cast<size_t>(ns) * S5R2_SLICE_EXT_BYTES != iso_frame.size());  // other bins
+      // De-band keeps every pixel inside its ISO-model bin.
+      uint32_t ic = 0;
+      auto di = decode_s5rv_payload(12, iso_frame.data(), iso_frame.size(), W, H, 0, &ic);
+      if (di.ok()) {
+        std::vector<uint16_t> db = *di;
+        s5rv_deband(db.data(), ic, W, H);
+        bool inside = true;
+        for (size_t i = 0; inside && i < N; ++i) inside = e[s5r2_v3_index(db[i])] == e[s5r2_v3_index((*di)[i])];
+        CHECK(inside);
+        // The export depth has the same table size for every model (Virtual DNG sizes from the codec).
+        for (uint8_t bits : {uint8_t(12), uint8_t(10)}) {
+          DngFrameParams fp;
+          fp.width = W; fp.height = H; fp.dng_bits = bits; fp.dng_lj92 = false; fp.codec_id = ic; fp.debanded = true;
+          if (bits == 10) fp.dng_lj92 = true;
+          auto dng = build_cinemadng_frame(fp, db.data());
+          CHECK(dng.ok());
+          if (bits == 12) {
+            DngFrameParams fp0 = fp;
+            fp0.codec_id = 12;
+            CHECK(dng.ok() && dng->size() == cinemadng_uncompressed_size(fp0));
+          }
+        }
+      }
+      // A slice naming no model, or one past the series, is refused.
+      std::vector<uint8_t> bad = iso_frame;
+      bad[16] = 0;
+      CHECK(!decode_s5rv_payload(12, bad.data(), bad.size(), W, H).ok());
+      bad[16] = static_cast<uint8_t>(S5R2_ISO_STEPS + 1);
+      CHECK(!decode_s5rv_payload(12, bad.data(), bad.size(), W, H).ok());
+
+      // A clip of ISO frames: inspection reports ISO 640, and Virtual DNG writes it (EXIF and
+      // TIFF/EP) with a file size that matches what it serves.
+      auto pu16 = [](std::vector<uint8_t>& b, uint16_t v) { b.push_back(uint8_t(v & 0xFF)); b.push_back(uint8_t(v >> 8)); };
+      auto pu32 = [](std::vector<uint8_t>& b, uint32_t v) { for (int i = 0; i < 4; ++i) b.push_back(uint8_t(v >> (8 * i))); };
+      auto pu64 = [](std::vector<uint8_t>& b, uint64_t v) { for (int i = 0; i < 8; ++i) b.push_back(uint8_t(v >> (8 * i))); };
+      auto crc = [](const uint8_t* p, size_t len) {
+        uint32_t c = 0xFFFFFFFFU;
+        for (size_t i = 0; i < len; ++i) { c ^= p[i]; for (int b = 0; b < 8; ++b) c = (c >> 1) ^ (0xEDB88320U & -(c & 1U)); }
+        return ~c;
+      };
+      std::vector<uint8_t> bin;
+      pu32(bin, 0x56523553U); pu16(bin, 1); pu16(bin, 64);
+      pu32(bin, W); pu32(bin, H); pu16(bin, 16); pu16(bin, 512);
+      bin.push_back(0); bin.push_back(12); bin.push_back(0); bin.push_back(0);  // codec 12 = S5R2_STD
+      pu32(bin, 24000000U); pu32(bin, 0x300U); pu32(bin, 0x200U); pu32(bin, 0U);
+      pu64(bin, 100000ULL); pu32(bin, 24); pu32(bin, 1); pu32(bin, 2400U);
+      pu32(bin, crc(bin.data(), 60));
+      for (uint32_t fi = 0; fi < 2; ++fi) {
+        std::vector<uint8_t> fh;
+        pu32(fh, 0x52463553U); pu32(fh, fi); pu64(fh, 100000ULL + fi * 1000000ULL);
+        pu32(fh, static_cast<uint32_t>(iso_frame.size())); pu32(fh, 0);
+        pu16(fh, 500); pu16(fh, 0);
+        pu32(fh, crc(fh.data(), 28));
+        bin.insert(bin.end(), fh.begin(), fh.end());
+        bin.insert(bin.end(), iso_frame.begin(), iso_frame.end());
+      }
+      fs::path idir = td.p / "isocard" / "DATA";
+      fs::create_directories(idir);
+      {
+        std::ofstream fo(idir / "RAW098.BIN", std::ios::binary);
+        fo.write(reinterpret_cast<const char*>(bin.data()), static_cast<std::streamsize>(bin.size()));
+      }
+      auto idet = inspect_s5rv_clip_detailed(idir / "RAW098.BIN");
+      CHECK(idet.ok() && idet->iso == 640 && idet->frames.size() == 2);
+      VirtualDngFs ivfs;
+      VirtualDngOptions ivo;
+      ivo.dng_bits = 12; ivo.dng_lj92 = false;
+      CHECK(ivfs.open(td.p / "isocard", ivo).ok());
+      auto ist = ivfs.stat("/RAW098/RAW098_000000.dng");
+      std::vector<uint8_t> idng(ist.exists ? ist.size : 0);
+      size_t igot = 0;
+      while (igot < idng.size()) {
+        int rr = ivfs.read("/RAW098/RAW098_000000.dng", igot, idng.data() + igot, idng.size() - igot);
+        if (rr <= 0) break;
+        igot += static_cast<size_t>(rr);
+      }
+      CHECK(ist.exists && igot == idng.size() && igot > 0);
+      uint16_t iso_tag = 0;
+      if (igot > 8) {
+        auto g16 = [&](size_t o) { return static_cast<uint16_t>(idng[o] | (idng[o + 1] << 8)); };
+        uint32_t ifd = idng[4] | (idng[5] << 8) | (idng[6] << 16) | (uint32_t(idng[7]) << 24);
+        uint16_t nt = g16(ifd);
+        for (uint16_t t = 0; t < nt; ++t)
+          if (g16(ifd + 2 + t * 12) == 34855) iso_tag = g16(ifd + 2 + t * 12 + 8);
+      }
+      CHECK(iso_tag == 640);
+    }
   }
 
   // 4) VirtualDngFs end-to-end on a LOSSLESS10 S5RV .BIN clip (both uncompressed O(1) and LJ92 modes!)

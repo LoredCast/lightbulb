@@ -109,7 +109,7 @@ Status VirtualDngFs::open(const fs::path& source, VirtualDngOptions opt) {
         fp.dng_bits = opt_.dng_bits; fp.dng_lj92 = false;
         fp.debanded = opt_.deband && opt_.dng_bits != 8;
         fp.white_level = s5rv_white_level(fp.codec_id);
-        fp.iso = opt_.iso;
+        fp.iso = opt_.iso ? opt_.iso : vc.detail.iso;  // the setting, else what Lightbulb recorded
         if (opt_.timecode) {
           fp.timecode_frame = static_cast<int64_t>(out_idx);
           fp.reel = vc.stem;
@@ -253,7 +253,7 @@ std::shared_ptr<std::vector<uint8_t>> VirtualDngFs::materialize_dng(size_t clip_
   fp.wb_gain_r = opt_.wb_gain_r; fp.wb_gain_b = opt_.wb_gain_b;
   fp.dng_bits = opt_.dng_bits; fp.dng_lj92 = opt_.dng_lj92;
   fp.white_level = s5rv_white_level(fcurve);
-  fp.iso = opt_.iso;
+  fp.iso = opt_.iso ? opt_.iso : vc.detail.iso;
   if (opt_.timecode) {
     fp.timecode_frame = static_cast<int64_t>(vf.out_idx);
     fp.reel = vc.stem;

@@ -636,6 +636,64 @@ int main(int argc, char **argv)
         }
     }
 
+    /* Memory snapshot (ISO probe): two regions, one starting inside a page, one unreadable page. */
+    {
+        const uint64_t va0 = 0x110000000ULL;
+        const size_t   ilen = 0x60000U;
+        uint8_t *img = (uint8_t *)malloc(ilen);
+        CHECK(img != NULL, "MEM SNAP: test image allocated");
+        if (img) {
+            for (size_t i = 0; i < ilen; i++) img[i] = (uint8_t)((i * 2246822519U) >> 11);
+            static const lantern_memsnap_region_t regs[2] = {
+                { "data", 0x110000280ULL, 0x00021000U },   /* starts and ends inside pages */
+                { "heap", 0x110040000ULL, 0x00010000U },
+            };
+            const uint64_t hole = 0x110044000ULL;          /* page 4 of "heap" reads as unmapped */
+            kern_inst_memsnap_set_test(regs, 2, img, va0, ilen, hole);
+            lantern_memsnap_result_t ms;
+            memset(&ms, 0, sizeof(ms));
+            size_t last = 0;
+            int mrc = kern_inst_memsnap(640U, &ms, NULL, &last);
+            CHECK(mrc == 0 && ms.index == 0U && ms.iso_label == 640U && ms.zero_pages == 1U &&
+                  ms.total_bytes == 0x31000U && strstr(ms.detail, "OK MEMSN00 ISO 640") != NULL,
+                  "MEM SNAP: MEMSN00 written, labelled ISO 640, one unreadable page");
+
+            char mp[512];
+            snprintf(mp, sizeof(mp), "%s/DATA/MEMSN00.BIN", sd_dir);
+            FILE *mf = fopen(mp, "rb");
+            uint8_t *back = (uint8_t *)malloc(0x31000U);
+            size_t got = (mf && back) ? fread(back, 1, 0x31000U, mf) : 0;
+            if (mf) fclose(mf);
+            bool same = got == 0x31000U && back &&
+                        memcmp(back, img + 0x280U, 0x21000U) == 0 &&
+                        memcmp(back + 0x21000U, img + 0x40000U, 0x4000U) == 0 &&
+                        memcmp(back + 0x25000U + 0x1000U, img + 0x45000U, 0xB000U) == 0;
+            bool zeros = got == 0x31000U && back;
+            for (size_t i = 0; zeros && i < 0x1000U; i++) zeros = back[0x25000U + i] == 0;
+            CHECK(same && zeros, "MEM SNAP: regions copied byte-identical, the unreadable page as zeros");
+            free(back);
+
+            snprintf(mp, sizeof(mp), "%s/DATA/MEMSN00.TXT", sd_dir);
+            mf = fopen(mp, "rb");
+            char man[2048];
+            size_t mn = mf ? fread(man, 1, sizeof(man) - 1, mf) : 0;
+            if (mf) fclose(mf);
+            man[mn] = '\0';
+            CHECK(strstr(man, "SCHEMA=memsnap-v1") && strstr(man, "ISO=640") &&
+                  strstr(man, "REGION data 0x110000280 0 135168 0") &&
+                  strstr(man, "REGION heap 0x110040000 135168 65536 1") &&
+                  strstr(man, "STATUS=OK") && strstr(man, "# END_MEMSNAP"),
+                  "MEM SNAP: manifest lists each region's VA, file offset, size and zero pages");
+
+            memset(&ms, 0, sizeof(ms));
+            mrc = kern_inst_memsnap(4000U, &ms, NULL, NULL);
+            CHECK(mrc == 0 && ms.index == 1U && strstr(ms.detail, "MEMSN01 ISO 4000") != NULL,
+                  "MEM SNAP: the next snapshot takes the next free number");
+            kern_inst_memsnap_set_test(NULL, 0, NULL, 0, 0, 0);
+            free(img);
+        }
+    }
+
     /* Set SRO0_PWCH0/1 idle (trg=2, paen=0) and run Row 4: Gate G2 1-Frame Parallel Bayer Tap */
     host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL, 2U);
     host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x04UL, 0U);

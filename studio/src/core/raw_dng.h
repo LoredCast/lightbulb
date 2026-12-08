@@ -149,6 +149,9 @@ struct RawClipDetail {
   double compression_ratio = 1.0;  // vs 16-bit uncompressed
   std::string sidecar_txt;
   std::vector<RawAudioChunk> audio;  // sorted by first_sample
+  // ISO set in Lightbulb when recording (the S5RAW 2 ISO noise model of the first frame);
+  // 0 = not recorded (older clips, ISO not set, other codecs).
+  uint32_t iso = 0;
 };
 
 struct RawPreviewImage {
@@ -207,10 +210,15 @@ void forget_raw_clip_cache();
 inline constexpr uint32_t kS5rvFlagDpcmXblk = 1U << 3;  // file header: DPCM continues across blocks
 
 // A frame's quantisation curve ("curve key"): the codec id in bits 0..7, for S5RAW2 noise-matched
-// frames the frame's k in milli-sigma in bits 8..23 (AUTO changes it from frame to frame), and
-// kS5rvCurveV3 for noise model v3 frames. A bare codec id means that codec's default curve.
+// frames the frame's k in milli-sigma in bits 8..23 (AUTO changes it from frame to frame),
+// kS5rvCurveV3 for frames with noise model v3 or an ISO model, and in bits 25..31 the ISO noise
+// model id (s5r2_iso_model_of; 0 = model v3). A bare codec id means that codec's default curve.
 inline constexpr uint32_t kS5rvCurveV3 = 1U << 24;
+inline constexpr uint32_t kS5rvCurveModelShift = 25;
 inline uint8_t s5rv_curve_codec(uint32_t curve) { return static_cast<uint8_t>(curve & 0xFFU); }
+inline uint8_t s5rv_curve_noise_model(uint32_t curve) {
+  return static_cast<uint8_t>((curve >> kS5rvCurveModelShift) & 0x7FU);
+}
 
 // Decode a single S5RV compressed frame payload into 16-bit LE Bayer pixels.
 // file_flags: the clip's header flags (cross-block DPCM changes the DPCM codecs' layout).

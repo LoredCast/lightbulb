@@ -14,7 +14,7 @@
  * ============================================================================ */
 
 #define LANTERN_SVC_ABI_MAJOR   0U
-#define LANTERN_SVC_ABI_MINOR   7U
+#define LANTERN_SVC_ABI_MINOR   8U
 
 #define LANTERN_SVC_DISP        (1U << 0)
 #define LANTERN_SVC_INPUT       (1U << 1)
@@ -179,6 +179,7 @@ typedef struct {
     uint8_t raw_audio;                /* 1 = record mic audio into the clip */
     uint8_t raw_split;                /* 0 = one file per take, 1 = new file every 3.5 GB (~4 min) */
     uint8_t raw_hud;                  /* LRAW_HUD_* bits shown on the REC HUD */
+    uint8_t raw_iso_model;            /* ISO the camera is set to, as s5r2_iso_model_of (0 = not set) */
 } lantern_settings_t;
 
 /* REC HUD items (lantern_settings_t.raw_hud) */
@@ -400,6 +401,18 @@ typedef struct {
     char     detail[64];
 } lantern_linux_dump_result_t;
 
+/* Memory snapshot (ISO probe): RTOS settings, program data, bss, heap and app memory to
+ * \DATA\MEMSNnn.BIN + .TXT, labelled with the ISO the camera was set to. Read-only. */
+typedef struct {
+    uint32_t index;              /* nn of MEMSNnn */
+    uint32_t iso_label;          /* ISO the user set on the camera before this snapshot */
+    uint32_t total_bytes;
+    uint32_t zero_pages;         /* 4 KiB pages that were not readable, written as zeros */
+    uint32_t total_ms;
+    char     out_path[64];
+    char     detail[64];
+} lantern_memsnap_result_t;
+
 typedef struct {
     uint32_t width_px;
     uint32_t height_lines;
@@ -439,7 +452,8 @@ typedef struct {
     uint64_t split_bytes;        /* 0 = one file per take; else roll over at this size (3.5 GiB ~ 4 min) */
     uint8_t  enable_audio;       /* 1=record 48kHz 16-bit stereo as S5AU chunks inside the clip */
     uint8_t  auto_quality;       /* 1=step down LOG9/8 -> 7 -> 6 per frame when the card falls behind */
-    uint8_t  _pad_cfg[6];
+    uint8_t  iso_model;          /* camera ISO as an S5RAW 2 noise model id (s5r2_iso_model_of), 0 = not set */
+    uint8_t  _pad_cfg[5];
 } lantern_raw_rec_cfg_t;
 
 typedef struct {
@@ -519,6 +533,7 @@ typedef enum {
     LANTERN_JOB_KIND_RAW_FMT   = 9,
     LANTERN_JOB_KIND_RAW_REC   = 10,
     LANTERN_JOB_KIND_LINUX_DUMP = 11,
+    LANTERN_JOB_KIND_MEMSNAP    = 12,
 } lantern_job_kind_t;
 
 /* B8: First-class result vocabulary (unknown is NEVER zero!) */
@@ -663,6 +678,10 @@ typedef struct lantern_svc_table {
 
     /* LANTERN_SVC_CAPTURE, ABI 0.7: appended so the older layout stays valid */
     int      (*capture_linux_dump)(lantern_linux_dump_result_t *out, lantern_progress_cb_t cb, void *ctx);
+
+    /* LANTERN_SVC_CAPTURE, ABI 0.8 */
+    int      (*capture_memsnap)(uint32_t iso_label, lantern_memsnap_result_t *out,
+                                lantern_progress_cb_t cb, void *ctx);
 } lantern_svc_table_t;
 
 #endif /* LANTERN_SVC_H */

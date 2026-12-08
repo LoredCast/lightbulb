@@ -137,8 +137,20 @@ Above about 4,000 (16-bit) the estimate includes scene texture, so it is an uppe
 
 **Noise model v3** (used by the codec since 2026-12-08): **σ² = 36 + 0.45·(v − 512)** in 16-bit units, the lower edge of the per-channel fits (36…49 + 0.45…0.55·x). In 12-bit DN that is σ ≈ 0.38 DN at black: the 12-bit linear cut (step 16) is already 2.3σ there, and the 10-bit cut (step 64) 4–9σ. That is why LOSSLESS10 bands in the shadows and why v2 STD/CMP/V30 (labelled 1.0/1.5/2.0σ) were really about 2.5–3.5σ / 3–6σ / 4–8σ.
 
-Needed for the format [?]:
-- this model for every ISO, per channel, for both native gain stages;
+**ISO noise models** [M] (2026-12-08, white walls and lens-cap clips at ISO 640 and 4000, temporal noise from frame pairs with each 8×8 block's mean change removed):
+
+| Clip | ISO | Shot noise slope B (σ²/(v − 512)) | Dark σ |
+|---|---|---|---|
+| RAW132 (cinemascope wall) | 640 | 0.155 | |
+| RAW127 (open gate) | 640 | 0.14–0.15 | |
+| RAW126 (open gate wall) | 4000 | 0.98 | |
+| RAW133 (cinemascope wall) | 4000 | 1.03 | |
+| RAW124/125/130/131 (cap) | both | | 4.2–5.2 |
+
+B follows the ISO over both native gain stages: **B ≈ ISO / 4000**. Recordings since then use **σ² = 25 + (ISO / 4000)·(v − 512)** with the ISO set in Lightbulb's RAW module (flag `NOISE_ISO`, §6.3.1). Model v3 (B = 0.45) matches about ISO 1800: at ISO 640 its steps were about 1.7× the intended k (k 1.25 behaved like 2.1σ), at ISO 4000 about 0.67× (bits spent on noise). Moving scenes cannot be measured this way, so the ISO cannot be read back from ordinary footage.
+
+Still needed [?]:
+- per channel, and the ISOs between and beyond 640 / 4000 (the B = ISO/4000 rule is a fit to two points);
 - black level per channel and its drift with temperature;
 - measured from dark frames plus a flat field per ISO (procedure in §9).
 
@@ -372,8 +384,9 @@ AUTO ladder (milli-σ): 500 600 750 850 1000 1100 1250 1400 1500 1700 2000 2250 
 
 ### 6.3.1 Format v3 as built
 
-- Slice flags `NOISE_V3` (1<<5) and `BRICE` (1<<6); older slices (BLK16, noise v1/v2) still decode.
-- Quantiser: one 16384-entry table per ladder step, indexed by v >> 2. Bin edges follow k·σ(v) exactly and are rounded to the 4-unit grid. Decode gives the bin middle in 16-bit units; at most 2048 codes (code_bits ≤ 11).
+- Slice flags `NOISE_V3` (1<<5), `BRICE` (1<<6) and `NOISE_ISO` (1<<7); older slices (BLK16, noise v1/v2) still decode.
+- `NOISE_ISO` (replaces `NOISE_V3` when the RAW module's ISO is set): the payload starts with 4 bytes, `[0]` the model id (1 + the index of the ISO in the 1/3-stop series 50, 64, 80 … 204800, `s5r2_iso_steps`), `[1..3]` zero; the rows follow, still 4-byte aligned. The model is σ² = 25 + (ISO/4000)·(v − 512). Every slice carries it, so slices stay self-contained. Studio reads it from the first slice of a clip for the DNG ISO tags.
+- Quantiser: one 16384-entry table per ladder step, indexed by v >> 2. Bin edges follow k·σ(v) exactly and are rounded to the 4-unit grid. Decode gives the bin middle in 16-bit units; at most 4096 codes (code_bits ≤ 12). Where a low ISO at small k would need more, the step grows by 1/8 until the codes fit (the header keeps the k asked for; encoder and decoder build the same bins).
 - Coder: same-colour left prediction, residual zigzagged (no modulo). Per 16-sample block a nibble selects Rice k = 0..13, raw (code_bits + 1 bits per sample) or all-zero. k is the JPEG-LS choice from the block sum, which bounds a block's unary part to 48 bits. A Rice block writes all quotients in unary first, then the k low bits.
 - Row: seeds (u32), payload length (u32), nibbles padded to 4 bytes, LSB-first 32-bit words.
 - Speed (x86 host, scalar, no vectorisation): STD 2.4 ns/px vs 1.86 for v2 BLK16 (+30%); LOSSLESS10 1.7 vs 1.45. Camera v2 STD took 28–33 ms per 3K OG frame on 3 cores (budget 41.7 ms), so v3 needs a camera measurement (AVG_ENCODE_US in RAWnnn.TXT).
@@ -463,7 +476,7 @@ block := magic(4) | type(4) | size(u32) | timestamp(u64, CNTVCT 24 MHz) | header
 | Pixel aspect (anamorphic squeeze) | clip | user setting | DefaultScale (50718) | new |
 | Frame rate (exact rational) | clip | stock mode | FrameRate (51044) | done; measure better |
 | Shutter speed / angle | clip/frame | RTOS exposure state | ExposureTime | [?] find |
-| ISO, gain stage | clip/frame | RTOS exposure state | ISO tags; chooses the noise table | [?] find |
+| ISO, gain stage | clip/frame | RTOS exposure state | ISO tags; chooses the noise table | set by hand in the RAW module (in every slice); live address [?] find with Workbench memory snapshots (`tools/memsnap_diff.py`) |
 | Aperture, focal length, focus distance | frame | lens communication | FNumber, FocalLength, TStop (51058) | [?] find |
 | Lens model / serial | clip | lens communication | LensModel (EXIF 42036), LensInfo (50736) | [?] find |
 | White balance as shot | clip/frame | RTOS (Kelvin / tint / gains) | AsShotNeutral (50728) | gains from the matrix today |
