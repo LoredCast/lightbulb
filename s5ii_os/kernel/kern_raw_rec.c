@@ -1904,6 +1904,9 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     uint32_t q_frames[4] = { 0U, 0U, 0U, 0U };
     uint64_t q_wait_prev = 0ULL, q_wait_ema = 0ULL;
     uint32_t q_overruns_prev = 0U;
+    uint64_t q_ring_hist[24];  /* bytes waiting in the write ring, last 24 frames */
+    uint32_t q_ring_pos = 0U;
+    memset(q_ring_hist, 0, sizeof(q_ring_hist));
 
     if (cfg->rec_mode == S5RV_REC_BURST) {
         /* ==================== BURST MODE (DDR Max-FPS) ==================== */
@@ -2138,11 +2141,19 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 q_overruns_prev = overruns;
                 bool ring_high = (aw.nslots >= 4U) && (aw.queued * 5U >= aw.nslots * 3U);
                 bool ring_low  = (aw.queued <= 1U);
+                /* A high ring that is already draining needs no more steps: stepping on it
+                 * overshot (RAW115 went on to k=3.6 after frames had fallen to ~60% of the
+                 * card). Writes finish in 4 MiB slots, so compare with ~1 s ago. */
+                uint64_t ring_bytes = (uint64_t)aw.queued * aw.slot_cap + aw.wr_len;
+                bool ring_filling = ring_bytes > q_ring_hist[q_ring_pos];
+                q_ring_hist[q_ring_pos] = ring_bytes;
+                q_ring_pos = (q_ring_pos + 1U) % 24U;
+                bool ring_push = ring_high && ring_filling;
                 if (q_lvl >= 0) {
                     q_frames[q_lvl]++;
                     if (q_hold > 0U) {
                         q_hold--;
-                    } else if (q_lvl < 3 && (ring_high || q_wait_ema > period / 8ULL || (missed && wd > 0ULL))) {
+                    } else if (q_lvl < 3 && (ring_push || q_wait_ema > period / 8ULL || (missed && wd > 0ULL))) {
                         q_lvl++;
                         q_downs++;
                         q_hold = 12U;
@@ -2167,7 +2178,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                     if (q_hold > 0U) {
                         q_hold--;
                     } else if (s5r2_k_idx < (int32_t)(S5R2_K_STEPS - 1U) &&
-                               (ring_high || q_wait_ema > period / 8ULL || (missed && wd > 0ULL))) {
+                               (ring_push || q_wait_ema > period / 8ULL || (missed && wd > 0ULL))) {
                         s5r2_k_idx++;
                         q_downs++;
                         q_hold = 8U;
