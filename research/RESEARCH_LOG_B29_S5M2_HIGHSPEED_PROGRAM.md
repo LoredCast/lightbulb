@@ -98,7 +98,26 @@ Suggested staging, so the risk stays bounded:
 | L2 | second pool wired into the pipeline | high (memory contention, cache coherency) | research branch; needs probes 1–2 |
 | L3 | "slow only at 80 % RAM" | very high (self-built water level + reclaim) | not recommended in a no-flash-writes project |
 
-This section is the one we most want argued with. If the pool table exists as plain data, L2 is a realistic project rather than a wish.
+`[DECISION]` **Adopted design: dynamic pool, hard cap at 80 % of RAM.** The pool grows at runtime instead of remapping memory at init. Three water levels, all RAM-resident:
+
+1. free ≥ 20 % → grow: take pages from the DRAM manager and add them to the still ring;
+2. free < 20 % (pool at 80 %) → stop growing and drop one fps step;
+3. free < 10 % → release the extra pages back (`ReleaseArea`) and return to the stock pool.
+
+Note the wording: the pool may grow *up to* 80 %, not "slow down when RAM crosses 80 %". Those are different behaviours and both should be measured separately on hardware.
+
+`[PROVEN — strings]` The allocator already exists, which is what makes this a wiring job rather than a build job:
+
+- DRAM page manager with a free list: `DramCh[PageNum] prev<->FreeList(Adr:Size)<->next`, `Output FreeList [bank_area %d]`, `FreeList first: %lx last: %lx`;
+- allocate / release entry points: `AllocArea : YTop= %lx CTop= %lx YSize= %x CSize= %x Bank= %d`, `AllocBuffer[OK]:bank_id= %lx`, `ReleaseArea`, `[2-6]ReleaseCacheBuffer Test2`;
+- debug commands that can print the map: `SMUC_FreeList_Print`, `SMUC_Command_FreeListPrint`, `SMUC_Command_PageListPrint`, menu `0: UsedList / 1: FreeList / 2: PageInfo / 3: AllocArea / 4: ReleaseArea`;
+- still-frame side: `[2-2-1 START]Alloc for RAW`, `AllocCacheBufferDbl`, `SMU_AllocMemoryForReserve`, `SFW_FrontStillBuf_AllocCapturingRawBuffer`, `…AllocProcessingRawBuffer`, and `SFW_MonitorBuffer_AllocDynamicRawBuffer` — the last named "Dynamic" in the firmware itself.
+
+Hard constraint: pages taken for the extra pool must be released in pairs before exit, or the live free list no longer matches the memory map (a power cycle restores flash, but that run is corrupted).
+
+`[UNKNOWN]` Missing addresses, in priority order: (1) free-list head / DRAM manager base; (2) `AllocArea` and `ReleaseArea` entries; (3) the capture-path take/return sites. Any one of these unblocks the next step.
+
+
 
 
 ## 7. Acceptance matrix (hardware, ~30 minutes)
