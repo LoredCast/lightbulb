@@ -146,6 +146,8 @@ Raised separately from the burst/flash work, recorded here so it is not silently
 
 `[INFERRED]` Therefore the workable version of this ask is **"JPEG stills with an optional V-Log curve"**, because a JPEG can carry any gamma and post latitude comes from the curve, not the container. The open questions are: (1) whether the still path uses the same gamma module as video (if so, adding a V-Log id to the photo-style enum is enough); (2) whether `CE_JPEG_Set_Encode_Param` can do 10-bit / 4:2:2, otherwise part of V-Log's latitude is lost to 8-bit quantisation; (3) whether the LCD/EVF LUT follows automatically, so review does not look washed out. Out of scope for PR #1; filed as its own track in the private repo.
 
+`[NOTE]` A cross-body port route is also on the table: S1R II firmware v1.2 added HEIF 4:2:0 10-bit (plus HLG stills), and S5M2 already encodes 10-bit 4:2:0 HEVC in video — so the missing pieces are the still-side 10-bit path and the ISOBMFF container, not the codec. Cross-generation SoC/ABI differences are the main risk. Nothing has been extracted or compared yet; recorded here so the idea is not lost.
+
 ## 10. Tooling
 
 The patch tool (`--sched`, `--meter-tol`, `--audit` on top of `--burstfix`), the 17/17 offline suite and the handoff sheet live outside this repo. They are kept separate because they carry no firmware, keys or dumps. If a tool is wanted here, say which form (vendored script vs link) and it will be provided in that form.
