@@ -280,6 +280,12 @@ $(BUILD)/host/scan_host_test: modules/lantern_scan.c host_test/scan_host_test.c 
 scan-test: $(BUILD)/host/scan_host_test
 	./$(BUILD)/host/scan_host_test
 
+$(BUILD)/host/heif_mux_test: modules/heif_mux.c host_test/heif_mux_test.c include/heif_mux.h | $(BUILD)/host
+	$(CLANG) $(HOST_COMMON_FLAGS) -Iinclude -o $@ modules/heif_mux.c host_test/heif_mux_test.c
+
+heif-test: $(BUILD)/host/heif_mux_test
+	./$(BUILD)/host/heif_mux_test
+
 audit: $(BUILD)/BULB.TXT $(BUILD)/lantern_loader_payload.bin
 	$(PYTHON) tools/verify_layout.py
 
