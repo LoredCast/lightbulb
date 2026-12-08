@@ -116,7 +116,11 @@ std::vector<Volume> list_candidate_volumes() {
     mnt = unescape(mnt);
     // Never offer the EFI system partition or other system mounts.
     if (mnt == "/" || mnt.rfind("/boot", 0) == 0 || mnt.rfind("/efi", 0) == 0) continue;
+    // A card pulled while a file on it was open leaves its old mount behind. Its device is
+    // gone (or now belongs to the reinserted card, mounted again elsewhere): skip it.
+    if (source.rfind("/dev/", 0) == 0 && !fs::exists("/sys/dev/block/" + majmin)) continue;
     Volume v;
+    v.mount_id = std::atol(id.c_str());
     v.mount = mnt;
     v.label = fs::path(mnt).filename().string();
     v.device = source;
@@ -125,6 +129,13 @@ std::vector<Volume> list_candidate_volumes() {
     v.read_only = (opts.rfind("ro", 0) == 0 && (opts.size() == 2 || opts[2] == ','));
     out.push_back(v);
   }
+  // The same device mounted twice: only the newest mount shows what is on the card now.
+  std::erase_if(out, [&](const Volume& v) {
+    if (v.device.rfind("/dev/", 0) != 0) return false;
+    for (const auto& o : out)
+      if (o.device == v.device && o.mount_id > v.mount_id) return true;
+    return false;
+  });
   return out;
 }
 

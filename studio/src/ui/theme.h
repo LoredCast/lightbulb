@@ -1,4 +1,4 @@
-// Dark theme: a near-black canvas with lifted cards, a single warm accent, high-contrast text.
+// AMOLED theme: true black background, a single warm accent, high-contrast text.
 #pragma once
 
 #include "imgui.h"
@@ -7,12 +7,12 @@ namespace lb::ui {
 
 namespace col {
 constexpr ImU32 Black = IM_COL32(0, 0, 0, 255);           // text on accent buttons, video backdrop
-constexpr ImU32 Canvas = IM_COL32(14, 14, 16, 255);       // #0E0E10 window background
-constexpr ImU32 Surface = IM_COL32(24, 24, 27, 255);      // #18181B cards
-constexpr ImU32 SurfaceHi = IM_COL32(34, 34, 38, 255);    // hover on cards
-constexpr ImU32 Control = IM_COL32(39, 39, 42, 255);      // #27272A secondary buttons, fields
-constexpr ImU32 ControlHi = IM_COL32(52, 52, 56, 255);
-constexpr ImU32 Line = IM_COL32(255, 255, 255, 20);       // 1 px borders, 8 % white
+constexpr ImU32 Canvas = IM_COL32(0, 0, 0, 255);          // true black: pixels off on OLED
+constexpr ImU32 Surface = IM_COL32(10, 10, 10, 255);      // cards
+constexpr ImU32 SurfaceHi = IM_COL32(20, 20, 20, 255);    // hover on cards
+constexpr ImU32 Control = IM_COL32(24, 24, 24, 255);      // secondary buttons, fields
+constexpr ImU32 ControlHi = IM_COL32(36, 36, 36, 255);
+constexpr ImU32 Line = IM_COL32(30, 30, 30, 255);         // hairlines
 constexpr ImU32 Text = IM_COL32(240, 240, 240, 255);
 constexpr ImU32 TextDim = IM_COL32(174, 174, 174, 255);     // WCAG AA (>8.5:1 on black)
 constexpr ImU32 TextFaint = IM_COL32(130, 130, 130, 255);   // WCAG AA (>5.0:1 on black)

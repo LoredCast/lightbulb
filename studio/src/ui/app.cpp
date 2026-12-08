@@ -266,6 +266,7 @@ void App::frame() {
     bool raw_active = (tab_ == TabRaw && (raw_playing_ || raw_loading_));
     bool need_sd = tab_ == TabSd || (tab_ == TabRaw && !raw_active) ||
                    (tab_ == TabPatches && patch_target_ == 1) || (tab_ == TabDiag && diag_tab_ == 1);
+    if (scanning_ && now - last_scan_ > 60s) scanning_ = user_scan_ = false;  // never wait forever on one scan
     if (need_sd && !scanning_ && now - last_scan_ > 2s) scan_cards(true);
     auto period = !cam_connected_ ? 5s : (tab_ == TabPatches ? 4s : 2s);
     bool may_poll = tab_ != TabSd;
@@ -332,7 +333,9 @@ void App::frame() {
   float drawer_h = std::min(190 * sc, vp->WorkSize.y * 0.3f);
   // The footer's height is measured (last pass), so header + content + footer fit exactly
   // and the window itself never scrolls.
-  float footer_h = (footer_row_h_ > 0 ? footer_row_h_ : 58 * sc) + (show_activity_ ? drawer_h : 0) + nav_reserve_;
+  bool footer = !bottom_nav_ || footer_has_news();
+  float footer_h = footer ? (footer_row_h_ > 0 ? footer_row_h_ : 58 * sc) + (show_activity_ ? drawer_h : 0) + nav_reserve_
+                          : nav_h_;
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
   ImGui::PushID(tab_);  // each tab keeps its own scroll position
   // With a finger: a thin overlay scroll indicator that shows while the page moves, then fades.
@@ -378,9 +381,9 @@ void App::frame() {
   ImGui::PopID();
   float content_bottom = ImGui::GetItemRectMax().y;
 
-  draw_footer();
+  if (footer) draw_footer();
   if (bottom_nav_) draw_bottom_nav();
-  if (float need = std::ceil(footer_row_bottom_ - content_bottom); need > 0 && std::fabs(need - footer_row_h_) > 0.5f) {
+  if (float need = std::ceil(footer_row_bottom_ - content_bottom); footer && need > 0 && std::fabs(need - footer_row_h_) > 0.5f) {
     footer_row_h_ = need;
     relayout_ = true;
   }
@@ -641,8 +644,11 @@ void App::draw_bottom_nav() {
   float ww = ImGui::GetWindowWidth(), wh = ImGui::GetWindowHeight();
   float y0 = wp.y + wh - nav_h_;
   auto* dl = ImGui::GetWindowDrawList();
+  // The bar's black runs on under the gesture area, so the screen ends in one piece.
+  ImGuiViewport* mvp = ImGui::GetMainViewport();
+  ImGui::GetBackgroundDrawList()->AddRectFilled({mvp->Pos.x, y0}, {mvp->Pos.x + mvp->Size.x, mvp->Pos.y + mvp->Size.y}, col::Canvas);
   dl->PushClipRect(wp, {wp.x + ww, wp.y + wh}, false);
-  dl->AddRectFilled({wp.x, y0}, {wp.x + ww, wp.y + wh}, col::Surface);
+  dl->AddRectFilled({wp.x, y0}, {wp.x + ww, wp.y + wh}, col::Canvas);
   dl->AddLine({wp.x, y0}, {wp.x + ww, y0}, col::Line);
   int n = settings_.show_stability_testing ? 6 : 5;
   float cw = std::min(ww / float(n), 120 * sc);
@@ -710,6 +716,36 @@ void App::draw_demo_banner() {
   VSpace(10);
 }
 
+std::string App::footer_quick_action() {
+  std::string quick;
+  if (tab_ == TabPatches && !busy() && !top_action_visible_) {  // only once the big button scrolled away
+    if (patch_target_ == 0 && cam_connected_ && cam_.pre.ok) {
+      size_t n = pending_changes().size() + size_t(pending_modes());
+      if (n) quick = compact_ ? "Apply " + std::to_string(n) : "Apply " + std::to_string(n) + (n == 1 ? " change" : " changes");
+    } else if (patch_target_ == 1 && selected_card()) {
+      quick = compact_ ? "Save" : "Save to SD card";
+    }
+  }
+  return quick;
+}
+
+bool App::outcome_showing(const std::optional<JobOutcome>& oc) const {
+  return oc && oc->seq != dismissed_outcome_ && !(oc->ok && oc->title == "Looking for SD cards") &&
+         (!oc->ok || Clock::now() - outcome_seen_ < 5s);
+}
+
+// Phone: the status row only appears when it has something to say (the app bar shows the camera).
+bool App::footer_has_news() {
+  if (show_activity_) return true;
+  auto v = jobs_.view();
+  if (v.busy && !v.quiet) return true;
+  auto oc = jobs_.last_outcome();
+  if (oc && oc->seq != outcome_seen_seq_) return true;  // new: let draw_footer time it
+  if (outcome_showing(oc)) return true;
+  if (tab_ == TabSd && scanning_ && !cards_scanned_) return true;
+  return !footer_quick_action().empty();
+}
+
 void App::draw_footer() {
   float sc = ImGui::GetStyle().FontScaleDpi;
   auto* dl = ImGui::GetWindowDrawList();
@@ -725,15 +761,7 @@ void App::draw_footer() {
   // Right side first (measured), so the status text on the left can be clipped to what's left.
   const char* lbl = show_activity_ ? "Hide activity" : "Activity";
   float act_w = ButtonWidth(lbl);
-  std::string quick;
-  if (tab_ == TabPatches && !busy() && !top_action_visible_) {  // only once the big button scrolled away
-    if (patch_target_ == 0 && cam_connected_ && cam_.pre.ok) {
-      size_t n = pending_changes().size() + size_t(pending_modes());
-      if (n) quick = compact_ ? "Apply " + std::to_string(n) : "Apply " + std::to_string(n) + (n == 1 ? " change" : " changes");
-    } else if (patch_target_ == 1 && selected_card()) {
-      quick = compact_ ? "Save" : "Save to SD card";
-    }
-  }
+  std::string quick = footer_quick_action();
   float quick_w = quick.empty() ? 0 : ButtonWidth(quick.c_str()) + 12 * sc;
   float row_x = ImGui::GetCursorPosX();
   float row_sx = ImGui::GetCursorScreenPos().x;
@@ -772,8 +800,7 @@ void App::draw_footer() {
       ImGui::SameLine(0, 16 * sc);
       if (SecondaryButton("Cancel")) jobs_.cancel();
     }
-  } else if (oc && oc->seq != dismissed_outcome_ && !(oc->ok && oc->title == "Looking for SD cards") &&
-             (!oc->ok || Clock::now() - outcome_seen_ < 5s)) {
+  } else if (outcome_showing(oc)) {
     Dot(oc->ok ? col::Ok : col::Bad, 5);
     ImGui::SameLine(0, 10 * sc);
     std::string first = oc->message.substr(0, oc->message.find('\n'));
@@ -998,6 +1025,15 @@ void App::draw_settings() {
 
     draw_update_settings();
     VSpace(10);
+    if (bottom_nav_) {  // the phone layout has no Activity button
+      if (LinkButton(show_activity_ ? "Hide activity log" : "Show activity log", Icon::Pulse)) {
+        show_activity_ = !show_activity_;
+        commit_settings_fields();
+        show_settings_ = false;
+        ImGui::CloseCurrentPopup();
+      }
+      VSpace(8);
+    }
 
     ImVec2 sep = ImGui::GetCursorScreenPos();
     ImGui::GetWindowDrawList()->AddLine(sep, {sep.x + ImGui::GetContentRegionAvail().x, sep.y}, col::Line);
@@ -1287,6 +1323,17 @@ void App::scan_cards(bool quiet) {
   jobs_.submit(
       "Looking for SD cards",
       [this, manual, bulb, demo, quiet, skip_dev](JobContext& ctx) -> Status {
+        // Whatever happens below, the UI must hear that this scan ended: a lost reply would
+        // leave scanning_ set and stop every later background scan (clips stuck until restart).
+        struct Done {
+          JobContext& c;
+          App* app;
+          bool q;
+          bool posted = false;
+          ~Done() {
+            if (!posted) c.post([a = app, qq = q] { a->scanning_ = false; if (!qq) a->user_scan_ = false; });
+          }
+        } done{ctx, this, quiet};
         // On Linux, auto-mount any newly inserted unmounted FAT/exFAT SD card
         // (skips the device just ejected by the user during background polls).
         if (!demo) platform::try_mount_unmounted_cards(skip_dev);
@@ -1308,6 +1355,7 @@ void App::scan_cards(bool quiet) {
           auto rc = scan_sd_raw_clips(c.vol.mount);
           if (!rc.empty()) clips[key] = std::move(rc);
         }
+        done.posted = true;
         ctx.post([this, cards, build, cfgs, benches, clips, quiet] {
           std::set<std::string> prev_mounts;
           for (const auto& oc : cards_) prev_mounts.insert(oc.vol.mount.string());
@@ -1427,6 +1475,13 @@ void App::eject() {
   if (!c) return;
   auto vol = c->vol;
   bool demo = settings_.demo_mode;
+  // A clip from this card that is still open would make the system refuse ("device busy").
+  if (raw_clip_ && raw_clip_->info.path.string().rfind(vol.mount.string(), 0) == 0) {
+    raw_set_playing(false);
+    raw_prefetch_->close_files();
+    raw_clip_.reset();
+    raw_audio_.reset();
+  }
   jobs_.submit("Ejecting " + vol.label, [this, vol, demo](JobContext& ctx) -> Status {
     if (!demo) LB_TRY(platform::eject_volume(vol));
     forget_hashes();

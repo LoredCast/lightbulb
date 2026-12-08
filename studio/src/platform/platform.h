@@ -32,6 +32,7 @@ struct Volume {
   // Android: only a folder of the card (Android 11+ refuses the card's top folder in its
   // picker). Clips can be read; BULB.TXT, which must go in the top folder, cannot be installed.
   bool folder_only = false;
+  long mount_id = 0;  // Linux: mountinfo id, larger is newer
 };
 
 // Mounted volumes that could be an SD card (FAT/exFAT or removable).

@@ -271,11 +271,9 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
     return 1;
   }
-#if !defined(__ANDROID__)
   if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
     std::fprintf(stderr, "SDL audio unavailable (continuing silent): %s\n", SDL_GetError());
   }
-#endif
 
 #if defined(IMGUI_IMPL_OPENGL_ES3)
   const char* glsl = "#version 300 es";
