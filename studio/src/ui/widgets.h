@@ -50,7 +50,7 @@ float RightAlign(float width);  // moves the cursor so `width` ends at the right
 // Vector icons, drawn with lines and shapes so they stay crisp at any scale.
 enum class Icon {
   None, Play, Pause, StepBack, StepFwd, SkipBack, SkipFwd, Fullscreen, ExitFullscreen, Close, Refresh,
-  Copy, Download, ChevronRight, ChevronDown, Folder, Gear, Card, Camera, Sliders, Film, Pulse, Flask,
+  Copy, Download, ChevronLeft, ChevronRight, ChevronDown, Folder, Gear, Card, Camera, Sliders, Film, Pulse, Flask,
   VolumeOn, VolumeOff
 };
 // Draws `icon` into a square of side `size` centered on `c`.

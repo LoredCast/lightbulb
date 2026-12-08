@@ -1,5 +1,8 @@
 // Decodes and demosaics RAW frames on worker threads, ahead of the play head, so the
-// player never waits on the card or the CPU on the UI thread.
+// player never waits on the card or the CPU on the UI thread. A further thread reads the clip
+// ahead of the play head into the system's file cache: a card reader on a USB 2 link
+// (~30 MB/s) cannot feed 3K open gate in real time, but a clip opened a moment before play
+// then plays from memory for longer.
 #pragma once
 
 #include <condition_variable>
@@ -45,6 +48,7 @@ class RawFramePrefetch {
 
  private:
   void run();
+  void warm();
 
   std::mutex mu_;
   std::condition_variable cv_;
@@ -59,6 +63,8 @@ class RawFramePrefetch {
   std::map<int, RawPreviewImage> done_;
   std::string error_;
   int open_files_ = 0;  // clip files the workers hold open
+  int warm_from_ = 0;   // the earliest frame wanted: read-ahead starts there
+  std::thread warm_thread_;
 };
 
 }  // namespace lb

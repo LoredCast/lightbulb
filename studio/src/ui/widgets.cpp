@@ -441,6 +441,11 @@ void DrawIcon(ImDrawList* dl, Icon icon, ImVec2 c, float s, ImU32 col) {
         dl->AddPolyline(b, 4, col, 0, t);
       }
       break;
+    case Icon::ChevronLeft: {
+      ImVec2 pts[3] = {P(0.2f, -0.5f), P(-0.3f, 0.f), P(0.2f, 0.5f)};
+      dl->AddPolyline(pts, 3, col, 0, t);
+      break;
+    }
     case Icon::ChevronRight: {
       ImVec2 pts[3] = {P(-0.2f, -0.5f), P(0.3f, 0.f), P(-0.2f, 0.5f)};
       dl->AddPolyline(pts, 3, col, 0, t);

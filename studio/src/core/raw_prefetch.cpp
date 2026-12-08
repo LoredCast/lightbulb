@@ -9,6 +9,7 @@ namespace lb {
 RawFramePrefetch::RawFramePrefetch(int workers, std::function<void()> on_ready) : on_ready_(std::move(on_ready)) {
   workers = std::clamp(workers, 1, 6);
   for (int i = 0; i < workers; ++i) threads_.emplace_back([this] { run(); });
+  warm_thread_ = std::thread([this] { warm(); });
 }
 
 RawFramePrefetch::~RawFramePrefetch() {
@@ -18,12 +19,14 @@ RawFramePrefetch::~RawFramePrefetch() {
   }
   cv_.notify_all();
   for (auto& t : threads_) t.join();
+  warm_thread_.join();
 }
 
 void RawFramePrefetch::set_clip(std::shared_ptr<const RawClipDetail> clip) {
   std::lock_guard lk(mu_);
   clip_ = std::move(clip);
   ++gen_;
+  warm_from_ = 0;
   cv_.notify_all();  // an idle worker closes the old clip's file
   queue_.clear();
   done_.clear();
@@ -53,6 +56,7 @@ void RawFramePrefetch::want(const std::vector<int>& frames, const RawLook& look)
     queue_.clear();
     for (int f : frames)
       if (!done_.count(f) && !busy_.count({gen_, f})) queue_.push_back(f);
+    if (!frames.empty()) warm_from_ = *std::min_element(frames.begin(), frames.end());
   }
   cv_.notify_all();
 }
@@ -142,6 +146,50 @@ void RawFramePrefetch::run() {
       on_ready_();
       lk.lock();
     }
+  }
+}
+
+void RawFramePrefetch::warm() {
+  constexpr size_t kChunk = 4U << 20;
+  std::vector<uint8_t> buf(kChunk);
+  std::unique_lock lk(mu_);
+  uint64_t seen_gen = ~0ULL;
+  for (;;) {
+    cv_.wait(lk, [&] { return stop_ || (clip_ && gen_ != seen_gen); });
+    if (stop_) return;
+    seen_gen = gen_;
+    auto clip = clip_;
+    if (clip->frames.empty()) continue;
+    const auto& last = clip->frames.back();
+    const uint64_t end = last.payload_offset + last.payload_bytes;
+    uint64_t pos = 0;
+    ++open_files_;
+    lk.unlock();
+    auto opened = RawFileReader::open(clip->info.path);
+    std::unique_ptr<RawFileReader> rd = opened ? std::move(*opened) : nullptr;
+    lk.lock();
+    while (rd && !stop_ && clip_ == clip) {
+      // Read from the play head on: what lies behind it is not needed again soon.
+      const int from = std::clamp(warm_from_, 0, static_cast<int>(clip->frames.size()) - 1);
+      pos = std::max<uint64_t>(pos, clip->frames[static_cast<size_t>(from)].payload_offset);
+      if (pos >= end) {
+        // Done (or ahead of everything): wait for the play head to move back or a new clip.
+        cv_.wait_for(lk, std::chrono::seconds(1));
+        if (warm_from_ == from) break;
+        continue;
+      }
+      const size_t n = static_cast<size_t>(std::min<uint64_t>(kChunk, end - pos));
+      lk.unlock();
+      const bool ok = rd->read_at(pos, buf.data(), n);
+      lk.lock();
+      if (!ok) break;
+      pos += n;
+    }
+    lk.unlock();
+    rd.reset();  // closed before it counts as closed
+    lk.lock();
+    --open_files_;
+    cv_.notify_all();  // close_files() may be waiting
   }
 }
 
