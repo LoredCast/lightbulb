@@ -54,7 +54,7 @@ Metering math, frame-rate semantics and mode dispatch stay untouched, so:
 ## 5. Verification status
 
 - `[PROVEN]` **Addresses** — disassembled in B26/B27; `units = 10000 / fps` confirmed in live code by B28.
-- `[PROVEN]` **QEMU** — stock words byte-exact at `PA = VA + 0x3_0000_0000` on two independent hosts; patched words written, read back, restored byte-identical, no reboot, no residue; the re-meter branch target is a basic-block head.
+- `[PROVEN]` **QEMU** — stock words byte-exact at `PA = VA + 0x3_0000_0000` on two independent hosts; patched words written, read back, restored byte-identical, no reboot, no residue; the re-meter branch target is a basic-block head. Re-run **10 consecutive rounds** on 2026-12-08: 10/10 PASS, stock `080b0054` → patched `1f2003d5` → restored `080b0054` every round, zero anomaly keywords in the serial log. This proves write/read-back/restore stability only — it says nothing about fps or timing.
 - `[PROVEN]` **Offline regression** — 17/17 for the patch tool (dry-run writes nothing, idempotent, unit bounds rejected, audit read-only).
 - `[UNKNOWN]` **Everything physical** — fps, black-frame count, sensor-release lag. The emulator has no flash/lens/shutter model (`still=0` in the log); no amount of re-running produces these.
 
