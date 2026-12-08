@@ -2311,6 +2311,38 @@ void test_s5raw2_lj92_vdng() {
       prev_sz = nl;
     }
 
+    // Long Rice codes: a block whose whole residual sits in one sample can have a unary run
+    // of 33 zeros, more than one decoder refill guarantees (RAW118 frame 183). Mixed with
+    // noise blocks every bit alignment occurs; LL12 is exact, so it must round-trip.
+    {
+      const uint32_t LW = 512, LH = 256;
+      std::vector<uint16_t> lr(size_t(LW) * LH);
+      uint32_t rs = 12345;
+      auto rnd = [&] { rs = rs * 1103515245u + 12345u; return (rs >> 16) & 0x7FFF; };
+      for (uint32_t y = 0; y < LH; ++y) {
+        int32_t c[2] = {600, 600};
+        for (uint32_t x = 0; x < LW; x += 16) {
+          const bool step = rnd() % 3 != 0;
+          const uint32_t at = x + 2 * (rnd() % 8);
+          for (uint32_t i = x; i < x + 16; ++i) {
+            int32_t& ch = c[i & 1];
+            if (step) {
+              if (i == at) ch += (rnd() & 1) ? 17 : -17;  // -17: z = 33 at k = 0, a 33-zero run
+            } else {
+              ch += int32_t(rnd() % 7) - 3;
+            }
+            ch = std::clamp(ch, 300, 3800);
+            lr[size_t(y) * LW + i] = uint16_t(ch << 4);
+          }
+        }
+      }
+      std::vector<uint8_t> lbuf(s5r2_codec_bound(S5RV_CODEC_S5R2_LL12, LW, LH));
+      size_t ln = s5r2_encode_rows(S5RV_CODEC_S5R2_LL12, 0, lr.data(), LW, 0, LH, LW * 2, lbuf.data(), lbuf.size(), nullptr, false);
+      auto ld = decode_s5rv_payload(10, lbuf.data(), ln, LW, LH, 0);
+      CHECK(ln > 0 && ld.ok());
+      CHECK(ld.ok() && *ld == lr);
+    }
+
     // Noise model v3: a frame at its own k (AUTO) reports it, decodes to its bins' middles,
     // de-bands inside its bins, and gives every frame the same uncompressed DNG size.
     std::vector<uint16_t> enc3(S5R2_V3_LUT_SIZE), rec3(S5R2_V3_MAX_CODES), lo3(S5R2_V3_MAX_CODES);

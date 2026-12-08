@@ -128,7 +128,7 @@ void RawFramePrefetch::run() {
                                        clip->info.cfa_phase, look.ev, look.wb, look.view,
                                        s5rv_white_level(curve));
         } else {
-          fail = pix.error();
+          fail = "Frame " + std::to_string(f) + ": " + pix.error();
           reader.reset();  // reopen next time (card may have been reinserted)
         }
       }

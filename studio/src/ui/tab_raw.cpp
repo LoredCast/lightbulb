@@ -1399,8 +1399,8 @@ void App::tab_raw() {
       }
       std::string perr = raw_prefetch_->take_error();
       if (!perr.empty()) {
+        // One bad frame holds the last good picture; playback goes on past it.
         raw_clip_error_ = perr;
-        raw_set_playing(false);
       }
     }
   }
@@ -1823,7 +1823,8 @@ void App::tab_raw() {
       std::erase_if(raw_export_sel_, [&](const std::string& p) {
         return std::none_of(sd_clips->begin(), sd_clips->end(), [&](const RawClipInfo& c) { return c.path.string() == p; });
       });
-      const float sel_w = ImGui::GetFrameHeight() + 6 * sc;
+      // The first column has no outer padding: keep the box off the table's clipped edge.
+      const float sel_w = ImGui::GetFrameHeight() + 16 * sc;
       if (ImGui::BeginTable("##clips_tbl", slim ? 4 : 6, kTbl, {0, tbl_h})) {
         if (need_scroll) ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("##sel",  ImGuiTableColumnFlags_WidthFixed, sel_w);
@@ -1882,7 +1883,8 @@ void App::tab_raw() {
           {
             const std::string key = cl.path.string();
             bool ticked = raw_export_sel_.count(key) > 0;
-            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (row_h - ImGui::GetFrameHeight()) * 0.5f);
+            ImGui::SetCursorPos({ImGui::GetCursorPosX() + std::max(4 * sc, (ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight()) * 0.5f),
+                                 ImGui::GetCursorPosY() + (row_h - ImGui::GetFrameHeight()) * 0.5f});
             char cb_id[32];
             std::snprintf(cb_id, sizeof cb_id, "##sel%zu", i);
             if (ImGui::Checkbox(cb_id, &ticked)) {

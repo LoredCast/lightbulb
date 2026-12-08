@@ -738,13 +738,23 @@ static int brice_decode_slice(const uint8_t *pay, size_t plen, uint32_t srows, u
             } else if (mode <= 13U) {
                 uint32_t used = 0U;
                 for (uint32_t i = 0; i < cnt; i++) {
-                    BRD_REFILL();
-                    if (acc == 0ULL) return -24;
-                    uint32_t q = (uint32_t)__builtin_ctzll(acc);
-                    if (q + 1U > nbits) return -24;
+                    /* A block's unary part is up to ~49 bits and one code may hold most of it,
+                     * more than a refill guarantees (> 32 bits): count zeros across refills.
+                     * Bits above nbits in acc are always 0. */
+                    uint32_t q = 0U;
+                    for (;;) {
+                        BRD_REFILL();
+                        if (nbits == 0U) return -24;
+                        if (acc != 0ULL) break;
+                        q += nbits;
+                        nbits = 0U;
+                        if (used + q > 64U) return -25;
+                    }
+                    uint32_t t = (uint32_t)__builtin_ctzll(acc);
+                    q += t;
                     used += q + 1U;
                     if (used > 64U) return -25;
-                    acc >>= (q + 1U); nbits -= q + 1U;
+                    acc = (t >= 63U) ? 0ULL : (acc >> (t + 1U)); nbits -= t + 1U;
                     uu[i] = q << mode;
                 }
                 if (mode) {
