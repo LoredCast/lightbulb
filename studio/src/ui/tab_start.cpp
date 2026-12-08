@@ -167,7 +167,7 @@ void App::tab_start() {
 
 void App::tab_diagnostics() {
   float sc = ImGui::GetStyle().FontScaleDpi;
-  Hero("Diagnostics");
+  PageTitle("Diagnostics");
   TextWrappedDim("Logs and low-level details. The support bundle collects all of it in one file.");
   VSpace(6);
   int prev = diag_tab_;

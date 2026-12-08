@@ -74,7 +74,7 @@ void App::tab_patches() {
   bool live = cam_connected_ && cam_.pre.ok;
   const SdCard* card = selected_card();
 
-  Hero("Patches");
+  PageTitle("Patches");
   TextWrappedDim("Choose a setting for each patch. Apply it to the camera right now (until it powers off), "
                  "or save it to the SD card so Lightbulb applies it on every boot.");
   VSpace(10);

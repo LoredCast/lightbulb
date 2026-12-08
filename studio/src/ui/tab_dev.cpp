@@ -230,7 +230,7 @@ void App::tab_dev() {
   float sc = ImGui::GetStyle().FontScaleDpi;
   const bool b = busy();
 
-  Hero("Stability testing");
+  PageTitle("Stability testing");
   TextWrappedDim("Guided bench verification using production apply, readback, and restore paths. "
                  "Progress saves after every step; missing evidence cannot pass.");
   VSpace(8);

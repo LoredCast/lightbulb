@@ -476,8 +476,8 @@ Result<ClipWalk> walk_clip(const fs::path& clip_path, bool keep_frames) {
   ClipWalk w;
   auto& info = w.info;
   info.path        = clip_path;
-  info.name        = clip_path.filename().string();
-  info.stem        = clip_path.stem().string();
+  info.name        = display_file_name(clip_path.filename().string());
+  info.stem        = info.name.substr(0, info.name.rfind('.'));
   info.file_bytes  = fsz;
   info.width       = rd_u32(hdr + 8);
   info.height      = rd_u32(hdr + 12);
@@ -698,6 +698,30 @@ struct CachedClipMeta {
 std::mutex g_clip_cache_mu;
 std::unordered_map<std::string, CachedClipMeta> g_clip_cache;
 }  // namespace
+
+std::string display_file_name(const std::string& raw) {
+  auto hex = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  };
+  std::string d;
+  d.reserve(raw.size());
+  for (size_t i = 0; i < raw.size(); ++i) {
+    int hi, lo;
+    if (raw[i] == '%' && i + 2 < raw.size() &&
+        (hi = hex(raw[i + 1])) >= 0 && (lo = hex(raw[i + 2])) >= 0) {
+      d.push_back(static_cast<char>(hi * 16 + lo));
+      i += 2;
+    } else {
+      d.push_back(raw[i]);
+    }
+  }
+  size_t cut = d.find_last_of("/:");
+  std::string name = cut == std::string::npos ? d : d.substr(cut + 1);
+  return name.empty() ? raw : name;
+}
 
 void forget_raw_clip_cache() {
   std::lock_guard<std::mutex> lk(g_clip_cache_mu);

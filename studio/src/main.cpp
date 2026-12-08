@@ -28,6 +28,7 @@
 #endif
 #include "ui/app.h"
 #include "ui/screenshot.h"
+#include "ui/widgets.h"
 #include "ui/theme.h"
 
 namespace {
@@ -52,6 +53,8 @@ Args parse(int argc, char** argv) {
     else if (s == "--demo-deploy") a.app.demo_deploy = true;
     else if (s == "--settings") a.app.open_settings = true;
     else if (s == "--activity") a.app.show_activity = true;
+    else if (s == "--raw-fullscreen") a.app.raw_fullscreen = true;
+    else if (s == "--touch") lb::ui::ForceTouchUi(true);
     else if (s == "--tab") {
       std::string t = next();
       a.app.initial_tab = t == "start" || t == "camera" ? lb::ui::TabStart
@@ -442,6 +445,32 @@ int main(int argc, char** argv) {
 #else
     constexpr int kActiveWait = 16;
 #endif
+    // Two fingers: pinch to zoom (the fullscreen player reads it).
+    struct Pinch {
+      struct F { SDL_FingerID id; float x, y; };
+      std::vector<F> fingers;
+      float last_d = 0;
+      void event(const SDL_Event& e) {
+        if (e.type != SDL_EVENT_FINGER_DOWN && e.type != SDL_EVENT_FINGER_UP && e.type != SDL_EVENT_FINGER_MOTION &&
+            e.type != SDL_EVENT_FINGER_CANCELED)
+          return;
+        ImVec2 ds = ImGui::GetIO().DisplaySize;
+        float x = e.tfinger.x * ds.x, y = e.tfinger.y * ds.y;
+        auto it = std::find_if(fingers.begin(), fingers.end(), [&](const F& f) { return f.id == e.tfinger.fingerID; });
+        if (e.type == SDL_EVENT_FINGER_DOWN) {
+          if (it == fingers.end()) fingers.push_back({e.tfinger.fingerID, x, y});
+        } else if (e.type == SDL_EVENT_FINGER_MOTION) {
+          if (it != fingers.end()) { it->x = x; it->y = y; }
+        } else if (it != fingers.end()) {
+          fingers.erase(it);
+        }
+        if (fingers.size() != 2) { last_d = 0; return; }
+        float d = std::hypot(fingers[0].x - fingers[1].x, fingers[0].y - fingers[1].y);
+        if (last_d > 1 && d > 1) lb::ui::FeedPinch(d / last_d, {(fingers[0].x + fingers[1].x) * 0.5f, (fingers[0].y + fingers[1].y) * 0.5f});
+        last_d = d;
+      }
+    } pinch;
+
     bool done = false;
     int frame = 0, idle_run = 0;
     int follow_up = 3;  // frames still to draw right away
@@ -457,6 +486,7 @@ int main(int argc, char** argv) {
       // ImGui reacts over several frames (hover, press, popup), so never sleep right after input.
       follow_up = got ? 3 : std::max(0, follow_up - 1);
       while (got) {
+        pinch.event(ev);
         if (!fr.touch.event(ev)) ImGui_ImplSDL3_ProcessEvent(&ev);
         bool close = ev.type == SDL_EVENT_QUIT ||
                      (ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && ev.window.windowID == SDL_GetWindowID(window)) ||

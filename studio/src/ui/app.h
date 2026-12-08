@@ -23,6 +23,7 @@
 #include "core/settings.h"
 #include "core/test_harness.h"
 #include "core/updates.h"
+#include "imgui.h"
 #include "nlohmann/json.hpp"
 
 struct SDL_Window;
@@ -41,6 +42,7 @@ struct AppOptions {
   bool open_settings = false; // --settings: open the settings dialog (screenshots)
   bool demo_deploy = false;  // --demo-deploy: run the SD install once the card is found (screenshots)
   bool show_activity = false; // --activity: open the activity log panel (screenshots)
+  bool raw_fullscreen = false; // --raw-fullscreen: open the first clip in the fullscreen player, window unchanged (screenshots)
 };
 
 struct RawAudioPcm {
@@ -245,6 +247,19 @@ class App {
   float col_x_ = 0, col_w_ = 0;  // the centered content column, screen space
   float settings_form_h_ = 0;
   bool narrow_ = false;          // column < 640 px: stack side-by-side layouts
+  bool bottom_nav_ = false;      // phone layout: app bar with the page title on top, tab icons at the bottom
+  float nav_h_ = 0;              // height of the bottom navigation (0 without it)
+  float nav_reserve_ = 0;        // what the footer leaves free for it
+  bool settings_dev_open_ = false, card_cfg_open_ = false;
+  int raw_panel_ = 0;            // RAW tab below the player: 0 Grade, 1 Clips, 2 Export, 3 Details
+  float content_scroll_y_ = -1;  // for the touch scroll indicator
+  Clock::time_point content_scrolled_at_{};
+  // Fullscreen player: overlay auto-hide, zoom and pan, and the window state to restore.
+  Clock::time_point raw_fs_touched_{};
+  float raw_fs_zoom_ = 1.f;
+  ImVec2 raw_fs_pan_{0, 0};
+  bool raw_fs_window_ = false;
+  bool raw_sidecar_open_ = false;
   bool compact_ = false;         // column < 470 px: phone-sized, single column everything
   int last_scrolled_tab_ = -1;   // tracks active tab to scroll horizontal tab bar into view
   uint64_t dismissed_outcome_ = 0;
@@ -257,6 +272,11 @@ class App {
 
   // ---- frame parts
   void draw_header();
+  void draw_app_bar();      // phone layout header
+  void draw_bottom_nav();   // phone layout tabs
+  // One source for the status shown in the header and the footer.
+  struct StatusLine { std::string text; ImU32 color; bool busy; };
+  StatusLine camera_status() const;
   void draw_demo_banner();
   void draw_footer();
   void draw_settings();
