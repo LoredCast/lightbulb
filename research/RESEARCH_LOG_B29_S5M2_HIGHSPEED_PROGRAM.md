@@ -12,7 +12,7 @@ This log closes the loop on B26/B27/B28: those found the gate and proved the add
 | 2 | Restore flash-attached burst speed to the no-flash ~9 fps | **Movable** `[PROVEN]` — two words; not measured on hardware |
 | 3 | Cut shutter release lag | **Partly** `[PROVEN]` — only the firmware-scheduled portion is patchable |
 | 4 | MF / AF-S / AF-C all at ~9 fps with flash | **Frame interval unified** `[PROVEN]`; AF-C gate unidentified `[UNKNOWN]` |
-| 5 | Break the 200-frame ceiling: hold fps, keep writing to the card, overflow into RAM, slow only at 80 % RAM | **Not movable under "no flash writes"** `[INFERRED, argued in §6]` |
+| 5 | Break the 200-frame ceiling: hold fps, keep writing to the card, overflow into RAM, slow only at 80 % RAM | **Possible in principle** `[INFERRED — §6, revised]`: create a second pool with `acre_mpf`, then wire it into the capture ring; high risk, research branch |
 | 6 | Keep the shoe protocol alive, HSS usable, camera never waits for recycle | **No patch needed** `[PROVEN]` — HSS is two integer compares; recycle waiting sits in the step timeouts |
 
 ## 2. The mechanism in one page
@@ -58,23 +58,48 @@ Metering math, frame-rate semantics and mode dispatch stay untouched, so:
 - `[PROVEN]` **Offline regression** — 17/17 for the patch tool (dry-run writes nothing, idempotent, unit bounds rejected, audit read-only).
 - `[UNKNOWN]` **Everything physical** — fps, black-frame count, sensor-release lag. The emulator has no flash/lens/shutter model (`still=0` in the log); no amount of re-running produces these.
 
-## 6. The ask we could not meet — 200 frames, RAM overflow, slow only at 80 %
+## 6. Ask 5 — 200 frames, RAM overflow, slow only at 80 % (revised the same day)
 
 The requirement is a behaviour, not an address: park overflow in RAM, keep writing to the card, and only give up speed when RAM hits 80 %.
 
-`[INFERRED]` Why this does not follow from a RAM patch:
+**Revision note.** An earlier version of this section called the ask "not doable". That was too strong. Re-doing the arithmetic and finding the RTOS memory-pool framework changed the verdict from *impossible* to *possible in principle, expensive and risky in practice*. The revision is recorded here rather than silently edited.
 
-1. The ceiling comes from a **still-frame buffer pool sized at init**, not from a counter compared against 200. "Park overflow in RAM" is already what the pool does; when it empties, the pipeline must slow down to card throughput.
-2. The arithmetic explains why: a RAW frame is ~30 MB, 9 fps is ~270 MB/s sustained. UHS-II sustained writes commonly land at 200–250 MB/s, so the pool is mandatory and will eventually empty.
-3. Enlarging the pool to "80 % of RAM" changes the **memory map**, i.e. an init-time configuration change — a flash write under this project's rules. Re-partitioning live memory between subsystems at runtime is not in the "a missed flash is acceptable" risk class; it is a corruption class.
-4. Therefore the honest options are: drop one fps step (6.7 fps keeps the card fed), shoot JPEG (one third the bytes), or accept the slowdown — which is the design's intended behaviour.
+`[PROVEN]` The arithmetic favours a bigger pool more than it first appeared:
 
-**What would overturn this** `[UNKNOWN]`:
+- a RAW frame is ~30 MB; 9 fps is ~270 MB/s, while UHS-II sustained writes commonly land at 200–250 MB/s.
+- the gap is a **rate deficit of 20–70 MB/s**, not "the card cannot write at all". So an extra 1 GB of pool buys roughly **15–50 s** of uninterrupted burst (`1000 MB ÷ 20…70 MB/s`). Enlarging the pool is a real lever, not a placebo.
 
-- the address where the still-frame pool is **sized** (an init constant or memory-map table), if it exists as a single tunable constant;
-- evidence from another vendor generation that the pool grows dynamically, which would make the above inference wrong.
+`[PROVEN]` The firmware already has the machinery to create a pool at runtime. Strings in the RTOS segment include:
 
-Either one would reopen ask 5. That is the single most useful hint we could receive.
+- `MemMngInitialize() ::acre_mpf error.`, `delete() ::rel_mpf error.`, `new() ::pget_mpf error. uiSize = %d`
+- i.e. the T-Kernel fixed-size memory-pool API: `acre_mpf` (create), `pget_mpf` (get a block), `rel_mpf` (return), `del_mpf` (delete). `acre_mpf` is callable at runtime.
+- plus buffer-bring-up self-test logs that are specific to still frames: `[2-2-1 START]Alloc for RAW`, `AllocCacheBufferDbl Test`, `SMU_AllocMemoryForReserve`.
+
+So "create another buffer pool in RAM" is not an invention — the framework exists for exactly that.
+
+`[INFERRED]` What it still takes, in ascending difficulty:
+
+1. **Create the pool** — call `acre_mpf` on a free region (200–400 MB, block size = one frame). Low difficulty: an existing API.
+2. **Wire it in** — this is the real work: the capture path must *get* frames from our pool and *return* them when the card write completes. That means locating the producer call site and the consumer/return site, guaranteeing the ISP/DMA writes into physically contiguous blocks (with the cache-maintenance helpers the image already contains), and swapping the ring management. This is a buffer-ring redesign, not a one-word patch.
+3. **Guard rails** — "80 % of RAM" does not exist as a concept in the firmware; a level would have to be defined and a reclamation policy built, and starvation of preview/encode/UI has to be prevented. That is the risk class above "a missed flash is acceptable".
+
+`[UNKNOWN]` Three probes, any one of which moves this forward:
+
+1. the `MemMngInitialize` **pool table** — pool id, block size, block count, area pointer. That answers "how big is the pool today" and sizes the new one.
+2. the `pget_mpf` / `rel_mpf` **call sites on the capture path** — who takes a frame, who gives it back. That is the wiring point.
+3. hardware numbers until the burst slows: frames × bytes × seconds gives today's pool depth. **Every enlargement design needs this input.**
+
+Suggested staging, so the risk stays bounded:
+
+| Level | What | Risk | Status |
+| :--- | :--- | :--- | :--- |
+| L0 | one fps step down (6.7 fps) keeps the card fed | none | available |
+| L1 | JPEG only, or accept the slowdown | none | available |
+| L2 | second pool wired into the pipeline | high (memory contention, cache coherency) | research branch; needs probes 1–2 |
+| L3 | "slow only at 80 % RAM" | very high (self-built water level + reclaim) | not recommended in a no-flash-writes project |
+
+This section is the one we most want argued with. If the pool table exists as plain data, L2 is a realistic project rather than a wish.
+
 
 ## 7. Acceptance matrix (hardware, ~30 minutes)
 
