@@ -2388,10 +2388,20 @@ void test_s5raw2_lj92_vdng() {
   }
 }
 
+void test_display_file_name() {
+  CHECK(lb::display_file_name("82DF-5E33%3ADATA%2FRAW006.BIN") == "RAW006.BIN");
+  CHECK(lb::display_file_name("primary%3ADownload%2FRAW001.BIN") == "RAW001.BIN");
+  CHECK(lb::display_file_name("RAW002.BIN") == "RAW002.BIN");
+  CHECK(lb::display_file_name("RAW%20003.BIN") == "RAW 003.BIN");
+  CHECK(lb::display_file_name("RAW004%2") == "RAW004%2");
+  CHECK(lb::display_file_name("50%") == "50%");
+}
+
 int main() {
   struct { const char* name; void (*fn)(); } tests[] = {
       {"activity log file and job details", test_log_and_jobs},
       {"sha256", test_sha256},
+      {"clip display names", test_display_file_name},
       {"updates from GitHub", test_updates},
       {"catalog", test_catalog},
       {"guardrails", test_guardrails},

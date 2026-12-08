@@ -83,10 +83,10 @@ bool PrimaryButton(const char* l, ImVec2 s, bool e, const char* w) {
   return styled_button(l, s, e, w, col::Accent, col::AccentHover, col::Black, 0);
 }
 bool SecondaryButton(const char* l, ImVec2 s, bool e, const char* w) {
-  return styled_button(l, s, e, w, IM_COL32(18, 18, 18, 255), IM_COL32(34, 34, 34, 255), col::Text, IM_COL32(44, 44, 44, 255));
+  return styled_button(l, s, e, w, col::Control, col::ControlHi, col::Text, IM_COL32(255, 255, 255, 22));
 }
 bool DangerButton(const char* l, ImVec2 s, bool e, const char* w) {
-  return styled_button(l, s, e, w, IM_COL32(18, 18, 18, 255), IM_COL32(48, 16, 18, 255), col::Bad, IM_COL32(80, 28, 30, 255));
+  return styled_button(l, s, e, w, col::Control, IM_COL32(64, 24, 26, 255), col::Bad, IM_COL32(255, 84, 89, 70));
 }
 
 bool LinkButton(const char* label) {
@@ -144,7 +144,7 @@ bool Check(const char* label, bool* on) {
   auto* dl = ImGui::GetWindowDrawList();
   ImVec2 a{p.x, p.y + (h - b) * 0.5f};
   bool hov = ImGui::IsItemHovered() || ImGui::IsItemFocused();
-  dl->AddRectFilled(a, {a.x + b, a.y + b}, *on ? col::Accent : IM_COL32(24, 24, 24, 255), 5 * sc);
+  dl->AddRectFilled(a, {a.x + b, a.y + b}, *on ? col::Accent : col::Control, 5 * sc);
   if (!*on) dl->AddRect(a, {a.x + b, a.y + b}, hov ? IM_COL32(120, 120, 120, 255) : IM_COL32(70, 70, 70, 255), 5 * sc);
   if (*on) {
     ImVec2 pts[3] = {{a.x + b * .24f, a.y + b * .52f}, {a.x + b * .43f, a.y + b * .70f}, {a.x + b * .77f, a.y + b * .32f}};
@@ -160,9 +160,11 @@ bool SwitchRow(const char* label, bool* on) {
   float sw = 36 * sc, sh = 20 * sc;
   float tw = w - sw - 16 * sc;
   float th = ImGui::CalcTextSize(label, nullptr, false, tw).y;
-  float h = std::max(th, 26 * sc);
+  float h = std::max(th, TouchUi() ? 44 * sc : 26 * sc);
   ImVec2 p = ImGui::GetCursorScreenPos();
+  ImGui::PushID(label);
   bool hit = ImGui::InvisibleButton("switch", {w, h});
+  ImGui::PopID();
   if (hit) *on = !*on;
   bool hov = ImGui::IsItemHovered() || ImGui::IsItemFocused();
   auto* dl = ImGui::GetWindowDrawList();
@@ -246,7 +248,7 @@ void Progress(float f, ImVec2 size, const char* overlay) {
 
 bool BeginCard(const char* id, ImVec2 size, bool highlight) {
   float sc = ImGui::GetStyle().FontScaleDpi;
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {20 * sc, 18 * sc});
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {18 * sc, 16 * sc});
   ImGui::PushStyleColor(ImGuiCol_Border, highlight ? accent_alpha(110) : col::Line);
   bool r = ImGui::BeginChild(id, size,
                              ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding |
@@ -296,8 +298,8 @@ bool Segmented(const char* id, const std::vector<const char*>& labels, int* curr
   std::vector<float> widths;
   float total = pad;
   for (auto* l : labels) { widths.push_back(ImGui::CalcTextSize(l).x + 28 * sc); total += widths.back() + pad; }
-  dl->AddRectFilled(start, {start.x + total, start.y + h + pad * 2}, IM_COL32(18, 18, 18, 255), 10 * sc);
-  dl->AddRect(start, {start.x + total, start.y + h + pad * 2}, IM_COL32(44, 44, 44, 255), 10 * sc);
+  dl->AddRectFilled(start, {start.x + total, start.y + h + pad * 2}, col::Control, 10 * sc);
+  dl->AddRect(start, {start.x + total, start.y + h + pad * 2}, col::Line, 10 * sc);
   bool changed = false;
   float x = start.x + pad;
   for (int i = 0; i < int(labels.size()); ++i) {
@@ -307,7 +309,7 @@ bool Segmented(const char* id, const std::vector<const char*>& labels, int* curr
     bool hov = ImGui::IsItemHovered();
     ImGui::PopID();
     bool sel = *current == i;
-    if (sel) dl->AddRectFilled({x, start.y + pad}, {x + widths[i], start.y + pad + h}, IM_COL32(44, 44, 44, 255), 8 * sc);
+    if (sel) dl->AddRectFilled({x, start.y + pad}, {x + widths[i], start.y + pad + h}, IM_COL32(70, 70, 76, 255), 8 * sc);
     ImVec2 ts = ImGui::CalcTextSize(labels[i]);
     dl->AddText({x + (widths[i] - ts.x) * 0.5f, start.y + pad + (h - ts.y) * 0.5f},
                 sel ? col::Text : (hov ? IM_COL32(200, 200, 200, 255) : col::TextDim), labels[i]);
@@ -346,6 +348,291 @@ float TextWidth(const char* text, float size) {
   float w = ImGui::CalcTextSize(text).x;
   ImGui::PopFont();
   return w;
+}
+
+// ---------------------------------------------------------------- icons and touch
+
+static bool g_force_touch = false;
+void ForceTouchUi(bool on) { g_force_touch = on; }
+
+bool TouchUi() {
+#ifdef __ANDROID__
+  return true;
+#else
+  return g_force_touch || ImGui::GetIO().MouseSource == ImGuiMouseSource_TouchScreen;
+#endif
+}
+
+float TouchSize(float desktop) {
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  return (TouchUi() ? std::max(48.f, desktop) : desktop) * sc;
+}
+
+void DrawIcon(ImDrawList* dl, Icon icon, ImVec2 c, float s, ImU32 col) {
+  float h = s * 0.5f;                       // half side
+  float t = std::max(1.2f, s * 0.085f);     // stroke
+  auto P = [&](float x, float y) { return ImVec2{c.x + x * h, c.y + y * h}; };  // -1..1 box
+  switch (icon) {
+    case Icon::None: break;
+    case Icon::Play: dl->AddTriangleFilled(P(-0.55f, -0.75f), P(0.75f, 0.f), P(-0.55f, 0.75f), col); break;
+    case Icon::Pause:
+      dl->AddRectFilled(P(-0.6f, -0.7f), P(-0.15f, 0.7f), col, s * 0.05f);
+      dl->AddRectFilled(P(0.15f, -0.7f), P(0.6f, 0.7f), col, s * 0.05f);
+      break;
+    case Icon::StepBack:
+      dl->AddRectFilled(P(-0.62f, -0.6f), P(-0.42f, 0.6f), col);
+      dl->AddTriangleFilled(P(0.55f, -0.6f), P(0.55f, 0.6f), P(-0.32f, 0.f), col);
+      break;
+    case Icon::StepFwd:
+      dl->AddRectFilled(P(0.42f, -0.6f), P(0.62f, 0.6f), col);
+      dl->AddTriangleFilled(P(-0.55f, -0.6f), P(0.32f, 0.f), P(-0.55f, 0.6f), col);
+      break;
+    case Icon::SkipBack:
+      dl->AddRectFilled(P(-0.75f, -0.6f), P(-0.57f, 0.6f), col);
+      dl->AddTriangleFilled(P(0.05f, -0.6f), P(0.05f, 0.6f), P(-0.52f, 0.f), col);
+      dl->AddTriangleFilled(P(0.7f, -0.6f), P(0.7f, 0.6f), P(0.1f, 0.f), col);
+      break;
+    case Icon::SkipFwd:
+      dl->AddRectFilled(P(0.57f, -0.6f), P(0.75f, 0.6f), col);
+      dl->AddTriangleFilled(P(-0.05f, -0.6f), P(0.52f, 0.f), P(-0.05f, 0.6f), col);
+      dl->AddTriangleFilled(P(-0.7f, -0.6f), P(-0.1f, 0.f), P(-0.7f, 0.6f), col);
+      break;
+    case Icon::Fullscreen:
+    case Icon::ExitFullscreen: {
+      float a = 0.72f, b = 0.3f;
+      for (int sx : {-1, 1})
+        for (int sy : {-1, 1}) {
+          if (icon == Icon::Fullscreen) {
+            ImVec2 pts[3] = {P(sx * a, sy * (a - b)), P(sx * a, sy * a), P(sx * (a - b), sy * a)};
+            dl->AddPolyline(pts, 3, col, 0, t);
+          } else {
+            float m = 0.2f;
+            ImVec2 pts[3] = {P(sx * m, sy * (m + b)), P(sx * m, sy * m), P(sx * (m + b), sy * m)};
+            dl->AddPolyline(pts, 3, col, 0, t);
+          }
+        }
+      break;
+    }
+    case Icon::Close:
+      dl->AddLine(P(-0.55f, -0.55f), P(0.55f, 0.55f), col, t);
+      dl->AddLine(P(-0.55f, 0.55f), P(0.55f, -0.55f), col, t);
+      break;
+    case Icon::Refresh: {
+      dl->PathArcTo(c, h * 0.62f, -2.6f, 2.2f, 20);
+      dl->PathStroke(col, 0, t);
+      ImVec2 e{c.x + std::cos(-2.6f) * h * 0.62f, c.y + std::sin(-2.6f) * h * 0.62f};
+      dl->AddTriangleFilled({e.x - h * 0.32f, e.y - h * 0.05f}, {e.x + h * 0.22f, e.y - h * 0.22f},
+                            {e.x + h * 0.02f, e.y + h * 0.32f}, col);
+      break;
+    }
+    case Icon::Copy:
+      dl->AddRect(P(-0.25f, -0.25f), P(0.7f, 0.7f), col, s * 0.06f, 0, t);
+      {
+        ImVec2 pts[3] = {P(-0.7f, 0.3f), P(-0.7f, -0.7f), P(0.3f, -0.7f)};
+        dl->AddPolyline(pts, 3, col, 0, t);
+      }
+      break;
+    case Icon::Download:
+      dl->AddLine(P(0.f, -0.75f), P(0.f, 0.25f), col, t);
+      {
+        ImVec2 a[3] = {P(-0.4f, -0.12f), P(0.f, 0.28f), P(0.4f, -0.12f)};
+        dl->AddPolyline(a, 3, col, 0, t);
+        ImVec2 b[4] = {P(-0.7f, 0.35f), P(-0.7f, 0.72f), P(0.7f, 0.72f), P(0.7f, 0.35f)};
+        dl->AddPolyline(b, 4, col, 0, t);
+      }
+      break;
+    case Icon::ChevronRight: {
+      ImVec2 pts[3] = {P(-0.2f, -0.5f), P(0.3f, 0.f), P(-0.2f, 0.5f)};
+      dl->AddPolyline(pts, 3, col, 0, t);
+      break;
+    }
+    case Icon::ChevronDown: {
+      ImVec2 pts[3] = {P(-0.5f, -0.2f), P(0.f, 0.3f), P(0.5f, -0.2f)};
+      dl->AddPolyline(pts, 3, col, 0, t);
+      break;
+    }
+    case Icon::Folder: {
+      ImVec2 pts[6] = {P(-0.75f, 0.6f), P(-0.75f, -0.6f), P(-0.2f, -0.6f), P(0.f, -0.38f), P(0.75f, -0.38f), P(0.75f, 0.6f)};
+      dl->AddPolyline(pts, 6, col, ImDrawFlags_Closed, t);
+      break;
+    }
+    case Icon::Gear: {
+      for (int i = 0; i < 8; ++i) {
+        float a = float(i) * 3.14159265f / 4.f;
+        ImVec2 d{std::cos(a), std::sin(a)};
+        dl->AddLine({c.x + d.x * h * 0.5f, c.y + d.y * h * 0.5f}, {c.x + d.x * h * 0.82f, c.y + d.y * h * 0.82f}, col, t * 1.5f);
+      }
+      dl->AddCircle(c, h * 0.5f, col, 20, t);
+      dl->AddCircle(c, h * 0.18f, col, 12, t);
+      break;
+    }
+    case Icon::Card: {
+      ImVec2 pts[5] = {P(-0.6f, -0.78f), P(0.3f, -0.78f), P(0.6f, -0.48f), P(0.6f, 0.78f), P(-0.6f, 0.78f)};
+      dl->AddPolyline(pts, 5, col, ImDrawFlags_Closed, t);
+      for (float x : {-0.3f, -0.05f, 0.2f}) dl->AddLine(P(x, -0.55f), P(x, -0.25f), col, t);
+      break;
+    }
+    case Icon::Camera:
+      dl->AddRect(P(-0.8f, -0.42f), P(0.8f, 0.62f), col, s * 0.08f, 0, t);
+      dl->AddLine(P(-0.3f, -0.42f), P(-0.18f, -0.65f), col, t);
+      dl->AddLine(P(-0.18f, -0.65f), P(0.18f, -0.65f), col, t);
+      dl->AddLine(P(0.18f, -0.65f), P(0.3f, -0.42f), col, t);
+      dl->AddCircle(P(0.f, 0.1f), h * 0.3f, col, 16, t);
+      break;
+    case Icon::Sliders:
+      for (int i = 0; i < 3; ++i) {
+        float y = -0.55f + 0.55f * float(i);
+        float k = i == 1 ? 0.3f : -0.3f;
+        dl->AddLine(P(-0.75f, y), P(0.75f, y), col, t);
+        dl->AddCircleFilled(P(k, y), h * 0.17f, col);
+      }
+      break;
+    case Icon::Film:
+      dl->AddRect(P(-0.8f, -0.6f), P(0.8f, 0.6f), col, s * 0.06f, 0, t);
+      dl->AddTriangleFilled(P(-0.22f, -0.3f), P(0.32f, 0.f), P(-0.22f, 0.3f), col);
+      break;
+    case Icon::Pulse: {
+      ImVec2 pts[6] = {P(-0.8f, 0.05f), P(-0.35f, 0.05f), P(-0.15f, -0.55f), P(0.15f, 0.6f), P(0.35f, 0.05f), P(0.8f, 0.05f)};
+      dl->AddPolyline(pts, 6, col, 0, t);
+      break;
+    }
+    case Icon::Flask: {
+      ImVec2 pts[6] = {P(-0.22f, -0.75f), P(-0.22f, -0.15f), P(-0.65f, 0.72f), P(0.65f, 0.72f), P(0.22f, -0.15f), P(0.22f, -0.75f)};
+      dl->AddPolyline(pts, 6, col, 0, t);
+      dl->AddLine(P(-0.35f, -0.75f), P(0.35f, -0.75f), col, t);
+      break;
+    }
+    case Icon::VolumeOn:
+    case Icon::VolumeOff: {
+      ImVec2 body[6] = {P(-0.75f, -0.25f), P(-0.4f, -0.25f), P(0.f, -0.65f), P(0.f, 0.65f), P(-0.4f, 0.25f), P(-0.75f, 0.25f)};
+      dl->AddConvexPolyFilled(body, 6, col);
+      if (icon == Icon::VolumeOn) {
+        dl->PathArcTo(P(0.05f, 0.f), h * 0.4f, -0.8f, 0.8f, 10);
+        dl->PathStroke(col, 0, t);
+        dl->PathArcTo(P(0.05f, 0.f), h * 0.72f, -0.8f, 0.8f, 12);
+        dl->PathStroke(col, 0, t);
+      } else {
+        dl->AddLine(P(0.25f, -0.3f), P(0.8f, 0.3f), col, t);
+        dl->AddLine(P(0.25f, 0.3f), P(0.8f, -0.3f), col, t);
+      }
+      break;
+    }
+  }
+}
+
+bool IconButton(const char* id, Icon icon, const char* tooltip, float side, bool active) {
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  float d = side > 0 ? side : TouchSize(ImGui::GetFrameHeight() / sc);
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  bool hit = ImGui::InvisibleButton(id, {d, d});
+  bool hov = ImGui::IsItemHovered(), down = ImGui::IsItemActive(), focus = ImGui::IsItemFocused();
+  auto* dl = ImGui::GetWindowDrawList();
+  if (active || down || hov || focus)
+    dl->AddRectFilled(p, {p.x + d, p.y + d}, down ? IM_COL32(56, 56, 60, 255) : active ? IM_COL32(44, 44, 48, 255) : IM_COL32(36, 36, 40, 255), 10 * sc);
+  if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+  DrawIcon(dl, icon, {p.x + d * 0.5f, p.y + d * 0.5f}, std::min(d * 0.5f, 20 * sc), hov || active ? col::Text : IM_COL32(200, 200, 204, 255));
+  if (tooltip && hov) Tooltip("%s", tooltip);
+  return hit;
+}
+
+bool LinkButton(const char* label, Icon icon) {
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  float is = ImGui::GetTextLineHeight() * 0.9f;
+  float gap = 6 * sc;
+  ImVec2 ts = ImGui::CalcTextSize(label, ImGui::FindRenderedTextEnd(label));
+  float h = std::max(ImGui::GetFrameHeight(), TouchUi() ? 40 * sc : 0.f);
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  bool hit = ImGui::InvisibleButton(label, {is + gap + ts.x + 4 * sc, h});
+  bool hov = ImGui::IsItemHovered();
+  auto* dl = ImGui::GetWindowDrawList();
+  ImU32 c = hov ? col::AccentHover : col::Accent;
+  DrawIcon(dl, icon, {p.x + is * 0.5f, p.y + h * 0.5f}, is, c);
+  ImGui::PushFont(fonts().bold, 0.f);
+  dl->AddText({p.x + is + gap, p.y + (h - ts.y) * 0.5f}, c, label, ImGui::FindRenderedTextEnd(label));
+  ImGui::PopFont();
+  if (hov) {
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    float uy = p.y + (h + ts.y) * 0.5f;
+    dl->AddLine({p.x + is + gap, uy}, {p.x + is + gap + ts.x, uy}, c);
+  }
+  return hit;
+}
+
+float PillWidth(const char* text) {
+  ImGui::PushFont(fonts().bold, size::Small);
+  float w = ImGui::CalcTextSize(text).x + 16 * ImGui::GetStyle().FontScaleDpi;
+  ImGui::PopFont();
+  return w;
+}
+
+void Pill(const char* text, ImU32 color) {
+  ImGui::PushFont(fonts().bold, size::Small);
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  ImVec2 ts = ImGui::CalcTextSize(text);
+  float ph = ts.y + 6 * sc, pw = ts.x + 16 * sc;
+  float line = std::max(ImGui::GetTextLineHeight(), ph);
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  float y = p.y + (line - ph) * 0.5f;
+  auto* dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled({p.x, y}, {p.x + pw, y + ph}, (color & 0x00FFFFFF) | (40u << 24), ph * 0.5f);
+  dl->AddText({p.x + 8 * sc, y + 3 * sc}, color, text);
+  ImGui::Dummy({pw, line});
+  ImGui::PopFont();
+}
+
+bool DisclosureRow(const char* label, bool* open) {
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  float w = ImGui::GetContentRegionAvail().x;
+  float h = TouchSize(40);
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  ImGui::PushID(label);
+  if (ImGui::InvisibleButton("row", {w, h})) *open = !*open;
+  ImGui::PopID();
+  bool hov = ImGui::IsItemHovered();
+  auto* dl = ImGui::GetWindowDrawList();
+  if (hov) dl->AddRectFilled(p, {p.x + w, p.y + h}, IM_COL32(255, 255, 255, 10), 8 * sc);
+  ImGui::PushFont(fonts().bold, 0.f);
+  float th = ImGui::GetTextLineHeight();
+  dl->AddText({p.x, p.y + (h - th) * 0.5f}, col::Text, label);
+  ImGui::PopFont();
+  DrawIcon(dl, *open ? Icon::ChevronDown : Icon::ChevronRight, {p.x + w - 12 * sc, p.y + h * 0.5f}, 14 * sc, col::TextDim);
+  if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+  return *open;
+}
+
+static float g_pinch_mul = 1.f;
+static ImVec2 g_pinch_center{};
+static bool g_pinch = false;
+void FeedPinch(float mul, ImVec2 center) {
+  g_pinch_mul *= mul;
+  g_pinch_center = center;
+  g_pinch = true;
+}
+bool TakePinch(float* mul, ImVec2* center) {
+  if (!g_pinch) return false;
+  *mul = g_pinch_mul;
+  *center = g_pinch_center;
+  g_pinch_mul = 1.f;
+  g_pinch = false;
+  return true;
+}
+
+std::string Ellipsize(const char* text, float max_w) {
+  std::string s = text;
+  if (ImGui::CalcTextSize(s.c_str()).x <= max_w) return s;
+  float dots = ImGui::CalcTextSize("...").x;
+  while (!s.empty() && ImGui::CalcTextSize(s.c_str()).x + dots > max_w) {
+    s.pop_back();
+    while (!s.empty() && (static_cast<unsigned char>(s.back()) & 0xC0) == 0x80) s.pop_back();  // whole UTF-8 characters
+  }
+  while (!s.empty() && s.back() == ' ') s.pop_back();
+  return s.empty() ? std::string() : s + "...";
+}
+
+static bool g_title_in_bar = false;
+void SetPageTitleInBar(bool in_bar) { g_title_in_bar = in_bar; }
+void PageTitle(const char* text) {
+  if (!g_title_in_bar) Hero(text);
 }
 
 void VSpace(float px) { ImGui::Dummy({1, px * ImGui::GetStyle().FontScaleDpi}); }

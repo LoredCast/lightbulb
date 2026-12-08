@@ -21,6 +21,7 @@
 #include "core/sha256.h"
 #include "core/support_bundle.h"
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "platform/platform.h"
 #include "platform/usb/usb.h"
 #ifdef __ANDROID__
@@ -124,6 +125,7 @@ bool App::go_back() {
     back_pressed_ = true;  // the open dialog handles it like Esc
     return true;
   }
+  if (raw_fullscreen_) { raw_fullscreen_ = false; return true; }
   if (show_activity_) { show_activity_ = false; return true; }
   if (tab_ != TabSd) { go_to_tab(TabSd); return true; }
   return false;
@@ -191,7 +193,9 @@ bool App::animating() const {
   return busy() || net_.view().user_work ||
          (tab_ == TabSd && !cards_scanned_) ||
          (tab_ == TabRaw && (raw_playing_ || raw_loading_)) ||
-         (tab_ == TabStart && !cam_checked_);
+         (tab_ == TabStart && !cam_checked_) ||
+         (raw_fullscreen_ && Clock::now() - raw_fs_touched_ < 4s) ||
+         (TouchUi() && Clock::now() - content_scrolled_at_ < 2s);
 }
 
 fs::path App::helper_script() const {
@@ -264,7 +268,11 @@ void App::frame() {
                    (tab_ == TabPatches && patch_target_ == 1) || (tab_ == TabDiag && diag_tab_ == 1);
     if (need_sd && !scanning_ && now - last_scan_ > 2s) scan_cards(true);
     auto period = !cam_connected_ ? 5s : (tab_ == TabPatches ? 4s : 2s);
-    if (tab_ != TabSd && !polling_ && now - last_poll_ > period) poll_camera();
+    bool may_poll = tab_ != TabSd;
+#ifndef __ANDROID__
+    may_poll = may_poll || !cam_checked_;  // one first check, so the header never claims to be checking forever
+#endif
+    if (may_poll && !polling_ && now - last_poll_ > period) poll_camera();
   }
 
   if (settings_.auto_update && !opt_.force_demo && !checking_updates_ && (!updates_checked_ || now - last_update_check_ > 6h))
@@ -289,7 +297,15 @@ void App::frame() {
     col_x_ = inner_x + std::max(0.f, (inner_w - reserve - col_w_) * 0.5f);
     narrow_ = col_w_ < 640 * s0;
     compact_ = col_w_ < 470 * s0;
+#ifdef __ANDROID__
+    bottom_nav_ = true;
+#else
+    bottom_nav_ = compact_;
+#endif
+    nav_h_ = bottom_nav_ ? 66 * s0 : 0;
+    nav_reserve_ = bottom_nav_ ? nav_h_ - (narrow_ ? 8 * s0 : 14 * s0) + 6 * s0 : 0;
   }
+  SetPageTitleInBar(bottom_nav_);
   ImGui::SetNextWindowPos(vp->WorkPos);
   ImGui::SetNextWindowSize(vp->WorkSize);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {margin, narrow_ ? 8 * s0 : 14 * s0});
@@ -307,7 +323,8 @@ void App::frame() {
     if (ImGui::IsKeyPressed(ImGuiKey_Comma, false)) open_settings();
   }
 
-  draw_header();
+  if (bottom_nav_) draw_app_bar();
+  else draw_header();
   if (settings_.demo_mode) draw_demo_banner();
   draw_update_bar();
 
@@ -315,10 +332,29 @@ void App::frame() {
   float drawer_h = std::min(190 * sc, vp->WorkSize.y * 0.3f);
   // The footer's height is measured (last pass), so header + content + footer fit exactly
   // and the window itself never scrolls.
-  float footer_h = (footer_row_h_ > 0 ? footer_row_h_ : 58 * sc) + (show_activity_ ? drawer_h : 0);
+  float footer_h = (footer_row_h_ > 0 ? footer_row_h_ : 58 * sc) + (show_activity_ ? drawer_h : 0) + nav_reserve_;
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
   ImGui::PushID(tab_);  // each tab keeps its own scroll position
+  // With a finger: a thin overlay scroll indicator that shows while the page moves, then fades.
+  bool touch = TouchUi();
+  if (touch) {
+    float since = std::chrono::duration<float>(Clock::now() - content_scrolled_at_).count();
+    int a = since < 0.8f ? 90 : since < 1.6f ? int(90 * (1.6f - since) / 0.8f) : 0;
+    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 4 * sc);
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, IM_COL32(255, 255, 255, a));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, IM_COL32(255, 255, 255, a));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive, IM_COL32(255, 255, 255, a));
+  }
   ImGui::BeginChild("##content", {0, -footer_h}, ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+  if (touch) {
+    ImGui::PopStyleColor(3);
+    ImGui::PopStyleVar();
+    float sy = ImGui::GetScrollY();
+    if (std::fabs(sy - content_scroll_y_) > 0.5f) {
+      if (content_scroll_y_ >= 0) content_scrolled_at_ = Clock::now();
+      content_scroll_y_ = sy;
+    }
+  }
   ImGui::PopStyleVar();
   float colw = col_w_;
   // Absolute x so the column never shifts when the scrollbar appears.
@@ -343,6 +379,7 @@ void App::frame() {
   float content_bottom = ImGui::GetItemRectMax().y;
 
   draw_footer();
+  if (bottom_nav_) draw_bottom_nav();
   if (float need = std::ceil(footer_row_bottom_ - content_bottom); need > 0 && std::fabs(need - footer_row_h_) > 0.5f) {
     footer_row_h_ = need;
     relayout_ = true;
@@ -351,6 +388,10 @@ void App::frame() {
   draw_preview_popup();
   draw_confirm();
   if (raw_fullscreen_) draw_raw_fullscreen();
+  if (!raw_fullscreen_ && raw_fs_window_) {
+    if (SDL_Window* w = SDL_GL_GetCurrentWindow()) SDL_SetWindowFullscreen(w, false);
+    raw_fs_window_ = false;
+  }
   back_pressed_ = false;
   ImGui::End();
 }
@@ -380,13 +421,9 @@ void App::draw_header() {
   float tab_gap = 28 * sc;
   float tabs_w = tab_text_w() + tab_gap * float(tabs.size() - 1);
 
-  std::string pill;
-  ImU32 pill_col;
-  if (!cam_checked_) { pill = "Checking camera"; pill_col = col::TextDim; }
-  else if (!cam_connected_) { pill = "No camera"; pill_col = col::TextFaint; }
-  else if (!cam_.pre.ok) { pill = "Unsupported"; pill_col = col::Bad; }
-  else if (cam_.os_running) { pill = "Lightbulb running"; pill_col = col::Ok; }
-  else { pill = "Camera ready"; pill_col = col::Ok; }
+  StatusLine cs = camera_status();
+  std::string pill = cs.text;
+  ImU32 pill_col = cs.color;
   const char* settings_label = "Settings";
   float btn_w = ButtonWidth(settings_label);
   float dot_w = 9 * sc;
@@ -495,8 +532,8 @@ void App::draw_header() {
     ImGui::EndChild();
     // Subtle edge fades indicate horizontal scrollability without clutter
     float fade_w = 24 * sc;
-    ImU32 bg_solid = IM_COL32(0, 0, 0, 235);
-    ImU32 bg_clear = IM_COL32(0, 0, 0, 0);
+    ImU32 bg_solid = (col::Canvas & 0x00FFFFFF) | (235u << 24);
+    ImU32 bg_clear = col::Canvas & 0x00FFFFFF;
     if (sx > 1.0f) {
       dl->AddRectFilledMultiColor(tabs_pos, {tabs_pos.x + fade_w, tabs_pos.y + row2_h},
                                   bg_solid, bg_clear, bg_clear, bg_solid);
@@ -517,6 +554,123 @@ void App::draw_header() {
   ImVec2 wp = ImGui::GetWindowPos();
   dl->AddLine({wp.x, ly}, {wp.x + ImGui::GetWindowWidth(), ly}, col::Line);
   VSpace(narrow_ ? 8 : 12);
+}
+
+App::StatusLine App::camera_status() const {
+  if (!cam_checked_ && polling_) return {"Checking camera", col::TextDim, true};
+  if (!cam_checked_) return {"Camera not checked", col::TextFaint, false};
+  if (!cam_connected_) return {"No camera", col::TextFaint, false};
+  if (!cam_.pre.ok) return {"Unsupported", col::Bad, false};
+  if (cam_.os_running) return {"Lightbulb running", col::Ok, false};
+  return {"Camera ready", col::Ok, false};
+}
+
+namespace {
+struct NavItem { const char* label; const char* title; Icon icon; };
+constexpr NavItem kNav[] = {
+    {"Card", "SD card", Icon::Card},       {"Camera", "Camera", Icon::Camera},
+    {"Patches", "Patches", Icon::Sliders}, {"RAW", "RAW video", Icon::Film},
+    {"Diag", "Diagnostics", Icon::Pulse},  {"Tests", "Stability testing", Icon::Flask},
+};
+}  // namespace
+
+// Phone layout: one row with the page title, the camera status and Settings. The tabs sit at the bottom.
+void App::draw_app_bar() {
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  auto* dl = ImGui::GetWindowDrawList();
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  float W = ImGui::GetContentRegionAvail().x;
+  float ib = 44 * sc;
+  float h = 48 * sc;
+  float close_w = 0;
+#if defined(__linux__) && !defined(__ANDROID__)
+  close_w = ib + 4 * sc;
+#endif
+  float right = p.x + W;
+  float y = p.y + (h - ib) * 0.5f;
+
+  ImGui::SetCursorScreenPos({right - close_w - ib, y});
+  if (IconButton("##settings", Icon::Gear, "Settings (Ctrl+,)", ib)) open_settings();
+  if (close_w > 0) {
+    ImGui::SetCursorScreenPos({right - ib, y});
+    if (IconButton("##close", Icon::Close, "Close window (Ctrl+Q)", ib)) close_clicked_ = true;
+  }
+
+  const char* title = kNav[std::clamp(tab_, 0, int(std::size(kNav)) - 1)].title;
+  ImGui::PushFont(fonts().bold, size::Title);
+  float title_w = ImGui::CalcTextSize(title).x;
+  float th = ImGui::GetTextLineHeight();
+  dl->AddText({p.x, p.y + (h - th) * 0.5f}, col::Text, title);
+  ImGui::PopFont();
+
+  // Camera status: a dot, with its words when they fit. Tapping it opens the Camera tab.
+  StatusLine cs = camera_status();
+  ImGui::PushFont(fonts().body, size::Small);
+  float tw = ImGui::CalcTextSize(cs.text.c_str()).x;
+  float dot = 10 * sc;
+  float room = (right - close_w - ib - 6 * sc) - (p.x + title_w + 16 * sc);
+  bool words = room >= dot + 8 * sc + tw + 16 * sc;
+  float chip_w = words ? dot + 8 * sc + tw + 20 * sc : ib;
+  float cx = right - close_w - ib - 4 * sc - chip_w;
+  ImGui::SetCursorScreenPos({cx, y});
+  if (ImGui::InvisibleButton("##status", {chip_w, ib})) go_to_tab(TabStart);
+  if (ImGui::IsItemHovered()) Tooltip("%s%s%s", cs.text.c_str(), cam_error_.empty() ? "" : "\n", cam_error_.c_str());
+  float mid = y + ib * 0.5f;
+  float dx = words ? cx + 10 * sc + dot * 0.5f : cx + ib * 0.5f;
+  if (cs.busy) {
+    float t = float(ImGui::GetTime()) * 6.f;
+    dl->PathArcTo({dx, mid}, dot * 0.5f, t, t + 4.4f, 16);
+    dl->PathStroke(col::TextDim, 0, 2 * sc);
+  } else {
+    dl->AddCircleFilled({dx, mid}, dot * 0.5f, cs.color);
+  }
+  if (words) dl->AddText({dx + dot * 0.5f + 8 * sc, mid - ImGui::GetTextLineHeight() * 0.5f}, cam_connected_ ? col::Text : col::TextDim, cs.text.c_str());
+  ImGui::PopFont();
+
+  ImGui::SetCursorScreenPos({p.x, p.y + h + 4 * sc});
+  float ly = ImGui::GetCursorScreenPos().y;
+  ImVec2 wp = ImGui::GetWindowPos();
+  dl->AddLine({wp.x, ly}, {wp.x + ImGui::GetWindowWidth(), ly}, col::Line);
+  VSpace(10);
+}
+
+// Phone layout: tabs as icons with short labels at the bottom of the screen.
+void App::draw_bottom_nav() {
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  ImVec2 wp = ImGui::GetWindowPos();
+  float ww = ImGui::GetWindowWidth(), wh = ImGui::GetWindowHeight();
+  float y0 = wp.y + wh - nav_h_;
+  auto* dl = ImGui::GetWindowDrawList();
+  dl->PushClipRect(wp, {wp.x + ww, wp.y + wh}, false);
+  dl->AddRectFilled({wp.x, y0}, {wp.x + ww, wp.y + wh}, col::Surface);
+  dl->AddLine({wp.x, y0}, {wp.x + ww, y0}, col::Line);
+  int n = settings_.show_stability_testing ? 6 : 5;
+  float cw = std::min(ww / float(n), 120 * sc);
+  float x0 = wp.x + (ww - cw * float(n)) * 0.5f;
+  bool touch = TouchUi();
+  for (int i = 0; i < n; ++i) {
+    float x = x0 + cw * float(i);
+    ImGui::SetCursorScreenPos({x, y0});
+    ImGui::PushID(i);
+    // On release with a finger, so a swipe that starts on the bar does not switch tabs.
+    if (ImGui::InvisibleButton("##nav", {cw, nav_h_}, touch ? ImGuiButtonFlags(ImGuiButtonFlags_None) : ImGuiButtonFlags(ImGuiButtonFlags_PressedOnClick)))
+      go_to_tab(i);
+    bool hov = ImGui::IsItemHovered();
+    ImGui::PopID();
+    bool sel = tab_ == i;
+    float cx = x + cw * 0.5f;
+    float iy = y0 + 22 * sc;
+    float pw = std::min(28 * sc, cw * 0.5f - 6 * sc);
+    if (sel) dl->AddRectFilled({cx - pw, iy - 14 * sc}, {cx + pw, iy + 14 * sc}, accent_alpha(46), 14 * sc);
+    else if (hov) dl->AddRectFilled({cx - pw, iy - 14 * sc}, {cx + pw, iy + 14 * sc}, IM_COL32(255, 255, 255, 14), 14 * sc);
+    ImU32 c = sel ? col::Text : col::TextDim;
+    DrawIcon(dl, kNav[i].icon, {cx, iy}, 20 * sc, c);
+    ImGui::PushFont(sel ? fonts().bold : fonts().body, 12.f);
+    ImVec2 ts = ImGui::CalcTextSize(kNav[i].label);
+    dl->AddText({cx - ts.x * 0.5f, iy + 18 * sc}, c, kNav[i].label);
+    ImGui::PopFont();
+  }
+  dl->PopClipRect();
 }
 
 void App::draw_demo_banner() {
@@ -618,7 +772,8 @@ void App::draw_footer() {
       ImGui::SameLine(0, 16 * sc);
       if (SecondaryButton("Cancel")) jobs_.cancel();
     }
-  } else if (oc && oc->seq != dismissed_outcome_ && (!oc->ok || Clock::now() - outcome_seen_ < 8s)) {
+  } else if (oc && oc->seq != dismissed_outcome_ && !(oc->ok && oc->title == "Looking for SD cards") &&
+             (!oc->ok || Clock::now() - outcome_seen_ < 5s)) {
     Dot(oc->ok ? col::Ok : col::Bad, 5);
     ImGui::SameLine(0, 10 * sc);
     std::string first = oc->message.substr(0, oc->message.find('\n'));
@@ -631,20 +786,28 @@ void App::draw_footer() {
       if (oc->ok) dismissed_outcome_ = oc->seq;
       else copy_text(oc->details(), "error");
     }
+    float dw = 0;
     // Room permitting: Copy (failures only) and Dismiss. Measure both before drawing either.
     const char* copy_lbl = just_copied ? "Copied" : "Copy";
-    float cw = oc->ok ? 0.f : ImGui::CalcTextSize(copy_lbl).x + 14 * sc;
-    float dw = ImGui::CalcTextSize("Dismiss").x;
+    float cw = oc->ok ? 0.f : ImGui::CalcTextSize(copy_lbl).x + 34 * sc;
     if (!oc->ok && ImGui::GetItemRectMax().x + cw <= row_sx + left_max) {
       ImGui::SameLine(0, 14 * sc);
       ImGui::AlignTextToFramePadding();
-      if (LinkButton(copy_lbl)) copy_text(oc->details(), "error");
+      if (LinkButton(copy_lbl, Icon::Copy)) copy_text(oc->details(), "error");
     }
-    if (ImGui::GetItemRectMax().x + 14 * sc + dw <= row_sx + left_max) {
-      ImGui::SameLine(0, 14 * sc);
-      ImGui::AlignTextToFramePadding();
-      if (LinkButton("Dismiss")) dismissed_outcome_ = oc->seq;
+    // Successes go away by themselves; failures stay until dismissed.
+    if (!oc->ok && ImGui::GetItemRectMax().x + 14 * sc + dw + 24 * sc <= row_sx + left_max) {
+      ImGui::SameLine(0, 10 * sc);
+      if (IconButton("##dismiss", Icon::Close, "Dismiss", fh)) dismissed_outcome_ = oc->seq;
     }
+  } else if (tab_ == TabSd && scanning_ && !cards_scanned_) {
+    Spinner(7);
+    ImGui::SameLine(0, 10 * sc);
+    clipped_text("Looking for cards", col::TextDim);
+  } else if (camera_status().busy && tab_ != TabSd) {
+    Spinner(7);
+    ImGui::SameLine(0, 10 * sc);
+    clipped_text("Checking camera", col::TextDim);
   } else {
     // Subtle hollow ring so "Ready" never looks like the disconnected "No camera" dot
     ImVec2 rp = ImGui::GetCursorScreenPos();
@@ -689,7 +852,7 @@ void App::draw_activity() {
     }
 #endif
   }
-  ImGui::BeginChild("##activity", {0, 0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+  ImGui::BeginChild("##activity", {0, -nav_reserve_}, ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
   ImGui::PushFont(fonts().mono, size::Small);
   uint64_t ver = ActivityLog::get().version();
   bool log_changed = ver != activity_ver_;
@@ -738,40 +901,19 @@ void App::draw_settings() {
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 18 * sc);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.f);
   if (ImGui::BeginPopupModal("Settings", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollbar)) {
-    // Header row with top-right dismiss button
-    float title_y = ImGui::GetCursorPosY();
+    // One way out: Done at the bottom (or Esc / Back). Changes apply as they are made.
     Title("Settings");
-    {
-      float fh = ImGui::GetFrameHeight();
-      ImGui::SameLine();
-      ImGui::SetCursorPosY(title_y);
-      RightAlign(fh);
-      ImVec2 cp = ImGui::GetCursorScreenPos();
-      if (ImGui::InvisibleButton("##settings_close", {fh, fh})) {
-        commit_settings_fields();
-        show_settings_ = false;
-        ImGui::CloseCurrentPopup();
-      }
-      bool hov = ImGui::IsItemHovered();
-      auto* sdl = ImGui::GetWindowDrawList();
-      if (hov) sdl->AddRectFilled(cp, {cp.x + fh, cp.y + fh}, col::SurfaceHi, 8 * sc);
-      ImVec2 m{cp.x + fh * 0.5f, cp.y + fh * 0.5f};
-      float r = 5.0f * sc;
-      sdl->AddLine({m.x - r, m.y - r}, {m.x + r, m.y + r}, hov ? col::Text : col::TextDim, 1.8f * sc);
-      sdl->AddLine({m.x - r, m.y + r}, {m.x + r, m.y - r}, hov ? col::Text : col::TextDim, 1.8f * sc);
-      if (hov) Tooltip("Close Settings (Esc)");
-    }
     VSpace(8);
     // Form scrolls inside a child so Close/Done stay pinned even when Developer expands.
     const ImGuiStyle& st = ImGui::GetStyle();
-    float footer_h = ImGui::GetFrameHeight() + (tight ? 10 : 18) * sc + st.ItemSpacing.y;
+    float footer_h = std::max(ImGui::GetFrameHeight(), TouchUi() ? 48 * sc : 0.f) + (tight ? 10 : 18) * sc + st.ItemSpacing.y;
     float max_form = std::max(160 * sc, vps.y - 48 * sc - st.WindowPadding.y * 2 - ImGui::GetCursorPosY() - footer_h);
     float form_h = settings_form_h_ > 0 ? std::min(settings_form_h_ + 12 * sc, max_form) : max_form;
     ImGui::BeginChild("##settings_form", {0, form_h}, ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
 
     SectionLabel("CAMERA AND BUILD");
     bool demo = settings_.demo_mode;
-    if (Check("Demo mode", &demo)) set_demo_mode(demo);
+    if (SwitchRow("Demo mode", &demo)) set_demo_mode(demo);
     TextSmallWrappedDim("Simulates the camera and an SD card so you can try everything safely.");
     VSpace(8);
 #ifndef __ANDROID__
@@ -857,10 +999,13 @@ void App::draw_settings() {
     draw_update_settings();
     VSpace(10);
 
-    if (ImGui::CollapsingHeader("Developer")) {
+    ImVec2 sep = ImGui::GetCursorScreenPos();
+    ImGui::GetWindowDrawList()->AddLine(sep, {sep.x + ImGui::GetContentRegionAvail().x, sep.y}, col::Line);
+    VSpace(2);
+    if (DisclosureRow("Developer", &settings_dev_open_)) {
       VSpace(4);
       bool show_st = settings_.show_stability_testing;
-      if (Check("Show Stability testing tab", &show_st)) {
+      if (SwitchRow("Show Stability testing tab", &show_st)) {
         settings_.show_stability_testing = show_st;
         if (!show_st && tab_ == TabDev) go_to_tab(TabSd);
         save_settings();
@@ -885,7 +1030,7 @@ void App::draw_settings() {
       if (platform::native_usb_available()) {
         VSpace(4);
         bool py = settings_.python_usb;
-        if (Check("Use the Python USB helper instead", &py)) {
+        if (SwitchRow("Use the Python USB helper instead", &py)) {
           settings_.python_usb = py;
           save_settings();
           reset_camera();
@@ -900,12 +1045,13 @@ void App::draw_settings() {
 
     VSpace(tight ? 10 : 18);
     float w = std::min(130 * sc, (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::max(0.f, (TouchUi() ? 48 * sc : ImGui::GetFrameHeight()) - ImGui::GetFontSize()) * 0.5f);
     TextSmallDim("Changes apply right away.");
     ImGui::SameLine();
     RightAlign(w);
     bool esc = ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemActive() && !combo_was_open &&
                ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows | ImGuiFocusedFlags_NoPopupHierarchy);
-    if (PrimaryButton("Done", {w, 0}) || esc || (back_pressed_ && !combo_open)) {
+    if (PrimaryButton("Done", {w, TouchUi() ? 48 * sc : 0}) || esc || (back_pressed_ && !combo_open)) {
       commit_settings_fields();
       show_settings_ = false;
       ImGui::CloseCurrentPopup();

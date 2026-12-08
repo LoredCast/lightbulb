@@ -148,7 +148,7 @@ void App::draw_update_bar() {
 void App::draw_update_settings() {
   SectionLabel("UPDATES");
   bool on = settings_.auto_update;
-  if (Check("Check GitHub for updates", &on)) {
+  if (SwitchRow("Check GitHub for updates", &on)) {
     settings_.auto_update = on;
     if (on) updates_checked_ = false;
     save_settings();

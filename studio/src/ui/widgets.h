@@ -47,6 +47,40 @@ bool SegmentedTabs(const char* id, const std::vector<const char*>& labels, int* 
 bool Segmented(const char* id, const std::vector<const char*>& labels, int* current);
 float RightAlign(float width);  // moves the cursor so `width` ends at the right edge
 
+// Vector icons, drawn with lines and shapes so they stay crisp at any scale.
+enum class Icon {
+  None, Play, Pause, StepBack, StepFwd, SkipBack, SkipFwd, Fullscreen, ExitFullscreen, Close, Refresh,
+  Copy, Download, ChevronRight, ChevronDown, Folder, Gear, Card, Camera, Sliders, Film, Pulse, Flask,
+  VolumeOn, VolumeOff
+};
+// Draws `icon` into a square of side `size` centered on `c`.
+void DrawIcon(ImDrawList* dl, Icon icon, ImVec2 c, float size, ImU32 color);
+// A square icon button (side `side`, 0 = touch-sized). The tooltip doubles as the accessible name.
+bool IconButton(const char* id, Icon icon, const char* tooltip, float side = 0, bool active = false);
+// Accent-colored text button with a leading icon: the tertiary tier, for links like "Copy full hash".
+bool LinkButton(const char* label, Icon icon);
+// A small rounded status chip that never wraps.
+void Pill(const char* text, ImU32 color);
+float PillWidth(const char* text);
+// A borderless list row with a chevron that opens and closes a section. True while open.
+bool DisclosureRow(const char* label, bool* open);
+// Page title at the top of a tab. Skipped when the app bar already shows it (phone layout).
+void PageTitle(const char* text);
+void SetPageTitleInBar(bool in_bar);
+
+// True when the last pointer input came from a finger (always on Android): bigger targets,
+// no keyboard hints.
+bool TouchUi();
+void ForceTouchUi(bool on);  // --touch: lay out for fingers on a desktop (screenshots)
+// Minimum height of a touch target: 48 dp on touch, `desktop` px otherwise (both scaled).
+float TouchSize(float desktop);
+
+// Two-finger pinch, fed from the SDL event loop: the zoom factor since the last take, around `center`.
+void FeedPinch(float mul, ImVec2 center);
+bool TakePinch(float* mul, ImVec2* center);
+// `text` cut with "..." so it fits in `max_w` at the current font.
+std::string Ellipsize(const char* text, float max_w);
+
 // Responsive helpers.
 // Width a styled button will take for `label` (at least min_w).
 float ButtonWidth(const char* label, float min_w = 0);

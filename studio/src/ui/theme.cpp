@@ -77,8 +77,12 @@ void apply_theme(float scale) {
   ImGui::StyleColorsDark(&s);
 
   s.WindowPadding = {22, 18};
+#ifdef __ANDROID__
+  s.FramePadding = {14, 12};  // 40 dp buttons and fields, inside 48 dp rows: big enough for a thumb
+#else
   s.FramePadding = {12, 8};
-  s.ItemSpacing = {10, 10};
+#endif
+  s.ItemSpacing = {10, 8};
   s.ItemInnerSpacing = {8, 6};
   s.CellPadding = {10, 6};
   s.ScrollbarSize = 10;
@@ -101,39 +105,39 @@ void apply_theme(float scale) {
   ImVec4* k = s.Colors;
   k[ImGuiCol_Text] = c(col::Text);
   k[ImGuiCol_TextDisabled] = c(col::TextFaint);
-  k[ImGuiCol_WindowBg] = c(col::Black);
+  k[ImGuiCol_WindowBg] = c(col::Canvas);
   k[ImGuiCol_ChildBg] = c(col::Surface);
-  k[ImGuiCol_PopupBg] = c(IM_COL32(14, 14, 14, 255));
-  k[ImGuiCol_Border] = c(IM_COL32(40, 40, 40, 255));
+  k[ImGuiCol_PopupBg] = c(col::Surface);
+  k[ImGuiCol_Border] = c(col::Line);
   k[ImGuiCol_BorderShadow] = {0, 0, 0, 0};
-  k[ImGuiCol_FrameBg] = c(IM_COL32(22, 22, 22, 255));
-  k[ImGuiCol_FrameBgHovered] = c(IM_COL32(32, 32, 32, 255));
-  k[ImGuiCol_FrameBgActive] = c(IM_COL32(40, 40, 40, 255));
-  k[ImGuiCol_TitleBg] = c(col::Black);
-  k[ImGuiCol_TitleBgActive] = c(col::Black);
-  k[ImGuiCol_MenuBarBg] = c(col::Black);
+  k[ImGuiCol_FrameBg] = c(col::Control);
+  k[ImGuiCol_FrameBgHovered] = c(col::ControlHi);
+  k[ImGuiCol_FrameBgActive] = c(IM_COL32(62, 62, 66, 255));
+  k[ImGuiCol_TitleBg] = c(col::Canvas);
+  k[ImGuiCol_TitleBgActive] = c(col::Canvas);
+  k[ImGuiCol_MenuBarBg] = c(col::Canvas);
   k[ImGuiCol_ScrollbarBg] = {0, 0, 0, 0};
-  k[ImGuiCol_ScrollbarGrab] = c(IM_COL32(40, 40, 40, 255));
-  k[ImGuiCol_ScrollbarGrabHovered] = c(IM_COL32(60, 60, 60, 255));
-  k[ImGuiCol_ScrollbarGrabActive] = c(IM_COL32(80, 80, 80, 255));
-  k[ImGuiCol_Button] = c(IM_COL32(24, 24, 24, 255));
-  k[ImGuiCol_ButtonHovered] = c(IM_COL32(36, 36, 36, 255));
-  k[ImGuiCol_ButtonActive] = c(IM_COL32(48, 48, 48, 255));
-  k[ImGuiCol_Header] = c(IM_COL32(24, 24, 24, 255));
-  k[ImGuiCol_HeaderHovered] = c(IM_COL32(32, 32, 32, 255));
-  k[ImGuiCol_HeaderActive] = c(IM_COL32(40, 40, 40, 255));
+  k[ImGuiCol_ScrollbarGrab] = c(IM_COL32(255, 255, 255, 40));
+  k[ImGuiCol_ScrollbarGrabHovered] = c(IM_COL32(255, 255, 255, 70));
+  k[ImGuiCol_ScrollbarGrabActive] = c(IM_COL32(255, 255, 255, 100));
+  k[ImGuiCol_Button] = c(col::Control);
+  k[ImGuiCol_ButtonHovered] = c(col::ControlHi);
+  k[ImGuiCol_ButtonActive] = c(IM_COL32(62, 62, 66, 255));
+  k[ImGuiCol_Header] = c(col::Control);
+  k[ImGuiCol_HeaderHovered] = c(col::ControlHi);
+  k[ImGuiCol_HeaderActive] = c(IM_COL32(62, 62, 66, 255));
   k[ImGuiCol_Separator] = c(col::Line);
   k[ImGuiCol_SeparatorHovered] = c(col::Line);
   k[ImGuiCol_ResizeGrip] = {0, 0, 0, 0};
-  k[ImGuiCol_Tab] = c(col::Black);
-  k[ImGuiCol_TabHovered] = c(IM_COL32(24, 24, 24, 255));
-  k[ImGuiCol_TabSelected] = c(IM_COL32(24, 24, 24, 255));
-  k[ImGuiCol_TableHeaderBg] = c(col::Black);
+  k[ImGuiCol_Tab] = c(col::Canvas);
+  k[ImGuiCol_TabHovered] = c(col::Control);
+  k[ImGuiCol_TabSelected] = c(col::Control);
+  k[ImGuiCol_TableHeaderBg] = c(col::Surface);
   k[ImGuiCol_TableBorderStrong] = c(col::Line);
   k[ImGuiCol_TableBorderLight] = c(col::Line);
   k[ImGuiCol_TableRowBg] = {0, 0, 0, 0};
   k[ImGuiCol_TableRowBgAlt] = c(IM_COL32(255, 255, 255, 6));
-  k[ImGuiCol_ModalWindowDimBg] = c(IM_COL32(0, 0, 0, 200));
+  k[ImGuiCol_ModalWindowDimBg] = c(IM_COL32(0, 0, 0, 170));
 
   accent_style();
   s.ScaleAllSizes(scale);

@@ -94,7 +94,7 @@ void App::tab_sd() {
 #else
   constexpr bool phone = false;
 #endif
-  Hero("SD card");
+  PageTitle("SD card");
   if (phone || compact_) {
     TextWrappedDim("Connect the camera's SD card, choose it, then install or update Lightbulb.");
   } else {
@@ -103,20 +103,45 @@ void App::tab_sd() {
   VSpace(10);
 
   // ---------------------------------------------------------------- card list
-  SectionLabel("CARD");
-  ImGui::SameLine();
+  // Exactly one of three states: looking (first scan), nothing found, or the list of cards.
+  // The section row carries Rescan (an icon) and, only with a list, Choose: the empty state has its own.
   const char* choose = phone ? "Choose card" : compact_ ? "Folder" : "Choose folder";
-  float rescan_w = ButtonWidth("Rescan");
-  float choose_w = ButtonWidth(choose);
-  RightAlign(rescan_w + choose_w + 8 * sc);
-  if (SecondaryButton("Rescan", {rescan_w, 0})) scan_cards(false);
-  ImGui::SameLine(0, 8 * sc);
-  if (SecondaryButton(choose, {choose_w, 0})) add_folder_dialog();
+  bool have_list = cards_scanned_ && !cards_.empty();
+  {
+    float ib = TouchSize(ImGui::GetFrameHeight() / sc);
+    float row_y = ImGui::GetCursorPosY();
+    ImGui::SetCursorPosY(row_y + (ib - ImGui::GetTextLineHeight()) * 0.5f);
+    SectionLabel("CARD");
+    ImGui::SameLine();
+    float choose_w = have_list ? ButtonWidth(choose) : 0;
+    RightAlign(ib + (have_list ? choose_w + 8 * sc : 0));
+    ImGui::SetCursorPosY(row_y);
+    if (cards_scanned_) {
+      if (user_scan_) {
+        ImGui::Dummy({ib, ib});
+        ImVec2 c{ImGui::GetItemRectMin().x + ib * 0.5f, ImGui::GetItemRectMin().y + ib * 0.5f};
+        float t = float(ImGui::GetTime()) * 6.f;
+        ImGui::GetWindowDrawList()->PathArcTo(c, 8 * sc, t, t + 4.4f, 20);
+        ImGui::GetWindowDrawList()->PathStroke(col::Accent, 0, 2.5f * sc);
+      } else if (IconButton("##rescan", Icon::Refresh, "Look for cards again", ib)) {
+        scan_cards(false);
+      }
+    } else {
+      ImGui::Dummy({ib, ib});
+    }
+    if (have_list) {
+      ImGui::SameLine(0, 8 * sc);
+      ImGui::SetCursorPosY(row_y + (ib - ImGui::GetFrameHeight()) * 0.5f);
+      if (SecondaryButton(choose, {choose_w, 0})) add_folder_dialog();
+    }
+  }
 
   if (!cards_scanned_) {
+    BeginCard("##scanning");
     Spinner();
     ImGui::SameLine();
     TextDim("Looking for cards");
+    EndCard();
   } else if (cards_.empty()) {
     BeginCard("##nocard");
     Title("No SD card found");
@@ -145,7 +170,9 @@ void App::tab_sd() {
 #endif
     } else {
       TextWrappedDim("Insert the card (a USB card reader works too). It shows up here automatically. "
-                     "If your system mounts it somewhere unusual, use Choose folder.");
+                     "If your system mounts it somewhere unusual, choose its folder.");
+      VSpace(4);
+      if (PrimaryButton("Choose folder")) add_folder_dialog();
     }
     EndCard();
   } else {
@@ -183,6 +210,9 @@ void App::tab_sd() {
   bool deploying = v.busy && v.title.rfind("Installing Lightbulb", 0) == 0;
   bool done_here = last_deploy_ && c && last_deploy_->dst.parent_path() == c->vol.mount;
 
+  // No card list yet (or none found): the state above says it all, so no action card.
+  bool show_action = !ejected_label_.empty() || deploying || have_list;
+  if (show_action) {
   BeginCard("##action", {0, 0}, c && !deploying);
   if (!ejected_label_.empty()) {
     Hero("Safe to remove", col::Ok);
@@ -274,12 +304,13 @@ void App::tab_sd() {
   // Where the card cannot be opened from the app, the file can still get there by hand.
   if (build_.exists) {
     VSpace(8);
-    if (LinkButton("Save BULB.TXT to Downloads instead")) save_bulb_to_downloads();
+    if (LinkButton("Save BULB.TXT to Downloads instead", Icon::Download)) save_bulb_to_downloads();
     if (ImGui::IsItemHovered()) Tooltip("Then copy it to the top folder of the card with a file manager");
     if (!bulb_download_note_.empty()) TextSmallWrappedDim("%s", bulb_download_note_.c_str());
   }
 #endif
   EndCard();
+  }
   draw_tool_out();
   VSpace(8);
 
@@ -296,12 +327,11 @@ void App::tab_sd() {
     if (!os_version_.empty() && build_.path == downloaded_os_file()) TextSmallWrappedDim("Lightbulb OS %s, downloaded from GitHub", os_version_.c_str());
     else TextSmallWrappedDim("%s", build_.path.string().c_str());
     // Clean short SHA-256 with Copy button (no awkward wrapping on mobile!)
-    ImGui::PushFont(fonts().mono, size::Small);
+    ImGui::AlignTextToFramePadding();
     TextSmallDim("sha256 %.16s...", build_.sha256.c_str());
-    ImGui::PopFont();
-    ImGui::SameLine(0, 10 * sc);
     bool sha_copied = Clock::now() - copied_at_ < std::chrono::seconds(2) && copied_what_ == "sha256";
-    if (LinkButton(sha_copied ? "Copied" : "Copy full hash")) copy_text(build_.sha256, "sha256");
+    Flow(ButtonWidth("Copy full hash") + 24 * sc);
+    if (LinkButton(sha_copied ? "Copied" : "Copy full hash", Icon::Copy)) copy_text(build_.sha256, "sha256");
   } else if (build_.path.empty()) {
     TextColored(col::Warn, "No build selected");
     if (os_busy_) TextWrappedDim("Downloading it from GitHub");
@@ -320,7 +350,8 @@ void App::tab_sd() {
     } else {
       bool need_gh = (build_.path != downloaded_os_file() || !build_.exists);
       if (need_gh) {
-        if (SecondaryButton("Use newest from GitHub")) use_downloaded_os();
+        bool gh_primary = !build_.exists;
+        if (gh_primary ? PrimaryButton("Use newest from GitHub") : SecondaryButton("Use newest from GitHub")) use_downloaded_os();
         if (!update_error_.empty()) TextSmallWrappedDim("%s", update_error_.c_str());
         Flow(ButtonWidth(build_.exists ? "Choose another BULB.TXT" : "Choose BULB.TXT"));
       }
@@ -389,7 +420,7 @@ void App::tab_sd() {
     auto it = card_cfg_.find(c->vol.mount.string());
     if (it != card_cfg_.end() && it->second.exists) {
       VSpace(8);
-      if (ImGui::CollapsingHeader("Settings stored on this card (DATA/BULBCFG.TXT)")) {
+      if (DisclosureRow(compact_ ? "Settings on this card" : "Settings stored on this card (DATA/BULBCFG.TXT)", &card_cfg_open_)) {
         if (ImGui::BeginTable("##cfg_tbl", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
           ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_WidthStretch, 3.0f);
           ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed, 90 * sc);

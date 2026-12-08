@@ -195,6 +195,11 @@ struct RawExportReport {
 std::pair<int32_t, int32_t> snap_cinema_fps(double fps);
 Result<RawClipInfo> inspect_s5rv_clip(const std::filesystem::path& clip_path);
 Result<RawClipDetail> inspect_s5rv_clip_detailed(const std::filesystem::path& clip_path);
+// A file name fit to show: Android document ids and content:// tails arrive URI-encoded with
+// their volume and folders ("82DF-5E33%3ADATA%2FRAW006.BIN"). Decodes %XX and keeps only the
+// part after the last '/' or ':' ("RAW006.BIN"). Plain names pass through unchanged.
+std::string display_file_name(const std::string& raw);
+
 std::vector<RawClipInfo> scan_sd_raw_clips(const std::filesystem::path& sd_root);
 void forget_raw_clip_cache();
 
