@@ -20,13 +20,14 @@
 #include <stdio.h>
 #include "lantern_mod.h"
 #include "lantern_raw.h"
+#include "s5raw2_codec.h"
 extern void kern_disp_set_force_full(bool full);
 
 static const lantern_svc_table_t *g_svc = NULL;
 static mod_status_t g_status = MOD_IDLE;
 static char g_summary[96] = "Direct Bayer RAW: 5:1/6:1 Lossy, HW12P, Live HUD & 64M SD Test";
 
-enum { ROW_REC, ROW_MODE, ROW_CODEC, ROW_CROP, ROW_AUDIO, ROW_SPLIT, ROW_HUD, ROW_BENCH, ROW_DIAG, ROW_COUNT };
+enum { ROW_REC, ROW_MODE, ROW_CODEC, ROW_ISO, ROW_CROP, ROW_AUDIO, ROW_SPLIT, ROW_HUD, ROW_BENCH, ROW_DIAG, ROW_COUNT };
 static int     g_sel         = ROW_REC;
 /* Loaded from / saved to BULBCFG.TXT through the kernel settings (raw_*). */
 static uint8_t g_rec_mode    = S5RV_REC_STREAM;
@@ -38,6 +39,9 @@ static uint8_t g_rec_crop    = S5RV_CROP_FULL;       /* Default: FULL 3:2 Open G
 static uint8_t g_rec_audio   = 1U;                   /* Default: ON (48 kHz audio inside the clip) */
 static uint8_t g_rec_split   = 0U;                   /* Default: one file per take */
 static uint8_t g_rec_hud     = LRAW_HUD_DEFAULT;
+/* The ISO the camera is set to (an S5RAW 2 noise model id, 0 = not set). The codec quantises
+ * to that ISO's sensor noise and Studio puts it in the DNGs; keep it matching the camera. */
+static uint8_t g_rec_iso     = 12U;                  /* ISO 640 */
 static uint8_t g_hud_item    = 0U;                   /* HUD row: which item L/R points at */
 static bool    g_cfg_dirty   = false;
 static uint8_t g_diag_sel    = 0; /* 0=1-Frame Tap, 1=HW Packing Probe, 2=Sensor, 3=Audio-In, 4=Linux dump */
@@ -57,6 +61,7 @@ static void raw_load_settings(void)
     g_rec_audio = s->raw_audio ? 1U : 0U;
     g_rec_split = s->raw_split ? 1U : 0U;
     g_rec_hud   = s->raw_hud & LRAW_HUD_DEFAULT;
+    g_rec_iso   = (s->raw_iso_model <= S5R2_ISO_STEPS) ? s->raw_iso_model : 0U;
     g_cfg_dirty = false;
 }
 
@@ -71,6 +76,7 @@ static void raw_save_settings(void)
     s.raw_audio = g_rec_audio;
     s.raw_split = g_rec_split;
     s.raw_hud   = g_rec_hud;
+    s.raw_iso_model = g_rec_iso;
     (void)g_svc->settings_apply(&s);
     if (g_svc->settings_save_sd) (void)g_svc->settings_save_sd();
     g_cfg_dirty = false;
@@ -566,6 +572,11 @@ static void raw_render(void)
     snprintf(rows[ROW_MODE], sizeof(rows[0]), "MODE : < %s >",
              g_rec_mode == S5RV_REC_STREAM ? "STREAM (SD)" : "BURST (DDR)");
     snprintf(rows[ROW_CODEC], sizeof(rows[0]), "CODEC: < %s >", codec_friendly_label(g_rec_codec));
+    if (g_rec_iso)
+        snprintf(rows[ROW_ISO], sizeof(rows[0]), "ISO  : < %u > SAME AS CAMERA",
+                 (unsigned)s5r2_iso_of_model(g_rec_iso));
+    else
+        snprintf(rows[ROW_ISO], sizeof(rows[0]), "ISO  : < NOT SET >");
     snprintf(rows[ROW_CROP], sizeof(rows[0]), "CROP : < %s >", crop_friendly_label(g_rec_crop));
     snprintf(rows[ROW_AUDIO], sizeof(rows[0]), "AUDIO: < %s >",
              g_rec_audio ? "ON (48K IN CLIP)" : "OFF");
@@ -581,9 +592,9 @@ static void raw_render(void)
     }
     snprintf(rows[ROW_DIAG], sizeof(rows[0]), "DIAG : < %s >", k_diag_lbl[g_diag_sel]);
 
-    /* 9 bold 16x16 rows (y=56..380, 32px tall each, 4px gap) */
+    /* 10 bold 16x16 rows (y=54..381, 32px tall each, 1px gap) */
     for (int i = 0; i < ROW_COUNT; i++) {
-        int y = 56 + i * 36;
+        int y = 54 + i * 33;
         bool sel = (i == g_sel);
         uint8_t rbg = sel ? ((i == 0) ? LCOL_CRIMSON : th->sel_bg) :
                             ((i == 0) ? LCOL_WINE : th->card_bg);
@@ -645,6 +656,7 @@ static void raw_do_record(void)
     memset(&cfg, 0, sizeof(cfg));
     cfg.codec_id           = g_rec_codec & 0x7FU;
     cfg.auto_quality       = (g_rec_codec & RAW_CODEC_AUTO) ? 1U : 0U;
+    cfg.iso_model          = g_rec_iso;
     cfg.crop_id            = g_rec_crop;
     cfg.rec_mode           = g_rec_mode;
     cfg.enable_payload_crc = (g_rec_mode == S5RV_REC_BURST) ? 1U : 0U;
@@ -770,6 +782,10 @@ static void cycle_option(int dir)
         uint32_t idx = codec_order_idx(g_rec_codec);
         idx = (idx + K_CODEC_CHOICES + (uint32_t)dir) % K_CODEC_CHOICES;
         g_rec_codec = k_codec_order[idx];
+        g_cfg_dirty = true;
+    } else if (g_sel == ROW_ISO) {
+        /* NOT SET, then the 1/3-stop series 50 .. 204800 */
+        g_rec_iso = (uint8_t)((g_rec_iso + (S5R2_ISO_STEPS + 1U) + (uint32_t)dir) % (S5R2_ISO_STEPS + 1U));
         g_cfg_dirty = true;
     } else if (g_sel == ROW_CROP) {
         g_rec_crop = (uint8_t)((g_rec_crop + S5RV_CROP_COUNT + (uint32_t)dir) % S5RV_CROP_COUNT);

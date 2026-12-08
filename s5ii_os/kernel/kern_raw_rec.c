@@ -1489,6 +1489,16 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
                                     "S5R2_K_MIN=%u\nS5R2_K_MAX=%u\n",
                                     (unsigned)g_txt_s5r2_k_min, (unsigned)g_txt_s5r2_k_max);
         if (pos > cap) pos = cap;
+        if (pos < cap) {
+            /* ISO as set in Lightbulb (the camera's own ISO is not read yet). */
+            uint8_t im = s5r2_encode_noise_model();
+            if (im)
+                pos += (size_t)snprintf(g_raw_txt + pos, cap - pos, "ISO=%u\nNOISE_MODEL=ISO%u\n",
+                                        (unsigned)s5r2_iso_of_model(im), (unsigned)s5r2_iso_of_model(im));
+            else
+                pos += (size_t)snprintf(g_raw_txt + pos, cap - pos, "ISO=0\nNOISE_MODEL=V3\n");
+        }
+        if (pos > cap) pos = cap;
         if (pos < cap && (g_txt_hud_draws > 0U || g_txt_loop_max_us > 0U))
             pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
                                     "HUD_DRAWS=%u\nHUD_SKIPS=%u\nHUD_MAX_US=%u\nLOOP_MAX_US=%u\nLATE_LOOPS=%u\n"
@@ -1618,6 +1628,9 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         if (out) *out = res;
         return -22;
     }
+    /* Noise-matched S5RAW 2 codecs quantise to the noise of the ISO the camera is set to;
+     * the clip's slices name it. Not set: noise model v3. Before any encoder runs. */
+    s5r2_set_encode_noise_model(cfg->iso_model <= S5R2_ISO_STEPS ? cfg->iso_model : 0U);
 
     if (sro_pair_is_busy()) {
         res.stop_reason = 4U;

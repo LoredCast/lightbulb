@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include "lantern_mod.h"
 #include "lantern_raw.h"
+#include "s5raw2_codec.h"
 
 typedef enum {
     WB_TAB_WORKFLOW = 0,
@@ -58,6 +59,11 @@ static char         g_last_export_path[64];
 static char         g_msg[96];
 static uint8_t      g_msg_col      = LCOL_CYAN;
 static char         g_summary[64]  = "PWCH-BASELINE ready";
+/* Memory snapshot (ISO probe): the ISO the camera is set to, as an index in s5r2_iso_steps. */
+static uint32_t     g_msnap_iso    = 11U;  /* 640 */
+static uint32_t     g_msnap_count  = 0U;
+
+#define WB_ITEMS 6
 
 static void wb_render(void);
 
@@ -158,6 +164,44 @@ static void wb_do_export(void)
         g_msg_col = th->err;
     }
     wb_refresh_summary();
+}
+
+static void wb_memsnap_progress_cb(size_t done, size_t total, void *ctx)
+{
+    uint32_t *last = (uint32_t *)ctx;
+    uint32_t pct = total ? (uint32_t)(((uint64_t)done * 100U) / total) : 0U;
+    if (!g_svc || (last && *last == pct)) return;
+    if (last) *last = pct;
+    const lantern_theme_t *th = g_svc->get_theme();
+    g_svc->disp_fill_rect(16, 96, 688, 30, th->panel_bg);
+    g_svc->disp_draw_rect(16, 96, 688, 30, th->accent);
+    g_svc->disp_fill_rect(18, 98, (int)((pct * 684U) / 100U), 26, th->sel_bg);
+    char line[64];
+    snprintf(line, sizeof(line), "MEMORY SNAPSHOT ISO %u: %u%% (KEEP STILL)",
+             (unsigned)s5r2_iso_steps[g_msnap_iso], (unsigned)pct);
+    g_svc->disp_draw_text_ex(26, 103, line, th->fg, LCOL_TRANSP, 1, 2);
+    g_svc->disp_commit();
+}
+
+/* RTOS memory to \DATA\MEMSNnn.BIN, labelled with the ISO the camera is set to. Change the
+ * ISO on the camera between snapshots (640, 800, 4000, 5000, 640 again): a host diff finds the
+ * words that follow it (tools/memsnap_diff.py). */
+static void wb_do_memsnap(void)
+{
+    const lantern_theme_t *th = g_svc->get_theme();
+    if (g_svc->abi_minor < 8U || !g_svc->capture_memsnap) {
+        snprintf(g_msg, sizeof(g_msg), "Memory snapshot needs a newer kernel");
+        g_msg_col = th->err;
+        return;
+    }
+    uint32_t last_pct = 0xFFFFFFFFU;
+    lantern_memsnap_result_t r;
+    memset(&r, 0, sizeof(r));
+    wb_memsnap_progress_cb(0, 1, &last_pct);
+    int rc = g_svc->capture_memsnap(s5r2_iso_steps[g_msnap_iso], &r, wb_memsnap_progress_cb, &last_pct);
+    snprintf(g_msg, sizeof(g_msg), "%s", r.detail[0] ? r.detail : "MEM SNAP FAILED");
+    g_msg_col = (rc == 0) ? th->ok : th->err;
+    if (rc == 0) g_msnap_count++;
 }
 
 static void wb_do_raw_probe(void)
@@ -372,26 +416,33 @@ static void wb_render(void)
                              g_msg_col, LCOL_TRANSP, 1, 2);
 
     if (g_tab == WB_TAB_WORKFLOW) {
-        const char *items[5] = {
+        char msnap[48];
+        snprintf(msnap, sizeof(msnap), "5. MEMORY SNAPSHOT @ ISO < %u >",
+                 (unsigned)s5r2_iso_steps[g_msnap_iso]);
+        const char *items[WB_ITEMS] = {
             "1. BASELINE REGSNAP",
             "2. FOLLOW-UP REGSNAP",
             "3. INSPECT DIFF",
             "4. EXPORT DIFF TO SD",
-            "5. BACK TO HOME",
+            msnap,
+            "6. BACK TO HOME",
         };
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < WB_ITEMS; i++) {
             bool sel = (g_menu_sel == i);
-            int y = 134 + i * 48;
-            g_svc->disp_fill_rect(20, y, 680, 42, sel ? th->sel_bg : th->card_bg);
-            g_svc->disp_draw_rect(20, y, 680, 42, sel ? th->sel_border : th->border);
-            g_svc->disp_draw_text_ex(34, y + 13, items[i],
+            int y = 134 + i * 40;
+            g_svc->disp_fill_rect(20, y, 680, 36, sel ? th->sel_bg : th->card_bg);
+            g_svc->disp_draw_rect(20, y, 680, 36, sel ? th->sel_border : th->border);
+            g_svc->disp_draw_text_ex(34, y + 10, items[i],
                                      sel ? th->sel_fg : th->fg, LCOL_TRANSP, 2, 2);
         }
 
         char s1[64];
-        snprintf(s1, sizeof(s1), "BASE:#%u  FOLL:#%u  DS:%u",
-                 (unsigned)g_base_snap_id, (unsigned)g_foll_snap_id,
-                 g_svc->dataset_count ? (unsigned)g_svc->dataset_count() : 0U);
+        if (g_menu_sel == 4)
+            snprintf(s1, sizeof(s1), "L/R: CAMERA ISO  SET: SNAPSHOT (%u)", (unsigned)g_msnap_count);
+        else
+            snprintf(s1, sizeof(s1), "BASE:#%u  FOLL:#%u  DS:%u",
+                     (unsigned)g_base_snap_id, (unsigned)g_foll_snap_id,
+                     g_svc->dataset_count ? (unsigned)g_svc->dataset_count() : 0U);
         g_svc->disp_fill_rect(20, 380, 680, 44, th->panel_bg);
         g_svc->disp_draw_rect(20, 380, 680, 44, th->border);
         g_svc->disp_draw_text_ex(32, 394, s1, th->accent, LCOL_TRANSP, 2, 2);
@@ -656,21 +707,27 @@ static bool wb_tick(void)
         switch ((lantern_btn_t)ev.btn) {
             case LBTN_LEFT:
                 g_show_sd_card = false;
-                g_tab = (wb_tab_t)(((int)g_tab + 3) % 4);
+                if (g_tab == WB_TAB_WORKFLOW && g_menu_sel == 4)
+                    g_msnap_iso = (g_msnap_iso + S5R2_ISO_STEPS - 1U) % S5R2_ISO_STEPS;
+                else
+                    g_tab = (wb_tab_t)(((int)g_tab + 3) % 4);
                 break;
             case LBTN_RIGHT:
                 g_show_sd_card = false;
-                g_tab = (wb_tab_t)(((int)g_tab + 1) % 4);
+                if (g_tab == WB_TAB_WORKFLOW && g_menu_sel == 4)
+                    g_msnap_iso = (g_msnap_iso + 1U) % S5R2_ISO_STEPS;
+                else
+                    g_tab = (wb_tab_t)(((int)g_tab + 1) % 4);
                 break;
             case LBTN_UP:
                 g_show_sd_card = false;
-                if (g_tab == WB_TAB_WORKFLOW) g_menu_sel = (g_menu_sel + 4) % 5;
+                if (g_tab == WB_TAB_WORKFLOW) g_menu_sel = (g_menu_sel + WB_ITEMS - 1) % WB_ITEMS;
                 else if (g_tab == WB_TAB_RAWLAB) g_raw_sel = (g_raw_sel + 5) % 6;
                 else if (g_tab == WB_TAB_DIFF && g_diff_scroll > 0) g_diff_scroll--;
                 break;
             case LBTN_DOWN:
                 g_show_sd_card = false;
-                if (g_tab == WB_TAB_WORKFLOW) g_menu_sel = (g_menu_sel + 1) % 5;
+                if (g_tab == WB_TAB_WORKFLOW) g_menu_sel = (g_menu_sel + 1) % WB_ITEMS;
                 else if (g_tab == WB_TAB_RAWLAB) g_raw_sel = (g_raw_sel + 1) % 6;
                 else if (g_tab == WB_TAB_DIFF) g_diff_scroll++;
                 break;
@@ -697,7 +754,8 @@ static bool wb_tick(void)
                     else if (g_menu_sel == 1) wb_do_followup();
                     else if (g_menu_sel == 2) g_tab = WB_TAB_DIFF;
                     else if (g_menu_sel == 3) wb_do_export();
-                    else if (g_menu_sel == 4) {
+                    else if (g_menu_sel == 4) wb_do_memsnap();
+                    else if (g_menu_sel == 5) {
                         g_status = g_have_diff ? MOD_RESULT_READY : MOD_IDLE;
                         return false;
                     }

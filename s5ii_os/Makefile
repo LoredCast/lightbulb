@@ -87,7 +87,7 @@ HOST_DOOM_ISOLATED_OBJS := \
     $(BUILD)/host_dg/s5ii_sound.o \
     $(patsubst %.c,$(BUILD)/host_dg/%.o,$(DOOM_SRCS))
 
-.PHONY: all clean audit test hil scan-test prores-patch verify-patch s5raw-test b15-test lxdump-test
+.PHONY: all clean audit test hil scan-test prores-patch verify-patch s5raw-test b15-test lxdump-test memsnap-test
 
 all: $(BUILD)/lantern_loader_payload.bin $(BUILD)/lantern_btn_boot_stub.bin $(BUILD)/BULB.TXT $(BUILD)/lantern_host_test audit test hil
 
@@ -111,6 +111,9 @@ s5raw-test:
 
 lxdump-test:
 	$(PYTHON) tools/lxdump_check.py --selftest
+
+memsnap-test:
+	$(PYTHON) -I tools/memsnap_diff.py --selftest
 
 b15-test:
 	$(PYTHON) tools/test_b15_video_nr_diff.py

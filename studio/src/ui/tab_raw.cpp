@@ -1495,13 +1495,15 @@ void App::tab_raw() {
     bool crc_ok = info.has_footer && !info.truncated;
     bool has_aud = raw_audio_.has_value() && !raw_audio_->empty();
     char meta_buf[192];
+    char iso_buf[16] = "";
+    if (raw_clip_->iso) std::snprintf(iso_buf, sizeof iso_buf, "   ISO %u", static_cast<unsigned>(raw_clip_->iso));
     if (has_aud) {
-      std::snprintf(meta_buf, sizeof meta_buf, "%ux%u   %s (%.1f:1)   %.2f fps   %.1f MB/s   WAV %ukHz",
-                    info.width, info.height, info.codec_name.c_str(), raw_clip_->compression_ratio,
+      std::snprintf(meta_buf, sizeof meta_buf, "%ux%u   %s (%.1f:1)%s   %.2f fps   %.1f MB/s   WAV %ukHz",
+                    info.width, info.height, info.codec_name.c_str(), raw_clip_->compression_ratio, iso_buf,
                     info.fps_measured, raw_clip_->avg_mbps, static_cast<unsigned>(raw_audio_->sample_rate / 1000U));
     } else {
-      std::snprintf(meta_buf, sizeof meta_buf, "%ux%u   %s (%.1f:1)   %.2f fps   %.1f MB/s",
-                    info.width, info.height, info.codec_name.c_str(), raw_clip_->compression_ratio,
+      std::snprintf(meta_buf, sizeof meta_buf, "%ux%u   %s (%.1f:1)%s   %.2f fps   %.1f MB/s",
+                    info.width, info.height, info.codec_name.c_str(), raw_clip_->compression_ratio, iso_buf,
                     info.fps_measured, raw_clip_->avg_mbps);
     }
     const char* crc_lbl = crc_ok ? "CRC OK" : "Partial";
@@ -2099,21 +2101,26 @@ void App::tab_raw() {
       }
       if (ImGui::IsItemHovered()) Tooltip("Repeats the previous frame where the camera dropped one, so picture and sound stay in sync");
 
-      // ISO as shot: Lightbulb cannot read it from the camera yet, so it is set here.
+      // ISO as shot: what the RAW module's ISO setting recorded in the clip, unless set here.
       VSpace(6);
       TextSmallDim("ISO as shot (metadata)");
       if (ImGui::IsItemHovered())
         Tooltip("Written into every DNG (EXIF ISOSpeedRatings) so Resolve and other tools show it. "
-                "Lightbulb cannot read the camera's ISO yet, so set it to what you shot. "
-                "It does not change the picture.");
+                "\"As recorded\" uses the ISO set in Lightbulb's RAW module when the clip was shot "
+                "(none for older clips); pick a value to override it. It does not change the picture.");
       {
         const int kIsos[] = {0, 640, 4000};
-        const char* kIsoLbl[] = {"Not set", "640", "4000"};
+        char rec_lbl[32];
+        if (raw_clip_ && raw_clip_->iso)
+          std::snprintf(rec_lbl, sizeof rec_lbl, "As recorded (%u)", static_cast<unsigned>(raw_clip_->iso));
+        else
+          std::snprintf(rec_lbl, sizeof rec_lbl, "As recorded");
+        const char* kIsoLbl[] = {rec_lbl, "640", "4000"};
         int& iso = settings_.raw_export_iso;
-        const float seg_w = 76 * sc;
         for (int i = 0; i < 3; ++i) {
           if (i) ImGui::SameLine(0, 4 * sc);
           const bool on = iso == kIsos[i];
+          const float seg_w = i == 0 ? std::max(76 * sc, ImGui::CalcTextSize(rec_lbl).x + 20 * sc) : 76 * sc;
           if (on ? PrimaryButton(kIsoLbl[i], {seg_w, 0}) : SecondaryButton(kIsoLbl[i], {seg_w, 0})) {
             iso = kIsos[i];
             save_settings();
@@ -2288,7 +2295,11 @@ void App::tab_raw() {
         };
         char b1[48], b2[48], b3[48], b4[48], b5[48], b6[48], b7[48], b8[48];
         std::snprintf(b1, sizeof b1, "%u × %u (%s)", info.width, info.height, info.cfa_name.c_str());
-        std::snprintf(b2, sizeof b2, "%s (%.1f:1)", info.codec_name.c_str(), raw_clip_->compression_ratio);
+        if (raw_clip_->iso)
+          std::snprintf(b2, sizeof b2, "%s (%.1f:1) ISO %u", info.codec_name.c_str(), raw_clip_->compression_ratio,
+                        static_cast<unsigned>(raw_clip_->iso));
+        else
+          std::snprintf(b2, sizeof b2, "%s (%.1f:1)", info.codec_name.c_str(), raw_clip_->compression_ratio);
         std::snprintf(b3, sizeof b3, "%.2f fps (snap %d/%d)", info.fps_measured, info.fps_num, info.fps_den);
         std::snprintf(b4, sizeof b4, "%.1f MB/s (%s)", raw_clip_->avg_mbps, human_bytes(info.file_bytes).c_str());
         // The frame header stores encode time in 16 bits: 65.5 ms means "65.5 ms or more".

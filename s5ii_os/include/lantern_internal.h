@@ -158,7 +158,12 @@ int      kern_inst_frame_probe(lantern_frame_probe_t *out);
 int      kern_inst_raw_probe_export(lantern_raw_probe_summary_t *out);
 int      kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out);
 int      kern_inst_linux_dump(lantern_linux_dump_result_t *out, lantern_progress_cb_t cb, void *ctx);
+typedef struct { const char *name; uint64_t va; uint32_t len; } lantern_memsnap_region_t;
+int      kern_inst_memsnap(uint32_t iso_label, lantern_memsnap_result_t *out, lantern_progress_cb_t cb, void *ctx);
 #ifdef LANTERN_HOST_TEST
+/* regions NULL: the camera's table again. hole_page_va: one page that reads as unmapped. */
+void     kern_inst_memsnap_set_test(const lantern_memsnap_region_t *regions, size_t count,
+                                    const uint8_t *img, uint64_t img_va, size_t img_len, uint64_t hole_page_va);
 void     kern_inst_linux_dump_set_test_image(const uint8_t *base, size_t len);
 #endif
 int      kern_inst_sd_bench_prog(uint32_t total_mib, lantern_sd_bench_result_t *out,

@@ -847,8 +847,9 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
     if (curve_out) {
       // The k of a noise-matched frame (AUTO steps it); every slice of a frame shares it.
       const s5r2_slice_hdr_t& h = slices[0].hdr;
-      if (h.k_x1000 && (h.flags & S5R2_SLICE_FLAG_NOISE_V3))
-        *curve_out = codec_id | (static_cast<uint32_t>(h.k_x1000) << 8) | kS5rvCurveV3;
+      if (h.k_x1000 && (h.flags & (S5R2_SLICE_FLAG_NOISE_V3 | S5R2_SLICE_FLAG_NOISE_ISO)))
+        *curve_out = codec_id | (static_cast<uint32_t>(h.k_x1000) << 8) | kS5rvCurveV3 |
+                     (static_cast<uint32_t>(slices[0].noise_model) << kS5rvCurveModelShift);
       else if (h.k_x1000 && (h.flags & S5R2_SLICE_FLAG_NOISE_V2))
         *curve_out = codec_id | (static_cast<uint32_t>(h.k_x1000) << 8);
     }
@@ -1080,8 +1081,8 @@ const LogBins* log_bins(uint32_t curve) {
   }
 }
 
-// The bins of a noise model v3 frame, in 16-bit units: code c covers [lo[c], lo[c + 1] - 1] and
-// decodes to rec[c]; enc maps v >> 2 to its code.
+// The bins of a noise model v3 or ISO model frame, in 16-bit units: code c covers
+// [lo[c], lo[c + 1] - 1] and decodes to rec[c]; enc maps v >> 2 to its code.
 struct V3Bins {
   std::vector<uint16_t> enc, lo, rec;
   uint32_t n = 0;
@@ -1095,25 +1096,31 @@ struct V3Bins {
   }
 };
 
-const V3Bins& v3_bins(uint16_t k) {
+// The bins of a curve key (its k and noise model).
+const V3Bins& v3_bins(uint32_t curve) {
+  const uint16_t k = static_cast<uint16_t>(curve >> 8);
+  const uint8_t model = s5rv_curve_noise_model(curve);
   static std::mutex mu;
-  static std::map<uint16_t, std::unique_ptr<V3Bins>> by_k;
+  static std::map<uint32_t, std::unique_ptr<V3Bins>> by_key;
   std::lock_guard lk(mu);
-  auto& slot = by_k[k];
+  auto& slot = by_key[(static_cast<uint32_t>(model) << 16) | k];
   if (!slot) {
     auto b = std::make_unique<V3Bins>();
     b->enc.resize(S5R2_V3_LUT_SIZE);
     b->lo.resize(S5R2_V3_MAX_CODES);
     b->rec.resize(S5R2_V3_MAX_CODES);
-    b->n = s5r2_build_v3_lut(k, b->enc.data(), b->rec.data(), b->lo.data(), nullptr);
+    b->n = s5r2_build_model_lut(model, k, b->enc.data(), b->rec.data(), b->lo.data(), nullptr);
     slot = std::move(b);
   }
   return *slot;
 }
 
-// Sensor noise (model v3, 16-bit units) at a 16-bit value: sigma^2 = A + B * (v - black).
-double v3_sigma(double v) {
+// Sensor noise (16-bit units) at a 16-bit value, sigma^2 = A + B * (v - black): an ISO model's
+// (B = ISO / 4000), or model v3's for model 0.
+double model_sigma(uint8_t model, double v) {
   const double x = std::max(0.0, v - S5R2_V3_BLACK);
+  if (const uint32_t iso = s5r2_iso_of_model(model))
+    return std::sqrt(S5R2_ISO_A_X1000 / 1000.0 + x * static_cast<double>(iso) / 4000.0);
   return std::sqrt((S5R2_V3_A_X1000 + S5R2_V3_B_X1000 * x) / 1000.0);
 }
 
@@ -1125,13 +1132,16 @@ struct ExportCurve {
   std::vector<uint16_t> enc;   // 16-bit value -> code
 };
 
-const ExportCurve& export_curve(uint8_t bits) {
-  auto build = [](uint32_t max_codes) {
-    auto count = [](double s, std::vector<uint32_t>* edges) {
+// Built for the clip's noise model (0 = model v3), so the codes stay the same fraction of its
+// noise. The table always has exactly 4096 (1024) entries, whatever the model: Virtual DNG sizes
+// files from the codec alone.
+const ExportCurve& export_curve(uint8_t bits, uint8_t model) {
+  auto build = [model](uint32_t max_codes) {
+    auto count = [model](double s, std::vector<uint32_t>* edges) {
       uint32_t n = 0, pos = 0;
       double ideal = 0.0;
       while (pos < 65536U) {
-        ideal += std::max(1.0, s * v3_sigma(ideal));
+        ideal += std::max(1.0, s * model_sigma(model, ideal));
         uint32_t end = std::min<uint32_t>(65536U, std::max<uint32_t>(pos + 1U, static_cast<uint32_t>(std::lround(ideal))));
         if (edges) edges->push_back(pos);
         pos = end;
@@ -1154,11 +1164,16 @@ const ExportCurve& export_curve(uint8_t bits) {
       c.lin[i] = static_cast<uint16_t>((a + b - 1U) / 2U);
       for (uint32_t v = a; v < b; ++v) c.enc[v] = static_cast<uint16_t>(i);
     }
+    c.lin.resize(max_codes, c.lin.back());  // unused top codes: the same size for every model
     return c;
   };
-  static const ExportCurve c12 = build(4096U);
-  static const ExportCurve c10 = build(1024U);
-  return bits == 10 ? c10 : c12;
+  const uint32_t max_codes = bits == 10 ? 1024U : 4096U;
+  static std::mutex mu;
+  static std::map<uint32_t, std::unique_ptr<ExportCurve>> curves;
+  std::lock_guard lk(mu);
+  auto& slot = curves[(max_codes << 8) | model];
+  if (!slot) slot = std::make_unique<ExportCurve>(build(max_codes));
+  return *slot;
 }
 
 // The S5II sensor saturates at ~63995 of 65535 in the live tap (3999 in the codecs' 12-bit domain).
@@ -1225,7 +1240,7 @@ std::pair<float, float> neutral_gains(double X, double Y, double Z) {
 uint16_t s5rv_white_level(uint32_t curve) {
   const uint8_t codec_id = s5rv_curve_codec(curve);
   const uint16_t k = static_cast<uint16_t>(curve >> 8);
-  if (curve & kS5rvCurveV3) return s5r2_white_level_v3(k);
+  if (curve & kS5rvCurveV3) return s5r2_white_level_model(s5rv_curve_noise_model(curve), k);
   if (codec_id >= 9 && codec_id <= 14) {
     auto c = static_cast<s5rv_codec_t>(codec_id);
     return s5r2_white_level(c, k ? k : s5r2_v2_default_k_x1000(c));
@@ -1252,7 +1267,8 @@ std::pair<float, float> s5m2_tungsten_gains() {
 void s5rv_deband(uint16_t* px, uint32_t curve, uint32_t width, uint32_t height, int threads) {
   const bool v3 = (curve & kS5rvCurveV3) != 0;
   const LogBins* bins = v3 ? nullptr : log_bins(curve);
-  const V3Bins* vb = v3 ? &v3_bins(static_cast<uint16_t>(curve >> 8)) : nullptr;
+  const V3Bins* vb = v3 ? &v3_bins(curve) : nullptr;
+  const uint8_t model = s5rv_curve_noise_model(curve);
   if ((!bins && !vb) || !px || width < 8 || height < 8) return;
   const uint16_t white = s5rv_white_level(curve);
   // The bin [lo, hi] (16-bit) of a decoded value, false if it is not one.
@@ -1320,7 +1336,7 @@ void s5rv_deband(uint16_t* px, uint32_t curve, uint32_t width, uint32_t height, 
           const double step = hi - lo + 1.0;
           // Fine bins: the noise already hides them. Model v3 bins are a known fraction of the
           // noise; older curves keep the fixed limit they were tuned with.
-          if (vb ? (step <= 1.5 * v3_sigma(lo)) : (step < 48.0)) continue;
+          if (vb ? (step <= 1.5 * model_sigma(model, lo)) : (step < 48.0)) continue;
           const int xi = static_cast<int>(x), yi = static_cast<int>(y);
           int same = 0, seen = 0;
           for (int dy = -1; dy <= 1; ++dy) {
@@ -1571,7 +1587,7 @@ void settle_depth(DngLayout& L, uint32_t curve, bool debanded, DngDepth& d) {
   }
   if (L.bits == 12 || L.bits == 10) {
     d.coding = DngCoding::Curve;
-    d.curve = &export_curve(L.bits);
+    d.curve = &export_curve(L.bits, s5rv_curve_noise_model(curve));
     L.lin = &d.curve->lin;
     // Black and white stay in linear units (DNG applies them after the table); a clipped pixel
     // reads back as its code's value.
@@ -1791,6 +1807,15 @@ Result<RawClipDetail> inspect_s5rv_clip_detailed(const fs::path& clip_path) {
   txt_path.replace_extension(".TXT");
   if (!side_file_exists(txt_path)) txt_path.replace_extension(".txt");
   if (auto txt = read_side_text(txt_path, 32 * 1024)) det.sidecar_txt = *txt;
+  // The ISO: the first frame's first slice names its ISO noise model (16 B header + 4 B extension).
+  if (!det.frames.empty() && info.codec_id >= 9 && info.codec_id <= 14 && det.frames[0].payload_bytes >= 20) {
+    if (auto rd = RawFileReader::open(info.path)) {
+      uint8_t h[20];
+      if ((*rd)->read_at(det.frames[0].payload_offset, h, sizeof(h)) &&
+          rd_u32(h) == S5R2_SLICE_MAGIC && (h[9] & S5R2_SLICE_FLAG_NOISE_ISO))
+        det.iso = s5r2_iso_of_model(h[16]);
+    }
+  }
   return det;
 }
 
@@ -2146,7 +2171,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     L.width = info->width; L.height = info->height; L.black = info->black_level; L.cfa_phase = info->cfa_phase;
     L.fps_num = use_fps_num; L.fps_den = use_fps_den;
     L.wb_gain_r = opt.wb_gain_r; L.wb_gain_b = opt.wb_gain_b;
-    L.iso = opt.iso;
+    L.iso = opt.iso ? opt.iso : det->iso;  // the setting, else what Lightbulb recorded
     L.bits = dng_bits;
     L.lj92 = dng_lj92;
     L.white = s5rv_white_level(curve);

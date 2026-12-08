@@ -15,8 +15,12 @@
  *
  * Slices written today (flag BRICE) use same-colour left prediction and
  * block-adaptive Rice coding: one Rice parameter per 16 samples, plus a raw and
- * an all-zero block mode. The noise-matched codecs use noise model v3, measured
- * on the 16-bit tap (2026-12-08): sigma^2 = 36 + 0.45 * (v - 512), 16-bit units.
+ * an all-zero block mode. The noise-matched codecs use a noise model chosen when
+ * recording starts, in 16-bit units:
+ *   ISO models (flag NOISE_ISO, measured on white walls at ISO 640 and 4000):
+ *     sigma^2 = 25 + (ISO / 4000) * max(0, v - 512); the slice payload starts with
+ *     a 4-byte extension naming the ISO (s5r2_iso_steps).
+ *   model v3 (flag NOISE_V3, ISO unknown): sigma^2 = 36 + 0.45 * (v - 512).
  * Older slices (BLK16, noise v1/v2) still decode.
  *
  * Every slice (up to 64 rows, always even) is self-contained with a 16-byte
@@ -42,13 +46,22 @@ extern "C" {
 #define S5R2_SLICE_FLAG_NOISE_V2 (1U << 4)/* noise model v2: 1.13 + 0.194*sig (12-bit DN), too coarse */
 #define S5R2_SLICE_FLAG_NOISE_V3 (1U << 5)/* noise model v3 on the 16-bit value (see s5r2_v3_index) */
 #define S5R2_SLICE_FLAG_BRICE    (1U << 6)/* block-adaptive Rice rows (see s5raw2_codec.c) */
+#define S5R2_SLICE_FLAG_NOISE_ISO (1U << 7)/* ISO noise model; payload starts with the 4-byte extension */
 
 /* Noise model v3, 16-bit units: sigma^2 = A + B * max(0, v - black). */
 #define S5R2_V3_BLACK        512U
 #define S5R2_V3_A_X1000      36000U
 #define S5R2_V3_B_X1000      450U
 #define S5R2_V3_LUT_SIZE     16384U       /* encoder table entries, one per 4 units */
-#define S5R2_V3_MAX_CODES    2048U
+#define S5R2_V3_MAX_CODES    4096U        /* 12-bit codes; any noise model, see s5r2_build_model_lut */
+
+/* ISO noise models: sigma^2 = A + (ISO / 4000) * max(0, v - 512), 16-bit units. Measured on
+ * the S5 II (RAW126/127/132/133): the shot noise slope follows the ISO, 0.155 at 640 and 1.0
+ * at 4000, read noise about 5. A model id is 1 + the index of its ISO in s5r2_iso_steps (the
+ * 1/3-stop ISO series); model 0 is noise model v3. */
+#define S5R2_ISO_A_X1000     25000U
+#define S5R2_ISO_STEPS       37U
+#define S5R2_SLICE_EXT_BYTES 4U           /* [0] model id, [1..3] zero */
 
 #define S5R2_K_STEPS         16U
 
@@ -72,7 +85,22 @@ typedef struct {
     size_t           offset;  /* byte offset of s5r2_slice_hdr_t in frame payload */
     uint32_t         y0;      /* starting row in frame */
     s5r2_slice_hdr_t hdr;
+    uint8_t          noise_model; /* ISO model id from the slice extension, 0 = none (v3) */
 } s5r2_slice_info_t;
+
+/* The 1/3-stop ISO series, 50 .. 204800. */
+extern const uint32_t s5r2_iso_steps[S5R2_ISO_STEPS];
+
+/* Model id of the nearest 1/3-stop ISO (1..S5R2_ISO_STEPS), 0 for iso 0. */
+uint8_t  s5r2_iso_model_of(uint32_t iso);
+
+/* The ISO of a model id, 0 for model 0 (v3) or an unknown id. */
+uint32_t s5r2_iso_of_model(uint8_t model);
+
+/* Noise model the encoder uses from now on (0 = v3). Rebuilds the encode tables (a few ms):
+ * call it before recording starts, never while slices are being encoded. */
+void     s5r2_set_encode_noise_model(uint8_t model);
+uint8_t  s5r2_encode_noise_model(void);
 
 /* k ladder in milli-sigma (0.50 .. 3.60) for S5R2 AUTO rate control */
 extern const uint16_t s5r2_k_ladder[S5R2_K_STEPS];
@@ -111,6 +139,15 @@ static inline uint32_t s5r2_v3_index(uint32_t v16)
  * near black, where a step is 1-3 grid units, the bins alternate in width but average right. */
 uint32_t s5r2_build_v3_lut(uint16_t k_x1000, uint16_t *enc_out, uint16_t *dec_out,
                            uint16_t *lo_out, uint8_t *code_bits_out);
+
+/* The same for any noise model (0 = v3, else an ISO model id). Where k is too fine for the
+ * model's codes to fit in S5R2_V3_MAX_CODES (low ISOs at small k), the step grows by 1/8 until
+ * they do; encoder and decoder build the same bins, so the slice header keeps the k asked for. */
+uint32_t s5r2_build_model_lut(uint8_t model, uint16_t k_x1000, uint16_t *enc_out, uint16_t *dec_out,
+                              uint16_t *lo_out, uint8_t *code_bits_out);
+
+/* Sensor noise sigma x 64 of a noise model at a 16-bit value. */
+uint32_t s5r2_model_sigma_x64(uint8_t model, uint32_t v16);
 
 /* k_x1000 and flags of the first slice of an encoded frame. Returns false if unreadable. */
 bool s5r2_frame_params(const uint8_t *in, size_t in_len, uint16_t *k_x1000_out, uint8_t *flags_out);
@@ -156,6 +193,9 @@ uint16_t s5r2_white_level(s5rv_codec_t codec, uint16_t k_x1000);
 
 /* The same for a noise model v3 frame. */
 uint16_t s5r2_white_level_v3(uint16_t k_x1000);
+
+/* The same for any noise model (0 = v3). */
+uint16_t s5r2_white_level_model(uint8_t model, uint16_t k_x1000);
 
 #ifdef __cplusplus
 }

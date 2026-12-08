@@ -1538,6 +1538,189 @@ int kern_inst_linux_dump(lantern_linux_dump_result_t *out, lantern_progress_cb_t
 }
 
 /* ============================================================================
+ * Memory snapshot (ISO probe): the RTOS memory the camera keeps its settings in, copied to
+ * \DATA\MEMSNnn.BIN with a manifest \DATA\MEMSNnn.TXT. Taken at several ISOs (changed on the
+ * camera in between), tools/memsnap_diff.py finds the words that follow the ISO.
+ * Read-only: every 4 KiB page is checked with AT S1E1R first; a page that is not normal
+ * memory is written as zeros and counted.
+ * ============================================================================ */
+#define MSNAP_CHUNK (4U * 1048576U)
+
+/* docs/S5II_MEMORY_MAP.md, RTOS rows. */
+static const lantern_memsnap_region_t k_msnap_regions[] = {
+    { "eeprom",  0x10F810000ULL, 0x00080000U },  /* ow / ow_b / adj / fix setting mirrors */
+    { "program", 0x10F926000ULL, 0x04D28280U },  /* RTOS image with .data (pq_drv contexts) */
+    { "bss",     0x11464E280ULL, 0x036E6570U },
+    { "heap",    0x117D34800ULL, 0x0425BD00U },
+    { "app",     0x11CA39000ULL, 0x03297000U },  /* app code and driver state (IMX410 mode_ptr) */
+};
+static const lantern_memsnap_region_t *g_msnap_regions  = k_msnap_regions;
+static size_t                          g_msnap_nregions = sizeof(k_msnap_regions) / sizeof(k_msnap_regions[0]);
+
+#ifdef LANTERN_HOST_TEST
+static const uint8_t *g_msnap_img     = NULL;
+static uint64_t       g_msnap_img_va  = 0;
+static size_t         g_msnap_img_len = 0;
+static uint64_t       g_msnap_hole_va = 0;
+
+void kern_inst_memsnap_set_test(const lantern_memsnap_region_t *regions, size_t count,
+                                const uint8_t *img, uint64_t img_va, size_t img_len, uint64_t hole_page_va)
+{
+    g_msnap_regions  = regions ? regions : k_msnap_regions;
+    g_msnap_nregions = regions ? count : sizeof(k_msnap_regions) / sizeof(k_msnap_regions[0]);
+    g_msnap_img      = img;
+    g_msnap_img_va   = img_va;
+    g_msnap_img_len  = img_len;
+    g_msnap_hole_va  = hole_page_va;
+}
+#endif
+
+/* The 4 KiB page at page_va to read through, or NULL when it is not normal memory. */
+static const uint8_t *msnap_page(uint64_t page_va)
+{
+#ifdef LANTERN_HOST_TEST
+    if (page_va == g_msnap_hole_va || !g_msnap_img || page_va < g_msnap_img_va ||
+        page_va - g_msnap_img_va + 0x1000U > g_msnap_img_len)
+        return NULL;
+    return g_msnap_img + (page_va - g_msnap_img_va);
+#else
+    uint64_t par;
+    __asm__ volatile("at s1e1r, %1\n\tisb\n\tmrs %0, par_el1" : "=r"(par) : "r"(page_va) : "memory");
+    if (par & 1ULL) return NULL;                       /* translation fault */
+    if (((par >> 56) & 0xF0ULL) == 0ULL) return NULL;   /* device memory */
+    return (const uint8_t *)(uintptr_t)page_va;
+#endif
+}
+
+int kern_inst_memsnap(uint32_t iso_label, lantern_memsnap_result_t *out, lantern_progress_cb_t cb, void *ctx)
+{
+    lantern_memsnap_result_t res;
+    memset(&res, 0, sizeof(res));
+    uint32_t chunk = (g_frame_pool_cap >= MSNAP_CHUNK) ? MSNAP_CHUNK : (uint32_t)(g_frame_pool_cap & ~0xFFFUL);
+    if (!g_frame_pool || chunk < 0x10000U || !g_export_buf || g_export_cap < 4096U) {
+        snprintf(res.detail, sizeof(res.detail), "MEM SNAP ERR: no buffers");
+        if (out) *out = res;
+        return -1;
+    }
+
+    /* First free MEMSNnn. */
+    uint32_t idx = 100U;
+    char bin_path[32], txt_path[32];
+    for (uint32_t n = 0; n < 100U; n++) {
+        snprintf(txt_path, sizeof(txt_path), "\\DATA\\MEMSN%02u.TXT", (unsigned)n);
+        bool exists = false;
+        if (kern_broker_file_has_size(txt_path, 1ULL, &exists) == 0 && !exists) { idx = n; break; }
+    }
+    if (idx >= 100U) {
+        snprintf(res.detail, sizeof(res.detail), "MEM SNAP ERR: MEMSN00..99 all used");
+        if (out) *out = res;
+        return -17;
+    }
+    snprintf(bin_path, sizeof(bin_path), "\\DATA\\MEMSN%02u.BIN", (unsigned)idx);
+    snprintf(txt_path, sizeof(txt_path), "\\DATA\\MEMSN%02u.TXT", (unsigned)idx);
+    res.index     = idx;
+    res.iso_label = iso_label;
+
+    lantern_job_t *job = alloc_job(LANTERN_JOB_KIND_MEMSNAP, true);
+    uint64_t all_bytes = 0;
+    for (size_t i = 0; i < g_msnap_nregions; i++) all_bytes += g_msnap_regions[i].len;
+
+    size_t pos = 0, cap = g_export_cap;
+    pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
+        "# Lightbulb memory snapshot (ISO probe): RTOS memory as it was at this ISO\n"
+        "SCHEMA=memsnap-v1\n"
+        "FW_ID=%s\n"
+        "INDEX=%u\n"
+        "ISO=%u\n"
+        "UPTIME_MS=%u\n"
+        "FILE=MEMSN%02u.BIN\n"
+        "# REGION NAME VA FILE_OFFSET BYTES ZERO_PAGES\n",
+        LANTERN_FW_ID_STR, (unsigned)idx, (unsigned)iso_label, (unsigned)kern_time_ms(), (unsigned)idx);
+
+    uint64_t t0 = lantern_cntvct();
+    int rc = 0;
+    char used_path[64];
+    used_path[0] = '\0';
+    int fd = kern_broker_file_open(bin_path, LANTERN_FMODE_WRITE, used_path, sizeof(used_path));
+    if (fd < 1) rc = fd ? fd : -1;
+    uint64_t file_off = 0, done_all = 0;
+    for (size_t ri = 0; rc == 0 && ri < g_msnap_nregions; ri++) {
+        const lantern_memsnap_region_t *r = &g_msnap_regions[ri];
+        uint32_t zero_pages = 0;
+        for (uint32_t off = 0; rc == 0 && off < r->len; off += chunk) {
+            uint32_t n = r->len - off;
+            if (n > chunk) n = chunk;
+            /* Page by page into the bounce buffer: a region may start or end inside a page. */
+            uint64_t va = r->va + off, end = va + n;
+            while (va < end) {
+                uint64_t page = va & ~0xFFFULL;
+                uint64_t stop = page + 0x1000ULL;
+                if (stop > end) stop = end;
+                const uint8_t *src = msnap_page(page);
+                uint8_t *dst = g_frame_pool + (va - (r->va + off));
+                if (src) {
+                    memcpy(dst, src + (va - page), (size_t)(stop - va));
+                } else {
+                    memset(dst, 0, (size_t)(stop - va));
+                    zero_pages++;
+                }
+                va = stop;
+            }
+            size_t wrote = 0;
+            rc = kern_broker_file_write_fd_chunk(fd, g_frame_pool, n, chunk, &wrote);
+            if (rc == 0 && wrote != n) rc = -6;
+            done_all += n;
+            if (cb) cb((size_t)done_all, (size_t)all_bytes, ctx);
+#ifndef LANTERN_HOST_TEST
+            kern_disp_anti_clear_tick();
+#endif
+        }
+        if (pos + 160U < cap)
+            pos += (size_t)snprintf(g_export_buf + pos, cap - pos, "REGION %s 0x%llx %llu %u %u\n",
+                                    r->name, (unsigned long long)r->va, (unsigned long long)file_off,
+                                    (unsigned)r->len, (unsigned)zero_pages);
+        file_off += r->len;
+        res.zero_pages += zero_pages;
+    }
+    if (fd >= 1) {
+        int crc = kern_broker_file_close(fd);
+        if (rc == 0 && crc != 0) rc = crc;
+    }
+    res.total_bytes = (uint32_t)((rc == 0) ? file_off : done_all);
+    uint64_t t1 = lantern_cntvct();
+    res.total_ms = (uint32_t)(((t1 > t0) ? (t1 - t0) : 1ULL) / S5II_TICKS_PER_MS);
+    if (pos + 96U < cap)
+        pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
+                                "TOTAL_BYTES=%u\nZERO_PAGES=%u\nTOTAL_MS=%u\nSTATUS=%s\n# END_MEMSNAP\n",
+                                (unsigned)res.total_bytes, (unsigned)res.zero_pages, (unsigned)res.total_ms,
+                                rc == 0 ? "OK" : "FAILED");
+    /* The manifest last: a MEMSNnn.TXT means its .BIN is complete (or says it failed). */
+    char rep_path[64];
+    rep_path[0] = '\0';
+    int wrc = kern_broker_file_write(txt_path, g_export_buf, pos, rep_path, sizeof(rep_path));
+    strncpy(res.out_path, used_path[0] ? used_path : bin_path, sizeof(res.out_path) - 1);
+    int result = rc ? rc : wrc;
+    if (result == 0)
+        snprintf(res.detail, sizeof(res.detail), "MEM SNAP OK MEMSN%02u ISO %u %uMB %ums",
+                 (unsigned)idx, (unsigned)iso_label, (unsigned)(res.total_bytes >> 20), (unsigned)res.total_ms);
+    else
+        snprintf(res.detail, sizeof(res.detail), "MEM SNAP FAIL MEMSN%02u rc=%d", (unsigned)idx, result);
+
+    if (job) {
+        job->state         = (result == 0) ? (uint8_t)LANTERN_JOB_DONE : (uint8_t)LANTERN_JOB_FAILED;
+        job->finished_ms   = kern_time_ms();
+        job->result_code   = result;
+        job->export_state  = (wrc == 0) ? (uint8_t)LANTERN_EXPORT_DONE : (uint8_t)LANTERN_EXPORT_FAILED;
+        job->result_vocab  = (result == 0) ? (uint8_t)LANTERN_RES_OK : (uint8_t)LANTERN_RES_PIPELINE_ERROR;
+        job->bytes_written = res.total_bytes;
+        strncpy(job->detail, res.detail, sizeof(job->detail) - 1);
+    }
+    lantern_log_printf("INST: memsnap %s zero_pages=%u\n", res.detail, (unsigned)res.zero_pages);
+    if (out) *out = res;
+    return result;
+}
+
+/* ============================================================================
  * Direct Internal Bayer RAW — Gate G2 Safe 1-Frame Parallel Bayer Tap
  *
  * Tests idle SRO0_P2M0/1 + SRO0_PWCH0/1 first (then idle SEN_P2M0/1 + PWCH0/1)
