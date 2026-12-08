@@ -494,22 +494,22 @@ static __attribute__((noinline)) size_t blk16_encode_row_ll10_fast(const uint16_
             uint64_t q = rp64[j];
             uint32_t v0 = (uint32_t)((q >> 6)  & 0x3FFU);
             int32_t  d0 = (int32_t)((v0 - p0 + 512U) & 0x3FFU) - 512;
-            uint32_t z0 = (uint32_t)((d0 << 1) ^ (d0 >> 31));
+            uint32_t z0 = (((uint32_t)d0 << 1) ^ (uint32_t)(d0 >> 31));
             u[j * 4U + 0U] = z0; m |= z0; p0 = v0;
 
             uint32_t v1 = (uint32_t)((q >> 22) & 0x3FFU);
             int32_t  d1 = (int32_t)((v1 - p1 + 512U) & 0x3FFU) - 512;
-            uint32_t z1 = (uint32_t)((d1 << 1) ^ (d1 >> 31));
+            uint32_t z1 = (((uint32_t)d1 << 1) ^ (uint32_t)(d1 >> 31));
             u[j * 4U + 1U] = z1; m |= z1; p1 = v1;
 
             uint32_t v2 = (uint32_t)((q >> 38) & 0x3FFU);
             int32_t  d2 = (int32_t)((v2 - p0 + 512U) & 0x3FFU) - 512;
-            uint32_t z2 = (uint32_t)((d2 << 1) ^ (d2 >> 31));
+            uint32_t z2 = (((uint32_t)d2 << 1) ^ (uint32_t)(d2 >> 31));
             u[j * 4U + 2U] = z2; m |= z2; p0 = v2;
 
             uint32_t v3 = (uint32_t)(q >> 54);
             int32_t  d3 = (int32_t)((v3 - p1 + 512U) & 0x3FFU) - 512;
-            uint32_t z3 = (uint32_t)((d3 << 1) ^ (d3 >> 31));
+            uint32_t z3 = (((uint32_t)d3 << 1) ^ (uint32_t)(d3 >> 31));
             u[j * 4U + 3U] = z3; m |= z3; p1 = v3;
         }
         uint32_t bw = m ? (32U - (uint32_t)__builtin_clz(m)) : 0U;
@@ -526,12 +526,12 @@ static __attribute__((noinline)) size_t blk16_encode_row_ll10_fast(const uint16_
         for (uint32_t i = 0; i < cnt; i += 2U) {
             uint32_t v0 = (uint32_t)(rp[i] >> 6);
             int32_t  d0 = (int32_t)((v0 - p0 + 512U) & 0x3FFU) - 512;
-            uint32_t z0 = (uint32_t)((d0 << 1) ^ (d0 >> 31));
+            uint32_t z0 = (((uint32_t)d0 << 1) ^ (uint32_t)(d0 >> 31));
             u[i] = z0; m |= z0; p0 = v0;
 
             uint32_t v1 = (uint32_t)(rp[i + 1U] >> 6);
             int32_t  d1 = (int32_t)((v1 - p1 + 512U) & 0x3FFU) - 512;
-            uint32_t z1 = (uint32_t)((d1 << 1) ^ (d1 >> 31));
+            uint32_t z1 = (((uint32_t)d1 << 1) ^ (uint32_t)(d1 >> 31));
             u[i + 1U] = z1; m |= z1; p1 = v1;
         }
         uint32_t bw = m ? (32U - (uint32_t)__builtin_clz(m)) : 0U;
@@ -588,22 +588,22 @@ static __attribute__((noinline)) size_t blk16_encode_row_lut16_fast(const uint16
             uint64_t q = rp64[j];
             uint32_t v0 = lut[(q >> 4)  & 0xFFFU];
             int32_t  d0 = (int32_t)(((v0 - p0 + half) & mask)) - (int32_t)half;
-            uint32_t z0 = (uint32_t)((d0 << 1) ^ (d0 >> 31));
+            uint32_t z0 = (((uint32_t)d0 << 1) ^ (uint32_t)(d0 >> 31));
             u[j * 4U + 0U] = z0; m |= z0; p0 = v0;
 
             uint32_t v1 = lut[(q >> 20) & 0xFFFU];
             int32_t  d1 = (int32_t)(((v1 - p1 + half) & mask)) - (int32_t)half;
-            uint32_t z1 = (uint32_t)((d1 << 1) ^ (d1 >> 31));
+            uint32_t z1 = (((uint32_t)d1 << 1) ^ (uint32_t)(d1 >> 31));
             u[j * 4U + 1U] = z1; m |= z1; p1 = v1;
 
             uint32_t v2 = lut[(q >> 36) & 0xFFFU];
             int32_t  d2 = (int32_t)(((v2 - p0 + half) & mask)) - (int32_t)half;
-            uint32_t z2 = (uint32_t)((d2 << 1) ^ (d2 >> 31));
+            uint32_t z2 = (((uint32_t)d2 << 1) ^ (uint32_t)(d2 >> 31));
             u[j * 4U + 2U] = z2; m |= z2; p0 = v2;
 
             uint32_t v3 = lut[q >> 52];
             int32_t  d3 = (int32_t)(((v3 - p1 + half) & mask)) - (int32_t)half;
-            uint32_t z3 = (uint32_t)((d3 << 1) ^ (d3 >> 31));
+            uint32_t z3 = (((uint32_t)d3 << 1) ^ (uint32_t)(d3 >> 31));
             u[j * 4U + 3U] = z3; m |= z3; p1 = v3;
         }
         uint32_t bw = m ? (32U - (uint32_t)__builtin_clz(m)) : 0U;
@@ -620,12 +620,12 @@ static __attribute__((noinline)) size_t blk16_encode_row_lut16_fast(const uint16
         for (uint32_t i = 0; i < cnt; i += 2U) {
             uint32_t v0 = lut[rp[i] >> 4];
             int32_t  d0 = (int32_t)(((v0 - p0 + half) & mask)) - (int32_t)half;
-            uint32_t z0 = (uint32_t)((d0 << 1) ^ (d0 >> 31));
+            uint32_t z0 = (((uint32_t)d0 << 1) ^ (uint32_t)(d0 >> 31));
             u[i] = z0; m |= z0; p0 = v0;
 
             uint32_t v1 = lut[rp[i + 1U] >> 4];
             int32_t  d1 = (int32_t)(((v1 - p1 + half) & mask)) - (int32_t)half;
-            uint32_t z1 = (uint32_t)((d1 << 1) ^ (d1 >> 31));
+            uint32_t z1 = (((uint32_t)d1 << 1) ^ (uint32_t)(d1 >> 31));
             u[i + 1U] = z1; m |= z1; p1 = v1;
         }
         uint32_t bw = m ? (32U - (uint32_t)__builtin_clz(m)) : 0U;
@@ -685,22 +685,22 @@ static size_t blk16_encode_row_generic(const uint16_t *row, uint32_t width,
                 uint64_t q = rp64[j];
                 uint32_t v0 = (uint32_t)((q >> 4)  & 0xFFFU);
                 int32_t  d0 = (int32_t)((v0 - p0 + 2048U) & 0xFFFU) - 2048;
-                uint32_t z0 = (uint32_t)((d0 << 1) ^ (d0 >> 31));
+                uint32_t z0 = (((uint32_t)d0 << 1) ^ (uint32_t)(d0 >> 31));
                 u[j * 4U + 0U] = z0; m |= z0; p0 = v0;
 
                 uint32_t v1 = (uint32_t)((q >> 20) & 0xFFFU);
                 int32_t  d1 = (int32_t)((v1 - p1 + 2048U) & 0xFFFU) - 2048;
-                uint32_t z1 = (uint32_t)((d1 << 1) ^ (d1 >> 31));
+                uint32_t z1 = (((uint32_t)d1 << 1) ^ (uint32_t)(d1 >> 31));
                 u[j * 4U + 1U] = z1; m |= z1; p1 = v1;
 
                 uint32_t v2 = (uint32_t)((q >> 36) & 0xFFFU);
                 int32_t  d2 = (int32_t)((v2 - p0 + 2048U) & 0xFFFU) - 2048;
-                uint32_t z2 = (uint32_t)((d2 << 1) ^ (d2 >> 31));
+                uint32_t z2 = (((uint32_t)d2 << 1) ^ (uint32_t)(d2 >> 31));
                 u[j * 4U + 2U] = z2; m |= z2; p0 = v2;
 
                 uint32_t v3 = (uint32_t)(q >> 52);
                 int32_t  d3 = (int32_t)((v3 - p1 + 2048U) & 0xFFFU) - 2048;
-                uint32_t z3 = (uint32_t)((d3 << 1) ^ (d3 >> 31));
+                uint32_t z3 = (((uint32_t)d3 << 1) ^ (uint32_t)(d3 >> 31));
                 u[j * 4U + 3U] = z3; m |= z3; p1 = v3;
             }
         } else {
@@ -708,12 +708,12 @@ static size_t blk16_encode_row_generic(const uint16_t *row, uint32_t width,
             for (uint32_t i = 0; i < 16U; i += 2U) {
                 uint32_t v0 = lut ? (uint32_t)lut[rp[i] >> 4] : (uint32_t)(rp[i] >> shift_in);
                 int32_t  d0 = (int32_t)(((v0 - p0 + half) & mask)) - (int32_t)half;
-                uint32_t z0 = (uint32_t)((d0 << 1) ^ (d0 >> 31));
+                uint32_t z0 = (((uint32_t)d0 << 1) ^ (uint32_t)(d0 >> 31));
                 u[i] = z0; m |= z0; p0 = v0;
 
                 uint32_t v1 = lut ? (uint32_t)lut[rp[i + 1U] >> 4] : (uint32_t)(rp[i + 1U] >> shift_in);
                 int32_t  d1 = (int32_t)(((v1 - p1 + half) & mask)) - (int32_t)half;
-                uint32_t z1 = (uint32_t)((d1 << 1) ^ (d1 >> 31));
+                uint32_t z1 = (((uint32_t)d1 << 1) ^ (uint32_t)(d1 >> 31));
                 u[i + 1U] = z1; m |= z1; p1 = v1;
             }
         }
@@ -732,12 +732,12 @@ static size_t blk16_encode_row_generic(const uint16_t *row, uint32_t width,
         for (uint32_t i = 0; i < cnt; i += 2U) {
             uint32_t v0 = lut ? (uint32_t)lut[rp[i] >> 4] : (uint32_t)(rp[i] >> shift_in);
             int32_t  d0 = (int32_t)(((v0 - p0 + half) & mask)) - (int32_t)half;
-            uint32_t z0 = (uint32_t)((d0 << 1) ^ (d0 >> 31));
+            uint32_t z0 = (((uint32_t)d0 << 1) ^ (uint32_t)(d0 >> 31));
             u[i] = z0; m |= z0; p0 = v0;
 
             uint32_t v1 = lut ? (uint32_t)lut[rp[i + 1U] >> 4] : (uint32_t)(rp[i + 1U] >> shift_in);
             int32_t  d1 = (int32_t)(((v1 - p1 + half) & mask)) - (int32_t)half;
-            uint32_t z1 = (uint32_t)((d1 << 1) ^ (d1 >> 31));
+            uint32_t z1 = (((uint32_t)d1 << 1) ^ (uint32_t)(d1 >> 31));
             u[i + 1U] = z1; m |= z1; p1 = v1;
         }
         uint32_t bw = m ? (32U - (uint32_t)__builtin_clz(m)) : 0U;
@@ -988,7 +988,7 @@ static inline bool s5r2_decode_sym(s5r2_br_t *r, uint32_t k, uint32_t code_bits,
         if (v > (uint32_t)max_code) return false;
         int32_t err = (int32_t)v - pred;
         *val_out = (int32_t)v;
-        *u_out   = (uint32_t)((err << 1) ^ (err >> 31));
+        *u_out   = (((uint32_t)err << 1) ^ (uint32_t)(err >> 31));
         return true;
     }
 

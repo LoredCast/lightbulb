@@ -461,13 +461,13 @@ static size_t encode_block16(s5rv_codec_t codec, bool xblk,
             if (xblk) {
                 int32_t d0 = (int32_t)v[0] - (int32_t)pv0;
                 int32_t d1 = (int32_t)v[1] - (int32_t)pv1;
-                zz[0] = (uint32_t)((d0 << 1) ^ (d0 >> 31));
-                zz[1] = (uint32_t)((d1 << 1) ^ (d1 >> 31));
+                zz[0] = (((uint32_t)d0 << 1) ^ (uint32_t)(d0 >> 31));
+                zz[1] = (((uint32_t)d1 << 1) ^ (uint32_t)(d1 >> 31));
                 mask = zz[0] | zz[1];
             }
             for (uint32_t i = 2U; i < 16U; i++) {
                 int32_t d = (int32_t)v[i] - (int32_t)v[i - 2U];
-                uint32_t u = (uint32_t)((d << 1) ^ (d >> 31));
+                uint32_t u = (((uint32_t)d << 1) ^ (uint32_t)(d >> 31));
                 zz[i] = u;
                 mask |= u;
             }
@@ -572,14 +572,14 @@ static size_t encode_block16(s5rv_codec_t codec, bool xblk,
             if (xblk) {
                 int32_t d0 = (int32_t)v[0] - (int32_t)pv0;
                 int32_t d1 = (int32_t)v[1] - (int32_t)pv1;
-                zz[0] = (uint32_t)((d0 << 1) ^ (d0 >> 31));
-                zz[1] = (uint32_t)((d1 << 1) ^ (d1 >> 31));
+                zz[0] = (((uint32_t)d0 << 1) ^ (uint32_t)(d0 >> 31));
+                zz[1] = (((uint32_t)d1 << 1) ^ (uint32_t)(d1 >> 31));
                 mask = zz[0] | zz[1];
                 r0 = 0U;
             }
             for (uint32_t i = 2U; i < z; i++) {
                 int32_t d = (int32_t)v[i] - (int32_t)v[i - 2U];
-                uint32_t u = (uint32_t)((d << 1) ^ (d >> 31));
+                uint32_t u = (((uint32_t)d << 1) ^ (uint32_t)(d >> 31));
                 zz[i] = u;
                 mask |= u;
             }
