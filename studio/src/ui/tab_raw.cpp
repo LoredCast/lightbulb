@@ -159,7 +159,7 @@ int draw_control_strip(const char* id, const StripCell* cells, int count, float 
   ImVec2 p = ImGui::GetCursorScreenPos();
   auto* dl = ImGui::GetWindowDrawList();
   float rad = 7 * sc;
-  dl->AddRectFilled(p, {p.x + total_w, p.y + h}, col::Control, rad);
+  dl->AddRectFilled(p, {p.x + total_w, p.y + h}, IM_COL32(16, 16, 16, 255), rad);
 
   int clicked = -1;
   float x = p.x;
@@ -176,13 +176,13 @@ int draw_control_strip(const char* id, const StripCell* cells, int count, float 
 
     if (cells[i].active) {
       dl->AddRectFilled({x + 2, p.y + 2}, {x + cw - 2, p.y + h - 2},
-                        hov ? IM_COL32(80, 80, 86, 255) : IM_COL32(66, 66, 72, 255), 5 * sc);
+                        hov ? IM_COL32(58, 58, 58, 255) : IM_COL32(44, 44, 44, 255), 5 * sc);
       dl->AddRect({x + 2, p.y + 2}, {x + cw - 2, p.y + h - 2}, accent_alpha(120), 5 * sc, 0, 1.0f);
     } else if (cells[i].emphasis) {
       dl->AddRectFilled({x + 1, p.y + 1}, {x + cw - 1, p.y + h - 1},
-                        down ? IM_COL32(86, 86, 92, 255) : (hov ? IM_COL32(72, 72, 78, 255) : IM_COL32(58, 58, 64, 255)), 5 * sc);
+                        down ? IM_COL32(66, 66, 66, 255) : (hov ? IM_COL32(50, 50, 50, 255) : IM_COL32(34, 34, 34, 255)), 5 * sc);
     } else if (down) {
-      dl->AddRectFilled({x + 1, p.y + 1}, {x + cw - 1, p.y + h - 1}, IM_COL32(70, 70, 76, 255), 5 * sc);
+      dl->AddRectFilled({x + 1, p.y + 1}, {x + cw - 1, p.y + h - 1}, IM_COL32(48, 48, 48, 255), 5 * sc);
     } else if (hov) {
       dl->AddRectFilled({x + 1, p.y + 1}, {x + cw - 1, p.y + h - 1}, col::ControlHi, 5 * sc);
     }
@@ -201,7 +201,7 @@ int draw_control_strip(const char* id, const StripCell* cells, int count, float 
   }
   ImGui::PopFont();
 
-  dl->AddRect(p, {p.x + total_w, p.y + h}, col::Line, rad, 0, 1.0f);
+  dl->AddRect(p, {p.x + total_w, p.y + h}, IM_COL32(46, 46, 46, 255), rad, 0, 1.0f);
   ImGui::SetCursorScreenPos(p);
   ImGui::Dummy({total_w, h});
   ImGui::PopID();
@@ -595,24 +595,20 @@ void App::release_raw_texture() {
 }
 
 void App::raw_stop_audio() {
-#if !defined(__ANDROID__)
   if (raw_audio_stream_) {
     SDL_PauseAudioStreamDevice(raw_audio_stream_);
     SDL_ClearAudioStream(raw_audio_stream_);
   }
-#endif
 }
 
 void App::release_raw_audio() {
   raw_stop_audio();
-#if !defined(__ANDROID__)
   if (raw_audio_stream_) {
     SDL_DestroyAudioStream(raw_audio_stream_);
     raw_audio_stream_ = nullptr;
     raw_audio_stream_rate_ = 0;
     raw_audio_stream_ch_ = 0;
   }
-#endif
   raw_audio_.reset();
   raw_audio_cursor_ = 0;
 }
@@ -659,7 +655,6 @@ std::optional<RawAudioPcm> clip_audio_pcm(const RawClipDetail& det, double perio
 }  // namespace
 
 void App::raw_sync_audio_feed() {
-#if !defined(__ANDROID__)
   if (!raw_playing_ || !raw_audio_ || !raw_audio_stream_ || raw_audio_->empty() || !raw_clip_) return;
   const uint16_t ch = raw_audio_->channels;
   const uint32_t sr = raw_audio_->sample_rate;
@@ -689,7 +684,6 @@ void App::raw_sync_audio_feed() {
     }
     raw_audio_cursor_ += n;
   }
-#endif
 }
 
 void App::raw_set_playing(bool playing) {
@@ -709,7 +703,6 @@ void App::raw_set_playing(bool playing) {
   raw_play_start_wall_ = Clock::now();
   raw_last_step_ = raw_play_start_wall_;
 
-#if !defined(__ANDROID__)
   if (raw_audio_ && !raw_audio_->empty() && SDL_WasInit(SDL_INIT_AUDIO)) {
     if (!raw_audio_stream_ || raw_audio_stream_rate_ != raw_audio_->sample_rate ||
         raw_audio_stream_ch_ != raw_audio_->channels) {
@@ -740,7 +733,6 @@ void App::raw_set_playing(bool playing) {
       SDL_ResumeAudioStreamDevice(raw_audio_stream_);
     }
   }
-#endif
 }
 
 void App::raw_load_audio_async(const fs::path& wav_path, double expected_vid_sec) {
@@ -1116,21 +1108,24 @@ void App::draw_raw_fullscreen() {
     if (controls) {
       float m = 16 * sc;
       float ib = TouchSize(36);
-      // Top: name and numbers (cut with "..." to fit), and the way out.
-      dl->AddRectFilledMultiColor(a0, {a0.x + as.x, a0.y + ib + 2 * m}, IM_COL32(0, 0, 0, 170), IM_COL32(0, 0, 0, 170),
+      // Top: name and numbers (cut with "..." to fit). With a mouse the way out is here too; on a
+      // phone it is at the bottom, since a tap at the top edge pulls down the notification shade.
+      float top_m = touch ? 28 * sc : m;  // clear of the camera cutout
+      dl->AddRectFilledMultiColor(a0, {a0.x + as.x, a0.y + ib + top_m + m}, IM_COL32(0, 0, 0, 170), IM_COL32(0, 0, 0, 170),
                                   IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, 0));
-      ImVec2 xp{a0.x + as.x - m - ib, a0.y + m};
-      dl->AddRectFilled(xp, {xp.x + ib, xp.y + ib}, IM_COL32(255, 255, 255, 28), 10 * sc);
-      ImGui::SetCursorScreenPos(xp);
-      if (IconButton("##fs_exit", Icon::ExitFullscreen, touch ? "Exit fullscreen" : "Exit fullscreen (Esc)", ib)) {
-        raw_fullscreen_ = false;
+      float text_right = a0.x + as.x - m;
+      if (!touch) {
+        ImVec2 xp{a0.x + as.x - m - ib, a0.y + m};
+        dl->AddRectFilled(xp, {xp.x + ib, xp.y + ib}, IM_COL32(255, 255, 255, 28), 10 * sc);
+        ImGui::SetCursorScreenPos(xp);
+        if (IconButton("##fs_exit", Icon::ExitFullscreen, "Exit fullscreen (Esc)", ib)) raw_fullscreen_ = false;
+        text_right = xp.x - 12 * sc;
       }
-      float text_right = xp.x - 12 * sc;
       float tx = a0.x + m;
       ImGui::PushFont(fonts().bold, size::Body);
       std::string name = Ellipsize(info.name.c_str(), text_right - tx);
       float nh = ImGui::GetTextLineHeight();
-      float ty = a0.y + m + (ib - nh) * 0.5f;
+      float ty = a0.y + top_m + (ib - nh) * 0.5f;
       dl->AddText({tx, ty}, col::Text, name.c_str());
       float nw = ImGui::CalcTextSize(name.c_str()).x;
       ImGui::PopFont();
@@ -1150,13 +1145,31 @@ void App::draw_raw_fullscreen() {
       float bar_h = TouchSize(32);
       float u = std::min(touch ? 48 * sc : 36 * sc, (as.x - 2 * 16 * sc) / 6.6f);  // never wider than the screen
       float scrub_h = touch ? 44 * sc : 28 * sc;
-      float bottom_h = scrub_h + bar_h + 2 * m + 6 * sc;
+      float exit_row = touch ? ib + 6 * sc : 0;
+      float gesture = touch ? 20 * sc : 0;  // the system's swipe-up zone
+      float bottom_h = exit_row + scrub_h + bar_h + 2 * m + 6 * sc + gesture;
       float by = a0.y + as.y - bottom_h;
       dl->AddRectFilledMultiColor({a0.x, by - m}, {a0.x + as.x, a0.y + as.y}, IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, 0),
                                   IM_COL32(0, 0, 0, 190), IM_COL32(0, 0, 0, 190));
       ImGui::SetCursorScreenPos({a0.x + m, by});
       ImGui::BeginChild("##fs_bottom", {as.x - 2 * m, bottom_h - m}, ImGuiChildFlags_None,
                         ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+      if (touch) {
+        float rw = ImGui::GetContentRegionAvail().x;
+        ImGui::PushFont(fonts().mono, size::Small);
+        char tcl[48];
+        std::snprintf(tcl, sizeof tcl, "%.2fs / %.2fs", static_cast<double>(raw_frame_idx_) / real_fps,
+                      static_cast<double>(std::max(1, max_idx)) / real_fps);
+        ImGui::SetCursorPos({0, (ib - ImGui::GetTextLineHeight()) * 0.5f});
+        TextDim("%s", tcl);
+        ImGui::PopFont();
+        ImVec2 xp = ImGui::GetWindowPos();
+        xp = {xp.x + rw - ib, xp.y};
+        ImGui::GetWindowDrawList()->AddRectFilled(xp, {xp.x + ib, xp.y + ib}, IM_COL32(255, 255, 255, 28), 10 * sc);
+        ImGui::SetCursorPos({rw - ib, 0});
+        if (IconButton("##fs_exit", Icon::ExitFullscreen, "Exit fullscreen", ib)) raw_fullscreen_ = false;
+        ImGui::SetCursorPos({0, ib + 6 * sc});
+      }
       if (draw_timeline_scrubber("##fs_scrub", &raw_frame_idx_, max_idx, raw_trim_in_, raw_trim_out_, sc)) {
         raw_set_playing(false);
         raw_fs_touched_ = Clock::now();
@@ -1179,7 +1192,7 @@ void App::draw_raw_fullscreen() {
       std::snprintf(tc, sizeof tc, "%.2fs / %.2fs", static_cast<double>(raw_frame_idx_) / real_fps,
                     static_cast<double>(std::max(1, max_idx)) / real_fps);
       float tc_w = ImGui::CalcTextSize(tc).x;
-      if ((row_w - xp_w) * 0.5f > tc_w + 12 * sc) {
+      if (!touch && (row_w - xp_w) * 0.5f > tc_w + 12 * sc) {
         ImGui::SetCursorPos({0, row_y + (bar_h - ImGui::GetTextLineHeight()) * 0.5f});
         TextDim("%s", tc);
       }
@@ -1194,9 +1207,7 @@ void App::draw_raw_fullscreen() {
       else if (xpc == 4) { raw_set_playing(false); raw_frame_idx_ = raw_trim_out_; }
       else if (xpc == 5) {
         raw_audio_muted_ = !raw_audio_muted_;
-#if !defined(__ANDROID__)
         if (raw_audio_stream_) SDL_SetAudioStreamGain(raw_audio_stream_, raw_audio_muted_ ? 0.0f : raw_audio_volume_);
-#endif
       }
       // Keyboard shortcuts, only where there is a keyboard and room beside the transport.
       if (!touch) {
@@ -1239,6 +1250,13 @@ void App::tab_raw() {
       open_raw_clip(sd_clips->front().path);
     } else if (raw_last_seen_newest_.empty()) {
       raw_last_seen_newest_ = newest_path;
+    } else if (raw_clip_ && !raw_playing_ && !raw_fullscreen_) {
+      // The open clip was read while still being copied: load it again once it has grown.
+      for (const auto& cl : *sd_clips)
+        if (cl.path == raw_clip_->info.path && cl.frame_count > raw_clip_->frames.size()) {
+          open_raw_clip(cl.path);
+          break;
+        }
     }
   }
 
@@ -1283,9 +1301,7 @@ void App::tab_raw() {
       raw_look_dirty_ = true;
     } else if (ImGui::IsKeyPressed(ImGuiKey_M, false)) {
       raw_audio_muted_ = !raw_audio_muted_;
-#if !defined(__ANDROID__)
       if (raw_audio_stream_) SDL_SetAudioStreamGain(raw_audio_stream_, raw_audio_muted_ ? 0.0f : raw_audio_volume_);
-#endif
     } else if (raw_fullscreen_ && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
       raw_fullscreen_ = false;
     } else if (sd_clips && sd_clips->size() > 1 &&
@@ -1462,7 +1478,7 @@ void App::tab_raw() {
       dl->AddRect(p0, p1, col::Line, vid_rad, 0, 1.0f);
       // Fullscreen: an icon in the corner of the picture (always there on touch, on hover with a mouse).
       float fd = TouchSize(32);
-      ImVec2 fp{p1.x - fd - 8 * sc, p0.y + 8 * sc};
+      ImVec2 fp{p1.x - fd - 8 * sc, p1.y - fd - 8 * sc};
       ImGui::SetCursorScreenPos(fp);
       bool show_fs = TouchUi() || vp_hov || ImGui::IsMouseHoveringRect(fp, {fp.x + fd, fp.y + fd});
       if (show_fs) dl->AddRectFilled(fp, {fp.x + fd, fp.y + fd}, IM_COL32(0, 0, 0, 140), 10 * sc);
@@ -1529,9 +1545,7 @@ void App::tab_raw() {
     else if (xp == 4) { raw_set_playing(false); raw_frame_idx_ = raw_trim_out_; }
     else if (xp == 5) {
       raw_audio_muted_ = !raw_audio_muted_;
-#if !defined(__ANDROID__)
       if (raw_audio_stream_) SDL_SetAudioStreamGain(raw_audio_stream_, raw_audio_muted_ ? 0.0f : raw_audio_volume_);
-#endif
     }
     ImGui::SetCursorPos({row1_x, row1_y + bar_h});
     ImGui::Dummy({0, 0});

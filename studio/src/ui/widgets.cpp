@@ -83,10 +83,10 @@ bool PrimaryButton(const char* l, ImVec2 s, bool e, const char* w) {
   return styled_button(l, s, e, w, col::Accent, col::AccentHover, col::Black, 0);
 }
 bool SecondaryButton(const char* l, ImVec2 s, bool e, const char* w) {
-  return styled_button(l, s, e, w, col::Control, col::ControlHi, col::Text, IM_COL32(255, 255, 255, 22));
+  return styled_button(l, s, e, w, IM_COL32(18, 18, 18, 255), IM_COL32(34, 34, 34, 255), col::Text, IM_COL32(44, 44, 44, 255));
 }
 bool DangerButton(const char* l, ImVec2 s, bool e, const char* w) {
-  return styled_button(l, s, e, w, col::Control, IM_COL32(64, 24, 26, 255), col::Bad, IM_COL32(255, 84, 89, 70));
+  return styled_button(l, s, e, w, IM_COL32(18, 18, 18, 255), IM_COL32(48, 16, 18, 255), col::Bad, IM_COL32(80, 28, 30, 255));
 }
 
 bool LinkButton(const char* label) {
@@ -298,8 +298,8 @@ bool Segmented(const char* id, const std::vector<const char*>& labels, int* curr
   std::vector<float> widths;
   float total = pad;
   for (auto* l : labels) { widths.push_back(ImGui::CalcTextSize(l).x + 28 * sc); total += widths.back() + pad; }
-  dl->AddRectFilled(start, {start.x + total, start.y + h + pad * 2}, col::Control, 10 * sc);
-  dl->AddRect(start, {start.x + total, start.y + h + pad * 2}, col::Line, 10 * sc);
+  dl->AddRectFilled(start, {start.x + total, start.y + h + pad * 2}, IM_COL32(18, 18, 18, 255), 10 * sc);
+  dl->AddRect(start, {start.x + total, start.y + h + pad * 2}, IM_COL32(44, 44, 44, 255), 10 * sc);
   bool changed = false;
   float x = start.x + pad;
   for (int i = 0; i < int(labels.size()); ++i) {
@@ -309,7 +309,7 @@ bool Segmented(const char* id, const std::vector<const char*>& labels, int* curr
     bool hov = ImGui::IsItemHovered();
     ImGui::PopID();
     bool sel = *current == i;
-    if (sel) dl->AddRectFilled({x, start.y + pad}, {x + widths[i], start.y + pad + h}, IM_COL32(70, 70, 76, 255), 8 * sc);
+    if (sel) dl->AddRectFilled({x, start.y + pad}, {x + widths[i], start.y + pad + h}, IM_COL32(44, 44, 44, 255), 8 * sc);
     ImVec2 ts = ImGui::CalcTextSize(labels[i]);
     dl->AddText({x + (widths[i] - ts.x) * 0.5f, start.y + pad + (h - ts.y) * 0.5f},
                 sel ? col::Text : (hov ? IM_COL32(200, 200, 200, 255) : col::TextDim), labels[i]);

@@ -34,6 +34,8 @@ class RawFramePrefetch {
   RawFramePrefetch& operator=(const RawFramePrefetch&) = delete;
 
   void set_clip(std::shared_ptr<const RawClipDetail> clip);  // null stops all work
+  // Stops all work and waits (up to 3 s) until no file of the clip is open, e.g. before an eject.
+  void close_files();
   // Frames wanted next, most urgent first; replaces the previous list and drops
   // finished frames that are no longer wanted.
   void want(const std::vector<int>& frames, const RawLook& look);
@@ -56,6 +58,7 @@ class RawFramePrefetch {
   std::set<std::pair<uint64_t, int>> busy_;
   std::map<int, RawPreviewImage> done_;
   std::string error_;
+  int open_files_ = 0;  // clip files the workers hold open
 };
 
 }  // namespace lb

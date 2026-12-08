@@ -279,6 +279,9 @@ class App {
   StatusLine camera_status() const;
   void draw_demo_banner();
   void draw_footer();
+  std::string footer_quick_action();
+  bool outcome_showing(const std::optional<JobOutcome>& oc) const;
+  bool footer_has_news();
   void draw_settings();
   void draw_activity();
   void tab_sd();
@@ -321,6 +324,7 @@ class App {
   // to: a fixed output folder (e.g. /downloads/Lightbulb on Android); empty asks for one.
   void export_raw_clip(const RawClipInfo& clip, const RawExportOptions& opt = {}, std::string to = {});
   void save_bulb_to_downloads();  // Android: the card cannot be opened, the user copies it over
+  void draw_save_to_downloads();
   std::string bulb_download_note_;
   void eject();
   void rebuild();

@@ -23,9 +23,10 @@ if(ANDROID)  # keep the app small
   set(CMAKE_C_VISIBILITY_PRESET hidden)
   set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
   add_link_options(-Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,--icf=safe)
-  foreach(x AUDIO JOYSTICK HAPTIC HIDAPI SENSOR CAMERA GPU RENDER POWER VULKAN)
+  foreach(x JOYSTICK HAPTIC HIDAPI SENSOR CAMERA GPU RENDER POWER VULKAN)
     set(SDL_${x} OFF CACHE BOOL "" FORCE)
   endforeach()
+  set(SDL_AUDIO ON CACHE BOOL "" FORCE)  # clip sound (older build folders had it off)
 endif()
 
 include(cmake/Embed.cmake)

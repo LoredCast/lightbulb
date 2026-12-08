@@ -1,6 +1,7 @@
 #include "core/raw_prefetch.h"
 
 #include <algorithm>
+#include <chrono>
 #include <utility>
 
 namespace lb {
@@ -23,9 +24,20 @@ void RawFramePrefetch::set_clip(std::shared_ptr<const RawClipDetail> clip) {
   std::lock_guard lk(mu_);
   clip_ = std::move(clip);
   ++gen_;
+  cv_.notify_all();  // an idle worker closes the old clip's file
   queue_.clear();
   done_.clear();
   error_.clear();
+}
+
+void RawFramePrefetch::close_files() {
+  std::unique_lock lk(mu_);
+  clip_.reset();
+  ++gen_;
+  queue_.clear();
+  done_.clear();
+  cv_.notify_all();
+  cv_.wait_for(lk, std::chrono::seconds(3), [&] { return open_files_ == 0; });
 }
 
 void RawFramePrefetch::want(const std::vector<int>& frames, const RawLook& look) {
@@ -64,8 +76,21 @@ void RawFramePrefetch::run() {
   std::unique_ptr<RawFileReader> reader;  // one open file per worker
   std::filesystem::path reader_path;
   std::unique_lock lk(mu_);
+  auto has_work = [&] { return stop_ || (!queue_.empty() && clip_); };
+  auto other_clip = [&] { return !clip_ || clip_->info.path != reader_path; };
   for (;;) {
-    cv_.wait(lk, [&] { return stop_ || (!queue_.empty() && clip_); });
+    // Never keep the clip open while idle: an open file pins the card, so it cannot be
+    // ejected, and a card pulled while open leaves a stale mount that hides the reinserted one.
+    if (reader) {
+      bool woke = cv_.wait_for(lk, std::chrono::seconds(1), [&] { return has_work() || other_clip(); });
+      if (!woke || other_clip()) {
+        reader.reset();
+        reader_path.clear();
+        --open_files_;
+        cv_.notify_all();  // close_files() may be waiting
+      }
+    }
+    cv_.wait(lk, has_work);
     if (stop_) return;
     int f = queue_.front();
     queue_.erase(queue_.begin());
@@ -74,6 +99,7 @@ void RawFramePrefetch::run() {
     auto look = look_;
     uint64_t gen = gen_;
     busy_.insert({gen, f});
+    const bool had_file = reader != nullptr;
     lk.unlock();
 
     std::string fail;
@@ -105,6 +131,7 @@ void RawFramePrefetch::run() {
     }
 
     lk.lock();
+    open_files_ += int(reader != nullptr) - int(had_file);
     busy_.erase({gen, f});
     if (gen == gen_) {
       if (img) done_[f] = std::move(*img);

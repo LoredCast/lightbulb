@@ -87,6 +87,14 @@ void App::eject_button(float w) {
   }
 }
 
+#ifdef __ANDROID__
+void App::draw_save_to_downloads() {
+  if (LinkButton("Save BULB.TXT to Downloads", Icon::Download)) save_bulb_to_downloads();
+  if (ImGui::IsItemHovered()) Tooltip("Then copy it to the top folder of the card with a file manager");
+  if (!bulb_download_note_.empty()) TextSmallWrappedDim("%s", bulb_download_note_.c_str());
+}
+#endif
+
 void App::tab_sd() {
   float sc = ImGui::GetStyle().FontScaleDpi;
 #ifdef __ANDROID__
@@ -301,16 +309,25 @@ void App::tab_sd() {
     if (why) TextSmallWrappedDim("%s", why);
   }
 #ifdef __ANDROID__
-  // Where the card cannot be opened from the app, the file can still get there by hand.
   if (build_.exists) {
     VSpace(8);
-    if (LinkButton("Save BULB.TXT to Downloads instead", Icon::Download)) save_bulb_to_downloads();
-    if (ImGui::IsItemHovered()) Tooltip("Then copy it to the top folder of the card with a file manager");
-    if (!bulb_download_note_.empty()) TextSmallWrappedDim("%s", bulb_download_note_.c_str());
+    draw_save_to_downloads();
   }
 #endif
   EndCard();
   }
+#ifdef __ANDROID__
+  // No card the app can open: the file can still get there by hand, so this is never hidden.
+  if (!show_action && build_.exists && !scanning_) {
+    BeginCard("##downloads");
+    Title("Copy it over by hand");
+    TextWrappedDim("Save BULB.TXT to the phone's Download folder, then copy it to the top folder of the "
+                   "camera's card with a file manager.");
+    VSpace(6);
+    draw_save_to_downloads();
+    EndCard();
+  }
+#endif
   draw_tool_out();
   VSpace(8);
 
