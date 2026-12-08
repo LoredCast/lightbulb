@@ -694,6 +694,35 @@ int main(int argc, char **argv)
         }
     }
 
+    /* Camera ISO from the RTOS exposure state: three copies and the 1/6-stop index must agree. */
+    {
+        const uint64_t cva = 0x115CA5000ULL;
+        uint8_t *cimg = (uint8_t *)calloc(1, 0x7000U);
+        CHECK(cimg != NULL, "CAMERA ISO: test image allocated");
+        if (cimg) {
+            #define CAM_PUT(va, v) do { uint32_t t_ = (v); memcpy(cimg + ((va) - cva), &t_, 4); } while (0)
+            kern_inst_memsnap_set_test(NULL, 0, cimg, cva, 0x7000U, 0);
+            CHECK(kern_inst_camera_iso() == 0U, "CAMERA ISO: all zero is not an ISO");
+            CAM_PUT(0x115CA5EACULL, 4000U); CAM_PUT(0x115CA5EB0ULL, 4000U);
+            CAM_PUT(0x115CAB704ULL, 4000U); CAM_PUT(0x115CA5EC0ULL, 40U);
+            CHECK(kern_inst_camera_iso() == 4000U, "CAMERA ISO: 4000 read from the exposure state");
+            CAM_PUT(0x115CA5EACULL, 640U); CAM_PUT(0x115CA5EB0ULL, 640U);
+            CAM_PUT(0x115CAB704ULL, 640U); CAM_PUT(0x115CA5EC0ULL, 24U);
+            CHECK(kern_inst_camera_iso() == 640U, "CAMERA ISO: 640 read from the exposure state");
+            CAM_PUT(0x115CAB704ULL, 800U);
+            CHECK(kern_inst_camera_iso() == 0U, "CAMERA ISO: copies that disagree are not trusted");
+            CAM_PUT(0x115CAB704ULL, 640U); CAM_PUT(0x115CA5EC0ULL, 26U);
+            CHECK(kern_inst_camera_iso() == 0U, "CAMERA ISO: an index that disagrees is not trusted");
+            CAM_PUT(0x115CA5EACULL, 700U); CAM_PUT(0x115CA5EB0ULL, 700U);
+            CAM_PUT(0x115CAB704ULL, 700U); CAM_PUT(0x115CA5EC0ULL, 24U);
+            CHECK(kern_inst_camera_iso() == 0U, "CAMERA ISO: a value off the 1/3-stop series is not trusted");
+            kern_inst_memsnap_set_test(NULL, 0, NULL, 0, 0, 0);
+            CHECK(kern_inst_camera_iso() == 0U, "CAMERA ISO: unreadable memory gives 0");
+            #undef CAM_PUT
+            free(cimg);
+        }
+    }
+
     /* Set SRO0_PWCH0/1 idle (trg=2, paen=0) and run Row 4: Gate G2 1-Frame Parallel Bayer Tap */
     host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL, 2U);
     host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x04UL, 0U);

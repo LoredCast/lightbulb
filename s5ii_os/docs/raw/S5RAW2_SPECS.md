@@ -149,6 +149,8 @@ Above about 4,000 (16-bit) the estimate includes scene texture, so it is an uppe
 
 B follows the ISO over both native gain stages: **B ≈ ISO / 4000**. Recordings since then use **σ² = 25 + (ISO / 4000)·(v − 512)** with the ISO set in Lightbulb's RAW module (flag `NOISE_ISO`, §6.3.1). Model v3 (B = 0.45) matches about ISO 1800: at ISO 640 its steps were about 1.7× the intended k (k 1.25 behaved like 2.1σ), at ISO 4000 about 0.67× (bits spent on noise). Moving scenes cannot be measured this way, so the ISO cannot be read back from ordinary footage.
 
+**Reading the camera's ISO** [M] (FW 3.7, Workbench memory snapshots at ISO 640 / 800 / 1000 / 4000 / 640, `tools/memsnap_diff.py`): 23 fixed bss words and 2 heap words hold the ISO as a plain number. The recorder reads the exposure state at **0x1_15CA_5EAC** and **0x1_15CA_5EB0** (the ISO twice), **0x1_15CA_B704** (again) and **0x1_15CA_5EC0** (its 1/6-stop index from ISO 40: 24 / 26 / 28 / 40), and trusts the ISO only when all four agree on a 1/3-stop value (`kern_inst_camera_iso`); otherwise the clip gets noise model v3. Next to 0x1_15CA_B704, 0x1_15CA_B6F0 bits 16–31 hold the gain above ISO 640 in stops × 256 (0 / 0x55 / 0xAB / 0x2AB). Not yet checked: Auto ISO, photo modes, other firmware.
+
 Still needed [?]:
 - per channel, and the ISOs between and beyond 640 / 4000 (the B = ISO/4000 rule is a fit to two points);
 - black level per channel and its drift with temperature;
@@ -476,7 +478,7 @@ block := magic(4) | type(4) | size(u32) | timestamp(u64, CNTVCT 24 MHz) | header
 | Pixel aspect (anamorphic squeeze) | clip | user setting | DefaultScale (50718) | new |
 | Frame rate (exact rational) | clip | stock mode | FrameRate (51044) | done; measure better |
 | Shutter speed / angle | clip/frame | RTOS exposure state | ExposureTime | [?] find |
-| ISO, gain stage | clip/frame | RTOS exposure state | ISO tags; chooses the noise table | set by hand in the RAW module (in every slice); live address [?] find with Workbench memory snapshots (`tools/memsnap_diff.py`) |
+| ISO, gain stage | clip/frame | RTOS exposure state | ISO tags; chooses the noise table | read when recording starts (in every slice), see below; gain stage [?] |
 | Aperture, focal length, focus distance | frame | lens communication | FNumber, FocalLength, TStop (51058) | [?] find |
 | Lens model / serial | clip | lens communication | LensModel (EXIF 42036), LensInfo (50736) | [?] find |
 | White balance as shot | clip/frame | RTOS (Kelvin / tint / gains) | AsShotNeutral (50728) | gains from the matrix today |
