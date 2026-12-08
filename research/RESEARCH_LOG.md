@@ -93,6 +93,28 @@ Chronological summary. Detailed evidence and verifiers are in the matching
 - Service Mode live view does not configure the PWCH Bayer channel.
 - `MakeYC` is stills RAW development, not video.
 
+### HEIF still images (muxer only, encoder not yet wired)
+
+- Sony ships two still HEIF flavours, `HEIF(4:2:0)` and `HEIF(4:2:2)`, **both
+  10-bit**, container `MPEG-A MIAF`. The two differ only in
+  `hvcC.general_profile_idc` (2 = Main 10, 4 = Main 4:2:2 10). [PROVEN, vendor spec]
+- The S5M2X firmware has **no HEIF writer at all**: no `.HIF`/`.HEIC`/`heic`/
+  `heif` string, no MIME, no muxer, and `HEVC_420_STILL` in the RCP table is a
+  dead entry. So "expose the 4:2:0/4:2:2 encoder modes" alone yields a bare
+  elementary stream that nothing can read. [PROVEN, string + table scan]
+- What was missing is therefore only the last stage. `modules/heif_mux.c`
+  implements it: encoder NAL in, complete `.HIF` out, no allocator, no libc,
+  `memcpy` the only external symbol (text 3084 B, data 0, bss 0).
+- Verified byte-identical against an independent Python implementation on
+  x86, on aarch64 under qemu-user, and on **aarch64 bare metal**
+  (qemu-system virt, `-ffreestanding -nostdlib`). Host test: `make heif-test`.
+- Size at 24 MP, CRF 18: 2.64-2.75 MB, about **51 % of JPEG q92**. The 4:2:2
+  penalty tracks chroma high-frequency energy, not a fixed ratio
+  (+0.2 % on flat sky, +4 % on a colourful gradient). [PROVEN, x265 encode]
+- Still open: the encoder's output buffer address (needed to feed the muxer),
+  and whether the existing encoder core will do 24 MP 4:2:2 stills - 4:2:2 is
+  only exercised up to C4K so far. [UNKNOWN]
+
 ## Open questions
 
 1. Video NR: which `[x26+0xb8..0xbb]` bytes respond to the NR menu?
