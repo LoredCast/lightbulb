@@ -1478,6 +1478,7 @@ def _addr_allowed(kind: str, addr: int) -> bool:
             (0x11CB4A9F0, 0x11CB4AA80),
             (0x11D001AE0, 0x11D001D60),
             (0x11DC22600, 0x11DC40800),
+            (0x11DCA7200, 0x11DCAA540),  # encoder rate-control pipe fields (Full HD 100/120p)
             (0x11DD08000, 0x11DD17800),
             (0x11E757000, 0x11E757400),
             (0x11EAB4C00, 0x11EAB4F00),
