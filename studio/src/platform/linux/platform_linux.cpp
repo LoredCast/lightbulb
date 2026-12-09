@@ -1,8 +1,11 @@
 // Linux desktop (Wayland first, X11 works too).
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 
@@ -57,9 +60,100 @@ bool sysfs_removable(const std::string& dev) {
   return rs.find("/usb") != std::string::npos || rs.find("/mmc") != std::string::npos;
 }
 
+// The disk a partition belongs to: /dev/sda1 -> sda, /dev/mmcblk0p1 -> mmcblk0.
+std::string parent_disk(const std::string& dev) {
+  std::string name = fs::path(dev).filename().string();
+  std::error_code ec;
+  fs::path real = fs::canonical(fs::path("/sys/class/block") / name, ec);
+  if (ec) return name;
+  return (fs::exists(real / "partition") ? real.parent_path() : real).filename().string();
+}
+
+// The kernel's media sequence number of a disk: it changes every time a card goes into the
+// reader (Linux 5.15+). 0 where the kernel has none.
+uint64_t disk_seq(const std::string& disk) {
+  std::ifstream f("/sys/class/block/" + disk + "/diskseq");
+  uint64_t v = 0;
+  f >> v;
+  return v;
+}
+
+std::vector<std::string> read_cmdline(const fs::path& proc_dir) {
+  std::ifstream f(proc_dir / "cmdline", std::ios::binary);
+  std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  std::vector<std::string> args;
+  size_t s = 0;
+  for (size_t i = 0; i <= all.size(); ++i)
+    if (i == all.size() || all[i] == '\0') {
+      if (i > s) args.push_back(all.substr(s, i - s));
+      s = i + 1;
+    }
+  return args;
+}
+
+// Seconds since the process started, from /proc/<pid>/stat (field 22, in clock ticks).
+double process_age_s(const fs::path& proc_dir) {
+  std::ifstream f(proc_dir / "stat");
+  std::string st((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  auto rp = st.rfind(')');
+  if (rp == std::string::npos) return 0;
+  std::istringstream is(st.substr(rp + 2));
+  std::string tok;
+  for (int field = 3; field <= 22 && (is >> tok); ++field)
+    if (field == 22) {
+      double up = 0;
+      std::ifstream u("/proc/uptime");
+      u >> up;
+      return up - std::atof(tok.c_str()) / static_cast<double>(::sysconf(_SC_CLK_TCK));
+    }
+  return 0;
+}
+
 }  // namespace
 
-void try_mount_unmounted_cards(const std::string& skip_device) {
+// A FUSE card driver (mount.exfat, exfat-fuse, ntfs-3g) still running for `dev` without a mount
+// of its own: left over from before the card was pulled. Every live FUSE mount of the device has
+// one driver; more drivers than mounts means a stale one. Returns the oldest stale pid, 0 if none.
+int stale_card_driver(const std::string& dev, double min_age_s) {
+  static const std::set<std::string> kDrivers = {"mount.exfat", "mount.exfat-fuse", "exfat-fuse",
+                                                 "ntfs-3g", "mount.ntfs-3g", "mount.ntfs", "fusefat"};
+  int mounts = 0;
+  {
+    std::ifstream mf("/proc/self/mountinfo");
+    std::string ml;
+    while (std::getline(mf, ml)) {
+      auto dash = ml.find(" - ");
+      if (dash == std::string::npos) continue;
+      std::istringstream post(ml.substr(dash + 3));
+      std::string fstype, source;
+      post >> fstype >> source;
+      if (source == dev && fstype.rfind("fuse", 0) == 0) ++mounts;
+    }
+  }
+  std::vector<std::pair<double, int>> drivers;  // age, pid
+  std::error_code ec;
+  for (const auto& e : fs::directory_iterator("/proc", ec)) {
+    const std::string pid = e.path().filename().string();
+    if (pid.empty() || pid.find_first_not_of("0123456789") != std::string::npos) continue;
+    auto args = read_cmdline(e.path());
+    if (args.empty() || !kDrivers.count(fs::path(args[0]).filename().string())) continue;
+    bool has_dev = false;
+    for (size_t i = 1; i < args.size(); ++i) has_dev |= args[i] == dev;
+    if (!has_dev) continue;
+    drivers.push_back({process_age_s(e.path()), std::atoi(pid.c_str())});
+  }
+  if (static_cast<int>(drivers.size()) <= mounts) return 0;
+  std::sort(drivers.rbegin(), drivers.rend());  // oldest first: the mount from before the pull
+  return drivers.front().first >= min_age_s ? drivers.front().second : 0;
+}
+
+void try_mount_unmounted_cards(const std::string& skip_device, bool user_asked) {
+  // Cards already mounted once in this insertion (disk -> diskseq): never mounted again by
+  // the background scan, so a card the user unmounts stays unmounted until it is reinserted.
+  static std::mutex mu;
+  static std::map<std::string, uint64_t> mounted_once;
+  std::lock_guard lk(mu);
+  std::set<std::string> present;
   using namespace std::chrono_literals;
   // Detect unmounted removable FAT/exFAT partitions (common on Wayland desktops
   // without an active file-manager automounter or after re-inserting an SD card).
@@ -74,9 +168,10 @@ void try_mount_unmounted_cards(const std::string& skip_device) {
     std::string name, fstype;
     if (!(ls >> name >> fstype)) continue;
     if (name.rfind("/dev/", 0) != 0) continue;
-    if (!skip_device.empty() && name == skip_device) continue;
+    present.insert(name);
     if (fstype != "exfat" && fstype != "vfat" && fstype != "msdos" && fstype != "fat") continue;
     if (!sysfs_removable(name)) continue;
+    const uint64_t seq = disk_seq(parent_disk(name));
     // Check if already mounted in /proc/self/mountinfo before invoking udisksctl.
     bool mounted = false;
     {
@@ -86,12 +181,33 @@ void try_mount_unmounted_cards(const std::string& skip_device) {
         if (ml.find(" " + name + " ") != std::string::npos) { mounted = true; break; }
       }
     }
-    if (mounted) continue;
+    auto once = mounted_once.find(name);
+    if (once != mounted_once.end() && once->second != seq) {  // another card went in
+      mounted_once.erase(once);
+      once = mounted_once.end();
+    }
+    if (mounted) {
+      mounted_once[name] = seq;
+      continue;
+    }
+    if (!skip_device.empty() && name == skip_device) continue;
+    if (once != mounted_once.end() && !user_asked) continue;  // unmounted on purpose
+    if (int pid = stale_card_driver(name)) {
+      static std::set<std::pair<std::string, int>> warned;
+      if (warned.insert({name, pid}).second)
+        log_warn("Not mounting " + name + ": a card driver from before the card was pulled out is still "
+                 "running (process " + std::to_string(pid) + ") and could write old folder data onto it. "
+                 "End it (sudo kill " + std::to_string(pid) + ") or restart the computer.");
+      continue;
+    }
     auto m = run_process({"udisksctl", "mount", "--no-user-interaction", "-b", name}, {}, 8s);
     if (m && m->exit_code == 0) {
+      mounted_once[name] = seq;
       log_info("Auto-mounted SD card: " + name);
     }
   }
+  // A card that left the reader starts over when it comes back.
+  std::erase_if(mounted_once, [&](const auto& kv) { return !present.count(kv.first); });
 }
 
 std::vector<Volume> list_candidate_volumes() {
@@ -127,6 +243,7 @@ std::vector<Volume> list_candidate_volumes() {
     v.fs_type = fstype;
     v.removable = rem;
     v.read_only = (opts.rfind("ro", 0) == 0 && (opts.size() == 2 || opts[2] == ','));
+    if (source.rfind("/dev/", 0) == 0) v.stale_driver_pid = stale_card_driver(source);
     out.push_back(v);
   }
   // The same device mounted twice: only the newest mount shows what is on the card now.

@@ -392,6 +392,15 @@ Status replace_with_verified(const fs::path& dst, std::span<const unsigned char>
                              fs::path* backup_out) {
   if (auto* b = card_backend(dst)) return backend_replace(*b, dst, bytes, sha, backup_name, progress, replaced, backup_out);
   const fs::path dir = dst.parent_path();
+  // A card driver left over from before the card was pulled could write its old copy of the
+  // folders over this write (and everything else on the card).
+  for (const auto& v : platform::list_candidate_volumes()) {
+    const std::string m = v.mount.generic_string();
+    if (v.stale_driver_pid && !m.empty() && dst.generic_string().rfind(m, 0) == 0)
+      return err("Not writing to " + v.label + ": a card driver from before the card was pulled out is still "
+                 "running (process " + std::to_string(v.stale_driver_pid) + ") and could damage the card. "
+                 "End it (sudo kill " + std::to_string(v.stale_driver_pid) + ") or restart the computer, then try again.");
+  }
   const fs::path tmp = dir / (dst.stem().string() + ".NEW");
   std::error_code ec;
 
@@ -441,8 +450,14 @@ Status replace_with_verified(const fs::path& dst, std::span<const unsigned char>
   (void)platform::sync_dir(dir);
 
   // 5. Final check of the file the camera will actually read.
-  if (progress) progress("Final check", 0.94f);
-  return verify_on_card(dst, sha, bytes.size());
+  if (progress) progress("Final check", 0.92f);
+  if (auto s = verify_on_card(dst, sha, bytes.size()); !s) return s;
+
+  // 6. Everything onto the card: the rename and the backup are folder and allocation changes
+  //    that a FUSE card driver can still hold in memory after the files' own fsync.
+  if (progress) progress("Flushing to the card", 0.97f);
+  (void)platform::sync_file(dst);
+  return platform::sync_volume(dir);
 }
 
 }  // namespace

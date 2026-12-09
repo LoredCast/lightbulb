@@ -232,6 +232,8 @@ Status sync_file(const fs::path& p) {
 }
 
 Status sync_dir(const fs::path&) { return {}; }
+// Removable drives use quick removal (write-through) and every file is flushed on its own.
+Status sync_volume(const fs::path&) { return {}; }
 void drop_file_cache(const fs::path&) {}
 
 Status atomic_replace(const fs::path& from, const fs::path& to) {
@@ -354,6 +356,7 @@ void clean_old_update() {
 }
 
 std::string default_python() { return "py"; }
-void try_mount_unmounted_cards(const std::string&) {}
+void try_mount_unmounted_cards(const std::string&, bool) {}
+int stale_card_driver(const std::string&, double) { return 0; }
 
 }  // namespace lb::platform
