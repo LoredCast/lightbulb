@@ -4,7 +4,7 @@ The program that runs on the camera, the USB tools, and the research reports for
 
 Current stage: B25, Lightbulb OS v1.7.2. It has 23 patches and 31 extra recording modes, and blocks writes to the settings the camera can save permanently. It records RAW video to the SD card: 12-bit lossless S5RAW 2 ([spec](docs/raw/S5RAW2_SPECS.md)), 3K 2.39:1 at 24p. The menu starts in the Monochrome theme.
 
-![RAW VIDEO menu](docs/screenshots/raw_menu.png)
+![Lightbulb OS home menu](docs/screenshots/home.png)
 
 For the overall status, start with the [main README](../README.md). The research logs B1 to B24 are listed in [research](../research/README.md).
 
@@ -41,7 +41,10 @@ Screenshots of the camera menus (as in `docs/screenshots/`) come from the host t
 ```bash
 LB_FB_DUMP_DIR=/tmp/fb ./s5ii_os/build/lantern_host_test doom/freedoom1.wad   # run from the repo root
 python3 s5ii_os/tools/fb2png.py s5ii_os/include/s5ii_clut_opaque.h /tmp/fb/*.raw
+python3 s5ii_os/tools/fb2png.py --bg frame.jpg s5ii_os/include/s5ii_clut_opaque.h /tmp/fb/raw_live.raw  # live view picture behind
 ```
+
+The `tour_*` screens (home, tools, patch tabs, settings) are only drawn when `LB_FB_DUMP_DIR` is set.
 
 The Makefile expects Doom in `../doom/s5ii_doom`, `../doom/generic/doomgeneric` and `../doom/freedoom1.wad`.
 

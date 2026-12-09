@@ -7,7 +7,7 @@ Software and research notes for the **Panasonic Lumix S5 II** (DC-S5M2), firmwar
 
 **Install guide, how to use it and known quirks: [loredcast.github.io/lightbulb](https://loredcast.github.io/lightbulb/)** (source in [`site/`](site/)).
 
-![Lightbulb Studio](studio/docs/screenshots/patches.png)
+![Lightbulb OS home menu on the camera](s5ii_os/docs/screenshots/home.png)
 
 | Part | What it is |
 |---|---|
@@ -51,6 +51,12 @@ Lightbulb OS (on the camera):
 - The red REC button starts and stops RAW recording; if it doesn't, *Settings → REC Button* learns it in one press
 - Speaker sound, all buttons, and Doom
 
+| Noise reduction patches | Recording modes |
+|---|---|
+| ![Camera Patches, NR tab](s5ii_os/docs/screenshots/patches_nr.png) | ![Camera Patches, MODES tab](s5ii_os/docs/screenshots/patches_modes.png) |
+| **Settings** | **Tools** |
+| ![Settings](s5ii_os/docs/screenshots/settings.png) | ![Tools tab](s5ii_os/docs/screenshots/tools.png) |
+
 Lightbulb Studio (Linux, Windows, Android):
 - Installs Lightbulb on an SD card and checks it
 - Starts it over USB, then changes patches live
@@ -62,9 +68,13 @@ Lightbulb Studio (Linux, Windows, Android):
 - Shows progress for each step, and logs
 - Demo mode without a camera
 
+![Lightbulb Studio](studio/docs/screenshots/patches.png)
+
 ## RAW video
 
-![RAW VIDEO menu on the camera](s5ii_os/docs/screenshots/raw_menu.png)
+| RAW mode over the live view | RAW VIDEO settings |
+|---|---|
+| ![RAW live view on the camera](s5ii_os/docs/screenshots/raw_live.jpg) | ![RAW VIDEO menu on the camera](s5ii_os/docs/screenshots/raw_menu.png) |
 
 *RAW VIDEO* on the camera records the sensor's Bayer data to the SD card as `DATA/RAWnnn.BIN`, with a `.TXT` report and a `.LOG` next to it. The format is S5RAW 2 ([spec](s5ii_os/docs/raw/S5RAW2_SPECS.md)): 12-bit, every frame on its own, checked with a checksum. Studio's RAW tab plays the clips and exports CinemaDNG.
 

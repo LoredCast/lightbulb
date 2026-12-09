@@ -2247,6 +2247,46 @@ int main(int argc, char **argv)
         CHECK(kern_module_status(6) != MOD_RUNNING, "Display Probe: Q goes back to Home");
     }
 
+    /* Docs only (LB_FB_DUMP_DIR set): a tour of the screens for the README, no checks. A few
+     * noise reduction patches and a recording mode are on, so the lists show more than stock. */
+    if (getenv("LB_FB_DUMP_DIR")) {
+        static const char *const k_tour_on[] = {
+            "tdnr_alpha", "r2y_ynr", "r2y_edgenr_cnr", "cnr_otf_c", "r2y_edge", "6k_xpan240_48p",
+        };
+        printf("\n--- Docs: screen tour ---\n");
+        dump_fb_default_look();
+        for (size_t i = 0; i < sizeof(k_tour_on) / sizeof(k_tour_on[0]); i++)
+            (void)kern_patches_set_by_id(k_tour_on[i], 1U);
+        home_ui_init();
+        kern_step_once();
+        dump_fb("tour_home");
+        tap_btn(LBTN_RIGHT);
+        dump_fb("tour_tools");
+        tap_btn(LBTN_RIGHT);
+        dump_fb("tour_extras");
+        home_ui_init();
+        if (kern_launch_module(4) == 0) {           /* Camera Patches: ALL, NR, SHARP, MODES */
+            kern_step_once();
+            dump_fb("tour_patches_0");
+            for (int g = 1; g < 4; g++) {
+                char name[32];
+                tap_btn(LBTN_DISP);
+                snprintf(name, sizeof(name), "tour_patches_%d", g);
+                dump_fb(name);
+            }
+            tap_btn(LBTN_Q);
+        }
+        if (kern_launch_module(3) == 0) {           /* Settings */
+            kern_step_once();
+            dump_fb("tour_settings");
+            tap_btn(LBTN_Q);
+        }
+        for (size_t i = 0; i < sizeof(k_tour_on) / sizeof(k_tour_on[0]); i++)
+            (void)kern_patches_set_by_id(k_tour_on[i], 0U);
+        home_ui_init();
+        kern_step_once();
+    }
+
     /* ======================================================================
      * STEP 5: Ordered Shutdown
      * ====================================================================== */
