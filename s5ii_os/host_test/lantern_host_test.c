@@ -2321,7 +2321,7 @@ int main(int argc, char **argv)
     snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", sd_dir);
     (void)system(rm_cmd);
 
-    printf("\n=== Lightbulb OS v1.7.2 Release Test: %s (failures=%d) ===\n",
+    printf("\n=== Lightbulb OS v1.8 Release Test: %s (failures=%d) ===\n",
            g_failures == 0 ? "ALL GATES PASSED" : "FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

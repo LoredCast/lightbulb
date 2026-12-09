@@ -1,5 +1,25 @@
 # Changelog
 
+## Studio 2.5.0, OS 1.8
+
+**RAW video recorded in the camera**
+- *RAW VIDEO* on the camera records the sensor's Bayer data to the SD card in S5RAW 2: 12-bit lossless or noise-matched compression, with sound in the clip, timecode, histogram and frame lines. 3K 2.39:1 holds 24p; full 3:2 Open Gate reaches 15 to 22 fps.
+- AUTO codecs fall back to compressed frames when the card can't keep up; a card speed test shows which codecs a card holds.
+- The report (`RAWnnn.TXT`) counts dropped frames from the frame times, so frames skipped while the recorder was busy show up too. The HUD marks a take that lost frames.
+- The red REC button starts and stops RAW recording (*Settings → REC Button* learns it if needed).
+- Studio's RAW tab plays clips with sound, grades them and exports CinemaDNG (lossless LJ92 or uncompressed) that keeps real time; the virtual CinemaDNG drive serves clips to DaVinci Resolve without exporting.
+
+**Recording modes**
+- 3K CinemaScope 100/120p records at about 150 Mbps instead of about 100: the encoder's bit budget now gets the real picture size per pipe. The same fix applies to 3K UltraScope, 2K Open Gate 120p and the 2400×1600 mode.
+- New: 3K CinemaScope 100/120p over 3 encoder pipes, like stock 4K 60p. Tested at 119.88p.
+- Picking the 4:2:2 entry while a size-changing mode is on no longer records a broken green file.
+- Playing 3K at 120p on a computer needs hardware decoding; VLC smears without it.
+
+**Studio and the camera menu**
+- Monochrome is the default look on the camera and in Studio.
+- Windows setup program, besides the single-file exe.
+- Android: SD cards, phone layout, sound.
+
 ## OS 1.7.2
 
 **Safe clean-unload by default (boot hook disabled)**
