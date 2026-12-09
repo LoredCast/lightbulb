@@ -37,6 +37,7 @@ struct Settings {
   int raw_export_dng_bits = 12;                // 16, 12, 10 (LJ92) or 8 (LOG codes + table)
   int raw_export_iso = 0;                      // ISO as shot for the DNGs (EXIF); 0 = not written
   int raw_export_antialias = 0;                // s5rv_antialias: 0 off, 1 light, 2 strong
+  std::string raw_export_folder = "{clip}_CinemaDNG";  // export folder name; {clip} = clip name
   bool raw_export_dng_lj92 = true;             // Lossless JPEG (LJ92, Blackmagic CinemaDNG)
   bool raw_deband = true;                      // smooth LOG7/LOG6 steps in preview and export
   bool show_stability_testing = false;         // opt-in Stability testing tab (off by default)

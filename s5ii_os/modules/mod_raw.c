@@ -1,12 +1,13 @@
 /*
  * Lumix Lightbulb OS — Dedicated Direct RAW Video Module (modules/mod_raw.c)
  *
- * Lives on its own top-level [ RAW VIDEO ] Home Screen tab so filmmakers have
- * 1-click access to all Direct Internal Bayer RAW tools:
+ * Lives on its own top-level [ RAW VIDEO ] Home Screen tab. Opening it goes straight to
+ * the live view with the RAW HUD (REC records, SET/DISP opens the settings, Q goes Home);
+ * the settings page has every Direct Internal Bayer RAW tool:
  *   - Direct RAW Recording (STREAM / BURST) with Flicker-Free Transparent
  *     Live-View Cinema REC HUD (top/bottom bars only; unobstructed center!)
- *   - High-Compression Lossy RAW (LOG7 5:1 HQ, LOG6 6:1 Compact), LOG8_DPCM,
- *     LOG8_RAW, Hardware 12-bit Packed (HW12P), LOSSLESS12, LOG9, RAW12P/16
+ *   - 12-bit lossless RAW (with AUTO: S5RAW 2 HQ while the card is behind) and the
+ *     S5RAW 2 noise-matched codecs HQ / STD / CMP / V30, fixed or AUTO
  *   - Hardware Aspect Crop on SRO0_P2M (1080P / 2.39:1 / 16:9 / FULL)
  *   - Live 5-Pass SD Card Speed & 64 MiB Sustained Endurance Test with
  *     plain-English Card Verdict & Mode Readiness Checklist
@@ -26,16 +27,22 @@ extern uint32_t kern_inst_camera_iso(void);
 
 static const lantern_svc_table_t *g_svc = NULL;
 static mod_status_t g_status = MOD_IDLE;
-static char g_summary[96] = "Direct Bayer RAW: 5:1/6:1 Lossy, HW12P, Live HUD & 64M SD Test";
+static char g_summary[96] = "Direct Bayer RAW: 12-bit lossless & S5RAW 2, Live HUD & SD Test";
 
-enum { ROW_REC, ROW_MODE, ROW_CODEC, ROW_ISO, ROW_CROP, ROW_AUDIO, ROW_SPLIT, ROW_HUD, ROW_BENCH, ROW_DIAG, ROW_COUNT };
-static int     g_sel         = ROW_REC;
+enum { ROW_REC, ROW_MODE, ROW_CODEC, ROW_ISO, ROW_CROP, ROW_AUDIO, ROW_SPLIT, ROW_HUD, ROW_BENCH, ROW_DIAG,
+       ROW_HOME, ROW_COUNT };
+static int     g_sel         = ROW_CODEC;
+/* What the screen shows: the live view with the RAW HUD (ready to record) or the settings. */
+enum { VIEW_LIVE, VIEW_SETTINGS };
+static uint8_t  g_view       = VIEW_LIVE;
+static uint32_t g_live_drawn_ms = 0;   /* last standby HUD refresh */
 /* Loaded from / saved to BULBCFG.TXT through the kernel settings (raw_*). */
 static uint8_t g_rec_mode    = S5RV_REC_STREAM;
 /* Codec choice: an s5rv_codec_t, or RAW_CODEC_AUTO | top codec for AUTO quality (the recorder
- * steps down to LOG7/LOG6 per frame when the card falls behind, then climbs back). */
+ * steps down per frame when the card falls behind, then climbs back: 12-bit lossless to S5R2
+ * HQ and up its noise ladder, S5R2 up its ladder). */
 #define RAW_CODEC_AUTO 0x80U
-static uint8_t g_rec_codec   = RAW_CODEC_AUTO | S5RV_CODEC_S5R2_STD;
+static uint8_t g_rec_codec   = RAW_CODEC_AUTO | S5RV_CODEC_S5R2_LL12;
 static uint8_t g_rec_crop    = S5RV_CROP_FULL;       /* Default: FULL 3:2 Open Gate (full-frame!) */
 static uint8_t g_rec_audio   = 1U;                   /* Default: ON (48 kHz audio inside the clip) */
 static uint8_t g_rec_split   = 0U;                   /* Default: one file per take */
@@ -53,11 +60,13 @@ static const char *const k_hud_item_lbl[LRAW_HUD_COUNT] = {
     "TIMECODE", "CLIP NAME", "AUDIO L/R", "HISTOGRAM", "TECH STATS", "FRAME LINES",
 };
 
+static bool codec_offered(uint8_t c);
+
 static void raw_load_settings(void)
 {
     const lantern_settings_t *s = (g_svc && g_svc->get_settings) ? g_svc->get_settings() : NULL;
     if (!s) return;
-    if ((s->raw_codec & 0x7FU) < S5RV_CODEC_COUNT) g_rec_codec = s->raw_codec;
+    if (codec_offered(s->raw_codec)) g_rec_codec = s->raw_codec;
     if (s->raw_crop < S5RV_CROP_COUNT)   g_rec_crop  = s->raw_crop;
     if (s->raw_mode < S5RV_REC_COUNT)    g_rec_mode  = s->raw_mode;
     g_rec_audio = s->raw_audio ? 1U : 0U;
@@ -95,29 +104,28 @@ static lantern_sd_bench_result_t g_bench;
 static lantern_raw_rec_result_t  g_rec;
 static char g_diag_msg[96];
 
-/* Order codecs in user-friendly filmmaker progression: S5RAW 2 first, legacy S5RV below */
-#define K_CODEC_CHOICES (S5RV_CODEC_COUNT + 4U)
+/* The codecs offered, best first. The legacy S5RV codecs (LOG6..9, LOSSLESS12/10, packed and
+ * uncompressed) still record and decode, but are no longer offered: S5RAW 2 is smaller at the
+ * same quality. A saved legacy choice falls back to the first entry. */
+#define K_CODEC_CHOICES 8U
 static const uint8_t k_codec_order[K_CODEC_CHOICES] = {
-    RAW_CODEC_AUTO | S5RV_CODEC_S5R2_STD,  /* S5RAW 2 AUTO from 1.25 sigma (3K OG on V60) */
-    RAW_CODEC_AUTO | S5RV_CODEC_S5R2_HQ,   /* S5RAW 2 AUTO from 1.0 sigma (V90) */
+    RAW_CODEC_AUTO | S5RV_CODEC_S5R2_LL12, /* 12-bit lossless; S5R2 HQ while the card is behind */
+    S5RV_CODEC_S5R2_LL12,                  /* 12-bit lossless, never less */
+    RAW_CODEC_AUTO | S5RV_CODEC_S5R2_HQ,   /* S5RAW 2 AUTO from 1.0 sigma */
+    RAW_CODEC_AUTO | S5RV_CODEC_S5R2_STD,  /* S5RAW 2 AUTO from 1.25 sigma */
+    S5RV_CODEC_S5R2_HQ,                    /* S5RAW 2 1.0 sigma */
     S5RV_CODEC_S5R2_STD,                   /* S5RAW 2 1.25 sigma */
     S5RV_CODEC_S5R2_CMP,                   /* S5RAW 2 1.5 sigma */
     S5RV_CODEC_S5R2_V30,                   /* S5RAW 2 2.0 sigma */
-    S5RV_CODEC_S5R2_HQ,                    /* S5RAW 2 1.0 sigma */
-    S5RV_CODEC_S5R2_LL12,                  /* 12-bit linear, lossless after the cut */
-    S5RV_CODEC_LOSSLESS10,                 /* 10-bit linear: bands in the shadows */
-    RAW_CODEC_AUTO | S5RV_CODEC_LOG8_DPCM, /* Legacy AUTO LOG8>7>6 */
-    RAW_CODEC_AUTO | S5RV_CODEC_LOG9_DPCM, /* Legacy AUTO LOG9>8>7>6 */
-    S5RV_CODEC_LOG8_DPCM,                  /* Legacy 8-bit Log-RAW */
-    S5RV_CODEC_LOG7_DPCM,                  /* Legacy 7-bit */
-    S5RV_CODEC_LOG6_DPCM,                  /* Legacy 6-bit */
-    S5RV_CODEC_LOG9_DPCM,                  /* Legacy 9-bit shadows */
-    S5RV_CODEC_LOSSLESS12,                 /* Legacy 12-bit Block-16 DPCM */
-    S5RV_CODEC_LOG8_RAW,                   /* Ultra-fast 8-bit Log (no DPCM) */
-    S5RV_CODEC_HW12P,                      /* Hardware 12-bit packed (0 ms CPU!) */
-    S5RV_CODEC_RAW12P,                     /* Uncompressed 12-bit packed */
-    S5RV_CODEC_RAW16,                      /* Uncompressed 16-bit */
 };
+
+static bool codec_offered(uint8_t c)
+{
+    for (uint32_t i = 0; i < K_CODEC_CHOICES; i++) {
+        if (k_codec_order[i] == c) return true;
+    }
+    return false;
+}
 
 static uint32_t codec_order_idx(uint8_t c)
 {
@@ -129,27 +137,16 @@ static uint32_t codec_order_idx(uint8_t c)
 
 static const char *codec_friendly_label(uint8_t c)
 {
-    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_STD)) return "S5R2 AUTO 1.25s (SMOOTH)";
-    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_HQ))  return "S5R2 AUTO 1.0s (HQ)";
-    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_LOG8_DPCM)) return "AUTO 8>7>6 (LEGACY)";
-    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_LOG9_DPCM)) return "AUTO 9>8>7>6 (LEGACY)";
+    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_LL12)) return "12-BIT LOSSLESS AUTO";
+    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_STD))  return "S5R2 AUTO 1.25s (SMOOTH)";
+    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_HQ))   return "S5R2 AUTO 1.0s (HQ)";
     switch ((s5rv_codec_t)c) {
-        case S5RV_CODEC_LOSSLESS10: return "10-BIT LINEAR (BANDS)";
-        case S5RV_CODEC_S5R2_LL12:  return "12-BIT LINEAR LOSSLESS";
+        case S5RV_CODEC_S5R2_LL12:  return "12-BIT LOSSLESS";
         case S5RV_CODEC_S5R2_HQ:    return "S5R2 1.0s HQ";
         case S5RV_CODEC_S5R2_STD:   return "S5R2 1.25s STD";
         case S5RV_CODEC_S5R2_CMP:   return "S5R2 1.5s CMP";
         case S5RV_CODEC_S5R2_V30:   return "S5R2 2.0s V30";
-        case S5RV_CODEC_LOG7_DPCM:  return "LOG7 COMPACT";
-        case S5RV_CODEC_LOG6_DPCM:  return "LOG6 SMALLEST";
-        case S5RV_CODEC_LOG8_DPCM:  return "LOG8 HQ";
-        case S5RV_CODEC_LOG8_RAW:   return "LOG8 FAST";
-        case S5RV_CODEC_HW12P:      return "HW12P 12-BIT";
-        case S5RV_CODEC_LOSSLESS12: return "LOSSLESS 12b (LEGACY)";
-        case S5RV_CODEC_LOG9_DPCM:  return "LOG9 SHADOWS";
-        case S5RV_CODEC_RAW12P:     return "RAW12P UNCOMP";
-        case S5RV_CODEC_RAW16:      return "RAW16 UNCOMP";
-        default:                    return "UNKNOWN";
+        default:                    return s5rv_codec_name((s5rv_codec_t)(c & 0x7FU));
     }
 }
 
@@ -176,23 +173,13 @@ static uint32_t est_mbps_24p(uint8_t codec, uint8_t crop)
     /* Approximate bits/pixel * 10 */
     uint32_t bpp_x10 = 41U;
     switch ((s5rv_codec_t)codec) {
-        /* S5RAW 2 block Rice, measured 2026-12-08 on the 16-bit tap and 3K OG scenes */
-        case S5RV_CODEC_S5R2_V30:   bpp_x10 = 28U; break;
-        case S5RV_CODEC_S5R2_CMP:   bpp_x10 = 32U; break;
-        case S5RV_CODEC_S5R2_STD:   bpp_x10 = 34U; break;
-        case S5RV_CODEC_LOSSLESS10: bpp_x10 = 24U; break;
-        case S5RV_CODEC_S5R2_HQ:    bpp_x10 = 37U; break;
-        case S5RV_CODEC_S5R2_LL12:  bpp_x10 = 39U; break;
-        /* Legacy cross-block DPCM */
-        case S5RV_CODEC_LOG6_DPCM:  bpp_x10 = 20U; break;
-        case S5RV_CODEC_LOG7_DPCM:  bpp_x10 = 25U; break;
-        case S5RV_CODEC_LOG8_DPCM:  bpp_x10 = 31U; break;
-        case S5RV_CODEC_LOG9_DPCM:  bpp_x10 = 40U; break;
-        case S5RV_CODEC_LOSSLESS12: bpp_x10 = 52U; break;
-        case S5RV_CODEC_LOG8_RAW:   bpp_x10 = 80U; break;
-        case S5RV_CODEC_RAW12P:
-        case S5RV_CODEC_HW12P:      bpp_x10 = 120U; break;
-        case S5RV_CODEC_RAW16:      bpp_x10 = 160U; break;
+        /* S5RAW 2 block Rice (measured 2026-12-08 on 3K OG scenes) less ~5% for BRICE2
+         * rows; 12-bit lossless grows with exposure (2.8 dim .. ~4.5 bright). */
+        case S5RV_CODEC_S5R2_V30:   bpp_x10 = 27U; break;
+        case S5RV_CODEC_S5R2_CMP:   bpp_x10 = 30U; break;
+        case S5RV_CODEC_S5R2_STD:   bpp_x10 = 32U; break;
+        case S5RV_CODEC_S5R2_HQ:    bpp_x10 = 35U; break;
+        case S5RV_CODEC_S5R2_LL12:  bpp_x10 = 36U; break;
         default: break;
     }
     /* MB/s = (mp_x10 / 10) * (bpp_x10 / 80) * 24 = (mp_x10 * bpp_x10 * 3) / 100 */
@@ -259,8 +246,8 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
         }
     }
 
-    /* Frames lost either way: no frame in time (dropped) or a frame skipped while encoding (overrun). */
-    uint32_t dropped = prog ? prog->dropped + prog->overruns : 0U;
+    /* Sensor frames missing from the clip so far (late loops and frames that never came). */
+    uint32_t dropped = prog ? prog->dropped : 0U;
     uint32_t ms      = prog ? prog->elapsed_ms : 0U;
     uint32_t fps10   = prog ? prog->fps_x10 : 0U;
     uint32_t mbps10  = prog ? prog->sd_mbps_x10 : 0U;
@@ -330,7 +317,7 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
     /* --- Bottom strip (y=446..480): stop hint, stats, storage, drops, histogram --- */
     g_svc->disp_fill_rect(0, 446, 720, 34, LCOL_SHADE50);
     g_svc->disp_fill_rect(0, 445, 720, 1, LCOL_DIM_GRAY);
-    g_svc->disp_draw_text_ex(12, 455, "SET:STOP", LCOL_WHITE, LCOL_TRANSP, 2, 2);
+    g_svc->disp_draw_text_ex(12, 455, "REC:STOP", LCOL_WHITE, LCOL_TRANSP, 2, 2);
 
     char bot[40];
     size_t n = 0;
@@ -340,10 +327,10 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
                               (unsigned)(fps10 / 10U), (unsigned)(fps10 % 10U),
                               (unsigned)(mbps10 / 10U), (unsigned)(mbps10 % 10U));
     }
-    if ((g_rec_codec & RAW_CODEC_AUTO) && prog && n < sizeof(bot)) {
-        /* AUTO quality: which LOG depth the card allows right now */
-        const char *cn = s5rv_codec_name((s5rv_codec_t)prog->codec_now);
-        n += (size_t)snprintf(bot + n, sizeof(bot) - n, "%.4s ", cn);
+    if (g_rec_codec == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_LL12) && prog && n < sizeof(bot)) {
+        /* Lossless AUTO: lossless, or HQ while the card is behind */
+        n += (size_t)snprintf(bot + n, sizeof(bot) - n, "%s ",
+                              prog->codec_now == S5RV_CODEC_S5R2_LL12 ? "LOSSLESS" : "HQ");
     }
     if (n < sizeof(bot)) {
         if (prog && prog->split_on) {
@@ -385,6 +372,82 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
         /* Subsequent HUD ticks blit ONLY the 56 dirty HUD rows (< 0.3 ms!) */
         kern_disp_set_force_full(false);
     }
+}
+
+static const char *crop_short_label(uint8_t crop)
+{
+    switch (crop) {
+        case S5RV_CROP_FULL:  return "3:2 OG";
+        case S5RV_CROP_16_9:  return "16:9";
+        case S5RV_CROP_239:   return "2.39:1";
+        case S5RV_CROP_1080P: return "1080P";
+        default:              return "CROP?";
+    }
+}
+
+/* Ready to record: the live view with the same top and bottom strips as during REC, showing the
+ * settings that the next take uses and the buttons. Redrawn about once a second (camera ISO). */
+static void raw_draw_live_hud(bool init_clear)
+{
+    if (!g_svc) return;
+    if (init_clear) {
+        kern_disp_set_force_full(true);
+        g_svc->disp_clear(LCOL_TRANSP);
+        if (g_rec_hud & LRAW_HUD_GUIDES) {
+            if (g_rec_crop == S5RV_CROP_239) {
+                g_svc->disp_fill_rect(0, 90, 720, 1, LCOL_DIM_GRAY);
+                g_svc->disp_fill_rect(0, 390, 720, 1, LCOL_DIM_GRAY);
+            } else if (g_rec_crop == S5RV_CROP_16_9) {
+                g_svc->disp_fill_rect(0, 38, 720, 1, LCOL_DIM_GRAY);
+                g_svc->disp_fill_rect(0, 442, 720, 1, LCOL_DIM_GRAY);
+            }
+        }
+    }
+
+    /* Top strip: STBY, then codec, crop and ISO of the next take. */
+    g_svc->disp_fill_rect(0, 0, 720, 34, LCOL_SHADE50);
+    g_svc->disp_fill_rect(0, 34, 720, 1, LCOL_DIM_GRAY);
+    g_svc->disp_fill_rect(12, 10, 14, 14, LCOL_DIM_GRAY);
+    g_svc->disp_draw_text_ex(34, 9, "STBY", LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
+    char iso[16];
+    if (g_rec_iso_cam) {
+        uint32_t ci = kern_inst_camera_iso();
+        if (ci) snprintf(iso, sizeof(iso), "ISO %u", (unsigned)ci);
+        else snprintf(iso, sizeof(iso), "ISO ?");
+    } else if (g_rec_iso) {
+        snprintf(iso, sizeof(iso), "ISO %u", (unsigned)s5r2_iso_of_model(g_rec_iso));
+    } else {
+        snprintf(iso, sizeof(iso), "ISO --");
+    }
+    char top[48];
+    snprintf(top, sizeof(top), "%s%s  %s  %s", (g_rec_codec & RAW_CODEC_AUTO) ? "AUTO " : "",
+             codec_friendly_label(g_rec_codec & 0x7FU), crop_short_label(g_rec_crop), iso);
+    g_svc->disp_draw_text_ex(110, 9, top, LCOL_WHITE, LCOL_TRANSP, 2, 2);
+
+    /* Bottom strip: the buttons, then the last take (or the card speed the settings need). */
+    g_svc->disp_fill_rect(0, 446, 720, 34, LCOL_SHADE50);
+    g_svc->disp_fill_rect(0, 445, 720, 1, LCOL_DIM_GRAY);
+    g_svc->disp_draw_text_ex(12, 455, "REC:RECORD SET:MENU Q:HOME", LCOL_WHITE, LCOL_TRANSP, 2, 2);
+    char right[20];
+    uint8_t rcol = LCOL_OFFWHITE;
+    if (g_have_rec && g_rec.stop_reason == 3U) {
+        snprintf(right, sizeof(right), "LAST TAKE FAILED");
+        rcol = LCOL_RED;
+    } else if (g_have_rec) {
+        const char *bn = strrchr(g_rec.clip_path, '\\');
+        bn = bn ? (bn + 1) : g_rec.clip_path;
+        snprintf(right, sizeof(right), "%.6s %uF", bn[0] ? bn : "CLIP", (unsigned)g_rec.frames_recorded);
+        if (g_rec.frames_dropped) rcol = LCOL_ORANGE;
+    } else if (g_rec_mode == S5RV_REC_BURST) {
+        snprintf(right, sizeof(right), "BURST DDR");
+    } else {
+        snprintf(right, sizeof(right), "~%uMB/s", (unsigned)est_mbps_24p(g_rec_codec & 0x7FU, g_rec_crop));
+    }
+    g_svc->disp_draw_text_ex(708 - (int)strlen(right) * 16, 455, right, rcol, LCOL_TRANSP, 2, 2);
+
+    g_svc->disp_commit();
+    if (init_clear) kern_disp_set_force_full(false);
+    g_live_drawn_ms = g_svc->time_ms ? g_svc->time_ms() : 0U;
 }
 
 static bool raw_rec_progress_cb(const lantern_raw_rec_progress_t *prog, void *ctx)
@@ -507,14 +570,15 @@ static void raw_render_sd_verdict(void)
              (unsigned)(g_bench.sustained_max_ms ? g_bench.sustained_max_ms : g_bench.max_chunk_ms));
     g_svc->disp_draw_text_ex(32, 106, sub, th->fg_dim, LCOL_TRANSP, 2, 2);
 
-    /* Bold 16x16 Mode Readiness Checklist (6 clean 44px rows, y=144..408) */
+    /* Bold 16x16 Mode Readiness Checklist (6 clean 44px rows, y=144..408), 24p at the
+     * rates est_mbps_24p() assumes (lossless needs less in dim scenes, more in bright ones). */
     struct { const char *name; uint32_t need10; } modes[6] = {
-        { "1080P LOG6/7  (21 MB/s)", 210U },
-        { "2K OG LOG6/7  (27 MB/s)", 270U },
-        { "3K 2.39 LOG6  (30 MB/s)", 300U },
-        { "3K 2.39 LOG7  (37 MB/s)", 370U },
-        { "2K OG LOSS12  (49 MB/s)", 490U },
-        { "3K OG LOG6/7  (59 MB/s)", 590U },
+        { "1080P LOSSLESS  (23 MB/s)", 230U },
+        { "3K 2.39 S5R2 V30 (30 MB/s)", 300U },
+        { "3K 2.39 S5R2 STD (36 MB/s)", 360U },
+        { "3K 2.39 LOSSLESS (40 MB/s)", 400U },
+        { "3K OG S5R2 V30  (48 MB/s)", 480U },
+        { "3K OG LOSSLESS  (64 MB/s)", 640U },
     };
     for (int i = 0; i < 6; i++) {
         int y = 144 + i * 46;
@@ -572,7 +636,7 @@ static void raw_render(void)
     };
 
     char rows[ROW_COUNT][44];
-    snprintf(rows[ROW_REC], sizeof(rows[0]), "START RAW RECORDING");
+    snprintf(rows[ROW_REC], sizeof(rows[0]), "LIVE VIEW (REC READY)");
     snprintf(rows[ROW_MODE], sizeof(rows[0]), "MODE : < %s >",
              g_rec_mode == S5RV_REC_STREAM ? "STREAM (SD)" : "BURST (DDR)");
     snprintf(rows[ROW_CODEC], sizeof(rows[0]), "CODEC: < %s >", codec_friendly_label(g_rec_codec));
@@ -601,20 +665,21 @@ static void raw_render(void)
         snprintf(rows[ROW_BENCH], sizeof(rows[0]), "SD CARD SPEED TEST (64M)");
     }
     snprintf(rows[ROW_DIAG], sizeof(rows[0]), "DIAG : < %s >", k_diag_lbl[g_diag_sel]);
+    snprintf(rows[ROW_HOME], sizeof(rows[0]), "LIGHTBULB HOME MENU");
 
-    /* 10 bold 16x16 rows (y=54..381, 32px tall each, 1px gap) */
+    /* 11 bold 16x16 rows (y=54..383, 29px tall each, 1px gap) */
     for (int i = 0; i < ROW_COUNT; i++) {
-        int y = 54 + i * 33;
+        int y = 54 + i * 30;
         bool sel = (i == g_sel);
         uint8_t rbg = sel ? ((i == 0) ? LCOL_CRIMSON : th->sel_bg) :
                             ((i == 0) ? LCOL_WINE : th->card_bg);
         uint8_t rfg = sel ? ((i == 0) ? LCOL_WHITE : th->sel_fg) :
                             ((i == 0) ? LCOL_WHITE : th->fg);
         uint8_t rbr = sel ? th->sel_border : ((i == 0) ? LCOL_RED : th->border);
-        g_svc->disp_fill_rect(18, y, 684, 32, rbg);
-        g_svc->disp_draw_rect(18, y, 684, 32, rbr);
-        if (sel) g_svc->disp_draw_rect(19, y + 1, 682, 30, rbr);
-        g_svc->disp_draw_text_ex(32, y + 8, rows[i], rfg, LCOL_TRANSP, 2, 2);
+        g_svc->disp_fill_rect(18, y, 684, 29, rbg);
+        g_svc->disp_draw_rect(18, y, 684, 29, rbr);
+        if (sel) g_svc->disp_draw_rect(19, y + 1, 682, 27, rbr);
+        g_svc->disp_draw_text_ex(32, y + 7, rows[i], rfg, LCOL_TRANSP, 2, 2);
     }
 
     /* Single Clean Status Strip (y=384..428) — ALWAYS shows most recent action! */
@@ -649,8 +714,8 @@ static void raw_render(void)
     /* Footer (y=434..480) */
     g_svc->disp_fill_rect(0, 434, 720, 46, th->header_bg);
     g_svc->disp_fill_rect(0, 434, 720, 2, th->border);
-    g_svc->disp_draw_text_ex(18, 449, g_sel == ROW_HUD ? "U/D:Sel L/R:Item SET:On/Off Q:Home"
-                                                       : "U/D:Sel L/R:Opt SET:Go Q:Home",
+    g_svc->disp_draw_text_ex(18, 449, g_sel == ROW_HUD ? "L/R:Item SET:On/Off DISP:View Q:Home"
+                                                       : "L/R:Opt SET:Go DISP:Live view Q:Home",
                              th->fg_dim, LCOL_TRANSP, 2, 2);
     g_svc->disp_commit();
 }
@@ -779,7 +844,8 @@ static int raw_start(const lantern_svc_table_t *svc)
     g_show_sd_card = false;
     raw_load_settings();
     raw_refresh_summary();
-    raw_render();
+    g_view = VIEW_LIVE;
+    raw_draw_live_hud(true);
     return 0;
 }
 
@@ -822,6 +888,19 @@ static void cycle_option(int dir)
     raw_refresh_summary();
 }
 
+static void raw_go_home(void)
+{
+    raw_save_settings();
+    g_status = g_have_rec ? MOD_RESULT_READY : MOD_IDLE;
+}
+
+static void raw_show(uint8_t view)
+{
+    g_view = view;
+    if (view == VIEW_LIVE) raw_draw_live_hud(true);
+    else raw_render();
+}
+
 static bool raw_tick(void)
 {
     if (!g_svc || g_status != MOD_RUNNING) return false;
@@ -830,12 +909,39 @@ static bool raw_tick(void)
     lantern_input_ev_t ev;
     while (g_svc->input_poll && g_svc->input_poll(&ev)) {
         if (!ev.pressed) continue;
-        dirty = true;
+        lantern_btn_t btn = (lantern_btn_t)ev.btn;
         if (g_show_sd_card) {
             g_show_sd_card = false;
+            dirty = true;
             continue;
         }
-        switch ((lantern_btn_t)ev.btn) {
+        /* Everywhere: REC records (and comes back to the live view), Q and PLAY go Home. */
+        if (btn == LBTN_REC) {
+            raw_do_record();
+            raw_show(VIEW_LIVE);
+            dirty = false;
+            continue;
+        }
+        if (btn == LBTN_Q || btn == LBTN_PLAY) {
+            raw_go_home();
+            return false;
+        }
+        if (g_view == VIEW_LIVE) {
+            /* SET, the joystick or DISP opens the settings; other keys do nothing here, so a
+             * bump cannot change what the next take records. */
+            if (btn == LBTN_SET || btn == LBTN_JOY_PRESS || btn == LBTN_DISP) {
+                g_view = VIEW_SETTINGS;
+                dirty = true;
+            }
+            continue;
+        }
+        dirty = true;
+        switch (btn) {
+            case LBTN_DISP:
+                raw_save_settings();
+                raw_show(VIEW_LIVE);
+                dirty = false;
+                break;
             case LBTN_UP:
                 g_sel = (g_sel + ROW_COUNT - 1) % ROW_COUNT;
                 break;
@@ -848,14 +954,10 @@ static bool raw_tick(void)
             case LBTN_RIGHT:
                 cycle_option(1);
                 break;
-            case LBTN_Q:
-            case LBTN_PLAY:
-                raw_save_settings();
-                g_status = g_have_rec ? MOD_RESULT_READY : MOD_IDLE;
-                return false;
             case LBTN_SET:
             case LBTN_JOY_PRESS:
-                if (g_sel == ROW_REC) raw_do_record();
+                if (g_sel == ROW_REC) { raw_save_settings(); raw_show(VIEW_LIVE); dirty = false; }
+                else if (g_sel == ROW_HOME) { raw_go_home(); return false; }
                 else if (g_sel == ROW_BENCH) raw_do_sd_bench();
                 else if (g_sel == ROW_DIAG) raw_do_diag();
                 else if (g_sel == ROW_HUD) {
@@ -869,7 +971,12 @@ static bool raw_tick(void)
         }
     }
 
-    if (dirty) raw_render();
+    if (g_view == VIEW_LIVE) {
+        uint32_t now = g_svc->time_ms ? g_svc->time_ms() : 0U;
+        if (dirty || now - g_live_drawn_ms >= 1000U) raw_draw_live_hud(dirty);
+    } else if (dirty) {
+        raw_render();
+    }
     return g_status == MOD_RUNNING;
 }
 

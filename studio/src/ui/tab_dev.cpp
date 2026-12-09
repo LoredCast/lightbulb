@@ -49,6 +49,55 @@ const char* kind_label(CaseKind k) {
   return "Patch effect";
 }
 
+// "visual_artifacts" -> "Visual artifacts", "ssd_prores_alli" -> "SSD ProRes All-I": plan keys
+// are identifiers, the screen shows words.
+std::string humanize(const std::string& key) {
+  static const std::pair<const char*, const char*> kWords[] = {
+      {"sd", "SD"}, {"ssd", "SSD"}, {"v30", "V30"}, {"v90", "V90"}, {"raw", "RAW"}, {"prores", "ProRes"},
+      {"alli", "All-I"}, {"nr", "NR"}, {"usb", "USB"}, {"ok", "OK"}};
+  std::string out, word;
+  auto flush = [&] {
+    if (word.empty()) return;
+    std::string w = word;
+    for (auto& [k, v] : kWords)
+      if (word == k) w = v;
+    if (out.empty() && w[0] >= 'a' && w[0] <= 'z') w[0] = char(w[0] - 'a' + 'A');
+    out += (out.empty() ? "" : " ") + w;
+    word.clear();
+  };
+  for (char ch : key) {
+    if (ch == '_' || ch == ' ') flush();
+    else word += ch;
+  }
+  flush();
+  return out;
+}
+
+// The scope line without the case title it usually starts with ("<patch> (<choice>) on tested ...").
+std::string scope_text(const TestCaseDef& c) {
+  const std::string& b = c.claim_boundary;
+  std::string name = c.title.substr(0, c.title.find(':'));
+  size_t on = b.find(" on ");
+  if (!name.empty() && b.rfind(name, 0) == 0 && on != std::string::npos) return b.substr(on + 4);
+  return b;
+}
+
+// Equal-width buttons across the row. Returns the index clicked, or -1.
+struct GridButton { const char* label; int tier; bool enabled; const char* why; };  // tier: 0 primary, 1 secondary, 2 danger
+int button_row(const GridButton* bs, int n, float sc) {
+  float gap = 8 * sc;
+  float w = (ImGui::GetContentRegionAvail().x - gap * float(n - 1)) / float(n);
+  int hit = -1;
+  for (int i = 0; i < n; ++i) {
+    if (i) ImGui::SameLine(0, gap);
+    bool r = bs[i].tier == 0   ? PrimaryButton(bs[i].label, {w, 0}, bs[i].enabled, bs[i].why)
+             : bs[i].tier == 2 ? DangerButton(bs[i].label, {w, 0}, bs[i].enabled, bs[i].why)
+                               : SecondaryButton(bs[i].label, {w, 0}, bs[i].enabled, bs[i].why);
+    if (r) hit = i;
+  }
+  return hit;
+}
+
 void copy_str(char* dst, size_t n, const std::string& s) {
   std::strncpy(dst, s.c_str(), n - 1);
   dst[n - 1] = '\0';
@@ -289,25 +338,9 @@ void App::tab_dev() {
   }
 
   VSpace(8);
-  // Responsive action bar (wraps cleanly with Flow on narrow screens)
-  if (sess.camera_trust == CameraTrust::Unknown) {
-    const char* rl = "Run recovery & verify stock";
-    if (PrimaryButton(rl, {0, 0}, !b && cam_connected_,
-                      cam_connected_ ? "Busy" : "Connect camera first")) {
-      dev_run_camera_op("Recovering camera & verifying stock", [](Camera& cam, TestSession& s) {
-        return s.run_recovery(cam);
-      });
-    }
-  } else {
-    if (SecondaryButton("Verify stock baseline", {0, 0}, !b && cam_connected_,
-                        cam_connected_ ? "Busy" : "Connect camera first")) {
-      dev_run_camera_op("Verifying stock baseline", [](Camera& cam, TestSession& s) {
-        return s.verify_stock_baseline(cam, nullptr);
-      });
-    }
-  }
-  Flow(ButtonWidth("New session"));
-  if (SecondaryButton("New session", {0, 0}, !b)) {
+  // Action bar: the main action, then the two session actions in equal columns. On a wide
+  // window all three share one row; on a phone the main action takes the full width.
+  auto new_session = [&] {
     BenchConditions cond = sess.conditions;
     cond.studio_version = LB_VERSION;
     cond.bulb_sha256 = build_.exists ? build_.sha256 : "";
@@ -315,9 +348,8 @@ void App::tab_dev() {
     test_session_ = TestSession::create_new(test_plan_, cond, tier);
     (void)test_session_->save();
     dev_saved_sessions_ = TestSession::list_saved_sessions();
-  }
-  Flow(ButtonWidth("Export report..."));
-  if (SecondaryButton("Export report...", {0, 0}, !b)) {
+  };
+  auto export_report = [&] {
     folder_picked([](App& a, std::string out_dir) {
       if (!a.test_session_ || out_dir.empty()) return;
       fs::path out_file = fs::path(out_dir) / (a.test_session_->session_id + "-report.json");
@@ -329,10 +361,34 @@ void App::tab_dev() {
         log_error("Report export failed: " + st.error());
       }
     });
+  };
+  const bool unknown = sess.camera_trust == CameraTrust::Unknown;
+  const char* main_lbl = unknown ? "Run recovery & verify stock" : "Verify stock baseline";
+  const char* main_why = cam_connected_ ? "Busy" : "Connect camera first";
+  auto run_main = [&] {
+    if (unknown)
+      dev_run_camera_op("Recovering camera & verifying stock", [](Camera& cam, TestSession& s) { return s.run_recovery(cam); });
+    else
+      dev_run_camera_op("Verifying stock baseline", [](Camera& cam, TestSession& s) { return s.verify_stock_baseline(cam, nullptr); });
+  };
+  GridButton row3[3] = {{main_lbl, unknown ? 0 : 1, !b && cam_connected_, main_why},
+                        {"New session", 1, !b, "Busy"},
+                        {"Export report...", 1, !b, "Busy"}};
+  float gap = 8 * sc;
+  bool one_row = !narrow_ && ButtonWidth(main_lbl) + ButtonWidth("New session") + ButtonWidth("Export report...") + 2 * gap <=
+                                 ImGui::GetContentRegionAvail().x;
+  int hit = -1;
+  if (one_row) {
+    hit = button_row(row3, 3, sc);
+  } else {
+    if (int h = button_row(row3, 1, sc); h == 0) hit = 0;
+    if (int h = button_row(row3 + 1, 2, sc); h >= 0) hit = 1 + h;
   }
+  if (hit == 0) run_main();
+  else if (hit == 1) new_session();
+  else if (hit == 2) export_report();
   if (dev_saved_sessions_.size() > 1) {
-    Flow(175 * sc);
-    ImGui::SetNextItemWidth(175 * sc);
+    ImGui::SetNextItemWidth(narrow_ ? -FLT_MIN : 220 * sc);
     if (ImGui::BeginCombo("##resume_sess", "Resume saved...")) {
       for (const auto& sp : dev_saved_sessions_) {
         std::string nm = sp.stem().string();
@@ -471,25 +527,27 @@ void App::tab_dev() {
     status_item(outcome_color(eff), outcome_label(eff), sc);
     char case_meta[160];
     std::snprintf(case_meta, sizeof case_meta, "%s   %s   %s%s",
-                  c.id.c_str(), kind_label(c.kind), c.setup_group.c_str(),
+                  c.id.c_str(), kind_label(c.kind), humanize(c.setup_group).c_str(),
                   c.preserves_order ? "   (order fixed)" : "");
-    ImGui::PushFont(fonts().mono, size::Small);
+    ImGui::PushFont(fonts().body, size::Small);
     float cm_w = ImGui::CalcTextSize(case_meta).x;
     ImGui::PopFont();
     Flow(cm_w + 10 * sc);
-    ImGui::PushFont(fonts().mono, size::Small);
     TextSmallWrappedDim("%s", case_meta);
-    ImGui::PopFont();
 
     if (!c.claim_boundary.empty()) {
       VSpace(4);
-      TextSmallWrappedDim("Scope boundary: %s", c.claim_boundary.c_str());
+      TextSmallWrappedDim("Scope: %s", scope_text(c).c_str());
     }
     if (!c.known_stock_impact.empty()) {
       VSpace(2);
       TextColored(col::Warn, "Stock impact: %s", c.known_stock_impact.c_str());
     }
-    if (eff == CaseOutcome::Blocked && !why_blocked.empty()) {
+    bool repeats_header = sess.camera_trust == CameraTrust::Unknown && why_blocked.rfind("Camera state unknown", 0) == 0;
+    if (eff == CaseOutcome::Blocked && repeats_header) {
+      VSpace(4);
+      TextColored(col::Warn, "Blocked until the camera is verified (above).");
+    } else if (eff == CaseOutcome::Blocked && !why_blocked.empty()) {
       VSpace(4);
       TextColored(col::Warn, "Blocked: %s", why_blocked.c_str());
     }
@@ -656,7 +714,7 @@ void App::tab_dev() {
         ImGui::TableSetColumnIndex(0);
         float row_y = ImGui::GetCursorPosY();
         ImGui::SetCursorPosY(row_y + (28 * sc - ImGui::GetTextLineHeight()) * 0.5f);
-        ImGui::TextUnformatted(mname.c_str());
+        ImGui::TextWrapped("%s", humanize(mname).c_str());
         ImGui::TableSetColumnIndex(1);
         int picked = segmented_tri_state(mname.c_str(), cur_idx, sc);
         if (picked == 0) sess.set_manual_check(c, mname, ManualCheckVal::Pass);
@@ -668,7 +726,7 @@ void App::tab_dev() {
     VSpace(6);
     TextSmallDim("Observation notes");
     ImGui::SetNextItemWidth(-1);
-    if (ImGui::InputTextWithHint("##man_notes", "Geometry, visual artifacts, audio sync, processing change...",
+    if (ImGui::InputTextWithHint("##man_notes", narrow_ ? "Artifacts, sync, geometry..." : "Geometry, visual artifacts, audio sync, processing change...",
                                  dev_case_notes_buf_, sizeof dev_case_notes_buf_)) {
       cs.manual_notes = dev_case_notes_buf_;
       (void)sess.save();
@@ -681,33 +739,27 @@ void App::tab_dev() {
     VSpace(4);
     TextSmallDim("Fail or blocked reason (optional)");
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputTextWithHint("##fail_reason", "Describe failure or blocking condition...",
+    ImGui::InputTextWithHint("##fail_reason", narrow_ ? "What failed or blocked it" : "Describe the failure or what blocked the case...",
                              dev_fail_buf_, sizeof dev_fail_buf_);
     VSpace(8);
 
     std::string why_not;
     bool pass_ok = sess.can_mark_pass(c, dev_full_decode_, &why_not);
-    if (PrimaryButton("Mark Pass", {0, 0}, pass_ok, why_not.c_str())) {
+    GridButton verdict[3] = {{"Mark Pass", 0, pass_ok, why_not.c_str()},
+                             {"Mark Fail", 2, true, nullptr},
+                             {"Mark Blocked", 1, true, nullptr}};
+    int v = button_row(verdict, 3, sc);
+    if (v == 0) {
       (void)sess.mark_pass(c, dev_full_decode_);
-    }
-    Flow(ButtonWidth("Mark Fail"));
-    if (DangerButton("Mark Fail", {0, 0}, true)) {
+    } else if (v == 1) {
       std::string r = dev_fail_buf_[0] ? std::string(dev_fail_buf_) : std::string("Failed on bench");
       sess.mark_fail(c, r);
-    }
-    Flow(ButtonWidth("Mark Blocked"));
-    if (SecondaryButton("Mark Blocked", {0, 0}, true)) {
+    } else if (v == 2) {
       std::string r = dev_fail_buf_[0] ? std::string(dev_fail_buf_) : std::string("Blocked by setup/prerequisite");
       sess.mark_blocked(c, r);
     }
-    float next_w = ButtonWidth("Next case");
-    if (!narrow_ && ImGui::GetContentRegionAvail().x > next_w + 16 * sc) {
-      ImGui::SameLine();
-      RightAlign(next_w);
-    } else {
-      Flow(next_w);
-    }
-    if (SecondaryButton("Next case", {next_w, 0}, !filtered.empty())) {
+    VSpace(4);
+    if (SecondaryButton("Next case", {ImGui::GetContentRegionAvail().x, 0}, !filtered.empty())) {
       for (size_t i = 0; i < filtered.size(); ++i) {
         if (filtered[i]->id == c.id && i + 1 < filtered.size()) {
           sess.active_case_id = filtered[i + 1]->id;
@@ -749,7 +801,8 @@ void App::tab_dev() {
   static const char* kKindOpts[] = {"All kinds", "Patch effect", "Interactions", "Recording workflow", "Failure & recovery"};
   const char* cur_grp = (dev_group_filter_ == 0 || dev_group_filter_ > static_cast<int>(groups.size()))
                             ? "All setups"
-                            : groups[static_cast<size_t>(dev_group_filter_ - 1)].c_str();
+                            : nullptr;
+  std::string cur_grp_h = cur_grp ? cur_grp : humanize(groups[static_cast<size_t>(dev_group_filter_ - 1)]);
   if (ImGui::BeginTable("##dev_filters", narrow_ ? 1 : 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
@@ -758,11 +811,11 @@ void App::tab_dev() {
     if (!narrow_) ImGui::TableSetColumnIndex(1);
     else { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); VSpace(4); }
     ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::BeginCombo("##dev_grp", cur_grp)) {
+    if (ImGui::BeginCombo("##dev_grp", cur_grp_h.c_str())) {
       if (ImGui::Selectable("All setups", dev_group_filter_ == 0)) dev_group_filter_ = 0;
       for (size_t i = 0; i < groups.size(); ++i) {
         bool sel = (dev_group_filter_ == static_cast<int>(i + 1));
-        if (ImGui::Selectable(groups[i].c_str(), sel)) dev_group_filter_ = static_cast<int>(i + 1);
+        if (ImGui::Selectable(humanize(groups[i]).c_str(), sel)) dev_group_filter_ = static_cast<int>(i + 1);
       }
       ImGui::EndCombo();
     }
@@ -770,11 +823,10 @@ void App::tab_dev() {
   }
   VSpace(8);
 
-  ImGuiTableFlags kTbl = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
-                         ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_ScrollY;
+  // No scroll area of its own: a list inside a scrolling page traps the finger.
+  ImGuiTableFlags kTbl = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp;
   int ncols = narrow_ ? 2 : 4;
-  if (ImGui::BeginTable("##cases_tbl", ncols, kTbl, {0, 320 * sc})) {
-    ImGui::TableSetupScrollFreeze(0, 1);
+  if (ImGui::BeginTable("##cases_tbl", ncols, kTbl)) {
     ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 76 * sc);
     ImGui::TableSetupColumn("Case",   ImGuiTableColumnFlags_WidthStretch, 2.4f);
     if (!narrow_) {
@@ -805,16 +857,14 @@ void App::tab_dev() {
 
       ImGui::TableSetColumnIndex(1);
       ImGui::PushFont(is_sel ? fonts().bold : fonts().body, size::Small);
-      ImGui::TextUnformatted(cp->title.c_str());
+      ImGui::TextWrapped("%s", cp->title.c_str());
       ImGui::PopFont();
 
       if (!narrow_) {
         ImGui::TableSetColumnIndex(2);
         TextSmallDim("%s", kind_label(cp->kind));
         ImGui::TableSetColumnIndex(3);
-        ImGui::PushFont(fonts().mono, size::Small);
-        TextSmallDim("%s", cp->setup_group.c_str());
-        ImGui::PopFont();
+        TextSmallWrappedDim("%s", humanize(cp->setup_group).c_str());
       }
       ImGui::PopID();
     }

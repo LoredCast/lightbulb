@@ -875,7 +875,7 @@ static void test_updates() {
 // The numbers below come from running mode_lab.py (see the conflict table in its data).
 static void test_modes() {
   auto& c = builtin_modes();
-  CHECK(c.modes.size() == 30 && c.cells.size() == 843 && c.stub.size() == 496);
+  CHECK(c.modes.size() == 31 && c.cells.size() == 904 && c.stub.size() == 496);
   // The display aspect code (get_movie_aspect and its caller) stays stock: changing it to 3:2
   // made 3K Open Gate 50/60p crash the camera in live view.
   bool display_code = false;
@@ -899,7 +899,7 @@ static void test_modes() {
   int tested = 0, blocked = 0;
   for (auto& m : c.modes) tested += m.tested;
   for (auto& x : c.cells) blocked += !addr_allowed(x.kind, x.addr);
-  CHECK(tested == 6 && blocked == 0);  // full_height_48p moved to Experimental (8px center strip caveat)
+  CHECK(tested == 8 && blocked == 0);  // full_height_48p moved to Experimental (8px center strip caveat)
   auto conflict = [&](const char* a, const char* b) {
     auto m = merge_modes(c, {a, b});
     return m.conflicts.empty() ? 0 : m.conflicts[0].hard ? 2 : 1;
@@ -1017,6 +1017,11 @@ static void test_modes() {
   CHECK(cells_are(merge_modes(c, two)));
   CHECK(*raw->read32(0x1028CF4C0) == 0x010100DB && *raw->read32(0x1028CF4F0) == 0x010100FB && *raw->read32(0x1028CF500) == 0xFFFF);
   CHECK(*raw->read32(0x11CB4AA68) == 0x028CF000 && *raw->read32(0x11D001D40) == 0x028D0A00);
+  // The 4:2:2 twins (0x016E, 0x0111, 0x00E8) show the modes' texts but keep their stock size and record
+  // green (PS529169): written after the copy, their rows point at the modes' entries, flag bits kept.
+  CHECK(*raw->read32(0x1028CF000 + 0x380) == 0x0101016F && *raw->read32(0x1028CF000 + 0x390) == 0x0101816F);
+  CHECK(*raw->read32(0x1028D0000 + 0x1E0) == 0x010100FB && *raw->read32(0x1028D0000 + 0x060) == 0x010100D9);
+  CHECK(merge_modes(c, two).swaps.size() == 8 && merge_modes(c, {"ff_12bit_48p"}).swaps.empty());  // 4K size kept: 4:2:2 is fine
   CHECK(cam.set_modes(one, {}, false) && cam.status()->modes == one);  // one is taken away again
   bool back = true;
   for (auto& [i, v] : merge_modes(c, {"full_height_48p"}).cells)
@@ -1397,6 +1402,20 @@ static void push_u32(std::vector<uint8_t>& b, uint32_t v) {
 
 static void push_u64(std::vector<uint8_t>& b, uint64_t v) {
   for (int i = 0; i < 8; ++i) b.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFF));
+}
+
+static void test_export_folder_name() {
+  CHECK(cinemadng_folder_name("", "RAW028") == "RAW028_CinemaDNG");
+  CHECK(cinemadng_folder_name("{clip}_CinemaDNG", "RAW028") == "RAW028_CinemaDNG");
+  CHECK(cinemadng_folder_name("Shoot A/{clip}: take?", "RAW028") == "Shoot A_RAW028_ take_");
+  CHECK(cinemadng_folder_name("  {clip} grade. ", "RAW1") == "RAW1 grade");
+  CHECK(cinemadng_folder_name(" .. ", "RAW1") == "RAW1_CinemaDNG");
+  TempDir t;
+  CHECK(unused_folder(t.p, "A") == t.p / "A");
+  fs::create_directories(t.p / "A");
+  CHECK(unused_folder(t.p, "A") == t.p / "A_2");
+  fs::create_directories(t.p / "A_2");
+  CHECK(unused_folder(t.p, "A") == t.p / "A_3");
 }
 
 static void test_raw_dng() {
@@ -2237,6 +2256,117 @@ static void test_harness_suite() {
   }
 }
 
+// BRICE2 rows (S5RAW 2 since 2026-12-09): every predictor round-trips, a row carries its
+// predictor, and slices written before (BRICE, left prediction) still decode as they did.
+void test_s5raw2_brice2() {
+  s5r2_codec_init();
+  const uint32_t W = 200, H = 70;  // a tail block of 8 and a second slice of 6 rows
+  const size_t N = static_cast<size_t>(W) * H;
+  std::vector<uint16_t> raw16(N);
+  uint32_t seed = 12345;
+  for (uint32_t y = 0; y < H; ++y)
+    for (uint32_t x = 0; x < W; ++x) {
+      seed = seed * 1103515245U + 12345U;
+      const uint32_t base = 600U + ((x / 7U) * 97U + (y / 5U) * 211U) % 30000U;
+      raw16[y * W + x] = static_cast<uint16_t>(base + (seed >> 16) % 300U);
+    }
+  std::vector<uint8_t> buf(s5r2_codec_bound(S5RV_CODEC_S5R2_LL12, W, H));
+  std::vector<uint16_t> ref_std;
+  size_t sizes[3] = {0, 0, 0};
+  for (uint8_t pred : {uint8_t(S5R2_PRED_MED), uint8_t(S5R2_PRED_AVG), uint8_t(S5R2_PRED_LEFT)}) {
+    s5r2_set_encode_pred(pred);
+    CHECK(s5r2_encode_pred() == pred);
+    size_t n = s5r2_encode_rows(S5RV_CODEC_S5R2_LL12, 0, raw16.data(), W, 0, H, W * 2, buf.data(), buf.size(), nullptr, false);
+    sizes[pred] = n;
+    auto d = decode_s5rv_payload(10, buf.data(), n, W, H, 0);
+    bool exact = d.ok();
+    for (size_t i = 0; exact && i < N; ++i) exact = (*d)[i] == static_cast<uint16_t>(raw16[i] & 0xFFF0U);
+    CHECK(exact);
+    // Slice flags BRICE + BLK16; row 2 of the first slice names the predictor in its seed word.
+    std::vector<s5r2_slice_info_t> sl(4);
+    CHECK(s5r2_index_slices(buf.data(), n, H, sl.data(), sl.size()) == 2);
+    CHECK((sl[0].hdr.flags & S5R2_SLICE_FLAGS_BRICE2) == S5R2_SLICE_FLAGS_BRICE2);
+    const uint8_t* rows = buf.data() + sizeof(s5r2_slice_hdr_t);
+    size_t off = 0;
+    for (int r = 0; r < 2; ++r) off += 8U + (rows[off + 4] | (rows[off + 5] << 8) | (rows[off + 6] << 16));
+    CHECK(rows[off + 3] == pred);
+    // Lossy: the predictor changes the size, never the pixels.
+    size_t ns = s5r2_encode_rows(S5RV_CODEC_S5R2_STD, 0, raw16.data(), W, 0, H, W * 2, buf.data(), buf.size(), nullptr, false);
+    auto ds = decode_s5rv_payload(12, buf.data(), ns, W, H, 0);
+    CHECK(ds.ok());
+    if (ds.ok()) {
+      if (ref_std.empty()) ref_std = *ds;
+      else CHECK(*ds == ref_std);
+    }
+    // A damaged predictor field is refused, not misread.
+    if (pred == S5R2_PRED_MED) {
+      size_t n2 = s5r2_encode_rows(S5RV_CODEC_S5R2_LL12, 0, raw16.data(), W, 0, H, W * 2, buf.data(), buf.size(), nullptr, false);
+      buf[sizeof(s5r2_slice_hdr_t) + off + 3] = 3;
+      std::vector<uint16_t> out(N);
+      CHECK(s5r2_decode_frame(buf.data(), n2, out.data(), W, H) != 0);
+    }
+  }
+  s5r2_set_encode_pred(S5R2_PRED_MED);
+  CHECK(sizes[S5R2_PRED_MED] > 0 && sizes[S5R2_PRED_MED] < sizes[S5R2_PRED_LEFT]);
+
+  // BRICE slices from the encoder before BRICE2 (40x4 test frame): the same pixels as then.
+  static const uint8_t kLl12V1[] = {
+      0x53, 0x35, 0x53, 0x32, 0x04, 0x00, 0x00, 0x00, 0x0C, 0x40, 0xFF, 0x0F, 0x14, 0x01, 0x00, 0x00,
+      0x20, 0x30, 0x06, 0x00, 0x34, 0x00, 0x00, 0x00, 0x87, 0x0A, 0x00, 0x00, 0x93, 0x24, 0x49, 0x92,
+      0x24, 0x09, 0x00, 0x30, 0x18, 0x0C, 0x06, 0x83, 0xC1, 0x60, 0x30, 0x18, 0x0C, 0x06, 0x83, 0xA1,
+      0xAA, 0xAA, 0xAA, 0xEA, 0xE0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0,
+      0xC0, 0xC0, 0xC0, 0xF0, 0x43, 0xE8, 0x90, 0x43, 0x0C, 0x31, 0xC4, 0x10, 0x43, 0x7B, 0xEE, 0x09,
+      0xD7, 0x80, 0x29, 0x00, 0x40, 0x00, 0x00, 0x00, 0xBA, 0x0B, 0x00, 0x00, 0xAB, 0x22, 0xAA, 0x88,
+      0x2A, 0x00, 0x00, 0x18, 0x6C, 0xB0, 0xC1, 0x06, 0x07, 0x12, 0x88, 0xC1, 0x06, 0x1B, 0x1C, 0x48,
+      0x20, 0x3E, 0xFB, 0x6C, 0x70, 0xBD, 0xBE, 0x6E, 0xF0, 0x40, 0x06, 0xD2, 0xE0, 0x06, 0x37, 0x78,
+      0x20, 0x03, 0x69, 0x70, 0x83, 0xFB, 0x1C, 0xE8, 0x81, 0x0C, 0xA4, 0xC1, 0x0D, 0x5E, 0x5F, 0x83,
+      0x07, 0x32, 0x90, 0x06, 0x37, 0xB8, 0xC1, 0x0D, 0x9E, 0x44, 0x00, 0x00, 0x8E, 0xE1, 0x4C, 0x00,
+      0x40, 0x00, 0x00, 0x00, 0xBA, 0x0B, 0x00, 0x00, 0xA3, 0xA2, 0xA2, 0xA2, 0xA2, 0x00, 0x00, 0x00,
+      0x50, 0xA2, 0x89, 0x02, 0x74, 0x68, 0x93, 0x38, 0x25, 0x7A, 0x28, 0x40, 0x87, 0x3E, 0x89, 0xD3,
+      0xA1, 0xDD, 0xDD, 0xFD, 0xD0, 0x00, 0x3D, 0xF4, 0xA1, 0x71, 0xFA, 0xE4, 0x43, 0x03, 0xF4, 0xD0,
+      0x87, 0xC6, 0xE9, 0x93, 0x0F, 0x0D, 0xD0, 0x43, 0x1F, 0xDA, 0xDD, 0x00, 0x7D, 0xF2, 0x93, 0x01,
+      0x7A, 0xE8, 0x43, 0x03, 0xF4, 0xC9, 0x00, 0x00, 0x45, 0x32, 0x70, 0x00, 0x30, 0x00, 0x00, 0x00,
+      0x86, 0x06, 0x00, 0x00, 0x93, 0x54, 0x52, 0x49, 0x25, 0x00, 0x3C, 0x4D, 0x53, 0x55, 0x4D, 0x53,
+      0x55, 0x4F, 0x33, 0x55, 0xCF, 0x03, 0x00, 0xF0, 0xFF, 0x8D, 0x8D, 0x55, 0x55, 0xF8, 0x8D, 0x53,
+      0x55, 0x8F, 0x8D, 0x55, 0x55, 0x8D, 0x8F, 0x8D, 0x53, 0x92, 0x4A, 0x5A, 0x3D, 0x4D, 0x55, 0x35,
+      0x4F, 0x05, 0x00, 0x00,
+  };
+  static const uint8_t kStdV1[] = {
+      0x53, 0x35, 0x53, 0x32, 0x04, 0x00, 0xE2, 0x04, 0x0A, 0x60, 0x91, 0x02, 0xE4, 0x00, 0x00, 0x00,
+      0x44, 0x00, 0x08, 0x00, 0x28, 0x00, 0x00, 0x00, 0x55, 0x07, 0x00, 0x00, 0x83, 0x48, 0x52, 0x55,
+      0x55, 0x00, 0x30, 0xD4, 0xD0, 0x78, 0x8E, 0xA9, 0x74, 0x8C, 0x29, 0x55, 0x55, 0xD5, 0x47, 0xC8,
+      0x10, 0x42, 0x04, 0x00, 0x00, 0x00, 0xCF, 0xBD, 0xFF, 0x81, 0x20, 0x47, 0xA3, 0xE1, 0x68, 0x34,
+      0x9F, 0x33, 0x00, 0x00, 0xB2, 0x10, 0x12, 0x00, 0x34, 0x00, 0x00, 0x00, 0x88, 0x08, 0x00, 0x00,
+      0xEB, 0xEA, 0x54, 0x03, 0x00, 0xC0, 0x29, 0x78, 0x0B, 0x6F, 0x1F, 0xDA, 0xD0, 0x43, 0xFF, 0xBC,
+      0x4A, 0x6A, 0x80, 0x57, 0xA7, 0xBA, 0x5A, 0x78, 0x3C, 0x91, 0xC7, 0x5E, 0x3A, 0xAA, 0x56, 0x13,
+      0x43, 0x9D, 0x79, 0xFD, 0x51, 0x48, 0x3F, 0xD5, 0xA5, 0x2E, 0xCB, 0x65, 0xD5, 0x30, 0x47, 0x6E,
+      0x07, 0x00, 0x00, 0x00, 0xE7, 0xB0, 0x17, 0x00, 0x34, 0x00, 0x00, 0x00, 0x88, 0x08, 0x00, 0x00,
+      0x6B, 0xAD, 0xB5, 0x02, 0x00, 0xB8, 0xA7, 0x1C, 0xC3, 0xA7, 0xFC, 0xE2, 0x97, 0x1C, 0xAB, 0x97,
+      0xFC, 0xCA, 0x7F, 0xD4, 0x5A, 0x6B, 0x5D, 0x4C, 0x1E, 0x52, 0xCC, 0x3E, 0x51, 0xEC, 0xBD, 0x31,
+      0x6C, 0x1E, 0x31, 0xAC, 0x9D, 0x11, 0xAC, 0xB5, 0x72, 0x37, 0xEC, 0x52, 0x57, 0x04, 0x5B, 0x27,
+      0x00, 0x00, 0x00, 0x00, 0x10, 0x11, 0x1C, 0x00, 0x24, 0x00, 0x00, 0x00, 0x64, 0x03, 0x00, 0x00,
+      0xDB, 0x66, 0x33, 0x05, 0xE8, 0xFF, 0x9C, 0xAF, 0xBD, 0xEF, 0x8D, 0xF0, 0x00, 0xE0, 0xFF, 0x87,
+      0x68, 0x5F, 0xA4, 0xE9, 0x58, 0x9A, 0x29, 0x69, 0x9A, 0xA9, 0x69, 0x52, 0xA3, 0xFE, 0xEF, 0xF3,
+      0x02, 0x00, 0x00, 0x00,
+  };
+  auto fnv = [](const std::vector<uint16_t>& v) {
+    uint32_t h = 2166136261U;
+    for (uint16_t p : v) { h = (h ^ (p & 0xFFU)) * 16777619U; h = (h ^ (p >> 8)) * 16777619U; }
+    return h;
+  };
+  std::vector<uint16_t> src(40 * 4);
+  for (uint32_t y = 0; y < 4; ++y)
+    for (uint32_t x = 0; x < 40; ++x)
+      src[y * 40 + x] = static_cast<uint16_t>(512U + ((x * 37U + y * 101U + ((x * y) % 13U) * 211U) * 29U) % 40000U);
+  auto d1 = decode_s5rv_payload(10, kLl12V1, sizeof kLl12V1, 40, 4, 0);
+  CHECK(d1.ok() && fnv(*d1) == 0xCF7FFA31U);
+  bool exact = d1.ok();
+  for (size_t i = 0; exact && i < src.size(); ++i) exact = (*d1)[i] == static_cast<uint16_t>(src[i] & 0xFFF0U);
+  CHECK(exact);
+  auto d2 = decode_s5rv_payload(12, kStdV1, sizeof kStdV1, 40, 4, 0);
+  CHECK(d2.ok() && fnv(*d2) == 0xDE4EF68CU);
+}
+
 void test_s5raw2_lj92_vdng() {
   TempDir td;
   constexpr uint32_t W = 128, H = 96;
@@ -2825,9 +2955,11 @@ int main() {
       {"native USB: op 0x75 only when op 0x48 reads are off", test_native_link_no48},
       {"native USB: a lost reply does not restart a block write", test_write_block_resumes},
       {"commit program read back once per USB session", test_commit_program_once_per_session},
+      {"export folder name template and _2 suffix", test_export_folder_name},
       {"direct RAW CinemaDNG 1.4 & SD speed benchmark", test_raw_dng},
       {"RAW calibration, cross-block DPCM, 8/12-bit DNG, de-band", test_raw_calibration},
       {"S5RAW2 10b/12b/lossy codecs, LJ92 CinemaDNG & VirtualDngFs", test_s5raw2_lj92_vdng},
+      {"S5RAW2 BRICE2 predictors and BRICE clips from before", test_s5raw2_brice2},
       {"anti-alias (false colour, flat noise, clipped highlights, CFA phases)", test_antialias},
       {"leftover card driver after a pulled card", test_stale_card_driver},
       {"bench test harness (plan, faults, recovery, resume, evidence)", test_harness_suite},

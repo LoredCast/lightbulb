@@ -732,6 +732,15 @@ static inline void sro_stop_pair(void)
     lantern_mmio_write32(pwch0 + 0x100UL, 2U);
 }
 
+/* Sensor frames that went by between two recorded frames without being recorded: the loop was
+ * still busy when they landed (a VSYNC overrun skips one or more) or no frame came in time. */
+static uint32_t frames_skipped(uint64_t prev_ticks, uint64_t ticks, uint64_t period_ticks)
+{
+    if (period_ticks == 0ULL || ticks <= prev_ticks) return 0U;
+    uint64_t n = (ticks - prev_ticks + period_ticks / 2ULL) / period_ticks;
+    return (n > 1ULL) ? (uint32_t)(n - 1ULL) : 0U;
+}
+
 static bool sro_wait_pwf_sync(uint32_t timeout_ms, bool require_fresh_edge,
                               uint32_t *overrun_out,
                               uint32_t *iflg0_out, uint32_t *iflg1_out,
@@ -971,6 +980,9 @@ static uint32_t          g_txt_hud_skips     = 0;  /* redraws put off because th
 static uint32_t          g_txt_hud_max_us    = 0;
 static uint32_t          g_txt_loop_max_us   = 0;  /* frame done -> back waiting for the next one */
 static uint32_t          g_txt_late_frames   = 0;  /* loops longer than one frame period */
+static uint32_t          g_txt_timeouts      = 0;  /* waits of 220 ms that saw no frame */
+static uint32_t          g_txt_pred_frames[3];     /* S5RAW 2 frames per BRICE2 predictor (MED/AVG/LEFT) */
+static uint32_t          g_txt_ll_frames     = 0;  /* lossless frames of a 12-bit lossless AUTO take */
 /* Where a frame's time goes: frame done -> loop awake, encode, copy into the write ring. */
 static uint32_t          g_txt_wake_max_us   = 0;
 static uint32_t          g_txt_append_max_us = 0;
@@ -1313,6 +1325,9 @@ static uint32_t pick_next_clip_index(void)
 static bool poll_user_stop_btn(void)
 {
     kern_input_poll_hw();
+    /* The OS toggle (AF-ON hold) ends the take cleanly; the main loop then hides the OS. */
+    if (kern_input_toggle_triggered())
+        return true;
     lantern_input_ev_t ev;
     while (kern_input_pop(&ev)) {
         if (!ev.pressed) continue;
@@ -1490,6 +1505,15 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
                                     "S5R2_K_MIN=%u\nS5R2_K_MAX=%u\n",
                                     (unsigned)g_txt_s5r2_k_min, (unsigned)g_txt_s5r2_k_max);
         if (pos > cap) pos = cap;
+        if (pos < cap && g_txt_ll_frames > 0U)
+            pos += (size_t)snprintf(g_raw_txt + pos, cap - pos, "LOSSLESS_FRAMES=%u\n", (unsigned)g_txt_ll_frames);
+        if (pos > cap) pos = cap;
+        if (pos < cap && (g_txt_pred_frames[0] | g_txt_pred_frames[1] | g_txt_pred_frames[2]))
+            pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
+                                    "PRED_FRAMES_MED=%u\nPRED_FRAMES_AVG=%u\nPRED_FRAMES_LEFT=%u\n",
+                                    (unsigned)g_txt_pred_frames[0], (unsigned)g_txt_pred_frames[1],
+                                    (unsigned)g_txt_pred_frames[2]);
+        if (pos > cap) pos = cap;
         if (pos < cap) {
             /* The camera's ISO (read at the start) or the one set in the RAW module. */
             uint8_t im = s5r2_encode_noise_model();
@@ -1514,6 +1538,9 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
                                     (unsigned)(g_txt_late_frames ? g_txt_late_wake_us / g_txt_late_frames : 0U),
                                     (unsigned)(g_txt_late_frames ? g_txt_late_enc_us / g_txt_late_frames : 0U),
                                     (unsigned)(g_txt_late_frames ? g_txt_late_app_us / g_txt_late_frames : 0U));
+        if (pos > cap) pos = cap;
+        if (pos < cap)
+            pos += (size_t)snprintf(g_raw_txt + pos, cap - pos, "FRAME_TIMEOUTS=%u\n", (unsigned)g_txt_timeouts);
         if (pos > cap) pos = cap;
     }
 
@@ -1826,6 +1853,9 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     g_txt_hud_max_us   = 0U;
     g_txt_loop_max_us  = 0U;
     g_txt_late_frames  = 0U;
+    g_txt_timeouts     = 0U;
+    memset(g_txt_pred_frames, 0, sizeof(g_txt_pred_frames));
+    g_txt_ll_frames    = 0U;
     g_txt_wake_max_us  = 0U;
     g_txt_append_max_us = 0U;
     g_txt_late_wake_us = 0ULL;
@@ -1905,8 +1935,10 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     uint32_t max_enc_us = 0;
     uint32_t frames     = 0;
     uint32_t seg_frames = 0;
-    uint32_t dropped    = 0;
+    uint32_t dropped    = 0;   /* sensor frames missing from the clip, from the frame times */
     uint32_t overruns   = 0;
+    const uint64_t period_ticks = sensor_hz_x100 ? (S5II_CNTVCT_HZ * 100ULL) / sensor_hz_x100
+                                                 : S5II_CNTVCT_HZ / 24ULL;
     uint64_t first_frame_ticks = 0;
     uint64_t seg_first_ticks   = 0;
     uint64_t seg_first_bytes   = 0;
@@ -1927,13 +1959,22 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     /* AUTO quality:
      *  - Legacy LOG codecs: step down LOG9 -> LOG8 -> LOG7 -> LOG6.
      *  - S5RAW 2 lossy codecs: smooth continuous-k rate control along s5r2_k_ladder[0..15]
-     *    (±0.15 sigma steps with deadband so routine SD stalls never visibly pump quality). */
+     *    (±0.15 sigma steps with deadband so routine SD stalls never visibly pump quality).
+     *  - 12-bit lossless (LL12): lossless while the card keeps up; behind, S5R2 HQ from 1.0 sigma
+     *    (smaller than lossless in the bright scenes that overflow a card) and on up the ladder,
+     *    back to lossless when the card has caught up. s5r2_k_idx -1 is lossless then. */
     static const uint8_t k_ladder[4] = { S5RV_CODEC_LOG9_DPCM, S5RV_CODEC_LOG8_DPCM,
                                          S5RV_CODEC_LOG7_DPCM, S5RV_CODEC_LOG6_DPCM };
     int32_t q_top = -1;
     int32_t s5r2_k_top = -1, s5r2_k_idx = -1;
+    bool    s5r2_auto = false, ll_auto = false;
+    const int32_t ll_first = 4;   /* s5r2_k_ladder[4] = 1.00 sigma, S5R2 HQ */
     if (cfg->auto_quality) {
         for (int32_t i = 0; i < 4; i++) if (k_ladder[i] == cfg->codec_id) q_top = i;
+        if (cfg->codec_id == S5RV_CODEC_S5R2_LL12) {
+            ll_auto = s5r2_auto = true;
+            s5r2_k_top = s5r2_k_idx = -1;
+        }
         if (q_top < 0 && s5r2_codec_is_s5r2((s5rv_codec_t)cfg->codec_id) &&
             s5r2_default_k_x1000((s5rv_codec_t)cfg->codec_id) > 0U) {
             uint16_t def_k = s5r2_default_k_x1000((s5rv_codec_t)cfg->codec_id);
@@ -1942,6 +1983,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 if (s5r2_k_ladder[i] == def_k) { s5r2_k_top = i; break; }
             }
             s5r2_k_idx = s5r2_k_top;
+            s5r2_auto = true;
         }
     }
     int32_t  q_lvl = q_top;
@@ -1973,13 +2015,14 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 break;
             }
             if (!ok) {
-                dropped++;
+                g_txt_timeouts++;
                 res.stop_reason = 1U;
                 break;
             }
 #ifdef LANTERN_HOST_TEST
             synth_host_bayer(bptr, g.w_px, height, g.row_stride, i, cfg->codec_id == S5RV_CODEC_HW12P);
 #endif
+            if (frames > 0U) dropped += frames_skipped(last_frame_ticks, t_done, period_ticks);
             bank_ticks[frames] = t_done;
             if (frames == 0U) { first_frame_ticks = t_done; seg_first_ticks = t_done; }
             last_frame_ticks = t_done;
@@ -1992,7 +2035,10 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         sro_restore_ch(p2m0, pwch0, &sv0);
         sro_restore_ch(p2m0 + 0x100UL, pwch0 + 0x100UL, &sv1);
 
-        /* Encode & flush captured DDR burst to SD in 4 MiB async chunks */
+        /* Encode & flush captured DDR burst to SD in 4 MiB async chunks. No frame deadline
+         * here: the best BRICE2 predictor. */
+        s5r2_set_encode_pred(S5R2_PRED_MED);
+        if (s5r2_codec_is_s5r2((s5rv_codec_t)cfg->codec_id)) g_txt_pred_frames[S5R2_PRED_MED] = frames;
         for (uint32_t i = 0; i < frames; i++) {
             uint8_t *bptr = ring + (size_t)i * bank_bytes;
 #ifndef LANTERN_HOST_TEST
@@ -2059,6 +2105,14 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         uint64_t hud_cost = 4ULL * S5II_TICKS_PER_MS; /* estimate, follows what redraws take */
         bool     hud_owed = false;
         uint32_t hud_put_off = 0U;
+        /* BRICE2 predictor of the S5RAW 2 codecs: a take starts on LEFT, as fast as the rows
+         * before BRICE2. While a frame's work leaves room it steps up to AVG, then MED (each
+         * about 1.25x the encode time of the one before, 1-4% smaller); a late loop steps
+         * back at once, and the take stays there. */
+        const bool br2_on = s5r2_codec_is_s5r2((s5rv_codec_t)cfg->codec_id);
+        uint32_t br2_pred = S5R2_PRED_LEFT, br2_best = S5R2_PRED_MED, br2_calm = 0U;
+        uint64_t br2_work_ema = 0ULL, br2_enc_ema = 0ULL;
+        s5r2_set_encode_pred(S5R2_PRED_LEFT);
 
         sro_arm_bank(bpas[0], g.row_stride);
 
@@ -2071,7 +2125,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 break;
             }
             if (!ok) {
-                dropped++;
+                g_txt_timeouts++;
                 if (++timeouts_in_row >= 5U) {
                     res.stop_reason = 1U;
                     break;
@@ -2115,7 +2169,9 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             }
 #endif
             s5rv_exposure_stats_t exp_st;
-            uint8_t codec_now = (q_lvl >= 0) ? k_ladder[q_lvl] : cfg->codec_id;
+            uint8_t codec_now = (q_lvl >= 0) ? k_ladder[q_lvl]
+                              : (ll_auto && s5r2_k_idx >= 0) ? (uint8_t)S5RV_CODEC_S5R2_HQ : cfg->codec_id;
+            if (ll_auto && s5r2_k_idx < 0) g_txt_ll_frames++;
             uint32_t frame_enc_flags = codec_flags;
             if (s5r2_k_idx >= 0) {
                 uint16_t k_cur = s5r2_k_ladder[s5r2_k_idx];
@@ -2149,7 +2205,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             fr.payload_crc32 = cfg->enable_payload_crc ? s5rv_crc32(scratch, plen) : 0U;
             fr.encode_us     = (enc_us > 65535U) ? 65535U : (uint16_t)enc_us;
             fr.flags         = (uint16_t)((cfg->enable_payload_crc ? S5RV_FRAME_FLAG_CRC : 0U) |
-                                          (q_lvl >= 0 ? ((uint32_t)codec_now + 1U) << S5RV_FRAME_CODEC_SHIFT : 0U));
+                                          ((q_lvl >= 0 || ll_auto) ? ((uint32_t)codec_now + 1U) << S5RV_FRAME_CODEC_SHIFT : 0U));
             fr.header_crc32  = s5rv_crc32(&fr, offsetof(s5rv_frame_hdr_t, header_crc32));
 
             int app_rc = aw_append(&aw, &fr, sizeof(fr));
@@ -2178,7 +2234,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             const uint32_t app_us = (uint32_t)((t_app > e1 ? t_app - e1 : 0ULL) / S5II_TICKS_PER_US);
             if (app_us > g_txt_append_max_us) g_txt_append_max_us = app_us;
 
-            if (q_lvl >= 0 || s5r2_k_idx >= 0) {
+            if (q_lvl >= 0 || s5r2_auto) {
                 /* Time this frame spent waiting for the card, smoothed over ~8 frames (writes
                  * complete in 4 MiB chunks, so single frames are bursty). With a multi-slot
                  * async ring, also watch ring fill past ~60% deadband so routine SD wear-leveling
@@ -2230,7 +2286,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                         q_hold--;
                     } else if (s5r2_k_idx < (int32_t)(S5R2_K_STEPS - 1U) &&
                                (ring_push || q_wait_ema > period / 8ULL || (missed && wd > 0ULL))) {
-                        s5r2_k_idx++;
+                        s5r2_k_idx = (s5r2_k_idx < 0) ? ll_first : s5r2_k_idx + 1;
                         q_downs++;
                         q_hold = 8U;
                         q_calm = 0U;
@@ -2241,13 +2297,16 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                                            (unsigned)frames);
                     } else if (s5r2_k_idx > s5r2_k_top && ring_low && q_wait_ema < period / 64ULL) {
                         if (++q_calm >= 64U) {
-                            s5r2_k_idx--;
+                            s5r2_k_idx = (ll_auto && s5r2_k_idx == ll_first) ? -1 : s5r2_k_idx - 1;
                             q_calm = 0U;
                             q_hold = 16U;
-                            lantern_log_printf("RAWREC: S5R2 caught up -> k=%u.%02us from F%u\n",
-                                               (unsigned)(s5r2_k_ladder[s5r2_k_idx] / 1000U),
-                                               (unsigned)((s5r2_k_ladder[s5r2_k_idx] % 1000U) / 10U),
-                                               (unsigned)frames);
+                            if (s5r2_k_idx < 0)
+                                lantern_log_printf("RAWREC: S5R2 caught up -> lossless from F%u\n", (unsigned)frames);
+                            else
+                                lantern_log_printf("RAWREC: S5R2 caught up -> k=%u.%02us from F%u\n",
+                                                   (unsigned)(s5r2_k_ladder[s5r2_k_idx] / 1000U),
+                                                   (unsigned)((s5r2_k_ladder[s5r2_k_idx] % 1000U) / 10U),
+                                                   (unsigned)frames);
                         }
                     } else {
                         q_calm = 0U;
@@ -2255,6 +2314,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 }
             }
             if (frames == 0U) first_frame_ticks = t_done;
+            else dropped += frames_skipped(last_frame_ticks, t_done, period_ticks);
             if (seg_frames == 0U) {
                 seg_first_ticks = t_done;
                 seg_first_bytes = logical_bytes;
@@ -2468,6 +2528,36 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                     g_txt_late_wake_us += wake_us;
                     g_txt_late_enc_us  += enc_us;
                     g_txt_late_app_us  += app_us;
+                }
+                if (br2_on) {
+                    static const char *const k_pred_name[3] = { "MED", "AVG", "LEFT" };
+                    const uint64_t work  = (uint64_t)(wake_us + enc_us + app_us) * S5II_TICKS_PER_US;
+                    const uint64_t enc_t = (uint64_t)enc_us * S5II_TICKS_PER_US;
+                    br2_work_ema = br2_work_ema ? (br2_work_ema * 7ULL + work) / 8ULL : work;
+                    br2_enc_ema  = br2_enc_ema ? (br2_enc_ema * 7ULL + enc_t) / 8ULL : enc_t;
+                    g_txt_pred_frames[br2_pred]++;
+                    if (loop > frame_ticks * 9ULL / 10ULL && br2_pred < S5R2_PRED_LEFT) {
+                        br2_pred++;
+                        br2_best = br2_pred;
+                        br2_calm = 0U;
+                        s5r2_set_encode_pred((uint8_t)br2_pred);
+                        lantern_log_printf("RAWREC: frame loop %u us of %u: predictor %s from F%u\n",
+                                           (unsigned)l_us, (unsigned)(frame_ticks / S5II_TICKS_PER_US),
+                                           k_pred_name[br2_pred], (unsigned)frames);
+                    } else if (br2_pred > br2_best &&
+                               br2_work_ema + br2_enc_ema / 3ULL + hud_cost < frame_ticks * 7ULL / 10ULL) {
+                        if (++br2_calm >= 48U) {
+                            br2_pred--;
+                            br2_calm = 0U;
+                            s5r2_set_encode_pred((uint8_t)br2_pred);
+                            lantern_log_printf("RAWREC: encode %u us of %u: predictor %s from F%u\n",
+                                               (unsigned)(br2_enc_ema / S5II_TICKS_PER_US),
+                                               (unsigned)(frame_ticks / S5II_TICKS_PER_US),
+                                               k_pred_name[br2_pred], (unsigned)frames);
+                        }
+                    } else {
+                        br2_calm = 0U;
+                    }
                 }
             }
             if (!will_cont) break;

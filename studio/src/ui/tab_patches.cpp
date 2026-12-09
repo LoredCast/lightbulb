@@ -82,7 +82,7 @@ void App::tab_patches() {
   // ---------------------------------------------------------------- target + actions
   BeginCard("##ptop", {0, 0}, true);
   int prev_target = patch_target_;
-  if (compact_) Segmented("target", {"Camera now", "SD card"}, &patch_target_);
+  if (compact_) Segmented("target", {"Camera now", "SD card"}, &patch_target_, -1);
   else Segmented("target", {"Apply to camera now", "Save to SD card"}, &patch_target_);
   if (patch_target_ != prev_target && patch_target_ == 1) last_scan_ = {};
   VSpace(4);

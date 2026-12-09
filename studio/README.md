@@ -1,6 +1,6 @@
 # Lightbulb Studio 2
 
-The computer and phone app for Lightbulb OS v1.7.1 on the Lumix S5 II (MC8223, firmware 3.7).
+The computer and phone app for Lightbulb OS v1.7.2 on the Lumix S5 II (MC8223, firmware 3.7).
 
 Written in C++20 with Dear ImGui, SDL3 and OpenGL. Linux (Wayland) comes first. Windows 11, macOS (Apple Silicon) and Android each need only their own platform file.
 
@@ -8,16 +8,17 @@ Written in C++20 with Dear ImGui, SDL3 and OpenGL. Linux (Wayland) comes first. 
 
 ## What it does
 
-There are four tabs:
+There are five tabs:
 
 | Tab | What you do there |
 |---|---|
 | SD card | Pick the card. Install or update `BULB.TXT` and check it, see whether the card is up to date, and eject it safely. You can also rebuild `BULB.TXT` from source. |
 | Camera | Camera status, Start Lightbulb (also a warm start and a check without starting), open modules on the camera (Patches, Workbench, Settings, Doom), go back to recording and keep patches, stop a module, quit. |
+| Patches | All 23 Lightbulb OS patches and 31 extra recording modes, on a Tested and an Experimental page. One button sets all noise reduction and sharpening to off. Apply them to the camera now (until the battery is out) or save them to the SD card (`DATA/BULBCFG.TXT`). The camera's current state is shown next to your choice. Also: a preview of every memory write, Match camera, Load from card, and Restore camera to stock. |
+| RAW | The RAW clips on the card (or any `.BIN`): play them with sound at the recorded rate or 24p, set exposure and white balance with a filmic or V-Log view, check the recording report, and export CinemaDNG for DaVinci Resolve (16, 12 or 10-bit lossless LJ92, or 8-bit LOG codes for LOG clips), one clip, a trimmed range or many at once. On Windows a clip can also be mounted as a virtual CinemaDNG folder without copying (needs WinFsp). |
 | Diagnostics | The camera's memory log, the SD card logs, the image processing audit, low-level details, and a support file to send. |
-| Patches | All 22 Lightbulb OS patches and 28 extra recording modes, on a Tested and an Experimental page. One button sets all noise reduction and sharpening to off. Apply them to the camera now (until the battery is out) or save them to the SD card (`DATA/BULBCFG.TXT`). The camera's current state is shown next to your choice. Also: a preview of every memory write, Match camera, Load from card, and Restore camera to stock. |
 
-Settings apply right away. The accent color goes from warm orange (1800 K) through white (6500 K) to light blue (10000 K). Python, USB helper and `BULB.TXT` options are under Developer. Shortcuts: Ctrl+Q quits, Ctrl+1 to Ctrl+4 switch tabs, Ctrl+comma opens Settings, Esc closes a dialog.
+Settings apply right away. The accent color starts at 6500 K, plain white (Monochrome, like the camera's menus), and goes from warm orange (1800 K) to light blue (10000 K). Python, USB helper and `BULB.TXT` options are under Developer. Shortcuts: Ctrl+Q quits, Ctrl+1 to Ctrl+5 switch tabs, Ctrl+comma opens Settings, Esc closes a dialog.
 
 Demo mode (in Settings, off at first start) pretends to be a camera and an SD card, so you can try the whole app without hardware. To use a real camera, turn it off and point the app at your `lightbulb` folder.
 
@@ -66,7 +67,7 @@ The layout adapts down to a 360 × 480 window, the size of a phone screen.
 - Settings keeps Done visible and scrolls the rest on short windows.
 - On Windows and macOS the window redraws while you resize it, so it doesn't show a stretched picture.
 
-Screenshots at 380, 560, 900 and 1600 px wide are in `docs/screenshots/`. `phone.png` shows four screens side by side at 380 px.
+Screenshots are in `docs/screenshots/`: one per tab at 1180 px wide, and `phone.png` with four screens side by side at 380 px. They show demo mode with the default settings. To make them again, run Studio with `--demo --tab <tab> --screenshot out.png --size 1180x1442 --scale 1.0` (`--demo-boot`, `--demo-patches` and `--settings` give the other states); the window must fit on the screen.
 
 ## Updates
 
@@ -133,11 +134,18 @@ To install it for your user: `cmake --install build/release --prefix ~/.local`. 
 
 ### Windows 10/11
 
-`dist/lightbulb-studio.exe` is a single file. The camera needs the WinUSB driver for `04DA:2370`, installed once with Zadig. To build it on Linux with [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases):
+Download `lightbulb-studio-setup.exe` from the releases. It installs for your user only (no administrator rights) into `%LOCALAPPDATA%\Programs\Lightbulb Studio`, adds a Start menu entry and an uninstaller, and Studio updates itself through it: it downloads the new setup, and after you press **Install and restart** the setup runs without windows and starts the new version. `lightbulb-studio.exe` on its own still runs as a portable single file, without the Virtual CinemaDNG drive.
+
+The camera needs the WinUSB driver for `04DA:2370`, installed once with Zadig. The Virtual CinemaDNG drive needs [WinFsp](https://winfsp.dev); Studio offers to download and start its installer (it asks for administrator rights, as it installs a driver).
+
+To build it on Linux with [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases), `p7zip-full` and `nsis`:
 
 ```bash
-cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/mingw.cmake -DLB_MINGW=/path/to/llvm-mingw
+../scripts/get_winfsp.sh ~/winfsp   # WinFsp headers and import library, for lightbulb-vdng.exe
+cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/mingw.cmake \
+  -DLB_MINGW=/path/to/llvm-mingw -DWINFSP_ROOT=$HOME/winfsp
 cmake --build build/win
+packaging/windows/build_installer.sh build/win   # build/win/lightbulb-studio-setup.exe
 ```
 
 Tested with Wine, not yet on a real Windows PC or with a camera.
@@ -188,6 +196,6 @@ Settings are in `~/.config/lightbulb-studio/settings.json`. `~/.local/share/ligh
 ## Command line
 
 ```
-lightbulb-studio [--demo] [--tab sd|camera|patches|diagnostics]
+lightbulb-studio [--demo] [--tab sd|camera|patches|raw|diagnostics]
                  [--screenshot out.png --size 1180x860 --scale 1.0]   # draw one frame to a PNG and quit
 ```

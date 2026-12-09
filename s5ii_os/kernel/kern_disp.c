@@ -230,10 +230,26 @@ void kern_disp_commit(void)
         }
     }
 
+    /* Own-GR0 experiment: the private buffer is the one on screen; the stock buffers are only
+     * kept up to date until a GR0 register really points at it. */
+    bool own = kern_disp_own_requested();
+    bool own_eff = false;
+    if (own) {
+        kern_disp_own_refresh();
+        own_eff = kern_disp_own_effective();
+    }
+    if (dirty_cnt > 0 && own) {
+        uint8_t *ob = kern_disp_own_buffer();
+        for (int y = 0; y < S5II_PORT2_WIN_H; y++) {
+            if (dirty[y])
+                copy_row_720(ob + (size_t)y * S5II_PORT2_PITCH, g_backbuf + (size_t)y * S5II_PORT2_WIN_W);
+        }
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
     if (dirty_cnt > 0) {
         int active = get_active_port2_buf();
         int order[3] = { (active + 1) % 3, (active + 2) % 3, active };
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < (own_eff ? 0 : 3); i++) {
             uint8_t *base = (uint8_t *)(S5II_PORT2_BASE_A + (uintptr_t)order[i] * S5II_PORT2_BUF_STRIDE);
             for (int y = 0; y < S5II_PORT2_WIN_H; y++) {
                 if (dirty[y]) {
@@ -400,6 +416,7 @@ static void scrub_hist_band_batched(uint8_t *base, int y0, int y1)
 void kern_disp_anti_clear_tick(void)
 {
     if (g_game_owner) return; /* A7: never touch Port-2 while a game owns the display */
+    if (kern_disp_own_effective()) return; /* nothing else writes the private buffer */
 #ifndef LANTERN_HOST_TEST
     if (!g_backbuf || !g_prev_valid) return;
     if (g_backbuf[0] == LCOL_TRANSP &&
@@ -491,6 +508,7 @@ static void fast_rec_hud_sentinel_repair_all3(void)
 void kern_disp_anti_clear_rec_hud(void)
 {
     if (g_game_owner) return;
+    if (kern_disp_own_effective()) return; /* nothing else writes the private buffer */
 #ifndef LANTERN_HOST_TEST
     if (!g_backbuf || !g_prev_valid) return;
     /* Hot-path REC HUD guard called during CPU Bayer encoding:
@@ -503,6 +521,7 @@ void kern_disp_anti_clear_rec_hud(void)
 void kern_disp_anti_clear_rec_idle(void)
 {
     if (g_game_owner) return;
+    if (kern_disp_own_effective()) return; /* nothing else writes the private buffer */
 #ifndef LANTERN_HOST_TEST
     if (!g_backbuf || !g_prev_valid) return;
     /* Idle-path REC HUD + AF-box scrub called ONLY while waiting for V-blank
@@ -524,11 +543,24 @@ void kern_disp_anti_clear_rec_idle(void)
 #endif
 }
 
+void kern_disp_invalidate(void) { g_prev_valid = false; }
+
+/* Fill the private GR0 buffer with what Lightbulb shows now, before it goes on screen. */
+void kern_disp_own_prime(void)
+{
+#ifndef LANTERN_HOST_TEST
+    if (g_backbuf)
+        blit_one_port2_buf_full(kern_disp_own_buffer(), g_backbuf);
+#endif
+}
+
 void kern_disp_clear_port2_transparent(void)
 {
     kern_disp_clear(LCOL_TRANSP);
     g_prev_valid = false;
 #ifndef LANTERN_HOST_TEST
+    if (kern_disp_own_requested())
+        blit_one_port2_buf_full(kern_disp_own_buffer(), g_backbuf);
     for (int b = 0; b < S5II_PORT2_NUM_BUFS; b++) {
         uint8_t *base = (uint8_t *)(S5II_PORT2_BASE_A + (uintptr_t)b * S5II_PORT2_BUF_STRIDE);
         blit_one_port2_buf_full(base, g_backbuf);

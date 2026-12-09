@@ -78,6 +78,11 @@
 #define LANTERN_FRAME_POOL_BASE      0x1C8D60000UL  /* 76 MiB DMA-safe RAW capture ring + 4 MiB async SD staging */
 #define LANTERN_FRAME_POOL_SIZE      0x04C00000UL   /* ends 0x1_CD96_0000 (2.5 MiB margin inside 0x1_CDBE_0000) */
 
+/* Private GR0 scanout buffer for the "own display" experiment (Display Probe): one stock-sized
+ * Port-2 buffer in the margin after the frame pool, which the firmware never knows about. */
+#define LANTERN_DISP_OWN_BASE        0x1CD960000UL
+#define LANTERN_DISP_OWN_SIZE        0x00130000UL   /* = S5II_PORT2_BUF_STRIDE, ends 0x1_CDA9_0000 */
+
 /* Compile-time layout disjointness and bounds assertions */
 _Static_assert(LANTERN_WAD_BASE >= LANTERN_RING_START, "WAD below video ring");
 _Static_assert(LANTERN_WAD_BASE + LANTERN_WAD_SIZE <= LANTERN_IMAGE_BASE, "WAD overlaps image");
@@ -94,6 +99,8 @@ _Static_assert(LANTERN_CMD_CACHED + LANTERN_CMD_SIZE <= LANTERN_IPC_CACHED, "cmd
 _Static_assert(LANTERN_IPC_CACHED + LANTERN_IPC_SIZE <= LANTERN_DISP_BACKBUF_BASE, "ipc overlaps disp backbuf");
 _Static_assert(LANTERN_DISP_BACKBUF_BASE + LANTERN_DISP_BACKBUF_SIZE <= LANTERN_FRAME_POOL_BASE, "backbuf overlaps frame pool");
 _Static_assert(LANTERN_FRAME_POOL_BASE + LANTERN_FRAME_POOL_SIZE <= LANTERN_RING_END, "frame pool exceeds video ring");
+_Static_assert(LANTERN_FRAME_POOL_BASE + LANTERN_FRAME_POOL_SIZE <= LANTERN_DISP_OWN_BASE, "frame pool overlaps own GR0 buffer");
+_Static_assert(LANTERN_DISP_OWN_BASE + LANTERN_DISP_OWN_SIZE <= LANTERN_RING_END, "own GR0 buffer exceeds video ring");
 
 /* ============================================================================
  * Proven Hardware Addresses (MC8223 FW 3.7 — strictly verified)
@@ -269,6 +276,27 @@ _Static_assert(LANTERN_FRAME_POOL_BASE + LANTERN_FRAME_POOL_SIZE <= LANTERN_RING
 #define S5II_TSK4302_SITE_B_VA       0x11D0ABB80UL
 #define S5II_TSK4302_SITE_B_STOCK    0x97F09EBCU
 #define S5II_CAVE_TRAMP_IN_VA        0x11FCF0270UL
+#define S5II_CAVE_TRAMP_DISP_VA      0x11FCF0230UL /* 16 B the Stage-1 loader never touches; must be zero */
+
+/* Display commit path (FW 3.7, from the runtime dump). Both functions return early for
+ * pipe > 3 or a plane other than 4 (GR0) / 8 (GR1), copy the request into the per-pipe shadow
+ * (0x30 B: +0 plane, +8 buffer address, ...) and, when the pipe is idle, commit it. Only these
+ * four call sites reach them; the hook sends the calls through one cave stub. */
+#define S5II_DISP_SET_DESC_VA        0x11DA40A70UL /* (pipe, plane, desc*): desc+0 = buffer address */
+#define S5II_DISP_SET_DESC_W0        0xF100005FU   /* cmp x2, #0 */
+#define S5II_DISP_SET_ADDR_VA        0x11DA40BC0UL /* (pipe, plane, address) */
+#define S5II_DISP_SET_ADDR_W0        0x71000C1FU   /* cmp w0, #3 */
+#define S5II_DISP_SITE_DESC_A_VA     0x11DA3B7D0UL /* deferred-request apply */
+#define S5II_DISP_SITE_DESC_A_STOCK  0x940014A8U
+#define S5II_DISP_SITE_DESC_B_VA     0x11DA4E950UL /* display task command dispatch */
+#define S5II_DISP_SITE_DESC_B_STOCK  0x97FFC848U
+#define S5II_DISP_SITE_ADDR_A_VA     0x11DA3B7B4UL
+#define S5II_DISP_SITE_ADDR_A_STOCK  0x94001503U
+#define S5II_DISP_SITE_ADDR_B_VA     0x11DA4E964UL
+#define S5II_DISP_SITE_ADDR_B_STOCK  0x97FFC897U
+#define S5II_DISP_SHADOW_VA          0x117CE1F30UL /* 0x30 B per pipe */
+#define S5II_DISP_COMMITTED_VA       0x117CE1D30UL /* 0x28 B per pipe */
+#define S5II_DISP_GR0_ADDR_REG(p)    (0x16482440UL + (uintptr_t)(p) * 0x4000UL)
 
 /* RTOS DFS API (OSAL tasks only! x3 is uint32_t *actual_bytes_out) */
 #define S5II_DFS_VOL_TBL             0x115D48A38UL

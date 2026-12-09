@@ -66,6 +66,7 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
   raw_export_dng_lj92_ = settings_.raw_export_dng_lj92;
   raw_deband_ = settings_.raw_deband;
   tab_ = opt_.initial_tab;
+  if (tab_ == TabDiag || tab_ == TabDev) tools_tab_ = tab_;
   sel_ = settings_.patch_selection;
   for (auto& p : builtin_catalog().patches)
     if (!sel_.count(p.id)) sel_[p.id] = 0;
@@ -366,6 +367,11 @@ void App::frame() {
   ImGui::BeginGroup();
   ImGui::PushItemWidth(colw);
   ImGui::BeginChild("##column", {colw, 0}, ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoBackground);
+  if (bottom_nav_ && settings_.show_stability_testing && (tab_ == TabDiag || tab_ == TabDev)) {
+    int page = tab_ == TabDev ? 1 : 0;
+    if (Segmented("##tools", {"Diagnostics", "Stability testing"}, &page, -1)) go_to_tab(page ? TabDev : TabDiag);
+    VSpace(10);
+  }
   switch (tab_) {
     case TabSd: tab_sd(); break;
     case TabStart: tab_start(); break;
@@ -570,12 +576,13 @@ App::StatusLine App::camera_status() const {
 }
 
 namespace {
-struct NavItem { const char* label; const char* title; Icon icon; };
+// Phone bottom bar: five places at most. Diagnostics and Stability testing share "Tools".
+struct NavItem { const char* label; Icon icon; };
 constexpr NavItem kNav[] = {
-    {"Card", "SD card", Icon::Card},       {"Camera", "Camera", Icon::Camera},
-    {"Patches", "Patches", Icon::Sliders}, {"RAW", "RAW video", Icon::Film},
-    {"Diag", "Diagnostics", Icon::Pulse},  {"Tests", "Stability testing", Icon::Flask},
+    {"Card", Icon::Card}, {"Camera", Icon::Camera}, {"Patches", Icon::Sliders}, {"RAW", Icon::Film}, {"Tools", Icon::Pulse},
 };
+constexpr const char* kPageTitle[] = {"SD card", "Camera", "Patches", "RAW video", "Diagnostics", "Stability testing"};
+int nav_index(int tab) { return tab == TabDev ? TabDiag : tab; }
 }  // namespace
 
 // Phone layout: one row with the page title, the camera status and Settings. The tabs sit at the bottom.
@@ -600,7 +607,8 @@ void App::draw_app_bar() {
     if (IconButton("##close", Icon::Close, "Close window (Ctrl+Q)", ib)) close_clicked_ = true;
   }
 
-  const char* title = kNav[std::clamp(tab_, 0, int(std::size(kNav)) - 1)].title;
+  const char* title = kPageTitle[std::clamp(tab_, 0, int(std::size(kPageTitle)) - 1)];
+  if (settings_.show_stability_testing && (tab_ == TabDiag || tab_ == TabDev)) title = "Tools";  // the switch below names the page
   ImGui::PushFont(fonts().bold, size::Title);
   float title_w = ImGui::CalcTextSize(title).x;
   float th = ImGui::GetTextLineHeight();
@@ -650,8 +658,8 @@ void App::draw_bottom_nav() {
   ImGui::GetBackgroundDrawList()->AddRectFilled({mvp->Pos.x, y0}, {mvp->Pos.x + mvp->Size.x, mvp->Pos.y + mvp->Size.y}, col::Canvas);
   dl->PushClipRect(wp, {wp.x + ww, wp.y + wh}, false);
   dl->AddRectFilled({wp.x, y0}, {wp.x + ww, wp.y + wh}, col::Canvas);
-  dl->AddLine({wp.x, y0}, {wp.x + ww, y0}, col::Line);
-  int n = settings_.show_stability_testing ? 6 : 5;
+  dl->AddLine({wp.x, y0}, {wp.x + ww, y0}, IM_COL32(48, 48, 48, 255));
+  int n = int(std::size(kNav));
   float cw = std::min(ww / float(n), 120 * sc);
   float x0 = wp.x + (ww - cw * float(n)) * 0.5f;
   bool touch = TouchUi();
@@ -660,11 +668,14 @@ void App::draw_bottom_nav() {
     ImGui::SetCursorScreenPos({x, y0});
     ImGui::PushID(i);
     // On release with a finger, so a swipe that starts on the bar does not switch tabs.
-    if (ImGui::InvisibleButton("##nav", {cw, nav_h_}, touch ? ImGuiButtonFlags(ImGuiButtonFlags_None) : ImGuiButtonFlags(ImGuiButtonFlags_PressedOnClick)))
-      go_to_tab(i);
+    if (ImGui::InvisibleButton("##nav", {cw, nav_h_}, touch ? ImGuiButtonFlags(ImGuiButtonFlags_None) : ImGuiButtonFlags(ImGuiButtonFlags_PressedOnClick))) {
+      // Tools opens the tool page used last (Stability testing only while it is switched on).
+      int to = i == TabDiag && settings_.show_stability_testing ? tools_tab_ : i;
+      if (nav_index(tab_) != i) go_to_tab(to);
+    }
     bool hov = ImGui::IsItemHovered();
     ImGui::PopID();
-    bool sel = tab_ == i;
+    bool sel = nav_index(tab_) == i;
     float cx = x + cw * 0.5f;
     float iy = y0 + 22 * sc;
     float pw = std::min(28 * sc, cw * 0.5f - 6 * sc);
@@ -752,7 +763,11 @@ void App::draw_footer() {
   auto* dl = ImGui::GetWindowDrawList();
   ImVec2 wp = ImGui::GetWindowPos();
   float y = ImGui::GetCursorScreenPos().y;
-  dl->AddLine({wp.x, y}, {wp.x + ImGui::GetWindowWidth(), y}, col::Line);
+  // A visible edge where the scrolling page ends, plus a short fade so cards do not end in a cut.
+  float fade = 14 * sc;
+  dl->AddRectFilledMultiColor({wp.x, y - fade}, {wp.x + ImGui::GetWindowWidth(), y}, IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, 0),
+                              IM_COL32(0, 0, 0, 220), IM_COL32(0, 0, 0, 220));
+  dl->AddLine({wp.x, y}, {wp.x + ImGui::GetWindowWidth(), y}, IM_COL32(48, 48, 48, 255));
   VSpace(12);
 
   auto v = jobs_.view();
@@ -919,24 +934,45 @@ void App::draw_activity() {
 void App::draw_settings() {
   if (show_settings_ && !confirm_ && !ImGui::IsPopupOpen("Settings")) ImGui::OpenPopup("Settings");
   float sc = ImGui::GetStyle().FontScaleDpi;
-  ImVec2 vps = ImGui::GetMainViewport()->WorkSize;
-  float mw = std::min(600 * sc, vps.x - 24 * sc);
-  ImGui::SetNextWindowSize({mw, 0});
-  ImGui::SetNextWindowSizeConstraints({mw, 0}, {mw, vps.y - 24 * sc});
-  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetWorkCenter(), ImGuiCond_Always, {0.5f, 0.5f});
+  ImGuiViewport* mvp = ImGui::GetMainViewport();
+  ImVec2 vps = mvp->WorkSize;
+  // A phone gets a full-screen page; a desktop window a dialog.
+  bool page = bottom_nav_;
+  float mw = page ? vps.x : std::min(600 * sc, vps.x - 24 * sc);
+  if (page) {
+    ImGui::SetNextWindowPos(mvp->WorkPos);
+    ImGui::SetNextWindowSize(vps);
+  } else {
+    ImGui::SetNextWindowSize({mw, 0});
+    ImGui::SetNextWindowSizeConstraints({mw, 0}, {mw, vps.y - 24 * sc});
+    ImGui::SetNextWindowPos(mvp->GetWorkCenter(), ImGuiCond_Always, {0.5f, 0.5f});
+  }
   bool tight = mw < 480 * sc;
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, tight ? ImVec2{16 * sc, 16 * sc} : ImVec2{28 * sc, 24 * sc});
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 18 * sc);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.f);
-  if (ImGui::BeginPopupModal("Settings", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollbar)) {
-    // One way out: Done at the bottom (or Esc / Back). Changes apply as they are made.
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, tight ? ImVec2{16 * sc, 12 * sc} : ImVec2{28 * sc, 24 * sc});
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, page ? 0.f : 18 * sc);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, page ? 0.f : 1.f);
+  if (page) ImGui::PushStyleColor(ImGuiCol_PopupBg, col::Canvas);
+  bool opened = ImGui::BeginPopupModal("Settings", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollbar);
+  if (page) ImGui::PopStyleColor();
+  if (opened) {
+    // Changes apply as they are made, so there is nothing to confirm: the way out is the
+    // close button at the top (or Esc / Back), not a "Done" that looks like Save.
+    float cb = TouchSize(ImGui::GetFrameHeight() / sc);
+    float hy = ImGui::GetCursorPosY();
+    ImGui::PushFont(fonts().bold, size::Title);
+    float th = ImGui::GetTextLineHeight();
+    ImGui::PopFont();
+    ImGui::SetCursorPosY(hy + (cb - th) * 0.5f);
     Title("Settings");
+    ImGui::SameLine();
+    RightAlign(cb);
+    ImGui::SetCursorPosY(hy);
+    bool close = IconButton("##settings_close", Icon::Close, "Close (Esc)", cb);
+    TextSmallDim("Changes apply right away.");
     VSpace(8);
-    // Form scrolls inside a child so Close/Done stay pinned even when Developer expands.
     const ImGuiStyle& st = ImGui::GetStyle();
-    float footer_h = std::max(ImGui::GetFrameHeight(), TouchUi() ? 48 * sc : 0.f) + (tight ? 10 : 18) * sc + st.ItemSpacing.y;
-    float max_form = std::max(160 * sc, vps.y - 48 * sc - st.WindowPadding.y * 2 - ImGui::GetCursorPosY() - footer_h);
-    float form_h = settings_form_h_ > 0 ? std::min(settings_form_h_ + 12 * sc, max_form) : max_form;
+    float max_form = std::max(160 * sc, (page ? vps.y : vps.y - 48 * sc) - st.WindowPadding.y * 2 - ImGui::GetCursorPosY());
+    float form_h = page ? max_form : settings_form_h_ > 0 ? std::min(settings_form_h_ + 12 * sc, max_form) : max_form;
     ImGui::BeginChild("##settings_form", {0, form_h}, ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
 
     SectionLabel("CAMERA AND BUILD");
@@ -975,19 +1011,29 @@ void App::draw_settings() {
 #endif
 
     SectionLabel("APPEARANCE");
-    char kb[48];
-    std::snprintf(kb, sizeof kb, "Accent color   %.0f K%s", settings_.accent_kelvin,
-                  std::fabs(settings_.accent_kelvin - 6500.f) < 60.f ? " (Monochrome)" : "");
-    ImGui::TextUnformatted(kb);
-    if (std::fabs(settings_.accent_kelvin - kKelvinDefault) > 1.f) {
+    {  // label on the left, its value (and Reset) on the right
+      char kb[48];
+      std::snprintf(kb, sizeof kb, "%.0f K%s", settings_.accent_kelvin,
+                    std::fabs(settings_.accent_kelvin - 6500.f) < 60.f ? " · Monochrome" : "");
+      bool can_reset = std::fabs(settings_.accent_kelvin - kKelvinDefault) > 1.f;
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted("Accent color");
       ImGui::SameLine();
-      float rw = ButtonWidth("Reset");
-      RightAlign(rw);
-      if (SecondaryButton("Reset", {rw, 0})) {
-        settings_.accent_kelvin = kKelvinDefault;
-        set_accent_kelvin(kKelvinDefault);
-        save_settings();
+      float vw = ImGui::CalcTextSize(kb).x;
+      float rw = can_reset ? ImGui::GetTextLineHeight() * 0.9f + 10 * sc + ImGui::CalcTextSize("Reset").x + 16 * sc : 0.f;
+      RightAlign(vw + rw);
+      if (can_reset) {
+        if (LinkButton("Reset", Icon::Refresh)) {
+          settings_.accent_kelvin = kKelvinDefault;
+          set_accent_kelvin(kKelvinDefault);
+          save_settings();
+        }
+        ImGui::SameLine(0, 16 * sc);
       }
+      ImGui::AlignTextToFramePadding();
+      ImGui::PushStyleColor(ImGuiCol_Text, col::TextDim);
+      ImGui::TextUnformatted(kb);
+      ImGui::PopStyleColor();
     }
     if (KelvinSlider("##kelvin", &settings_.accent_kelvin)) set_accent_kelvin(settings_.accent_kelvin);
     if (ImGui::IsItemDeactivatedAfterEdit()) save_settings();
@@ -1080,15 +1126,9 @@ void App::draw_settings() {
     settings_form_h_ = form_now;
     ImGui::EndChild();
 
-    VSpace(tight ? 10 : 18);
-    float w = std::min(130 * sc, (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::max(0.f, (TouchUi() ? 48 * sc : ImGui::GetFrameHeight()) - ImGui::GetFontSize()) * 0.5f);
-    TextSmallDim("Changes apply right away.");
-    ImGui::SameLine();
-    RightAlign(w);
     bool esc = ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemActive() && !combo_was_open &&
                ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows | ImGuiFocusedFlags_NoPopupHierarchy);
-    if (PrimaryButton("Done", {w, TouchUi() ? 48 * sc : 0}) || esc || (back_pressed_ && !combo_open)) {
+    if (close || esc || (back_pressed_ && !combo_open)) {
       commit_settings_fields();
       show_settings_ = false;
       ImGui::CloseCurrentPopup();
@@ -1129,7 +1169,9 @@ void App::commit_settings_fields() {
 
 void App::go_to_tab(int t) {
   if (tab_ == TabRaw && t != TabRaw && raw_playing_) raw_set_playing(false);
+  if (t == TabDev && !settings_.show_stability_testing) t = TabDiag;
   tab_ = t;
+  if (t == TabDiag || t == TabDev) tools_tab_ = t;
   if (t != TabSd) last_poll_ = {};  // refresh right away
   if (t == TabSd || (t == TabPatches && patch_target_ == 1) || (t == TabDiag && diag_tab_ == 1))
     last_scan_ = {};
@@ -1173,27 +1215,52 @@ void App::draw_confirm() {
 // Result of the last command, shown on the tab it was started from.
 void App::draw_tool_out() {
   if (!tool_out_ || tool_out_->tab != tab_) return;
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  // A camera result outlives the camera: once it is unplugged, show it as history (no live
+  // green dot) so it never contradicts "No camera" right above it.
+  bool stale = tool_out_->tab != TabSd && cam_checked_ && !cam_connected_;
+  std::string when = format_time(tool_out_->at).substr(0, 5);  // HH:MM
   VSpace(8);
   BeginCard("##toolout");
-  Dot(tool_out_->ok ? col::Ok : col::Bad, 5, false);
-  ImGui::SameLine();
-  ImGui::PushFont(fonts().bold, 0);
-  ImGui::TextUnformatted(tool_out_->title.c_str());
-  ImGui::PopFont();
-  ImGui::SameLine();
+  bool can_copy = !tool_out_->text.empty();
   bool copied = Clock::now() - copied_at_ < 2s && copied_what_ == "toolout";
   const char* copy_lbl = copied ? "Copied" : "Copy";
-  float sc = ImGui::GetStyle().FontScaleDpi;
-  bool can_copy = !tool_out_->text.empty();
-  RightAlign(ImGui::CalcTextSize("Clear").x + (can_copy ? ImGui::CalcTextSize(copy_lbl).x + 16 * sc : 0.f));
-  if (can_copy) {
-    if (LinkButton(copy_lbl)) copy_text(tool_out_->title + "\n" + tool_out_->text + "\n", "toolout");
-    ImGui::SameLine(0, 16 * sc);
+  float fh = ImGui::GetFrameHeight();
+  // Clear is an icon at the far right, Copy a labeled link well away from it.
+  float clear_w = fh;
+  float copy_w = can_copy ? ImGui::GetTextLineHeight() * 0.9f + 10 * sc + ImGui::CalcTextSize(copy_lbl).x : 0.f;
+  float right_w = clear_w + (can_copy ? copy_w + 28 * sc : 0.f);
+  float title_max = ImGui::GetContentRegionAvail().x - right_w - 12 * sc;
+  ImGui::BeginGroup();
+  if (!stale) {
+    Dot(tool_out_->ok ? col::Ok : col::Bad, 5);
+    ImGui::SameLine();
   }
-  bool clear = LinkButton("Clear");
+  ImGui::AlignTextToFramePadding();
+  std::string head = (stale ? "Last output: " : "") + tool_out_->title;
+  ImGui::PushFont(fonts().bold, 0);
+  head = Ellipsize(head.c_str(), std::max(40 * sc, title_max - ImGui::CalcTextSize(" · 00:00").x - (stale ? 0 : 20 * sc)));
+  ImGui::PushStyleColor(ImGuiCol_Text, stale ? col::TextDim : col::Text);
+  ImGui::TextUnformatted(head.c_str());
+  ImGui::PopStyleColor();
+  ImGui::PopFont();
+  ImGui::SameLine(0, 0);
+  ImGui::PushStyleColor(ImGuiCol_Text, col::TextFaint);
+  ImGui::Text(" · %s", when.c_str());
+  ImGui::PopStyleColor();
+  ImGui::EndGroup();
+  if (ImGui::IsItemHovered()) Tooltip("%s at %s", tool_out_->title.c_str(), format_time(tool_out_->at).c_str());
+  ImGui::SameLine();
+  RightAlign(right_w);
+  if (can_copy) {
+    if (LinkButton(copy_lbl, Icon::Copy)) copy_text(tool_out_->title + "\n" + tool_out_->text + "\n", "toolout");
+    ImGui::SameLine(0, 28 * sc);
+  }
+  bool clear = IconButton("##clear_out", Icon::Close, "Clear", fh);
   if (!tool_out_->text.empty()) {
+    VSpace(2);
     ImGui::PushFont(fonts().mono, size::Small);
-    ImGui::PushStyleColor(ImGuiCol_Text, col::TextDim);
+    ImGui::PushStyleColor(ImGuiCol_Text, stale ? col::TextFaint : col::TextDim);
     ImGui::TextWrapped("%s", tool_out_->text.c_str());
     ImGui::PopStyleColor();
     ImGui::PopFont();
@@ -1437,7 +1504,12 @@ void App::export_raw_clip(const RawClipInfo& clip, const RawExportOptions& opt, 
 
 void App::export_raw_batch(std::vector<RawClipInfo> clips, const RawExportOptions& opt, std::string to) {
   if (clips.empty()) return;
-  auto run = [clips = std::move(clips), opt](App& a, std::string out_dir) {
+  // Each clip needs its own folder: a name without {clip} gets the clip's name added. Running the
+  // batch again resumes into the same folders instead of making _2 copies.
+  RawExportOptions bo = opt;
+  bo.new_folder_if_exists = false;
+  if (!bo.folder_name.empty() && bo.folder_name.find("{clip}") == std::string::npos) bo.folder_name += "_{clip}";
+  auto run = [clips = std::move(clips), opt = bo](App& a, std::string out_dir) {
     a.raw_batch_note_.clear();
     a.last_raw_export_.reset();
     a.jobs_.submit(
@@ -1451,7 +1523,7 @@ void App::export_raw_batch(std::vector<RawClipInfo> clips, const RawExportOption
             const auto& clip = clips[i];
             // A finished export ends with its manifest; card-backed folders (Android Downloads)
             // cannot be looked into, so those are always exported.
-            fs::path seq = dst / (clip.stem + "_CinemaDNG");
+            fs::path seq = dst / cinemadng_folder_name(opt.folder_name, clip.stem);
             std::error_code ec;
             if (!card_backend(seq) && fs::exists(seq / "manifest.json", ec)) {
               ++skipped;

@@ -14,7 +14,7 @@
  * ============================================================================ */
 
 #define LANTERN_SVC_ABI_MAJOR   0U
-#define LANTERN_SVC_ABI_MINOR   8U
+#define LANTERN_SVC_ABI_MINOR   9U
 
 #define LANTERN_SVC_DISP        (1U << 0)
 #define LANTERN_SVC_INPUT       (1U << 1)
@@ -181,6 +181,9 @@ typedef struct {
     uint8_t raw_hud;                  /* LRAW_HUD_* bits shown on the REC HUD */
     uint8_t raw_iso_model;            /* manual ISO, as s5r2_iso_model_of (0 = not set) */
     uint8_t raw_iso_camera;           /* 1 = follow the camera's ISO (raw_iso_model when unreadable) */
+    /* The camera's REC button as a k19 bank bit, learned in Settings > REC Button */
+    uint8_t  rec_bank;                /* 0..2 */
+    uint32_t rec_mask;                /* one bit; 0x800 in bank 0 until learned */
 } lantern_settings_t;
 
 #define LRAW_ISO_CAMERA 0xFFU         /* lantern_raw_rec_cfg_t.iso_model: read the camera's ISO */
@@ -246,6 +249,41 @@ typedef struct {
     uint16_t _pad;
     uint32_t time_ms;
 } lantern_input_ev_t;
+
+/* Display Probe: what goes through the firmware's GR plane commit (see kern_disp_own.c). */
+typedef struct {
+    uint32_t hits;
+    uint32_t last_ms;
+    uint64_t addr;            /* buffer address the firmware asked for */
+    uint32_t stride, w, h;    /* descriptor words +8/+0xC/+0x10 (set-descriptor calls only) */
+    uint32_t caller;          /* low 32 bits of the call site */
+} lantern_disp_plane_t;
+
+typedef struct {
+    int32_t  hook_rc;         /* 0 hooked; <0 why not (signature, cave busy, host) */
+    uint8_t  hooked;
+    uint8_t  own_on;          /* experiment requested */
+    uint8_t  own_effective;   /* a GR0 address register points at the private buffer */
+    uint8_t  pipes_seen;      /* bit per pipe with a GR0 commit */
+    uint32_t site_hits[4];    /* desc@3B7D0, desc@4E950, addr@3B7B4, addr@4E964 */
+    uint32_t redirected;      /* GR0 commits rewritten to the private buffer */
+    uint32_t unmapped;        /* GR0 commits while on that were not a Port-2 buffer */
+    uint32_t forced;          /* commits Lightbulb made itself to switch at once */
+    uint32_t uptime_ms;
+    uint64_t own_addr;        /* private buffer address as handed to the firmware */
+    lantern_disp_plane_t plane[4][2];   /* [pipe][0 = GR0, 1 = GR1] */
+    uint32_t gr0_reg[4];      /* GR0 address register (pipes seen, and pipe 1) */
+    uint32_t shadow_plane[4];
+    uint64_t shadow_addr[4];
+    uint64_t committed[4][2]; /* first 16 bytes of the committed descriptor */
+} lantern_disp_probe_t;
+
+/* A TSK4302 message kind seen while learning the REC button (not a k19 button packet). */
+typedef struct {
+    uint32_t src;
+    uint32_t event_id;
+    uint32_t count;
+} lantern_input_census_t;
 
 typedef void (*lantern_audio_mix_cb_t)(int16_t *dst_lr, uint32_t frames, uint32_t rate_hz);
 typedef void (*lantern_progress_cb_t)(size_t bytes_done, size_t max_bytes, void *ctx);
@@ -454,7 +492,8 @@ typedef struct {
     uint32_t max_frames;         /* 0 = unlimited in STREAM (until SET/DISP), or max banks in BURST */
     uint64_t split_bytes;        /* 0 = one file per take; else roll over at this size (3.5 GiB ~ 4 min) */
     uint8_t  enable_audio;       /* 1=record 48kHz 16-bit stereo as S5AU chunks inside the clip */
-    uint8_t  auto_quality;       /* 1=step down LOG9/8 -> 7 -> 6 per frame when the card falls behind */
+    uint8_t  auto_quality;       /* 1=step down per frame when the card falls behind (lossless -> S5R2 HQ,
+                                  * S5R2 up its noise ladder, legacy LOG9/8 -> 7 -> 6) */
     uint8_t  iso_model;          /* ISO as an S5RAW 2 noise model id (s5r2_iso_model_of), 0 = not set,
                                   * LRAW_ISO_CAMERA = read the camera's ISO when recording starts */
     uint8_t  _pad_cfg[5];
@@ -686,6 +725,18 @@ typedef struct lantern_svc_table {
     /* LANTERN_SVC_CAPTURE, ABI 0.8 */
     int      (*capture_memsnap)(uint32_t iso_label, lantern_memsnap_result_t *out,
                                 lantern_progress_cb_t cb, void *ctx);
+
+    /* LANTERN_SVC_INPUT, ABI 0.9: raw button banks and REC button learning */
+    void     (*input_raw_banks)(uint32_t out[3]);
+    void     (*input_rec_learn_start)(void);
+    int      (*input_rec_learn_state)(uint8_t *bank, uint32_t *mask);
+    void     (*input_rec_learn_stop)(void);
+    uint32_t (*input_census)(lantern_input_census_t *out, uint32_t cap);
+
+    /* LANTERN_SVC_DISP, ABI 0.9: display commit probe and the own-GR0 experiment */
+    int      (*disp_probe)(lantern_disp_probe_t *out);
+    int      (*disp_own_set)(bool on);
+    void     (*disp_probe_log)(void);
 } lantern_svc_table_t;
 
 #endif /* LANTERN_SVC_H */

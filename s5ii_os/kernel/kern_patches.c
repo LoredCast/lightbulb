@@ -274,6 +274,7 @@ bool kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes
         if (addr >= 0x11CB4A9F0UL && end <= 0x11CB4AA80UL) return true; /* Recording menu pointers */
         if (addr >= 0x11D001AE0UL && end <= 0x11D001D60UL) return true; /* Whitelist pointers */
         if (addr >= 0x11DC22600UL && end <= 0x11DC40800UL) return true; /* Bitrate and encoder settings */
+        if (addr >= 0x11DCA7200UL && end <= 0x11DCAA540UL) return true; /* Gaia HEVC RC pipe tables (FHD HFR) */
         if (addr >= 0x11DD08000UL && end <= 0x11DD17800UL) return true; /* HEVC Master Mode + TILE tables */
         if (addr >= 0x11EAB4C00UL && end <= 0x11EAB4F00UL) return true; /* Sensor mode per slot */
         if (addr >= 0x11EABEF00UL && end <= 0x11EABF1B0UL) return true; /* Sensor crop table */

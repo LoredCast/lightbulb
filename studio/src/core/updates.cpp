@@ -155,7 +155,7 @@ const char* studio_asset_name() {
 #if defined(__ANDROID__)
   return "lightbulb-studio.apk";
 #elif defined(_WIN32)
-  return "lightbulb-studio.exe";
+  return "lightbulb-studio-setup.exe";
 #elif defined(__linux__) && defined(__x86_64__)
   return "lightbulb-studio-linux-x86_64";
 #else

@@ -427,7 +427,15 @@ int main(int argc, char** argv) {
 
     SDL_EventFilter watch = [](void* ud, SDL_Event* ev) -> bool {
       auto* f = static_cast<Frame*>(ud);
-      if (ev->type == SDL_EVENT_WINDOW_EXPOSED && ev->window.data1 == 1) {  // live resize
+      bool live = ev->type == SDL_EVENT_WINDOW_EXPOSED && ev->window.data1 == 1;  // live resize timer
+#if defined(_WIN32)
+      // Windows shows each new window size at once and stretches the last frame to fill it until
+      // the next one arrives (SDL's live-resize timer only fires every ~10 ms, often later). A
+      // frame drawn right here, while Windows is still handling the size change, has the new
+      // size, so nothing is ever shown stretched.
+      live = live || ev->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED;
+#endif
+      if (live) {
         if (f->in_frame) return true;
         f->render();
         f->in_frame = true;

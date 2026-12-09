@@ -137,6 +137,28 @@ void host_hal_set_crus(uint32_t reg, uint32_t val, int rc)
 uint64_t lantern_cntvct(void) { return g_sim_ticks; }
 void host_hal_advance_ms(uint32_t ms) { g_sim_ticks += (uint64_t)ms * S5II_TICKS_PER_MS; }
 
+/* RAW take callback: the first call holds the loop up for 100 ms, as a slow HUD redraw would */
+static bool host_raw_stall_once(const lantern_raw_rec_progress_t *prog, void *ctx)
+{
+    uint32_t *stalls = (uint32_t *)ctx;
+    (void)prog;
+    if (*stalls == 0U) host_hal_advance_ms(100U);
+    (*stalls)++;
+    return true;
+}
+
+/* A whole text file from the fake SD card, NUL-terminated (NULL if missing) */
+static char *host_read_text(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    char *buf = malloc(65536);
+    size_t n = buf ? fread(buf, 1, 65535, f) : 0;
+    fclose(f);
+    if (buf) buf[n] = '\0';
+    return buf;
+}
+
 uint32_t lantern_mmio_read32(uintptr_t addr)
 {
     for (size_t i = 0; i < g_mmio_n; i++) {
@@ -360,6 +382,32 @@ static void tap_btn(lantern_btn_t btn)
     host_hal_advance_ms(20);
 }
 
+/* With LB_FB_DUMP_DIR set, writes the 720x480 CLUT8 back buffer to DIR/name.raw (for a look). */
+static void dump_fb(const char *name)
+{
+    const char *dir = getenv("LB_FB_DUMP_DIR");
+    if (!dir || !dir[0]) return;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s.raw", dir, name);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fwrite(kern_disp_get_backbuf(), 1, (size_t)S5II_PORT2_WIN_W * S5II_PORT2_WIN_H, f);
+    fclose(f);
+}
+
+/* With LB_FB_DUMP_DIR set, draws the dumped screens in the default look (MONOCHROME theme,
+ * solid background, theme accent) instead of whatever earlier steps left, for the docs. */
+static void dump_fb_default_look(void)
+{
+    const char *dir = getenv("LB_FB_DUMP_DIR");
+    if (!dir || !dir[0]) return;
+    lantern_settings_t cfg = *kern_get_settings();
+    cfg.theme_id = LTHEME_SLATE_MONO;
+    cfg.bg_mode = LBG_SOLID_BLACK;
+    cfg.accent_override = LACCENT_DEFAULT;
+    kern_apply_settings(&cfg);
+}
+
 static uint32_t count_nonblack_pixels(const uint8_t *fb)
 {
     uint32_t n = 0;
@@ -411,7 +459,7 @@ static const lantern_module_t g_mod_older_v01 = {
 
 static const lantern_module_t g_mod_future_v09 = {
     .id = 91, .name = "FutureV09", .category = LANTERN_MOD_CAT_RESEARCH,
-    .min_abi_major = 0, .min_abi_minor = 9,
+    .min_abi_major = 0, .min_abi_minor = 10,
     .svc_mask = LANTERN_SVC_DISP,
     .start = adhoc_ok_start, .tick = adhoc_ok_tick, .request_stop = adhoc_ok_stop,
     .get_status = adhoc_ok_status, .get_summary = adhoc_ok_summary, .release = adhoc_ok_release,
@@ -480,8 +528,8 @@ int main(int argc, char **argv)
           "A8: Stale QUIT from prior session does NOT trigger shutdown");
     CHECK(sizeof(lantern_status_page_t) <= LANTERN_STATUS_SIZE,
           "Status page struct fits inside 256 B LANTERN_STATUS_SIZE window");
-    CHECK(kern_module_count() == 6,
-          "Kernel registry has 6 modules (Workbench, Inspector, Doom, Settings, Camera Patches, Direct RAW Video)");
+    CHECK(kern_module_count() == 7,
+          "Kernel registry has 7 modules (Workbench, Inspector, Doom, Settings, Camera Patches, Direct RAW Video, Display Probe)");
     CHECK(kern_broker_is_gr1_hidden(), "Boot hides Pipe-0 GR1 HUD");
     CHECK(kern_input_is_hooked(), "Boot installs TSK4302 input manager");
     CHECK(count_nonblack_pixels(kern_disp_get_backbuf()) > 20000, "Home Shell renders large high-contrast UI");
@@ -859,6 +907,7 @@ int main(int argc, char **argv)
               strstr(bres.clip_path, "RAW000.BIN") != NULL &&
               lantern_mmio_read32(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL) == 2U,
               "RAW LAB: BURST recorder captured 4 LOSSLESS12 frames -> RAW000.BIN & restored SRO0");
+        CHECK(bres.frames_dropped == 0U, "RAW LAB: a burst that keeps up reports no dropped frames");
 
         lantern_raw_rec_cfg_t scfg = { S5RV_CODEC_LOG8_DPCM, S5RV_CROP_239, S5RV_REC_STREAM, 0U, 6U, 0ULL, 1U };
         lantern_raw_rec_result_t sres;
@@ -871,6 +920,21 @@ int main(int argc, char **argv)
               strstr(sres.clip_path, "RAW001.BIN") != NULL &&
               lantern_mmio_read32(S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL) == 2U,
               "RAW LAB: STREAM recorder captured 6 LOG8_DPCM frames + 48kHz audio in the clip -> RAW001.BIN");
+        CHECK(sres.frames_dropped == 0U, "RAW LAB: a take that keeps up reports no dropped frames");
+        /* One 100 ms stall in the loop (a HUD redraw that ran long): the sensor frames that went by
+         * meanwhile are missing from the clip and count as dropped, and the TXT says so too */
+        lantern_raw_rec_cfg_t lcfg = { S5RV_CODEC_LOG8_DPCM, S5RV_CROP_239, S5RV_REC_STREAM, 0U, 12U };
+        lantern_raw_rec_result_t lres;
+        uint32_t stalls = 0U;
+        int lrc = kern_raw_record(&lcfg, &lres, host_raw_stall_once, &stalls);
+        char ltxt[256];
+        snprintf(ltxt, sizeof(ltxt), "%s/%s", sd_dir, lres.txt_path[0] == '\\' ? lres.txt_path + 1 : lres.txt_path);
+        for (char *c = ltxt; *c; c++) if (*c == '\\') *c = '/';
+        char *lbody = host_read_text(ltxt);
+        CHECK(lrc == 0 && stalls >= 1U && lres.frames_recorded == 12U && lres.frames_dropped == 2U &&
+              lbody && strstr(lbody, "\nDROPPED=2\n") && strstr(lbody, "\nFRAME_TIMEOUTS=0\n"),
+              "RAW LAB: frames the sensor sent while the loop was busy count as dropped (TXT DROPPED=2)");
+        free(lbody);
 
         /* Walk RAW001.BIN: every chunk is a frame or an S5AU audio chunk with a valid
          * header CRC, the audio samples are contiguous and add up to what was captured. */
@@ -1008,6 +1072,62 @@ int main(int argc, char **argv)
             lantern_raw_rec_result_t ra;
             CHECK(kern_raw_record(&ca, &ra, NULL, NULL) == 0 && ra.frames_recorded == 3U,
                   "S5RAW2: STREAM recorder captured 3 S5R2_STD smooth-AUTO Open Gate frames cleanly");
+
+            /* 12-bit lossless AUTO: lossless while the card keeps up (the host card always does),
+             * each frame tagged with its codec, BRICE2 rows starting on the LEFT predictor. */
+            lantern_raw_rec_cfg_t cl = { S5RV_CODEC_S5R2_LL12, S5RV_CROP_239, S5RV_REC_STREAM, 0U, 4U, 0ULL, 0U, 1U };
+            lantern_raw_rec_result_t rl;
+            CHECK(kern_raw_record(&cl, &rl, NULL, NULL) == 0 && rl.frames_recorded == 4U,
+                  "S5RAW2: STREAM recorder captured 4 frames in 12-bit lossless AUTO");
+            {
+                char tpath[64];
+                snprintf(tpath, sizeof(tpath), "%s", rl.clip_path);
+                char *dot = strrchr(tpath, '.');
+                if (dot) strcpy(dot, ".TXT");
+                static char txt[8192];
+                size_t tn = 0;
+                int trc = host_hal_file_read(tpath, txt, sizeof(txt) - 1U, &tn);
+                txt[trc == 0 ? tn : 0] = '\0';
+                unsigned med = 0, avg = 0, left = 99;
+                const char *pm = strstr(txt, "PRED_FRAMES_MED="), *pa = strstr(txt, "PRED_FRAMES_AVG="),
+                           *pl = strstr(txt, "PRED_FRAMES_LEFT=");
+                if (pm && pa && pl) {
+                    med = (unsigned)strtoul(pm + 16, NULL, 10);
+                    avg = (unsigned)strtoul(pa + 16, NULL, 10);
+                    left = (unsigned)strtoul(pl + 17, NULL, 10);
+                }
+                CHECK(strstr(txt, "CODEC=S5R2_LL12") != NULL && strstr(txt, "LOSSLESS_FRAMES=4\n") != NULL &&
+                      strstr(txt, "S5R2_K_MAX=") == NULL && med + avg + left == 4U && left >= 1U,
+                      "S5RAW2: lossless AUTO TXT counts 4 lossless frames, no lossy k, predictor frames add up");
+
+                size_t cap = 32U * 1048576U, got = 0;
+                uint8_t *clip = (uint8_t *)malloc(cap);
+                bool tagged = clip && host_hal_file_read(rl.clip_path, clip, cap, &got) == 0;
+                const s5rv_file_hdr_t *fh = (const s5rv_file_hdr_t *)clip;
+                uint32_t nfr = 0;
+                if (tagged) tagged = got > sizeof(*fh) && fh->magic == S5RV_FILE_MAGIC &&
+                                     fh->codec_id == S5RV_CODEC_S5R2_LL12;
+                size_t pos = tagged ? sizeof(*fh) : got;
+                while (tagged && pos + 32U <= got) {
+                    uint32_t magic;
+                    memcpy(&magic, clip + pos, 4);
+                    if (magic == S5RV_FRAME_MAGIC) {
+                        s5rv_frame_hdr_t h;
+                        memcpy(&h, clip + pos, sizeof(h));
+                        tagged = ((h.flags >> S5RV_FRAME_CODEC_SHIFT) & 0xFU) == S5RV_CODEC_S5R2_LL12 + 1U;
+                        pos += sizeof(h) + h.payload_bytes;
+                        nfr++;
+                    } else if (magic == S5RV_AUDIO_MAGIC) {
+                        s5rv_audio_hdr_t ah;
+                        memcpy(&ah, clip + pos, sizeof(ah));
+                        pos += sizeof(ah) + ah.payload_bytes;
+                    } else {
+                        break;
+                    }
+                }
+                CHECK(tagged && nfr == 4U, "S5RAW2: lossless AUTO frames carry the LL12 codec tag (Studio reads it per frame)");
+                free(clip);
+            }
         }
 
         /* Seamless automatic segment splitting + read-only Audio-In probe */
@@ -1059,7 +1179,7 @@ int main(int argc, char **argv)
     CHECK(!kern_broker_is_gr1_hidden(), "Settings restored GR1 HUD live");
     tap_btn(LBTN_SET);  /* toggle GR1 hidden back */
     CHECK(kern_broker_is_gr1_hidden(), "Settings re-hid GR1 HUD live");
-    for (int i = 0; i < 5; i++) tap_btn(LBTN_DOWN); /* row 5: Theme */
+    for (int i = 0; i < 6; i++) tap_btn(LBTN_DOWN); /* row 6: Theme */
     CHECK(kern_get_settings()->theme_id == LTHEME_SLATE_MONO, "Default theme is MONOCHROME (SLATE_MONO)");
     tap_btn(LBTN_RIGHT);/* MONOCHROME -> CRIMSON_DARK */
     CHECK(kern_get_settings()->theme_id == LTHEME_CRIMSON_DARK, "Settings switched theme MONOCHROME -> CRIMSON_DARK");
@@ -1153,7 +1273,7 @@ int main(int argc, char **argv)
     CHECK(kern_launch_module_adhoc(&g_mod_future_v09, LANTERN_SVC_ALL_KNOWN) == -38 &&
           g_adhoc_starts == starts_before_reject &&
           kern_disp_commit_count() == commits_before_reject,
-          "A1: Future ABI v0.9 module rejected BEFORE start() or display/focus grab");
+          "A1: Future ABI v0.10 module rejected BEFORE start() or display/focus grab");
 
     CHECK(kern_launch_module_adhoc(&g_mod_missing_svc, LANTERN_SVC_ALL_KNOWN) == -95 &&
           g_adhoc_starts == starts_before_reject &&
@@ -1656,6 +1776,15 @@ int main(int argc, char **argv)
               kern_patches_host_read_dram32(0x11D001D40UL) == 0x028D0A00U &&
               kern_patches_host_read_dram32(0x1028D0F00UL) == 0x314D424CU,
               "Modes: two modes add their entries to one menu copy");
+        /* PS529169: the 4:2:2 Full HD 120p twin (0x016E) showed the mode's text and recorded green. While a
+         * mode that resizes 0x016F is on, its rows (and 0x0111 next to 0x00FB in the PAL list) point at
+         * the mode's entry; flag bits stay. Full height does the same for 3.3K 50p (0x00E8 -> 0x00D9). */
+        CHECK(kern_patches_host_read_dram32(0x1028CF000UL + 0x380UL) == 0x0101016FU &&
+              kern_patches_host_read_dram32(0x1028CF000UL + 0x390UL) == 0x0101816FU &&
+              kern_patches_host_read_dram32(0x1028D0000UL + 0x1E0UL) == 0x010100FBU &&
+              kern_patches_host_read_dram32(0x1028D0000UL + 0x1F0UL) == 0x010180FBU &&
+              kern_patches_host_read_dram32(0x1028D0000UL + 0x060UL) == 0x010100D9U,
+              "Modes: 4:2:2 twins in the MOV list point at the mode's own entry");
         CHECK(kern_patches_set_by_id("prores_c4k", 1U) == 0 && kern_patches_set_by_id("alli_4k_400", 1U) == 0 &&
               kern_patches_host_read_code32(0x11D064EC8UL) == 0x7100201FU &&
               kern_patches_host_read_dram32(0x10F9FEF48UL) == 9U &&
@@ -1663,8 +1792,40 @@ int main(int argc, char **argv)
               kern_patches_host_read_dram32(0x11CB4A9F8UL) == 0x028D1000U &&
               kern_patches_host_read_dram32(0x1028D1260UL) == 0x010100D6U,
               "Modes: ProRes and All-Intra entries, gate and 24 Hz list");
-        CHECK(kern_patches_count_by_group_active(LPATCH_GRP_EXPERIMENTAL) == 7 &&
-              kern_patches_count_by_group_active(LPATCH_GRP_REC_MODE) == 2, "Modes: tested and experimental groups");
+        /* 2k_og_120p is tested; full_height_48p is not (its centre strip is still there) */
+        CHECK(kern_patches_count_by_group_active(LPATCH_GRP_EXPERIMENTAL) == 8 &&
+              kern_patches_count_by_group_active(LPATCH_GRP_REC_MODE) == 1, "Modes: tested and experimental groups");
+        /* 3K Scope over 3 encoder pipes: descriptors laid out like 4K 59.94p 3-sl, the 2-slice Full HD tile
+         * entry as 6 rows in 3 slices; it can't be on with the 2-pipe 3K Scope, and off is stock again */
+        CHECK(kern_patches_set_by_id("2k_og_120p", 0U) == 0, "Modes: 2K Open Gate 120p off (shares the Full HD 120p cells)");
+        CHECK(kern_patches_set_by_id("3k_scope_hfr_3p", 1U) == 0 &&
+              kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x00UL) == 0x258U &&
+              kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x3CUL) == 3U &&
+              kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x40UL) == 24U &&
+              kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x4CUL) == 4320U &&
+              kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x54UL) == 8640U &&
+              kern_patches_host_read_dram32(0x11DD0CDF8UL + 0x28UL) == 0x1DBF6F5EU &&
+              kern_patches_host_read_dram32(0x11DD13FA0UL + 0x64UL) == 768U &&
+              kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x04UL) == 2880U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x728UL) == 3U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x72CUL) == 2880U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x730UL) == 384U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x73CUL) == 2880U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x740UL) == 384U &&
+              kern_patches_set_by_id("3k_scope_hfr", 1U) == 0 &&
+              kern_patches_get((uint32_t)kern_patches_find_by_id("3k_scope_hfr_3p"))->cur_choice == 0U &&
+              kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x3CUL) == 2U &&
+              kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x04UL) == 2880U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x728UL) == 2U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x730UL) == 576U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x73CUL) == 0U &&
+              kern_patches_set_by_id("3k_scope_hfr", 0U) == 0 &&
+              kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x00UL) == 0x190U &&
+              kern_patches_host_read_dram32(0x11DD0CDF8UL + 0x28UL) == 0x1DBF6F4AU &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x72CUL) == 1920U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x730UL) == 544U,
+              "Modes: 3K Scope on 3 pipes; the 2-pipe 3K Scope replaces it; then everything is stock");
+        CHECK(kern_patches_set_by_id("2k_og_120p", 1U) == 0, "Modes: 2K Open Gate 120p back on");
         /* A size patch and a mode that need the same cells with different values: the mode sets the patch
          * to stock, and switching the mode off leaves everything stock */
         CHECK(kern_patches_set_by_id("rec_og_size", 4U) == 0 && kern_patches_set_by_id("3k_og_24p", 1U) == 0 &&
@@ -1896,6 +2057,195 @@ int main(int argc, char **argv)
     printf("  INFO: Home budget measured active=%u ms, idle=%u ms, audio_cb_hits=%u\n",
            (unsigned)st_page->home_active_ms, (unsigned)st_page->home_idle_ms,
            (unsigned)st_page->audio_cb_hits);
+
+    /* ======================================================================
+     * STEP 4R: RAW mode opens in the live view, SET/DISP toggle the settings
+     * ====================================================================== */
+    printf("\n--- Step 4R: RAW mode opens in the live view ---\n");
+    {
+        dump_fb_default_look();
+        const uint8_t *fb = kern_disp_get_backbuf();
+        const size_t mid = 240U * S5II_PORT2_WIN_W + 360U, top = 10U * S5II_PORT2_WIN_W + 300U;
+        CHECK(kern_launch_module(5) == 0 && kern_module_status(5) == MOD_RUNNING, "RAW: module launched");
+        kern_step_once();
+        CHECK(fb[mid] == LCOL_TRANSP && fb[top] != LCOL_TRANSP,
+              "RAW: opens in the live view (clear centre, HUD strip on top)");
+        dump_fb("raw_live");
+        tap_btn(LBTN_UP);  /* no effect in the live view */
+        tap_btn(LBTN_SET);
+        CHECK(fb[mid] != LCOL_TRANSP && kern_module_status(5) == MOD_RUNNING, "RAW: SET opens the settings");
+        dump_fb("raw_settings");
+        tap_btn(LBTN_DISP);
+        CHECK(fb[mid] == LCOL_TRANSP && kern_module_status(5) == MOD_RUNNING, "RAW: DISP goes back to the live view");
+        tap_btn(LBTN_DISP);
+        CHECK(fb[mid] != LCOL_TRANSP, "RAW: DISP opens the settings again");
+        tap_btn(LBTN_UP);
+        tap_btn(LBTN_UP);
+        tap_btn(LBTN_UP);  /* CODEC -> MODE -> LIVE VIEW -> HOME MENU (wraps) */
+        dump_fb("raw_settings_home");
+        tap_btn(LBTN_SET);
+        CHECK(kern_module_status(5) != MOD_RUNNING, "RAW: the HOME MENU row goes back to Home");
+        kern_step_once();
+        dump_fb("home");
+    }
+
+    printf("\n--- Step 4T: AF-ON hold toggles the OS, REC button learning ---\n");
+    {
+        const uint32_t AFON = 0x00400000U;
+        const uint8_t *fb = kern_disp_get_backbuf();
+        const size_t top = 10U * S5II_PORT2_WIN_W + 300U;
+        lantern_settings_t ts = *kern_get_settings();
+        ts.toggle_hotkey = LTOGGLE_AFON_HOLD;
+        (void)kern_apply_settings(&ts);
+        kern_input_flush();
+        kern_input_clear_toggle();
+        CHECK(kern_os_is_visible() && kern_launch_module(5) == 0, "Toggle: RAW open before the hold");
+        kern_step_once();
+
+        kern_input_host_banks(0, 0, AFON);
+        host_hal_advance_ms(300);
+        kern_step_once();
+        CHECK(kern_os_is_visible(), "Toggle: a 300 ms AF-ON press does not hide the OS");
+        host_hal_advance_ms(250);
+        kern_step_once();
+        CHECK(!kern_os_is_visible() && !kern_input_get_suppress() && kern_module_status(5) != MOD_RUNNING,
+              "Toggle: AF-ON held 0.5 s hides the OS and hands the buttons to the camera");
+        kern_input_host_banks(0, 0, 0);
+        kern_step_once();
+        kern_step_once();
+        CHECK(!kern_os_is_visible(), "Toggle: releasing AF-ON keeps the camera menus up");
+
+        /* Main loop busy for the whole hold: the hook's own timestamps still count it. */
+        kern_input_host_banks(0, 0, AFON);
+        host_hal_advance_ms(700);
+        kern_input_host_banks(0, 0, 0);
+        kern_step_once();
+        CHECK(kern_os_is_visible() && kern_module_status(5) == MOD_RUNNING && fb[top] != LCOL_TRANSP,
+              "Toggle: a hold that ended while the loop was busy shows the OS and reopens RAW live view");
+
+        kern_input_host_banks(0, 0, AFON);
+        host_hal_advance_ms(200);
+        kern_input_host_banks(0, 0, 0);
+        host_hal_advance_ms(600);
+        kern_step_once();
+        CHECK(kern_os_is_visible(), "Toggle: a short AF-ON tap does nothing");
+
+        /* The toggle ends a RAW take cleanly instead of being lost while recording blocks. */
+        kern_stop_active_module();
+        kern_input_host_banks(0, 0, AFON);
+        host_hal_advance_ms(600);
+        kern_input_poll_hw();
+        CHECK(kern_input_toggle_triggered(), "Toggle: hold latched before a take");
+        lantern_raw_rec_cfg_t tcfg = { S5RV_CODEC_LOG8_DPCM, S5RV_CROP_FULL, S5RV_REC_STREAM, 0U, 40U };
+        lantern_raw_rec_result_t tres;
+        memset(&tres, 0, sizeof(tres));
+        int trc = kern_raw_record(&tcfg, &tres, NULL, NULL);
+        CHECK(trc == 0 && tres.frames_recorded >= 1U && tres.frames_recorded < 40U,
+              "Toggle: AF-ON hold stops a RAW take cleanly (file kept)");
+        kern_input_host_banks(0, 0, 0);
+        kern_step_once();
+        CHECK(!kern_os_is_visible(), "Toggle: ...then the OS hides");
+        kern_input_host_banks(0, 0, AFON);
+        host_hal_advance_ms(600);
+        kern_step_once();
+        kern_input_host_banks(0, 0, 0);
+        kern_step_once();
+        CHECK(kern_os_is_visible(), "Toggle: shown again");
+        kern_stop_active_module();
+
+        /* REC: default guess, then learn a bit in bank 1 with a press and release. */
+        lantern_input_ev_t ev;
+        kern_input_flush();
+        kern_input_host_banks(0x800U, 0, 0);
+        kern_input_poll_hw();
+        bool got_rec = false;
+        while (kern_input_pop(&ev)) if (ev.btn == LBTN_REC && ev.pressed) got_rec = true;
+        CHECK(got_rec, "REC: bank 0 bit 0x800 is REC until learned");
+        kern_input_host_banks(0, 0, 0);
+        kern_input_poll_hw();
+        kern_input_flush();
+
+        uint8_t lb = 9; uint32_t lm = 0;
+        kern_input_host_banks(0, 0x00000100U, 0);          /* a dial already in a position */
+        kern_input_learn_rec_start();
+        kern_input_host_banks(0x10U, 0x00000100U, 0);      /* SET (known) is ignored */
+        kern_input_host_banks(0, 0x00000100U, 0);
+        CHECK(kern_input_learn_rec_state(&lb, &lm) == 1, "REC learn: known buttons are ignored");
+        kern_input_host_banks(0, 0x00080100U, 0);
+        CHECK(kern_input_learn_rec_state(&lb, &lm) == 1, "REC learn: waits for the release");
+        kern_input_host_banks(0, 0x00000100U, 0);
+        CHECK(kern_input_learn_rec_state(&lb, &lm) == 2 && lb == 1U && lm == 0x00080000U,
+              "REC learn: found bank 1 bit 0x80000");
+        kern_input_learn_rec_stop();
+        lantern_settings_t ns = *kern_get_settings();
+        ns.rec_bank = lb; ns.rec_mask = lm;
+        CHECK(kern_apply_settings(&ns) == 0 && kern_get_settings()->rec_mask == 0x00080000U,
+              "REC learn: saved to settings");
+        kern_input_flush();
+        kern_input_host_banks(0x800U, 0x00080100U, 0);
+        kern_input_poll_hw();
+        int recs = 0;
+        while (kern_input_pop(&ev)) if (ev.btn == LBTN_REC && ev.pressed) recs++;
+        CHECK(recs == 1, "REC: the learned bit sends REC, the old guess no longer does");
+        kern_input_host_banks(0, 0x00000100U, 0);
+        kern_input_poll_hw();
+        ns = *kern_get_settings();
+        ns.rec_bank = 0U; ns.rec_mask = 0x10U;               /* SET can't become REC */
+        (void)kern_apply_settings(&ns);
+        CHECK(kern_get_settings()->rec_bank == 0U && kern_get_settings()->rec_mask == 0x800U,
+              "REC: a known button is refused and the default comes back");
+        kern_input_host_banks(0, 0, 0);
+        kern_input_poll_hw();
+        kern_input_flush();
+
+        /* Settings > REC Button: the same learning from the page */
+        CHECK(kern_launch_module(3) == 0, "REC page: Settings open");
+        tap_btn(LBTN_DOWN);
+        tap_btn(LBTN_DOWN);           /* row 2: REC Button */
+        tap_btn(LBTN_SET);
+        kern_input_host_banks(0, 0, 0x00000200U);   /* REC learned in bank 2 this time */
+        kern_step_once();
+        kern_input_host_banks(0, 0, 0);
+        kern_step_once();
+        dump_fb("rec_learn");
+        tap_btn(LBTN_SET);
+        CHECK(kern_get_settings()->rec_bank == 2U && kern_get_settings()->rec_mask == 0x200U &&
+              kern_module_status(3) == MOD_RUNNING,
+              "REC page: press and release, SET saves bank 2 bit 0x200 and returns to Settings");
+        tap_btn(LBTN_Q);
+        lantern_settings_t rs = *kern_get_settings();
+        rs.rec_bank = 0U; rs.rec_mask = 0x800U;
+        (void)kern_apply_settings(&rs);
+    }
+
+    printf("\n--- Step 4D: Display Probe and the own-GR0 mapping ---\n");
+    {
+        uint64_t o = 0;
+        CHECK(kern_disp_own_map(S5II_PORT2_BASE_A, &o) && o == LANTERN_DISP_OWN_BASE &&
+              kern_disp_own_map(S5II_PORT2_BASE_A + 2U * S5II_PORT2_BUF_STRIDE + 0x40U, &o) &&
+              o == LANTERN_DISP_OWN_BASE + 0x40U,
+              "Own GR0: each Port-2 buffer (VA form) maps to the private buffer, offset kept");
+        CHECK(kern_disp_own_map(0x23CCE000ULL, &o) && o == LANTERN_DISP_OWN_BASE - 0x100000000ULL,
+              "Own GR0: the register form (VA - 4 GiB) maps to the private buffer in that form");
+        CHECK(kern_disp_own_map(0x423DFE000ULL, &o) && o == LANTERN_DISP_OWN_BASE + 0x300000000ULL &&
+              kern_disp_own_map(0x423DFE000ULL + 0x80U, &o) && o == LANTERN_DISP_OWN_BASE + 0x300000080ULL &&
+              !kern_disp_own_map(LANTERN_DISP_OWN_BASE + 0x300000000ULL, &o),
+              "Own GR0: the uncached alias the firmware commits (0x4_23DFE000, buffer C) maps to the "
+              "private buffer's alias");
+        CHECK(!kern_disp_own_map(0x123B9E000ULL - 0x1000U, &o) &&
+              !kern_disp_own_map(S5II_PORT2_BASE_A + 3U * S5II_PORT2_BUF_STRIDE, &o) &&
+              !kern_disp_own_map(LANTERN_DISP_OWN_BASE, &o),
+              "Own GR0: other planes' buffers (and the private one) are left alone");
+        const uint8_t *fb = kern_disp_get_backbuf();
+        CHECK(kern_launch_module(6) == 0 && kern_module_status(6) == MOD_RUNNING &&
+              count_nonblack_pixels(fb) > 2000, "Display Probe: opens and draws");
+        dump_fb("dprobe");
+        tap_btn(LBTN_SET);
+        CHECK(!kern_disp_own_requested() && kern_module_status(6) == MOD_RUNNING,
+              "Display Probe: own GR0 refused without firmware, screen stays");
+        tap_btn(LBTN_Q);
+        CHECK(kern_module_status(6) != MOD_RUNNING, "Display Probe: Q goes back to Home");
+    }
 
     /* ======================================================================
      * STEP 5: Ordered Shutdown

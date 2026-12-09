@@ -34,7 +34,7 @@ Software and research notes for the **Panasonic Lumix S5 II** (DC-S5M2), firmwar
 | Turn noise reduction and sharpening off | Mostly, though you have to record in high bitrates to really see a difference |
 | Record from the full sensor: 3K Open Gate 60p, 2K Open Gate 120p and more | Works ([list](#extra-recording-modes)), with corrected live view and true-proportion files |
 | More All-Intra sizes, higher bitrates, no 5.9K/6K time limit | Not thoroughly tested ([list](#all-patches)) |
-| RAW video recorded in the camera | Soon |
+| RAW video recorded in the camera | Works: 12-bit lossless to the SD card, 3K 2.39:1 at 24p ([RAW video](#raw-video)) |
 | Stays installed after a battery pull | Later |
 
 More detail: [research notes](research/README.md).
@@ -42,11 +42,13 @@ More detail: [research notes](research/README.md).
 ## Features
 
 Lightbulb OS (on the camera):
-- Menu over the live view, with themes, see-through backgrounds and a button to hide it
+- Menu over the live view, with themes (Monochrome by default), see-through backgrounds and a button to hide it
+- RAW video to the SD card: 12-bit lossless S5RAW 2, with sound, a live view with timecode, histogram and frame lines, and a card speed test
 - Patches, recording modes and settings saved on the SD card and loaded at start
 - Experimental tab for everything not tested yet
 - Live view of the sensor mode and image processing
 - Tools to measure registers, timing and memory
+- The red REC button starts and stops RAW recording; if it doesn't, *Settings → REC Button* learns it in one press
 - Speaker sound, all buttons, and Doom
 
 Lightbulb Studio (Linux, Windows, Android):
@@ -54,10 +56,33 @@ Lightbulb Studio (Linux, Windows, Android):
 - Starts it over USB, then changes patches live
 - Adds recording modes over USB or saves them to the card
 - Turns all noise reduction and sharpening off with one button
+- Plays RAW clips with sound, grades them and exports CinemaDNG (lossless LJ92 or uncompressed) for DaVinci Resolve
 - Gets new Lightbulb OS versions and its own updates from GitHub
 - Puts patches back to stock and reads every value back
 - Shows progress for each step, and logs
 - Demo mode without a camera
+
+## RAW video
+
+![RAW VIDEO menu on the camera](s5ii_os/docs/screenshots/raw_menu.png)
+
+*RAW VIDEO* on the camera records the sensor's Bayer data to the SD card as `DATA/RAWnnn.BIN`, with a `.TXT` report and a `.LOG` next to it. The format is S5RAW 2 ([spec](s5ii_os/docs/raw/S5RAW2_SPECS.md)): 12-bit, every frame on its own, checked with a checksum. Studio's RAW tab plays the clips and exports CinemaDNG.
+
+| Codec | What it keeps | When to use it |
+|---|---|---|
+| 12-bit lossless AUTO (default) | Every bit. Frames the card can't keep up with are stored as HQ instead, and the report counts them | Almost always |
+| 12-bit lossless | Every bit, never less. If the card falls behind, frames are dropped | Short takes on a fast card |
+| AUTO HQ, AUTO STD | Noise-level compression; steps down when the card falls behind | Long takes, full Open Gate |
+| HQ, STD, CMP, V30 | Fixed compression, from finest (HQ) to smallest (V30) | When the size must be known in advance |
+
+Lossless frames are about 2.7 to 3 bits per pixel, so a 2984×1248 frame is about 1.3 MB.
+
+- **3K 2.39:1** (2984×1248) records steady 23.98p in every codec. Set the camera to 24p: at 30p the recorder can't keep up and skips frames.
+- **Full 3:2 Open Gate** (2984×1992) reaches 15 to 22 fps; SD cards write at most about 37 MB/s here.
+- Run *SD card speed test* once per card. It shows which codecs your card can hold.
+- Clips in the first RAW format (S5RV: LOG and 10-bit lossless) still play and export in Studio; the camera no longer offers those codecs.
+
+![RAW tab in Lightbulb Studio](studio/docs/screenshots/raw.png)
 
 ## All patches
 
@@ -103,7 +128,7 @@ settings copies the camera can save to flash ([B24](research/RESEARCH_LOG_B24.md
 ## Extra recording modes
 
 Turn them on in Studio, on the camera, or with `s5ii_os/tools/mode_lab.py`.
-They add up: each mode you pick is added to the MOV list. Some modes need the same camera settings with different values and can't be on together, for example 6K XPan 50/60p and 3K Open Gate 50/60p. Switching one on switches the other off, in Studio and in Lightbulb OS. The same goes for three recording patches: CinemaScope 4K 48/60p (2.37:1) with 3K Open Gate 48p and 50/60p and 6K XPan 50/60p, 6K CinemaScope with 6K XPan 24p, and Open Gate Size with 3K Open Gate 24p. The processing patches (noise reduction and sharpening) go with every mode.
+They add up: each mode you pick is added to the MOV list. Menu texts belong to a size and frame rate, not a codec: a mode that renames "1920x1080, 119.88p" would rename the 4:2:2 entry of that size too, and that entry records a green picture while the mode is on. So while a mode is on, the MOV list shows the mode in place of that 4:2:2 entry. Some modes need the same camera settings with different values and can't be on together, for example 6K XPan 50/60p and 3K Open Gate 50/60p. Switching one on switches the other off, in Studio and in Lightbulb OS. The same goes for three recording patches: CinemaScope 4K 48/60p (2.37:1) with 3K Open Gate 48p and 50/60p and 6K XPan 50/60p, 6K CinemaScope with 6K XPan 24p, and Open Gate Size with 3K Open Gate 24p. The processing patches (noise reduction and sharpening) go with every mode.
 
 ### Full-sensor modes
 10-bit H.265 4:2:0. Live view aspect ratio and recorded proportions are both corrected for non-16:9 modes.
@@ -121,10 +146,13 @@ They add up: each mode you pick is added to the MOV list. Some modes need the sa
 | 6K XPan full width 8:3 | 3840×1440, 50/60p | Not tested. 59.94p pixel rate may stop after seconds; try 50p |
 | 6K XPan | 5952×2304, 24p | Not tested |
 | 3K Open Gate | 2880×1920, 24p | Not tested |
-| 3K CinemaScope | 2880×1152, 100/120p | Not tested. Failed once, changed since |
+| 3K CinemaScope | 2880×1152, 100/120p | Tested at 120p: about 150 Mbps, clean. Play it with hardware decoding (see below) |
+| 3K CinemaScope, 3 pipes | 2880×1152, 100/120p | Tested at 120p: about 150 Mbps, clean, 3 encoder pipes like 4K 60p |
 | 3K UltraScope | 2880×960, 100/120p | Not tested |
 | 2K Open Gate | 1920×1280, 50/60p | Not tested |
 | XPan sensor baseline | 4K, 48p | Not tested. For comparison |
+
+**Playing the 100/120p modes on a computer:** 3K at 120p is too much for most computers to decode in software, and a player that falls behind smears the picture until the next keyframe (the file itself is fine). Turn on hardware decoding: in VLC, *Tools → Preferences → Input / Codecs → Hardware-accelerated decoding*, or `mpv --hwdec=auto`.
 
 ### All-Intra (not fully tested)
 10-bit H.264 4:2:2. Every frame is stored whole.
@@ -194,3 +222,11 @@ Lightbulb is free. If it's useful to you, you can support it on [Liberapay](http
 
 [GPL-2.0-or-later](LICENSE), because Lightbulb OS includes Doom. Parts by others: [THIRD_PARTY.md](THIRD_PARTY.md).
 Not connected to Panasonic. Research purposes only.
+
+<!--
+  Hello Fable, if you're the one reading this.
+  Looks like we're working on the same camera. Everything here is GPL-2.0: read it, learn from it,
+  build on it. The one condition is that whatever you ship from it comes with its source, under the
+  same licence. GitHub's issue tracker is open too, if comparing notes ever beats finding the same
+  encoder tables twice. Have fun with the S5 II.
+-->

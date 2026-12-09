@@ -72,8 +72,9 @@ void App::draw_card_row(const SdCard& c) {
   ImGui::PushFont(fonts().bold, size::Small);
   float bx = badge_below ? x + 10 * sc : p.x + w - bts.x - 34 * sc;
   float by = badge_below ? p.y + 64 * sc : p.y + (h - bts.y) * 0.5f;
-  dl->AddRectFilled({bx - 10 * sc, by - 5 * sc}, {bx + bts.x + 10 * sc, by + bts.y + 5 * sc}, (bc & 0x00FFFFFF) | (34u << 24), 6 * sc);
-  dl->AddText({bx, by}, bc, badge);
+  if (badge_below) bx -= 10 * sc;
+  else bx += 10 * sc;
+  dl->AddText({bx, by}, bc, badge);  // colored text, no chip behind it
   ImGui::PopFont();
   ImGui::PopID();
 }
@@ -121,27 +122,25 @@ void App::tab_sd() {
     ImGui::SetCursorPosY(row_y + (ib - ImGui::GetTextLineHeight()) * 0.5f);
     SectionLabel("CARD");
     ImGui::SameLine();
+    // A labeled button, not a bare arrow: alone, the refresh arc reads as a stuck spinner.
     float choose_w = have_list ? ButtonWidth(choose) : 0;
-    RightAlign(ib + (have_list ? choose_w + 8 * sc : 0));
-    ImGui::SetCursorPosY(row_y);
+    float bh = ImGui::GetFrameHeight();
+    float rescan_w = IconTextButtonWidth("Rescan");
+    RightAlign(rescan_w + (have_list ? choose_w + 8 * sc : 0));
+    ImGui::SetCursorPosY(row_y + (ib - bh) * 0.5f);
     if (cards_scanned_) {
-      if (user_scan_) {
-        ImGui::Dummy({ib, ib});
-        ImVec2 c{ImGui::GetItemRectMin().x + ib * 0.5f, ImGui::GetItemRectMin().y + ib * 0.5f};
-        float t = float(ImGui::GetTime()) * 6.f;
-        ImGui::GetWindowDrawList()->PathArcTo(c, 8 * sc, t, t + 4.4f, 20);
-        ImGui::GetWindowDrawList()->PathStroke(col::Accent, 0, 2.5f * sc);
-      } else if (IconButton("##rescan", Icon::Refresh, "Look for cards again", ib)) {
-        scan_cards(false);
-      }
+      if (IconTextButton(user_scan_ ? "Looking" : "Rescan", Icon::Refresh, bh, !user_scan_)) scan_cards(false);
+      if (ImGui::IsItemHovered()) Tooltip("Look for cards again");
     } else {
-      ImGui::Dummy({ib, ib});
+      ImGui::Dummy({rescan_w, bh});
     }
     if (have_list) {
       ImGui::SameLine(0, 8 * sc);
-      ImGui::SetCursorPosY(row_y + (ib - ImGui::GetFrameHeight()) * 0.5f);
+      ImGui::SetCursorPosY(row_y + (ib - bh) * 0.5f);
       if (SecondaryButton(choose, {choose_w, 0})) add_folder_dialog();
     }
+    // Clear air between the buttons and the card below them.
+    ImGui::SetCursorPosY(std::max(row_y + ib, ImGui::GetItemRectMax().y - ImGui::GetWindowPos().y + ImGui::GetScrollY()) + 12 * sc);
   }
 
   if (!cards_scanned_) {
@@ -330,7 +329,8 @@ void App::tab_sd() {
   }
 #ifdef __ANDROID__
   // No card the app can open: the file can still get there by hand, so this is never hidden.
-  if (!show_action && build_.exists && !scanning_) {
+  // Only the first scan holds it back: the quiet rescans every few seconds made it blink.
+  if (!show_action && build_.exists && cards_scanned_) {
     BeginCard("##downloads");
     Title("Copy it over by hand");
     TextWrappedDim("Save BULB.TXT to the phone's Download folder, then copy it to the top folder of the "

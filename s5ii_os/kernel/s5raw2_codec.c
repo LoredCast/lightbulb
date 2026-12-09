@@ -11,7 +11,8 @@
  *   - S5RV_CODEC_S5R2_V30   (14) : noise-matched, step 2.00 sigma (V30)
  * Sigma is the real sensor noise (model v3, measured on the 16-bit tap 2026-12-08).
  *
- * BRICE row layout (all S5R2 slices written today):
+ * BRICE row layout (S5R2 slices until 2026-12-09; BRICE2, written today, is described
+ * at brice2_row_core and differs in the mode coding and the prediction):
  *   +0  u32  seeds: code of sample 0 | code of sample 1 << 12
  *   +4  u32  payload bytes of this row (a multiple of 4)
  *   +8  one nibble per 16-sample block (low nibble first), padded to 4 bytes:
@@ -362,7 +363,8 @@ static size_t blk16_row_max_bytes(uint32_t width, uint8_t bits)
     size_t hb = (nb + 1U) / 2U;
     size_t hdr_total = (8U + hb + 3U) & ~((size_t)3U);   /* seeds + length + nibbles */
     size_t max_words = ((size_t)width * ((size_t)bits + 1U) + 31U) >> 5;
-    return hdr_total + max_words * 4U;
+    /* BRICE2 codes each block's mode inline (up to 6 bits): nb bytes cover it. */
+    return hdr_total + nb + max_words * 4U;
 }
 
 size_t s5r2_codec_row_bound(s5rv_codec_t codec, uint32_t width)
@@ -595,7 +597,8 @@ static inline void sample_row_stats(const uint16_t *row, uint32_t width,
 
 
 
-/* ---------- BRICE: block-adaptive Rice rows (layout at the top of this file) ---------- */
+/* ---------- BRICE: block-adaptive Rice rows (layout at the top of this file; decode only,
+ * BRICE2 below writes today) ---------- */
 #define BR_MODE_RAW  14U
 #define BR_MODE_ZERO 15U
 
@@ -608,152 +611,6 @@ static inline void sample_row_stats(const uint16_t *row, uint32_t width,
 } while (0)
 /* Append len <= 32 bits (nbits < 32 on entry). */
 #define BR_PUT(val, len) do { acc |= ((uint64_t)(val) << nbits); nbits += (len); BR_FLUSH(); } while (0)
-
-/* One block of 16 (or fewer, at the row end) residuals u[]. The Rice parameter is the
- * JPEG-LS choice, the smallest k with n * 2^k >= sum|e| (sum(u) / 2 standing in for sum|e|).
- * That keeps sum(u >> k) <= 2n, so the unary part of a full block is at most 48 bits.
- * k >= code_bits - 1 can never beat raw. */
-#define BR_BLOCK(u, cnt, sum, FULL16) do { \
-    uint32_t mode; \
-    if ((sum) == 0U) { \
-        mode = BR_MODE_ZERO; \
-    } else { \
-        uint32_t a_ = (sum) >> 1, k_ = 0U; \
-        if (a_ > (cnt)) k_ = 32U - (uint32_t)__builtin_clz((a_ - 1U) / (cnt)); \
-        mode = (k_ + 1U >= ub) ? BR_MODE_RAW : k_; \
-    } \
-    uint64_t un_ = 0ULL; uint32_t ul_ = 0U; \
-    if (mode < BR_MODE_RAW) { \
-        for (uint32_t i_ = 0; i_ < (cnt); i_++) { ul_ += (u)[i_] >> mode; un_ |= 1ULL << ul_; ul_++; } \
-        if (ul_ + (cnt) * mode >= (cnt) * ub) mode = BR_MODE_RAW; \
-    } \
-    if ((b & 1U) == 0U) nib_cur = mode; \
-    else nib[b >> 1] = (uint8_t)(nib_cur | (mode << 4)); \
-    if (mode == BR_MODE_RAW) { \
-        if (FULL16 && dst_aligned) { BLK16_PACK16_ALIGNED(ub, u, wp, acc, nbits); } \
-        else { for (uint32_t i_ = 0; i_ < (cnt); i_++) BR_PUT((u)[i_], ub); } \
-    } else if (mode != BR_MODE_ZERO) { \
-        if (ul_ > 32U) { BR_PUT((uint32_t)un_, 32U); BR_PUT((uint32_t)(un_ >> 32), ul_ - 32U); } \
-        else           { BR_PUT((uint32_t)un_, ul_); } \
-        if (mode) { \
-            const uint32_t km_ = (1U << mode) - 1U; \
-            uint32_t r_[16]; \
-            for (uint32_t i_ = 0; i_ < (cnt); i_++) r_[i_] = (u)[i_] & km_; \
-            if (FULL16 && dst_aligned) { BLK16_PACK16_ALIGNED(mode, r_, wp, acc, nbits); } \
-            else { for (uint32_t i_ = 0; i_ < (cnt); i_++) BR_PUT(r_[i_], mode); } \
-        } \
-    } \
-} while (0)
-
-static inline __attribute__((always_inline)) size_t brice_row_core(
-    const uint16_t *row, uint32_t width, const uint16_t *lut, bool use_lut, uint32_t shift,
-    uint32_t code_bits, uint8_t *dst, bool dst_aligned, bool src_aligned)
-{
-    const uint32_t ub   = code_bits + 1U;   /* bits of a residual in a raw block */
-    const uint32_t nb   = (width + 15U) / 16U;
-    const uint32_t hb   = (nb + 1U) / 2U;
-    const size_t   hdr_total = (8U + (size_t)hb + 3U) & ~((size_t)3U);
-#define BR_CODE(v) (use_lut ? (uint32_t)lut[s5r2_v3_index(v)] : ((uint32_t)(v) >> shift))
-#define BR_RES(v, p, z) do { \
-        int32_t d_ = (int32_t)(v) - (int32_t)(p); \
-        (z) = ((uint32_t)d_ << 1) ^ (uint32_t)(d_ >> 31); \
-    } while (0)
-
-    uint32_t p0 = BR_CODE(row[0]);
-    uint32_t p1 = BR_CODE(row[1]);
-    wr_le32(dst, (p0 & 0xFFFU) | ((p1 & 0xFFFU) << 12));
-    uint8_t *nib = dst + 8U;
-    for (size_t k = 8U + hb; k < hdr_total; k++) dst[k] = 0U;
-
-    uint8_t *const pay = dst + hdr_total;
-    uint8_t *wp      = pay;
-    uint64_t acc     = 0ULL;
-    uint32_t nbits   = 0U;
-    uint32_t nib_cur = 0U;
-
-    uint32_t x = 0U, b = 0U;
-    for (; x + 16U <= width; x += 16U, b++) {
-        if ((x & 63U) == 0U) __builtin_prefetch(row + x + 64U, 0, 0);
-        uint32_t u[16];
-        uint32_t sum = 0U;
-        if (src_aligned) {
-            const uint64_t *rp64 = (const uint64_t *)(const void *)(row + x);
-            for (uint32_t j = 0; j < 4U; j++) {
-                uint64_t q = rp64[j];
-                uint32_t v0 = BR_CODE((uint32_t)q & 0xFFFFU);
-                uint32_t v1 = BR_CODE((uint32_t)(q >> 16) & 0xFFFFU);
-                uint32_t v2 = BR_CODE((uint32_t)(q >> 32) & 0xFFFFU);
-                uint32_t v3 = BR_CODE((uint32_t)(q >> 48));
-                uint32_t z0, z1, z2, z3;
-                BR_RES(v0, p0, z0); BR_RES(v1, p1, z1); BR_RES(v2, v0, z2); BR_RES(v3, v1, z3);
-                p0 = v2; p1 = v3;
-                u[j * 4U] = z0; u[j * 4U + 1U] = z1; u[j * 4U + 2U] = z2; u[j * 4U + 3U] = z3;
-                sum += z0 + z1 + z2 + z3;
-            }
-        } else {
-            const uint16_t *rp = row + x;
-            for (uint32_t i = 0; i < 16U; i += 2U) {
-                uint32_t v0 = BR_CODE(rp[i]), v1 = BR_CODE(rp[i + 1U]);
-                uint32_t z0, z1;
-                BR_RES(v0, p0, z0); BR_RES(v1, p1, z1);
-                p0 = v0; p1 = v1;
-                u[i] = z0; u[i + 1U] = z1;
-                sum += z0 + z1;
-            }
-        }
-        BR_BLOCK(u, 16U, sum, true);
-    }
-    if (x < width) {
-        const uint32_t cnt = width - x;
-        const uint16_t *rp = row + x;
-        uint32_t u[16];
-        uint32_t sum = 0U;
-        for (uint32_t i = 0; i < cnt; i += 2U) {
-            uint32_t v0 = BR_CODE(rp[i]), v1 = BR_CODE(rp[i + 1U]);
-            uint32_t z0, z1;
-            BR_RES(v0, p0, z0); BR_RES(v1, p1, z1);
-            p0 = v0; p1 = v1;
-            u[i] = z0; u[i + 1U] = z1;
-            sum += z0 + z1;
-        }
-        BR_BLOCK(u, cnt, sum, false);
-        b++;
-    }
-    if (nb & 1U) nib[nb >> 1] = (uint8_t)nib_cur;
-    if (nbits > 0U) {
-        if (dst_aligned) *(uint32_t *)(void *)wp = (uint32_t)acc;
-        else             wr_le32(wp, (uint32_t)acc);
-        wp += 4U;
-    }
-    wr_le32(dst + 4U, (uint32_t)(wp - pay));
-    return (size_t)(wp - dst);
-#undef BR_CODE
-#undef BR_RES
-}
-
-static __attribute__((noinline)) size_t brice_row_v3(const uint16_t *row, uint32_t width, const uint16_t *lut,
-                                                     uint32_t code_bits, uint8_t *dst, bool dst_aligned)
-{
-    return brice_row_core(row, width, lut, true, 0U, code_bits, dst, dst_aligned, false);
-}
-
-static __attribute__((noinline)) size_t brice_row_v3_fast(const uint16_t *row, uint32_t width, const uint16_t *lut,
-                                                          uint32_t code_bits, uint8_t *dst)
-{
-    return brice_row_core(row, width, lut, true, 0U, code_bits, dst, true, true);
-}
-
-static __attribute__((noinline)) size_t brice_row_lin(const uint16_t *row, uint32_t width, uint32_t shift,
-                                                      uint32_t code_bits, uint8_t *dst, bool dst_aligned)
-{
-    return brice_row_core(row, width, NULL, false, shift, code_bits, dst, dst_aligned, false);
-}
-
-static __attribute__((noinline)) size_t brice_row_lin_fast(const uint16_t *row, uint32_t width, uint32_t shift,
-                                                           uint32_t code_bits, uint8_t *dst)
-{
-    return brice_row_core(row, width, NULL, false, shift, code_bits, dst, true, true);
-}
 
 /* Decode a BRICE slice. out16 maps a code to 16-bit linear (NULL: code << out_shift). */
 static int brice_decode_slice(const uint8_t *pay, size_t plen, uint32_t srows, uint32_t y0,
@@ -855,6 +712,320 @@ static int brice_decode_slice(const uint8_t *pay, size_t plen, uint32_t srows, u
     return (rpos == plen) ? 0 : -26;
 }
 
+/* ---------- BRICE2: 2-D prediction, block modes coded inline ----------
+ * Row: +0 u32 seeds (as BRICE) and in bits 24..25 the predictor of the row, +4 u32 payload
+ * bytes (a multiple of 4), then the payload,
+ * LSB-first 32-bit words. Each block of 16 samples (fewer at the row end) starts with its
+ * mode, coded against the mode of the previous block in the row (2 before the first block):
+ *   1        the same mode
+ *   0 1 s    one more (s = 0) or one less (s = 1)
+ *   0 0 mmmm any mode (4 bits)
+ * followed by the block as in BRICE (modes 0..13 Rice k, 14 raw, 15 all residuals zero).
+ * Prediction of a sample (same colour), from a = x - 2, b = 2 rows up, c = 2 rows up at x - 2:
+ * in the first two rows of a slice a; below them by the row's predictor S5R2_PRED_MED
+ * (a + b - c clamped to [min(a, b), max(a, b)]), S5R2_PRED_AVG ((a + b + 1) / 2) or
+ * S5R2_PRED_LEFT (a). Samples 0 and 1 are predicted from the seeds (residual 0).
+ * Measured on RAW139 (12-bit linear, ISO 640) against BRICE: MED 8.5% smaller and 1.6x the
+ * encode time, AVG 7.5% and 1.33x, LEFT 4.5% and about the same time. */
+
+/* The row predictor (pred a constant in the encoder copies). MED without branches. */
+static inline __attribute__((always_inline)) uint32_t br2_pred(uint32_t pred, uint32_t a, uint32_t b, uint32_t c)
+{
+    if (pred == S5R2_PRED_LEFT) return a;
+    if (pred == S5R2_PRED_AVG)  return (a + b + 1U) >> 1;
+    int32_t mn = (int32_t)((a < b) ? a : b), mx = (int32_t)((a > b) ? a : b);
+    int32_t p = (int32_t)a + (int32_t)b - (int32_t)c;
+    p = (p < mn) ? mn : p;
+    return (uint32_t)((p > mx) ? mx : p);
+}
+
+static uint8_t g_br2_pred = S5R2_PRED_MED;
+
+void s5r2_set_encode_pred(uint8_t pred)
+{
+    g_br2_pred = (pred <= S5R2_PRED_LEFT) ? pred : S5R2_PRED_MED;
+}
+
+uint8_t s5r2_encode_pred(void)
+{
+    return g_br2_pred;
+}
+
+/* Residuals of 4 samples (a 64-bit load) against MED, or the left sample without a row above. */
+#define BR2_RES4(q, qa, j) do { \
+    uint32_t v0_ = BR2_CODE((uint32_t)(q) & 0xFFFFU), v1_ = BR2_CODE((uint32_t)((q) >> 16) & 0xFFFFU); \
+    uint32_t v2_ = BR2_CODE((uint32_t)((q) >> 32) & 0xFFFFU), v3_ = BR2_CODE((uint32_t)((q) >> 48)); \
+    uint32_t e0_ = p0, e1_ = p1, e2_ = v0_, e3_ = v1_; \
+    if (HAS_ABOVE) { \
+        uint32_t b0_ = BR2_CODE((uint32_t)(qa) & 0xFFFFU), b1_ = BR2_CODE((uint32_t)((qa) >> 16) & 0xFFFFU); \
+        uint32_t b2_ = BR2_CODE((uint32_t)((qa) >> 32) & 0xFFFFU), b3_ = BR2_CODE((uint32_t)((qa) >> 48)); \
+        e0_ = br2_pred(PRED, p0, b0_, c0); e1_ = br2_pred(PRED, p1, b1_, c1); \
+        e2_ = br2_pred(PRED, v0_, b2_, b0_); e3_ = br2_pred(PRED, v1_, b3_, b1_); \
+        c0 = b2_; c1 = b3_; \
+    } \
+    int32_t d0_ = (int32_t)v0_ - (int32_t)e0_, d1_ = (int32_t)v1_ - (int32_t)e1_; \
+    int32_t d2_ = (int32_t)v2_ - (int32_t)e2_, d3_ = (int32_t)v3_ - (int32_t)e3_; \
+    u[(j)]      = ((uint32_t)d0_ << 1) ^ (uint32_t)(d0_ >> 31); \
+    u[(j) + 1U] = ((uint32_t)d1_ << 1) ^ (uint32_t)(d1_ >> 31); \
+    u[(j) + 2U] = ((uint32_t)d2_ << 1) ^ (uint32_t)(d2_ >> 31); \
+    u[(j) + 3U] = ((uint32_t)d3_ << 1) ^ (uint32_t)(d3_ >> 31); \
+    sum += u[(j)] + u[(j) + 1U] + u[(j) + 2U] + u[(j) + 3U]; \
+    p0 = v2_; p1 = v3_; \
+} while (0)
+
+/* Code one block u[0..cnt): the mode (against pk), then the block as in BRICE. The Rice k is the
+ * JPEG-LS choice, the smallest k with n * 2^k >= sum|e| (sum(u) / 2 standing in for sum|e|),
+ * which keeps sum(u >> k) <= 2n: the unary part of a block stays within 48 bits. */
+#define BR2_BLOCK(cnt, FULL16) do { \
+    uint32_t mode_ = BR_MODE_ZERO; \
+    uint64_t un_ = 0ULL; uint32_t ul_ = 0U; \
+    if (sum != 0U) { \
+        uint32_t a_ = sum >> 1, k_ = 0U; \
+        if (a_ > (cnt)) k_ = 32U - (uint32_t)__builtin_clz((a_ - 1U) / (cnt)); \
+        mode_ = (k_ + 1U >= ub) ? BR_MODE_RAW : k_; \
+        if (mode_ < BR_MODE_RAW) { \
+            for (uint32_t i_ = 0; i_ < (cnt); i_++) { ul_ += u[i_] >> mode_; un_ |= 1ULL << ul_; ul_++; } \
+            if (ul_ + (cnt) * mode_ >= (cnt) * ub) mode_ = BR_MODE_RAW; \
+        } \
+    } \
+    if (mode_ == pk)                                BR_PUT(1U, 1U); \
+    else if (mode_ == pk + 1U || mode_ + 1U == pk)  BR_PUT(2U | ((mode_ < pk) ? 4U : 0U), 3U); \
+    else                                            BR_PUT(mode_ << 2, 6U); \
+    pk = mode_; \
+    if (mode_ == BR_MODE_RAW) { \
+        if (FULL16 && dst_aligned) { BLK16_PACK16_ALIGNED(ub, u, wp, acc, nbits); } \
+        else { for (uint32_t i_ = 0; i_ < (cnt); i_++) BR_PUT(u[i_], ub); } \
+    } else if (mode_ != BR_MODE_ZERO) { \
+        if (ul_ > 32U) { BR_PUT((uint32_t)un_, 32U); BR_PUT((uint32_t)(un_ >> 32), ul_ - 32U); } \
+        else           { BR_PUT((uint32_t)un_, ul_); } \
+        if (mode_) { \
+            const uint32_t km_ = (1U << mode_) - 1U; \
+            uint32_t r_[16]; \
+            for (uint32_t i_ = 0; i_ < (cnt); i_++) r_[i_] = u[i_] & km_; \
+            if (FULL16 && dst_aligned) { BLK16_PACK16_ALIGNED(mode_, r_, wp, acc, nbits); } \
+            else { for (uint32_t i_ = 0; i_ < (cnt); i_++) BR_PUT(r_[i_], mode_); } \
+        } \
+    } \
+} while (0)
+
+static inline __attribute__((always_inline)) size_t brice2_row_core(
+    const uint16_t *row, const uint16_t *above, uint32_t width, const uint16_t *lut, bool use_lut,
+    uint32_t shift, uint32_t code_bits, uint8_t *dst, bool dst_aligned, bool src_aligned, uint32_t PRED)
+{
+    const uint32_t ub = code_bits + 1U;
+    if (PRED == S5R2_PRED_LEFT) above = NULL;   /* the same as no row above */
+    const bool HAS_ABOVE = (above != NULL);
+#define BR2_CODE(v) (use_lut ? (uint32_t)lut[s5r2_v3_index(v)] : ((uint32_t)(v) >> shift))
+    uint32_t p0 = BR2_CODE(row[0]);
+    uint32_t p1 = BR2_CODE(row[1]);
+    uint32_t c0 = 0U, c1 = 0U;
+    if (HAS_ABOVE) { c0 = BR2_CODE(above[0]); c1 = BR2_CODE(above[1]); }
+    wr_le32(dst, (p0 & 0xFFFU) | ((p1 & 0xFFFU) << 12) | (PRED << 24));
+
+    uint8_t *const pay = dst + 8U;
+    uint8_t *wp      = pay;
+    uint64_t acc     = 0ULL;
+    uint32_t nbits   = 0U;
+    uint32_t pk      = 2U;
+    uint32_t u[16];
+
+    uint32_t x = 0U;
+    for (; x + 16U <= width; x += 16U) {
+        uint32_t sum = 0U;
+        if ((x & 63U) == 0U) {
+            __builtin_prefetch(row + x + 64U, 0, 0);
+            if (HAS_ABOVE) __builtin_prefetch(above + x + 64U, 0, 0);
+        }
+        if (src_aligned) {
+            const uint64_t *r64 = (const uint64_t *)(const void *)(row + x);
+            const uint64_t *a64 = HAS_ABOVE ? (const uint64_t *)(const void *)(above + x) : NULL;
+            for (uint32_t j = 0; j < 4U; j++) BR2_RES4(r64[j], HAS_ABOVE ? a64[j] : 0ULL, j * 4U);
+        } else {
+            for (uint32_t j = 0; j < 16U; j += 4U) {
+                const uint16_t *rp = row + x + j;
+                uint64_t q = (uint64_t)rp[0] | ((uint64_t)rp[1] << 16) | ((uint64_t)rp[2] << 32) | ((uint64_t)rp[3] << 48);
+                uint64_t qa = 0ULL;
+                if (HAS_ABOVE) {
+                    const uint16_t *ap = above + x + j;
+                    qa = (uint64_t)ap[0] | ((uint64_t)ap[1] << 16) | ((uint64_t)ap[2] << 32) | ((uint64_t)ap[3] << 48);
+                }
+                BR2_RES4(q, qa, j);
+            }
+        }
+        BR2_BLOCK(16U, true);
+    }
+    if (x < width) {   /* the last block, width % 16 samples (even) */
+        const uint32_t cnt = width - x;
+        uint32_t sum = 0U;
+        for (uint32_t i = 0; i < cnt; i += 2U) {
+            uint32_t v0 = BR2_CODE(row[x + i]), v1 = BR2_CODE(row[x + i + 1U]);
+            uint32_t e0 = p0, e1 = p1;
+            if (HAS_ABOVE) {
+                uint32_t b0 = BR2_CODE(above[x + i]), b1 = BR2_CODE(above[x + i + 1U]);
+                e0 = br2_pred(PRED, p0, b0, c0); e1 = br2_pred(PRED, p1, b1, c1);
+                c0 = b0; c1 = b1;
+            }
+            int32_t d0 = (int32_t)v0 - (int32_t)e0, d1 = (int32_t)v1 - (int32_t)e1;
+            u[i]      = ((uint32_t)d0 << 1) ^ (uint32_t)(d0 >> 31);
+            u[i + 1U] = ((uint32_t)d1 << 1) ^ (uint32_t)(d1 >> 31);
+            sum += u[i] + u[i + 1U];
+            p0 = v0; p1 = v1;
+        }
+        BR2_BLOCK(cnt, false);
+    }
+    if (nbits > 0U) {
+        if (dst_aligned) *(uint32_t *)(void *)wp = (uint32_t)acc;
+        else             wr_le32(wp, (uint32_t)acc);
+        wp += 4U;
+    }
+    wr_le32(dst + 4U, (uint32_t)(wp - pay));
+    return (size_t)(wp - dst);
+#undef BR2_CODE
+}
+
+/* One copy per case, so the per-sample loop has no tests of them. */
+#define BR2_ROW_CASES(LUT, USE_LUT, SHIFT) do { \
+    if (!dst_aligned || !src_aligned) \
+        return brice2_row_core(row, above, width, LUT, USE_LUT, SHIFT, code_bits, dst, dst_aligned, false, pred); \
+    if (!above || pred == S5R2_PRED_LEFT) \
+        return brice2_row_core(row, NULL, width, LUT, USE_LUT, SHIFT, code_bits, dst, true, true, S5R2_PRED_LEFT); \
+    if (pred == S5R2_PRED_AVG) \
+        return brice2_row_core(row, above, width, LUT, USE_LUT, SHIFT, code_bits, dst, true, true, S5R2_PRED_AVG); \
+    return brice2_row_core(row, above, width, LUT, USE_LUT, SHIFT, code_bits, dst, true, true, S5R2_PRED_MED); \
+} while (0)
+
+static __attribute__((noinline)) size_t brice2_row_lut(const uint16_t *row, const uint16_t *above, uint32_t width,
+                                                       const uint16_t *lut, uint32_t code_bits, uint8_t *dst,
+                                                       bool dst_aligned, bool src_aligned, uint32_t pred)
+{
+    BR2_ROW_CASES(lut, true, 0U);
+}
+
+static __attribute__((noinline)) size_t brice2_row_lin(const uint16_t *row, const uint16_t *above, uint32_t width,
+                                                       uint32_t shift, uint32_t code_bits, uint8_t *dst,
+                                                       bool dst_aligned, bool src_aligned, uint32_t pred)
+{
+    BR2_ROW_CASES(NULL, false, shift);
+}
+
+/* Decode a BRICE2 slice: the codes go to dst first (MED reads the codes two rows up), then
+ * each row becomes 16-bit linear (out16[code], or code << out_shift with out16 NULL). */
+static int brice2_decode_slice(const uint8_t *pay, size_t plen, uint32_t srows, uint32_t y0,
+                               uint16_t *dst_u16, uint32_t width, uint32_t code_bits, uint16_t max_code,
+                               const uint16_t *out16, uint32_t out_shift)
+{
+    const uint32_t ub  = code_bits + 1U;
+    const uint32_t ubm = (1U << ub) - 1U;
+    size_t rpos = 0U;
+    for (uint32_t ry = 0; ry < srows; ry++) {
+        if (rpos + 8U > plen) return -20;
+        const uint8_t *rhdr = pay + rpos;
+        uint32_t prefix = rd_le32(rhdr);
+        uint32_t rbytes = rd_le32(rhdr + 4U);
+        if ((rbytes & 3U) || rpos + 8U + rbytes > plen) return -21;
+        uint32_t p0 = prefix & 0xFFFU, p1 = (prefix >> 12) & 0xFFFU;
+        const uint32_t pred = (prefix >> 24) & 0xFFU;
+        if (p0 > max_code || p1 > max_code) return -22;
+        if (pred > S5R2_PRED_LEFT) return -29;
+        const uint8_t *rpay = rhdr + 8U;
+        uint16_t *drow = dst_u16 + (size_t)(y0 + ry) * (size_t)width;
+        const uint16_t *arow = (ry >= 2U && pred != S5R2_PRED_LEFT) ? drow - 2U * (size_t)width : NULL;
+        uint32_t c0 = arow ? arow[0] : 0U, c1 = arow ? arow[1] : 0U;
+        size_t   wpos = 0U;
+        uint64_t acc  = 0ULL;
+        uint32_t nbits = 0U;
+        uint32_t pk = 2U;
+        uint32_t uu[16];
+#define BR2D_REFILL() do { \
+            while (nbits <= 32U && wpos + 4U <= rbytes) { \
+                acc |= (uint64_t)rd_le32(rpay + wpos) << nbits; \
+                wpos += 4U; nbits += 32U; \
+            } \
+        } while (0)
+
+        for (uint32_t x = 0U; x < width; x += 16U) {
+            const uint32_t cnt = (x + 16U <= width) ? 16U : (width - x);
+            BR2D_REFILL();
+            if (nbits == 0U) return -23;
+            uint32_t mode;
+            if (acc & 1U) {
+                mode = pk; acc >>= 1; nbits -= 1U;
+            } else if (acc & 2U) {
+                if (nbits < 3U) return -23;
+                mode = (acc & 4U) ? pk - 1U : pk + 1U; acc >>= 3; nbits -= 3U;
+            } else {
+                if (nbits < 6U) return -23;
+                mode = (uint32_t)(acc >> 2) & 15U; acc >>= 6; nbits -= 6U;
+            }
+            if (mode > 15U) return -28;
+            pk = mode;
+            if (mode == BR_MODE_ZERO) {
+                for (uint32_t i = 0; i < cnt; i++) uu[i] = 0U;
+            } else if (mode == BR_MODE_RAW) {
+                for (uint32_t i = 0; i < cnt; i++) {
+                    BR2D_REFILL();
+                    if (nbits < ub) return -23;
+                    uu[i] = (uint32_t)acc & ubm;
+                    acc >>= ub; nbits -= ub;
+                }
+            } else {
+                uint32_t used = 0U;
+                for (uint32_t i = 0; i < cnt; i++) {
+                    uint32_t q = 0U;
+                    for (;;) {
+                        BR2D_REFILL();
+                        if (nbits == 0U) return -24;
+                        if (acc != 0ULL) break;
+                        q += nbits;
+                        nbits = 0U;
+                        if (used + q > 64U) return -25;
+                    }
+                    uint32_t t = (uint32_t)__builtin_ctzll(acc);
+                    q += t;
+                    used += q + 1U;
+                    if (used > 64U) return -25;
+                    acc = (t >= 63U) ? 0ULL : (acc >> (t + 1U)); nbits -= t + 1U;
+                    uu[i] = q << mode;
+                }
+                if (mode) {
+                    const uint32_t km = (1U << mode) - 1U;
+                    for (uint32_t i = 0; i < cnt; i++) {
+                        BR2D_REFILL();
+                        if (nbits < mode) return -27;
+                        uu[i] |= (uint32_t)acc & km;
+                        acc >>= mode; nbits -= mode;
+                    }
+                }
+            }
+            for (uint32_t i = 0; i < cnt; i += 2U) {
+                uint32_t q0 = p0, q1 = p1;
+                if (arow) {
+                    uint32_t b0 = arow[x + i], b1 = arow[x + i + 1U];
+                    q0 = br2_pred(pred, p0, b0, c0);
+                    q1 = br2_pred(pred, p1, b1, c1);
+                    c0 = b0; c1 = b1;
+                }
+                /* Codes stay in 0..max_code on valid input; the clamp only guards bad data. */
+                int32_t v0 = (int32_t)q0 + (int32_t)((uu[i] >> 1) ^ (0U - (uu[i] & 1U)));
+                int32_t v1 = (int32_t)q1 + (int32_t)((uu[i + 1U] >> 1) ^ (0U - (uu[i + 1U] & 1U)));
+                p0 = (v0 < 0) ? 0U : ((uint32_t)v0 > max_code ? max_code : (uint32_t)v0);
+                p1 = (v1 < 0) ? 0U : ((uint32_t)v1 > max_code ? max_code : (uint32_t)v1);
+                drow[x + i]      = (uint16_t)p0;
+                drow[x + i + 1U] = (uint16_t)p1;
+            }
+        }
+#undef BR2D_REFILL
+        rpos += 8U + rbytes;
+    }
+    if (rpos != plen) return -26;
+    for (uint32_t ry = 0; ry < srows; ry++) {
+        uint16_t *drow = dst_u16 + (size_t)(y0 + ry) * (size_t)width;
+        if (out16) { for (uint32_t x = 0; x < width; x++) drow[x] = out16[drow[x]]; }
+        else       { for (uint32_t x = 0; x < width; x++) drow[x] = (uint16_t)(drow[x] << out_shift); }
+    }
+    return 0;
+}
+
 size_t s5r2_encode_rows(s5rv_codec_t codec,
                         uint16_t k_override_x1000,
                         const uint16_t *src_u16, uint32_t width,
@@ -881,13 +1052,13 @@ size_t s5r2_encode_rows(s5rv_codec_t codec,
         code_bits  = 10U;
         max_code   = 1023U;
         k_x1000    = 0U;
-        base_flags = (uint8_t)(S5R2_SLICE_FLAG_10B_LIN | S5R2_SLICE_FLAG_BRICE);
+        base_flags = (uint8_t)(S5R2_SLICE_FLAG_10B_LIN | S5R2_SLICE_FLAGS_BRICE2);
     } else if (codec == S5RV_CODEC_S5R2_LL12) {
         shift_in   = 4U;
         code_bits  = 12U;
         max_code   = 4095U;
         k_x1000    = 0U;
-        base_flags = S5R2_SLICE_FLAG_BRICE;
+        base_flags = S5R2_SLICE_FLAGS_BRICE2;
     } else {
         uint16_t req_k = (k_override_x1000 > 0U) ? k_override_x1000 : s5r2_default_k_x1000(codec);
         int idx = find_k_step(req_k);
@@ -896,7 +1067,7 @@ size_t s5r2_encode_rows(s5rv_codec_t codec,
         code_bits  = g_v3_bits[idx];
         max_code   = (uint16_t)(g_v3_ncodes[idx] - 1U);
         base_flags = (uint8_t)((g_tab_model ? S5R2_SLICE_FLAG_NOISE_ISO : S5R2_SLICE_FLAG_NOISE_V3) |
-                               S5R2_SLICE_FLAG_BRICE);
+                               S5R2_SLICE_FLAGS_BRICE2);
     }
     const size_t ext_bytes = (base_flags & S5R2_SLICE_FLAG_NOISE_ISO) ? S5R2_SLICE_EXT_BYTES : 0U;
 
@@ -907,6 +1078,7 @@ size_t s5r2_encode_rows(s5rv_codec_t codec,
     const bool out_aligned = (((uintptr_t)out & 3U) == 0U);
     const bool src_aligned = (((uintptr_t)src_u16 & 7U) == 0U) && ((row_stride_bytes & 7U) == 0U);
     const size_t row_max   = blk16_row_max_bytes(width, code_bits);
+    const uint32_t pred    = g_br2_pred;
     (void)keepalive;
     size_t out_pos = 0U;
 
@@ -934,14 +1106,10 @@ size_t s5r2_encode_rows(s5rv_codec_t codec,
             if (stats_out && (y & 7U) <= 1U) {
                 sample_row_stats(row, width, s_hist, &s_samples, &s_clipped, &s_peak);
             }
-            size_t rlen;
-            if (out_aligned && src_aligned)
-                rlen = lut ? brice_row_v3_fast(row, width, lut, code_bits, p)
-                           : brice_row_lin_fast(row, width, shift_in, code_bits, p);
-            else
-                rlen = lut ? brice_row_v3(row, width, lut, code_bits, p, out_aligned)
-                           : brice_row_lin(row, width, shift_in, code_bits, p, out_aligned);
-            p += rlen;
+            const uint16_t *above = (ry >= 2U)
+                ? (const uint16_t *)((const uint8_t *)row - 2U * (size_t)row_stride_bytes) : NULL;
+            p += lut ? brice2_row_lut(row, above, width, lut, code_bits, p, out_aligned, src_aligned, pred)
+                     : brice2_row_lin(row, above, width, shift_in, code_bits, p, out_aligned, src_aligned, pred);
         }
 
         s5r2_slice_hdr_t sh;
@@ -1119,6 +1287,7 @@ int s5r2_decode_slice(const uint8_t *frame_in, size_t frame_len,
     const int32_t  init_val = (int32_t)(max_code >> 2);
 
     if (sh->flags & S5R2_SLICE_FLAG_BRICE) {
+        const bool v2 = (sh->flags & S5R2_SLICE_FLAGS_BRICE2) == S5R2_SLICE_FLAGS_BRICE2;
         if ((sh->flags & (S5R2_SLICE_FLAG_NOISE_V3 | S5R2_SLICE_FLAG_NOISE_ISO)) && sh->k_x1000) {
             const uint16_t *d16;
             int idx = find_k_step(sh->k_x1000);
@@ -1142,11 +1311,13 @@ int s5r2_decode_slice(const uint8_t *frame_in, size_t frame_len,
                 d16 = custom16;
 #endif
             }
-            return brice_decode_slice(pay, plen, srows, sl->y0, dst_u16, width, code_bits, max_code, d16, 0U);
+            return v2 ? brice2_decode_slice(pay, plen, srows, sl->y0, dst_u16, width, code_bits, max_code, d16, 0U)
+                      : brice_decode_slice(pay, plen, srows, sl->y0, dst_u16, width, code_bits, max_code, d16, 0U);
         }
         /* Linear: 12-bit (LL12) or 10-bit (LOSSLESS10). */
-        return brice_decode_slice(pay, plen, srows, sl->y0, dst_u16, width, code_bits, max_code, NULL,
-                                  (sh->flags & S5R2_SLICE_FLAG_10B_LIN) ? 6U : 4U);
+        const uint32_t lin_shift = (sh->flags & S5R2_SLICE_FLAG_10B_LIN) ? 6U : 4U;
+        return v2 ? brice2_decode_slice(pay, plen, srows, sl->y0, dst_u16, width, code_bits, max_code, NULL, lin_shift)
+                  : brice_decode_slice(pay, plen, srows, sl->y0, dst_u16, width, code_bits, max_code, NULL, lin_shift);
     }
 
     /* Determine reconstruction map */
