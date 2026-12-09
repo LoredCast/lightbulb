@@ -365,7 +365,8 @@ int android_usb_open() {
 void android_usb_close() { call_void("usbClose"); }
 void android_usb_ask_again() { call_void("usbAskAgain"); }
 
-void try_mount_unmounted_cards(const std::string&) {}
+void try_mount_unmounted_cards(const std::string&, bool) {}
+int stale_card_driver(const std::string&, double) { return 0; }
 
 }  // namespace lb::platform
 

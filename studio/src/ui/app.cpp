@@ -1337,7 +1337,7 @@ void App::scan_cards(bool quiet) {
         } done{ctx, this, quiet};
         // On Linux, auto-mount any newly inserted unmounted FAT/exFAT SD card
         // (skips the device just ejected by the user during background polls).
-        if (!demo) platform::try_mount_unmounted_cards(skip_dev);
+        if (!demo) platform::try_mount_unmounted_cards(skip_dev, !quiet);
         // The Rescan button (not quiet) always reads the files again.
         if (!quiet) forget_raw_clip_cache();
         auto cards = ::lb::scan_cards(manual, quiet);
@@ -1372,6 +1372,18 @@ void App::scan_cards(bool quiet) {
             if (nc.looks_like_camera_card && !prev_mounts.count(m)) {
               newly_inserted_cam = m;
               break;
+            }
+          }
+          // The card Lightbulb was just installed on went away without Eject: the system may not
+          // have finished writing its folders (the cause of the damaged DATA folder on 2026-12-09).
+          if (last_deploy_ && ejected_label_.empty()) {
+            const fs::path m = last_deploy_->dst.parent_path();
+            bool still_here = false;
+            for (const auto& nc : cards) still_here |= nc.vol.mount == m;
+            if (!still_here) {
+              log_warn("The card was taken out without Eject after installing Lightbulb. If the camera or "
+                       "Studio shows missing or damaged files, put it back and check it before recording.");
+              last_deploy_.reset();
             }
           }
           if (changed && !cards.empty()) ejected_label_.clear();

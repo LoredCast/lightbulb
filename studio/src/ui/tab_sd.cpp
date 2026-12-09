@@ -240,11 +240,23 @@ void App::tab_sd() {
     TextWrappedDim("%s written to %s and checked byte for byte.", human_bytes(last_deploy_->bytes).c_str(),
                    c->vol.label.c_str());
     if (!last_deploy_->backup.empty()) TextSmallDim("The previous version is kept as BULB.BAK.");
+    VSpace(4);
+    TextWrappedDim("Eject the card before you take it out. Pulled without ejecting, the computer can lose its "
+                "last changes to the card's folders, and the card's files can be damaged.");
     VSpace(6);
     float big = std::min(200 * sc, ImGui::GetContentRegionAvail().x);
     eject_button(big);
     Flow(ButtonWidth("Go to Camera"));
     if (SecondaryButton("Go to Camera", {0, 48 * sc})) go_to_tab(TabStart);
+  } else if (c && c->vol.stale_driver_pid) {
+    Hero("Card driver left over", col::Warn);
+    TextWrappedDim("This card was pulled out while it was in use, and the old card driver (process %d) is still "
+                   "running. It could write its old copy of the card's folders onto the card and damage files, "
+                   "so Lightbulb does not write to this card now.",
+                   c->vol.stale_driver_pid);
+    VSpace(4);
+    TextSmallWrappedDim("End it in a terminal (sudo kill %d) or restart the computer, then put the card back.",
+                        c->vol.stale_driver_pid);
   } else if (!c) {
     Title("Pick a card");
     TextWrappedDim("Select the SD card above to install or update Lightbulb.");

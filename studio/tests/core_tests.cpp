@@ -35,6 +35,11 @@
 #include "core/settings.h"
 #include "core/test_harness.h"
 #include "platform/platform.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include "lb_assets.h"
 #include "nlohmann/json.hpp"
 
@@ -2660,6 +2665,35 @@ void test_s5raw2_lj92_vdng() {
   }
 }
 
+// A card driver left over from a pulled card (more drivers than mounts) is found; one with a
+// mount of its own is not.
+void test_stale_card_driver() {
+#if defined(__linux__) && !defined(__ANDROID__)
+  const std::string dev = "/dev/lb-test-card-" + std::to_string(::getpid());
+  CHECK(lb::platform::stale_card_driver(dev, 0) == 0);
+  // a process named mount.exfat with the device among its arguments, and no mount of it
+  pid_t pid = ::fork();
+  if (pid == 0) {
+    ::setpgid(0, 0);
+    ::execlp("sh", "mount.exfat", "-c", "sleep 20; :", dev.c_str(), static_cast<char*>(nullptr));
+    ::_exit(127);
+  }
+  bool found = false;
+  for (int i = 0; i < 50 && !found; ++i) {
+    found = lb::platform::stale_card_driver(dev, 0) == pid;
+    if (!found) ::usleep(20000);
+  }
+  CHECK(found);
+  CHECK(lb::platform::stale_card_driver(dev, 3600) == 0);  // too young to call stale
+  CHECK(lb::platform::stale_card_driver(dev + "x", 0) == 0);
+  ::kill(-pid, SIGKILL);  // the fake driver and its sleep
+  int st = 0;
+  ::waitpid(pid, &st, 0);
+  for (int i = 0; i < 50 && lb::platform::stale_card_driver(dev, 0) != 0; ++i) ::usleep(20000);
+  CHECK(lb::platform::stale_card_driver(dev, 0) == 0);
+#endif
+}
+
 // Anti-alias: false colour from detail above the Bayer limit goes, flat noise and clipped
 // highlights stay as recorded, every CFA phase.
 void test_antialias() {
@@ -2795,6 +2829,7 @@ int main() {
       {"RAW calibration, cross-block DPCM, 8/12-bit DNG, de-band", test_raw_calibration},
       {"S5RAW2 10b/12b/lossy codecs, LJ92 CinemaDNG & VirtualDngFs", test_s5raw2_lj92_vdng},
       {"anti-alias (false colour, flat noise, clipped highlights, CFA phases)", test_antialias},
+      {"leftover card driver after a pulled card", test_stale_card_driver},
       {"bench test harness (plan, faults, recovery, resume, evidence)", test_harness_suite},
   };
   for (auto& t : tests) {
