@@ -2,7 +2,7 @@
 
 The program that runs on the camera, the USB tools, and the research reports for the Panasonic DC-S5M2 (`MC8223`, firmware 3.7).
 
-Current stage: B25, Lightbulb OS v1.7.2. It has 23 patches and 31 extra recording modes, and blocks writes to the settings the camera can save permanently. It records RAW video to the SD card: 12-bit lossless S5RAW 2 ([spec](docs/raw/S5RAW2_SPECS.md)), 3K 2.39:1 at 24p. The menu starts in the Monochrome theme.
+Current stage: B25, Lightbulb OS v1.8. It has 23 patches and 31 extra recording modes, and blocks writes to the settings the camera can save permanently. It records RAW video to the SD card: 12-bit lossless S5RAW 2 ([spec](docs/raw/S5RAW2_SPECS.md)), 3K 2.39:1 at 24p. The menu starts in the Monochrome theme.
 
 ![Lightbulb OS home menu](docs/screenshots/home.png)
 
