@@ -11,6 +11,7 @@
  *     0.125x/0.00x, NR 0 vs NR 0..7 floor scope, Exit restore policy) (Rows 8-10)
  *   - Live ISP/IMX410 Telemetry Bar, Home Chord, Doom & System options, and
  *     SD Card Config Save (\DATA\BULBCFG.TXT) (Rows 11-17)
+ *   - REC Button: learns which button-bank bit the camera's REC button is (SET opens it)
  *
  * Keeps Rows 0..4 identical to v0.4 for 100% host-test compatibility.
  * Least-privilege: SVC_DISP | SVC_INPUT | SVC_SETTINGS only.
@@ -23,12 +24,13 @@
 #include <stdio.h>
 #include "lantern_mod.h"
 
-#define SET_ID_COUNT     17  /* setting ids (switch cases below); id 14 (boot hook) is retired */
-#define SET_ROW_COUNT    16
+#define SET_ID_COUNT     18  /* setting ids (switch cases below); id 14 (boot hook) is retired */
+#define SET_ROW_COUNT    17
+#define SET_ID_REC       17
 #define SET_VISIBLE_ROWS  6
 
 /* Display order: camera behaviour, then looks, then Doom, then the config file. */
-static const int k_order[SET_ROW_COUNT] = { 2, 7, 9, 13, 3, 4, 5, 6, 8, 15, 0, 1, 10, 11, 12, 16 };
+static const int k_order[SET_ROW_COUNT] = { 2, 7, 17, 9, 13, 3, 4, 5, 6, 8, 15, 0, 1, 10, 11, 12, 16 };
 
 static const lantern_svc_table_t *g_svc = NULL;
 static mod_status_t g_status = MOD_IDLE;
@@ -36,6 +38,16 @@ static int          g_sel    = 0;
 static int          g_scroll = 0;
 static char         g_summary[64] = "Themes, Opacity, Toggle, Audio, SD Cfg";
 static char         g_save_msg[48] = "SET: Save \\DATA\\BULBCFG.TXT";
+
+/* REC button learning page */
+static bool         g_learning      = false;
+static uint32_t     g_learn_drawn   = 0;
+static uint32_t     g_learn_banks[3];
+static int          g_learn_found   = 0;      /* kern state: 1 waiting, 2 found */
+static uint8_t      g_learn_bank    = 0;
+static uint32_t     g_learn_mask    = 0;
+
+static void learn_start(void);
 
 static void settings_format_val(const lantern_settings_t *s, int row, char *buf, size_t cap)
 {
@@ -101,6 +113,10 @@ static void settings_format_val(const lantern_settings_t *s, int row, char *buf,
         case 16:
             snprintf(buf, cap, "%s", g_save_msg);
             break;
+        case SET_ID_REC:
+            if (s->rec_bank == 0U && s->rec_mask == 0x800U) snprintf(buf, cap, "LEARN (SET)");
+            else snprintf(buf, cap, "B%u %08X", (unsigned)s->rec_bank, (unsigned)s->rec_mask);
+            break;
         default: buf[0] = '\0'; break;
     }
 }
@@ -138,6 +154,9 @@ static void settings_adjust(int row, int dir)
         case 15:
             s.show_experimental = s.show_experimental ? 0U : 1U;
             break;
+        case SET_ID_REC:
+            learn_start();
+            return;
         case 16:
             if (g_svc->settings_save_sd) {
                 int rc = g_svc->settings_save_sd();
@@ -164,6 +183,111 @@ static void settings_sync_scroll(void)
     if (g_sel >= g_scroll + SET_VISIBLE_ROWS) g_scroll = g_sel - SET_VISIBLE_ROWS + 1;
     if (g_scroll < 0) g_scroll = 0;
     if (g_scroll > SET_ROW_COUNT - SET_VISIBLE_ROWS) g_scroll = SET_ROW_COUNT - SET_VISIBLE_ROWS;
+}
+
+static void learn_render(void)
+{
+    const lantern_theme_t *th = g_svc->get_theme();
+    g_svc->disp_clear(th->bg);
+    g_svc->disp_fill_rect(0, 0, 720, 48, th->header_bg);
+    g_svc->disp_fill_rect(0, 48, 720, 2, th->accent);
+    g_svc->disp_draw_text_ex(18, 15, "REC BUTTON", th->fg, LCOL_TRANSP, 2, 2);
+
+    char line[96];
+    if (g_learn_found == 2) {
+        g_svc->disp_draw_text_ex(18, 70, "FOUND IT", th->ok, LCOL_TRANSP, 2, 2);
+        snprintf(line, sizeof(line), "Bank %u, bit %08X", (unsigned)g_learn_bank, (unsigned)g_learn_mask);
+        g_svc->disp_draw_text_ex(18, 110, line, th->fg, LCOL_TRANSP, 2, 2);
+        g_svc->disp_draw_text_ex(18, 150, "SET: use it for REC   LEFT: try again", th->fg_dim, LCOL_TRANSP, 1, 2);
+    } else {
+        g_svc->disp_draw_text_ex(18, 70, "Press and release the red REC button", th->fg, LCOL_TRANSP, 2, 2);
+        g_svc->disp_draw_text_ex(18, 110, "Arrows, SET, PLAY, DISP, Q, the joystick and AF-ON", th->fg_dim, LCOL_TRANSP, 1, 2);
+        g_svc->disp_draw_text_ex(18, 130, "are ignored, so nothing else gets learned.", th->fg_dim, LCOL_TRANSP, 1, 2);
+    }
+
+    g_svc->disp_draw_text_ex(18, 190, "LIVE BUTTON BANKS", th->accent, LCOL_TRANSP, 1, 2);
+    snprintf(line, sizeof(line), "B0 %08X   B1 %08X   B2 %08X",
+             (unsigned)g_learn_banks[0], (unsigned)g_learn_banks[1], (unsigned)g_learn_banks[2]);
+    g_svc->disp_draw_text_ex(18, 212, line, th->fg, LCOL_TRANSP, 2, 2);
+
+    /* Other button-task messages: if REC never shows up in a bank it may arrive as one of these. */
+    if (g_svc->input_census) {
+        lantern_input_census_t c[6];
+        uint32_t n = g_svc->input_census(c, 6U);
+        g_svc->disp_draw_text_ex(18, 256, "OTHER MESSAGES (SOURCE EVENT COUNT)", th->accent, LCOL_TRANSP, 1, 2);
+        for (uint32_t i = 0; i < n && i < 6U; i++) {
+            snprintf(line, sizeof(line), "%04X %08X %u",
+                     (unsigned)c[i].src, (unsigned)c[i].event_id, (unsigned)c[i].count);
+            g_svc->disp_draw_text_ex(18 + (int)(i % 2U) * 340, 278 + (int)(i / 2U) * 22, line,
+                                     th->fg_dim, LCOL_TRANSP, 1, 2);
+        }
+    }
+
+    g_svc->disp_fill_rect(0, 434, 720, 46, th->header_bg);
+    g_svc->disp_fill_rect(0, 434, 720, 2, th->border);
+    g_svc->disp_draw_text_ex(18, 449, g_learn_found == 2 ? "SET:Use  L:Again  Q:Cancel" : "Q:Cancel",
+                             th->fg_dim, LCOL_TRANSP, 2, 2);
+    g_svc->disp_commit();
+    g_learn_drawn = g_svc->time_ms();
+}
+
+static void learn_start(void)
+{
+    if (!g_svc->input_rec_learn_start) return;
+    g_svc->input_rec_learn_start();
+    g_learning    = true;
+    g_learn_found = 1;
+    if (g_svc->input_raw_banks) g_svc->input_raw_banks(g_learn_banks);
+    learn_render();
+}
+
+static void learn_end(bool use)
+{
+    if (g_svc->input_rec_learn_stop) g_svc->input_rec_learn_stop();
+    if (g_svc->log_msg && g_svc->input_census) {
+        lantern_input_census_t c[16];
+        uint32_t n = g_svc->input_census(c, 16U);
+        g_svc->log_msg("RECLEARN: %s bank=%u mask=%08x, %u other message kinds\n",
+                       use ? "saved" : "cancelled", (unsigned)g_learn_bank, (unsigned)g_learn_mask, (unsigned)n);
+        for (uint32_t i = 0; i < n && i < 16U; i++)
+            g_svc->log_msg("RECLEARN:   src=%04x ev=%08x n=%u\n",
+                           (unsigned)c[i].src, (unsigned)c[i].event_id, (unsigned)c[i].count);
+    }
+    if (use) {
+        lantern_settings_t s = *g_svc->get_settings();
+        s.rec_bank = g_learn_bank;
+        s.rec_mask = g_learn_mask;
+        (void)g_svc->settings_apply(&s);
+        if (g_svc->settings_save_sd) {
+            int rc = g_svc->settings_save_sd();
+            snprintf(g_save_msg, sizeof(g_save_msg), rc == 0 ? "AUTO-SAVED TO SD!" : "SAVE ERR (rc=%d)", rc);
+        }
+    }
+    g_learning = false;
+}
+
+/* Called every tick while learning; true when the page needs drawing. */
+static bool learn_tick(void)
+{
+    bool dirty = false;
+    uint32_t b[3] = { 0, 0, 0 };
+    if (g_svc->input_raw_banks) g_svc->input_raw_banks(b);
+    if (memcmp(b, g_learn_banks, sizeof(b)) != 0) { memcpy(g_learn_banks, b, sizeof(b)); dirty = true; }
+    if (g_learn_found != 2 && g_svc->input_rec_learn_state &&
+        g_svc->input_rec_learn_state(&g_learn_bank, &g_learn_mask) == 2) {
+        g_learn_found = 2;
+        dirty = true;
+    }
+    lantern_input_ev_t ev;
+    while (g_svc->input_poll && g_svc->input_poll(&ev)) {
+        if (!ev.pressed) continue;
+        if (ev.btn == LBTN_Q) { learn_end(false); return true; }
+        if (g_learn_found == 2 && (ev.btn == LBTN_SET || ev.btn == LBTN_JOY_PRESS)) { learn_end(true); return true; }
+        if (g_learn_found == 2 && ev.btn == LBTN_LEFT) { learn_start(); return false; }
+    }
+    if (g_svc->time_ms() - g_learn_drawn >= 1000U) dirty = true;   /* message counts */
+    if (dirty) learn_render();
+    return false;
 }
 
 static void settings_render(void)
@@ -205,6 +329,7 @@ static void settings_render(void)
         "Boot Hook",
         "Experimental",
         "Config File",
+        "REC Button",
     };
 
     /* 6 Spacious Bold 16x16 Rows (y=58..424, 54px tall each) */
@@ -256,6 +381,7 @@ static int settings_start(const lantern_svc_table_t *svc)
     }
     g_sel    = 0;
     g_scroll = 0;
+    g_learning = false;
     snprintf(g_save_msg, sizeof(g_save_msg), "SAVED ON EVERY CHANGE");
     g_svc->disp_acquire(NULL, NULL);
     g_status = MOD_RUNNING;
@@ -268,10 +394,16 @@ static bool settings_tick(void)
     if (!g_svc || g_status != MOD_RUNNING)
         return false;
 
+    if (g_learning) {
+        if (learn_tick() && !g_learning) settings_render();
+        return g_status == MOD_RUNNING;
+    }
+
     bool dirty = false;
     lantern_input_ev_t ev;
     while (g_svc->input_poll && g_svc->input_poll(&ev)) {
         if (!ev.pressed) continue;
+        if (g_learning) break;   /* the REC page was opened by this press */
         dirty = true;
         switch ((lantern_btn_t)ev.btn) {
             case LBTN_UP:
@@ -281,7 +413,7 @@ static bool settings_tick(void)
                 g_sel = (g_sel + 1) % SET_ROW_COUNT;
                 break;
             case LBTN_LEFT:
-                settings_adjust(k_order[g_sel], -1);
+                if (k_order[g_sel] != SET_ID_REC) settings_adjust(k_order[g_sel], -1);
                 break;
             case LBTN_RIGHT:
             case LBTN_SET:
@@ -296,7 +428,7 @@ static bool settings_tick(void)
         }
     }
 
-    if (dirty) settings_render();
+    if (dirty && !g_learning) settings_render();
     return g_status == MOD_RUNNING;
 }
 
@@ -311,6 +443,8 @@ static const char  *settings_get_summary(void) { return g_summary; }
 
 static void settings_release(void)
 {
+    if (g_learning && g_svc && g_svc->input_rec_learn_stop) g_svc->input_rec_learn_stop();
+    g_learning = false;
     if (g_svc && g_svc->disp_release) g_svc->disp_release();
     g_svc = NULL;
     if (g_status == MOD_RUNNING || g_status == MOD_STOPPING)

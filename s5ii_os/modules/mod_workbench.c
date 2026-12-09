@@ -33,6 +33,7 @@ static wb_tab_t     g_tab          = WB_TAB_WORKFLOW;
 static wb_filter_t  g_filter       = WB_FILTER_ALL;
 static int          g_menu_sel     = 0;
 static int          g_raw_sel      = 0;
+#define WB_RAW_ITEMS 3
 static int          g_diff_scroll  = 0;
 static uint32_t     g_base_snap_id = 0;
 static uint32_t     g_foll_snap_id = 0;
@@ -42,19 +43,14 @@ static bool         g_have_raw     = false;
 static bool         g_have_bench   = false;
 static bool         g_have_tap     = false;
 static bool         g_have_fmt     = false;
-static bool         g_have_rec     = false;
 static bool         g_show_sd_card = false; /* User-friendly SD speed verdict overlay */
 static uint32_t     g_sd_prog_pass = 0;     /* 0..4 live pass index while running */
 static bool         g_sd_running   = false;
-static uint8_t      g_rec_mode     = S5RV_REC_STREAM;     /* default: Continuous V30 stream */
-static uint8_t      g_rec_codec    = S5RV_CODEC_LOG8_DPCM;/* default: V30 24p Log-RAW */
-static uint8_t      g_rec_crop     = S5RV_CROP_FULL;      /* default: native Open Gate */
 static lantern_regdiff_t           g_diff;
 static lantern_raw_probe_summary_t g_raw_sum;
 static lantern_sd_bench_result_t   g_sd_bench;
 static lantern_raw_tap_result_t    g_raw_tap;
 static lantern_raw_fmt_result_t    g_raw_fmt;
-static lantern_raw_rec_result_t    g_raw_rec;
 static char         g_last_export_path[64];
 static char         g_msg[96];
 static uint8_t      g_msg_col      = LCOL_CYAN;
@@ -324,55 +320,6 @@ static void wb_do_raw_fmt_probe(void)
     wb_refresh_summary();
 }
 
-static bool wb_raw_rec_progress_cb(const lantern_raw_rec_progress_t *p, void *ctx)
-{
-    (void)ctx;
-    if (!g_svc || !p) return true;
-    const lantern_theme_t *th = g_svc->get_theme();
-    uint32_t mb10 = (uint32_t)((p->bytes_written * 10ULL) / 1048576ULL);
-    snprintf(g_msg, sizeof(g_msg), "%s %uF %u.%ufps enc=%ums %u.%uMB (%u.%uMB/s) [SET=STOP]",
-             p->phase ? "FLUSH" : "REC",
-             (unsigned)p->frames,
-             (unsigned)(p->fps_x10 / 10U), (unsigned)(p->fps_x10 % 10U),
-             (unsigned)(p->last_enc_us / 1000U),
-             (unsigned)(mb10 / 10U), (unsigned)(mb10 % 10U),
-             (unsigned)(p->sd_mbps_x10 / 10U), (unsigned)(p->sd_mbps_x10 % 10U));
-    g_msg_col = p->phase ? th->warn : LCOL_RED;
-    wb_render();
-    return true;
-}
-
-static void wb_do_raw_record(void)
-{
-    if (!g_svc || !g_svc->capture_raw_record) return;
-    const lantern_theme_t *th = g_svc->get_theme();
-    lantern_raw_rec_cfg_t cfg;
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.codec_id           = g_rec_codec;
-    cfg.crop_id            = g_rec_crop;
-    cfg.rec_mode           = g_rec_mode;
-    cfg.enable_payload_crc = (g_rec_mode == S5RV_REC_BURST) ? 1U : 0U;
-    cfg.max_frames         = 0U; /* STREAM: until SET/DISP; BURST: fill 60 MiB DDR ring */
-
-    snprintf(g_msg, sizeof(g_msg), "REC %s %s %s... [Press SET or DISP to stop]",
-             s5rv_rec_mode_name((s5rv_rec_mode_t)g_rec_mode),
-             s5rv_codec_name((s5rv_codec_t)g_rec_codec),
-             s5rv_crop_name((s5rv_crop_t)g_rec_crop));
-    g_msg_col = LCOL_RED;
-    wb_render();
-
-    int rc = g_svc->capture_raw_record(&cfg, &g_raw_rec, wb_raw_rec_progress_cb, NULL);
-    g_have_rec = true;
-    if (rc == 0 && g_raw_rec.frames_recorded > 0U) {
-        snprintf(g_msg, sizeof(g_msg), "SAVED: %s", g_raw_rec.detail);
-        g_msg_col = th->ok;
-    } else {
-        snprintf(g_msg, sizeof(g_msg), "REC rc=%d (%s)", rc, g_raw_rec.detail);
-        g_msg_col = th->err;
-    }
-    wb_refresh_summary();
-}
-
 static void wb_do_frame_probe(void)
 {
     if (!g_svc || !g_svc->capture_frame_probe) return;
@@ -580,12 +527,12 @@ static void wb_render(void)
                                  th->accent, LCOL_TRANSP, 1, 2);
 
         const char *m_names[4] = {
-            "2K 2.39:1 RAW 24p (21-30 MB/s)",
-            "2K Open Gate Log8 24p (33 MB/s)",
-            "2K Open Gate Lossless 24p (48 MB/s)",
-            "3K Open Gate RAW (72+ MB/s / Burst)",
+            "3K 2.39:1 S5RAW 2 24p (~28 MB/s)",
+            "3K 2.39:1 12-bit lossless 24p (~33 MB/s)",
+            "3K Open Gate S5RAW 2 24p (~42 MB/s)",
+            "3K Open Gate 12-bit lossless 24p (~53 MB/s)",
         };
-        const uint32_t m_need[4] = { 210U, 330U, 490U, 730U };
+        const uint32_t m_need[4] = { 280U, 330U, 420U, 530U };
         for (int i = 0; i < 4; i++) {
             int y = 338 + i * 21;
             bool ok = (!g_sd_running && best >= m_need[i]);
@@ -596,46 +543,25 @@ static void wb_render(void)
             g_svc->disp_draw_text_ex(32, y, row, tcol, LCOL_TRANSP, 1, 2);
         }
     } else {
-        /* Tab 3: Direct Internal Bayer RAW Video Studio (SRO0 Tap + V30 Recorder) */
-        char row_mode[72], row_cfg[72];
-        snprintf(row_mode, sizeof(row_mode), "2. Mode : %-6s (%s)  [SET=Toggle]",
-                 s5rv_rec_mode_name((s5rv_rec_mode_t)g_rec_mode),
-                 g_rec_mode == S5RV_REC_STREAM ? "Continuous V30 Async 4M" : "Max-FPS DDR Ring Burst");
-        snprintf(row_cfg, sizeof(row_cfg), "3. Codec: %-10s | Crop: %-6s [SET=Codec PLAY=Crop]",
-                 s5rv_codec_name((s5rv_codec_t)g_rec_codec),
-                 s5rv_crop_name((s5rv_crop_t)g_rec_crop));
-
-        const char *ritems[6] = {
-            "1. >>> RECORD DIRECT RAW VIDEO (SET=Start, SET/DISP=Stop) <<<",
-            row_mode,
-            row_cfg,
-            "4. Test SRO0 P2M 12-bit Packed -> \\DATA\\RAWFMT.TXT",
-            "5. 1-Frame Parallel Tap -> \\DATA\\RAWTEST.BIN (Gate G2)",
-            "6. SD Write Bench / HW Probe  [SET=Bench  PLAY=Probe]",
+        /* Tab 3: RAW research probes (recording is in Direct RAW Video) */
+        const char *ritems[WB_RAW_ITEMS] = {
+            "1. Test SRO0 P2M 12-bit Packed -> \\DATA\\RAWFMT.TXT",
+            "2. 1-Frame Parallel Tap -> \\DATA\\RAWTEST.BIN (Gate G2)",
+            "3. SD Write Bench / HW Probe  [SET=Bench  PLAY=Probe]",
         };
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < WB_RAW_ITEMS; i++) {
             bool sel = (g_raw_sel == i);
             int y = 126 + i * 32;
-            uint8_t bg = sel ? (i == 0 ? LCOL_DARKRED : th->sel_bg) : th->card_bg;
-            uint8_t bd = sel ? (i == 0 ? LCOL_RED : th->sel_border) : th->border;
-            g_svc->disp_fill_rect(20, y, 680, 29, bg);
-            g_svc->disp_draw_rect(20, y, 680, 29, bd);
-            g_svc->disp_draw_text_ex(30, y + 6, ritems[i],
-                                     sel ? th->sel_fg : (i == 0 ? LCOL_ORANGE : th->fg),
-                                     LCOL_TRANSP, 1, 2);
+            g_svc->disp_fill_rect(20, y, 680, 29, sel ? th->sel_bg : th->card_bg);
+            g_svc->disp_draw_rect(20, y, 680, 29, sel ? th->sel_border : th->border);
+            g_svc->disp_draw_text_ex(30, y + 6, ritems[i], sel ? th->sel_fg : th->fg, LCOL_TRANSP, 1, 2);
         }
 
         g_svc->disp_fill_rect(20, 322, 680, 104, th->panel_bg);
         g_svc->disp_draw_rect(20, 322, 680, 104, th->border);
 
         char l1[96], l2[96], l3[96];
-        if (g_have_rec) {
-            snprintf(l1, sizeof(l1), "LAST REC: %s (drop=%u wait=%ums)",
-                     g_raw_rec.detail, (unsigned)g_raw_rec.frames_dropped,
-                     (unsigned)g_raw_rec.sd_wait_ms);
-        } else {
-            snprintf(l1, sizeof(l1), "V30 TIP : STREAM + LOG8_DPCM (2K OG 24p ~32MB/s) or BURST for 3K!");
-        }
+        snprintf(l1, sizeof(l1), "RECORD  : Home > Direct RAW Video (S5RAW 2, 12-bit lossless)");
         if (g_have_fmt) {
             snprintf(l2, sizeof(l2), "FMT TEST: %s", g_raw_fmt.detail);
         } else if (g_have_bench) {
@@ -646,7 +572,7 @@ static void wb_render(void)
                      (unsigned)(g_sd_bench.sweep_mbps_x10[2] / 10U), (unsigned)(g_sd_bench.sweep_mbps_x10[2] % 10U),
                      (unsigned)(g_sd_bench.sweep_mbps_x10[3] / 10U), (unsigned)(g_sd_bench.sweep_mbps_x10[3] % 10U));
         } else {
-            snprintf(l2, sizeof(l2), "FMT TEST: Run #4 to verify hw 12-bit packed SRO0_P2MCTL -> RAWFMT.TXT");
+            snprintf(l2, sizeof(l2), "FMT TEST: Run #1 to verify hw 12-bit packed SRO0_P2MCTL -> RAWFMT.TXT");
         }
         if (g_have_tap) {
             snprintf(l3, sizeof(l3), "G2 TAP  : %s", g_raw_tap.detail);
@@ -656,9 +582,9 @@ static void wb_render(void)
                      (unsigned)g_raw_sum.b2b_active_cnt,
                      g_raw_sum.first_active_name[0] ? g_raw_sum.first_active_name : "INLINE");
         } else {
-            snprintf(l3, sizeof(l3), "OUTPUTS : \\DATA\\RAWnnn.BIN + .TXT -> unpack with raw_lab.py unpack-clip");
+            snprintf(l3, sizeof(l3), "OUTPUTS : \\DATA\\RAWFMT.TXT, RAWTEST.BIN, SDBENCH.TXT, RAWPROBE.TXT");
         }
-        g_svc->disp_draw_text_ex(30, 332, l1, g_have_rec ? th->ok : th->accent, LCOL_TRANSP, 1, 2);
+        g_svc->disp_draw_text_ex(30, 332, l1, th->accent, LCOL_TRANSP, 1, 2);
         g_svc->disp_draw_text_ex(30, 362, l2, g_have_fmt ? th->ok : th->fg_dim, LCOL_TRANSP, 1, 2);
         g_svc->disp_draw_text_ex(30, 392, l3, (g_have_tap && g_raw_tap.captured) ? th->ok : th->fg_dim, LCOL_TRANSP, 1, 2);
     }
@@ -722,13 +648,13 @@ static bool wb_tick(void)
             case LBTN_UP:
                 g_show_sd_card = false;
                 if (g_tab == WB_TAB_WORKFLOW) g_menu_sel = (g_menu_sel + WB_ITEMS - 1) % WB_ITEMS;
-                else if (g_tab == WB_TAB_RAWLAB) g_raw_sel = (g_raw_sel + 5) % 6;
+                else if (g_tab == WB_TAB_RAWLAB) g_raw_sel = (g_raw_sel + WB_RAW_ITEMS - 1) % WB_RAW_ITEMS;
                 else if (g_tab == WB_TAB_DIFF && g_diff_scroll > 0) g_diff_scroll--;
                 break;
             case LBTN_DOWN:
                 g_show_sd_card = false;
                 if (g_tab == WB_TAB_WORKFLOW) g_menu_sel = (g_menu_sel + 1) % WB_ITEMS;
-                else if (g_tab == WB_TAB_RAWLAB) g_raw_sel = (g_raw_sel + 1) % 6;
+                else if (g_tab == WB_TAB_RAWLAB) g_raw_sel = (g_raw_sel + 1) % WB_RAW_ITEMS;
                 else if (g_tab == WB_TAB_DIFF) g_diff_scroll++;
                 break;
             case LBTN_PLAY:
@@ -738,11 +664,7 @@ static bool wb_tick(void)
                     g_filter = (wb_filter_t)(((int)g_filter + 1) % 3);
                     g_diff_scroll = 0;
                 } else if (g_tab == WB_TAB_RAWLAB) {
-                    if (g_raw_sel == 2) {
-                        g_rec_crop = (uint8_t)((g_rec_crop + 1U) % S5RV_CROP_COUNT);
-                    } else if (g_raw_sel == 5) {
-                        wb_do_raw_probe();
-                    }
+                    if (g_raw_sel == 2) wb_do_raw_probe();
                 }
                 break;
             case LBTN_SET:
@@ -760,12 +682,9 @@ static bool wb_tick(void)
                         return false;
                     }
                 } else if (g_tab == WB_TAB_RAWLAB) {
-                    if (g_raw_sel == 0) wb_do_raw_record();
-                    else if (g_raw_sel == 1) g_rec_mode  = (uint8_t)((g_rec_mode + 1U) % S5RV_REC_COUNT);
-                    else if (g_raw_sel == 2) g_rec_codec = (uint8_t)((g_rec_codec + 1U) % S5RV_CODEC_COUNT);
-                    else if (g_raw_sel == 3) wb_do_raw_fmt_probe();
-                    else if (g_raw_sel == 4) wb_do_raw_tap();
-                    else if (g_raw_sel == 5) wb_do_sd_bench();
+                    if (g_raw_sel == 0) wb_do_raw_fmt_probe();
+                    else if (g_raw_sel == 1) wb_do_raw_tap();
+                    else if (g_raw_sel == 2) wb_do_sd_bench();
                 }
                 break;
             case LBTN_Q:

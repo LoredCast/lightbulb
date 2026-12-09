@@ -44,7 +44,8 @@ void Progress(float fraction, ImVec2 size, const char* overlay = nullptr);
 bool BeginCard(const char* id, ImVec2 size = {0, 0}, bool highlight = false);
 void EndCard();
 bool SegmentedTabs(const char* id, const std::vector<const char*>& labels, int* current, float height, float gap = 0);
-bool Segmented(const char* id, const std::vector<const char*>& labels, int* current);
+// width: 0 = as wide as the labels, -1 = the full available width, > 0 = that width (segments share it).
+bool Segmented(const char* id, const std::vector<const char*>& labels, int* current, float width = 0);
 float RightAlign(float width);  // moves the cursor so `width` ends at the right edge
 
 // Vector icons, drawn with lines and shapes so they stay crisp at any scale.
@@ -59,7 +60,10 @@ void DrawIcon(ImDrawList* dl, Icon icon, ImVec2 c, float size, ImU32 color);
 bool IconButton(const char* id, Icon icon, const char* tooltip, float side = 0, bool active = false);
 // Accent-colored text button with a leading icon: the tertiary tier, for links like "Copy full hash".
 bool LinkButton(const char* label, Icon icon);
-// A small rounded status chip that never wraps.
+// Secondary-tier button with a leading icon, e.g. "Rescan" with the refresh arrow.
+bool IconTextButton(const char* label, Icon icon, float height = 0, bool enabled = true);
+float IconTextButtonWidth(const char* label);
+// Status text in its color (no chip behind it) that never wraps.
 void Pill(const char* text, ImU32 color);
 float PillWidth(const char* text);
 // A borderless list row with a chevron that opens and closes a section. True while open.

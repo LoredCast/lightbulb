@@ -60,6 +60,7 @@ Settings Settings::load() {
     s.raw_export_dng_lj92 = j.value("raw_export_dng_lj92", true);
     s.raw_export_iso = std::clamp(j.value("raw_export_iso", 0), 0, 409600);
     s.raw_export_antialias = std::clamp(j.value("raw_export_antialias", 0), 0, 2);
+    s.raw_export_folder = j.value("raw_export_folder", std::string("{clip}_CinemaDNG"));
     s.raw_deband = j.value("raw_deband", true);
     s.show_stability_testing = j.value("show_stability_testing", false);
   } catch (const std::exception& e) {
@@ -74,7 +75,7 @@ Status Settings::save() const {
          {"last_sd", last_sd},           {"patch_selection", patch_selection}, {"ui_scale", ui_scale}, {"auto_update", auto_update}, {"accent_kelvin", accent_kelvin},
          {"raw_export_audio", raw_export_audio}, {"raw_export_fill_gaps", raw_export_fill_gaps},
          {"raw_export_dng_bits", raw_export_dng_bits}, {"raw_export_dng_lj92", raw_export_dng_lj92}, {"raw_export_iso", raw_export_iso},
-         {"raw_export_antialias", raw_export_antialias},
+         {"raw_export_antialias", raw_export_antialias}, {"raw_export_folder", raw_export_folder},
          {"raw_deband", raw_deband},
          {"show_stability_testing", show_stability_testing}};
   std::error_code ec;

@@ -111,7 +111,12 @@ void App::draw_update_bar() {
                     ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
   std::string v = releases_.studio ? releases_.studio->version : "";
   bool installing = app_update_ == AppUpdate::Installing, ready = app_update_ == AppUpdate::Ready;
-  std::string text = installing ? "Updating to " + v : ready ? "Version " + v + " is installed" : "Version " + v + " is available";
+#ifdef _WIN32
+  const char* ready_text = " is downloaded";  // the setup installs it after Studio closes
+#else
+  const char* ready_text = " is installed";
+#endif
+  std::string text = installing ? "Updating to " + v : ready ? "Version " + v + ready_text : "Version " + v + " is available";
   ImGui::AlignTextToFramePadding();
   if (installing) {
     Spinner(7);
@@ -119,7 +124,11 @@ void App::draw_update_bar() {
   }
   ImGui::TextUnformatted(text.c_str());
 #ifdef LB_SELF_UPDATE
+#ifdef _WIN32
+  const char* action = ready ? "Install and restart" : "Update";
+#else
   const char* action = ready ? "Restart now" : "Update";
+#endif
 #else
   const char* action = "Open download page";
 #endif

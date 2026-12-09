@@ -623,6 +623,7 @@ Result<std::unique_ptr<RawFileReader>> RawFileReader::open(const fs::path& p) {
     if (::fstat(fd, &fs_st) == 0 && fs_st.st_size > 0) size = static_cast<uint64_t>(fs_st.st_size);
     return std::unique_ptr<RawFileReader>(std::make_unique<FdReader>(fd, size));
 #else
+    (void)b;
     return err("Card backends are not supported here");
 #endif
   }
@@ -2101,6 +2102,33 @@ Status write_bytes(const fs::path& p, const std::vector<uint8_t>& bytes) {
 }
 }  // namespace
 
+std::string cinemadng_folder_name(const std::string& tmpl, const std::string& clip_stem) {
+  std::string t = tmpl.empty() ? std::string("{clip}_CinemaDNG") : tmpl;
+  std::string out;
+  for (size_t i = 0; i < t.size();) {
+    if (t.compare(i, 6, "{clip}") == 0) {
+      out += clip_stem;
+      i += 6;
+      continue;
+    }
+    unsigned char ch = static_cast<unsigned char>(t[i++]);
+    bool bad = ch < 32 || std::strchr("<>:\"/\\|?*", ch) != nullptr;
+    out += bad ? '_' : static_cast<char>(ch);
+  }
+  while (!out.empty() && (out.back() == ' ' || out.back() == '.')) out.pop_back();  // Windows drops them
+  size_t lead = out.find_first_not_of(' ');
+  out = lead == std::string::npos ? std::string() : out.substr(lead);
+  if (out.empty()) out = clip_stem + "_CinemaDNG";
+  return out;
+}
+
+fs::path unused_folder(const fs::path& parent, const std::string& name) {
+  std::error_code ec;
+  fs::path p = parent / name;
+  for (int n = 2; fs::exists(p, ec) && n < 10000; ++n) p = parent / (name + "_" + std::to_string(n));
+  return p;
+}
+
 Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
                                                  const fs::path& out_parent_dir,
                                                  const Progress& progress,
@@ -2121,7 +2149,9 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
   int32_t use_fps_den = (opt.fps_num > 0 && opt.fps_den > 0) ? opt.fps_den : info->fps_den;
 
   const bool to_card = card_backend(out_parent_dir) != nullptr;
-  fs::path seq_dir = out_parent_dir / (info->stem + "_CinemaDNG");
+  const std::string folder = cinemadng_folder_name(opt.folder_name, info->stem);
+  // Card-backed folders (Android Downloads) cannot be looked into: those keep the plain name.
+  fs::path seq_dir = opt.new_folder_if_exists && !to_card ? unused_folder(out_parent_dir, folder) : out_parent_dir / folder;
   std::error_code ec;
   if (!to_card) {
     fs::create_directories(seq_dir, ec);

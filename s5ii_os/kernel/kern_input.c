@@ -16,8 +16,24 @@ static volatile uint32_t  g_ev_head = 0;
 static volatile uint32_t  g_ev_tail = 0;
 
 static uint32_t g_held_mask        = 0;
-static uint32_t g_prev_b0          = 0;
-static uint32_t g_prev_b2          = 0;
+
+/* The REC button: a bit in one of the three k19 button banks. Bank 0 bit 0x800 is the old guess;
+ * Settings > REC Button learns the real one (kern_input_learn_rec_*), kept in BULBCFG.TXT. */
+static volatile uint8_t  g_rec_bank = 0U;
+static volatile uint32_t g_rec_mask = 0x00000800U;
+static bool              g_rec_prev = false;
+
+/* REC learning: the first bit that turns on in any bank (compared with the banks at start). */
+static volatile uint8_t  g_learn_state = 0U;   /* 0 off, 1 waiting, 2 found */
+static uint32_t          g_learn_base[3];
+static uint8_t           g_learn_bank  = 0U;
+static uint32_t          g_learn_mask  = 0U;
+
+/* Other TSK4302 messages counted while learning, in case REC is not a k19 bank bit. */
+#define CENSUS_CAP 16U
+static volatile uint32_t g_census_on = 0U;
+static lantern_input_census_t g_census[CENSUS_CAP];
+static volatile uint32_t g_census_n = 0U;
 static uint32_t g_q_press_start_ms = 0;
 static bool     g_q_held           = false;
 static bool     g_chord_latched    = false;
@@ -74,6 +90,267 @@ static void push_ev(lantern_btn_t btn, bool pressed, uint32_t now_ms)
     g_ev_head++;
 }
 
+/* ---------- Bank processing shared by the camera hook and the host tests ---------- */
+
+/* Bits that already have a job, never learned as REC. */
+#define KNOWN_B0 0x0000237FU  /* arrows, SET, PLAY, DISP, shutter half/full, Q */
+#define KNOWN_B2 0x0040001FU  /* joystick, AF-ON */
+
+static volatile uint32_t g_bank_now[3];   /* latest k19 banks, written per packet */
+static uint32_t          g_prev_banks[3];
+
+static bool toggle_active(uint32_t b0, uint32_t b2, uint32_t *hold_ms)
+{
+    switch (g_toggle_mode) {
+        case LTOGGLE_AFON_HOLD: *hold_ms = 500U; return (b2 & 0x00400000U) != 0U;
+        case LTOGGLE_DISP_Q:    *hold_ms = 0U;   return (b0 & 0x00002040U) == 0x00002040U;
+        case LTOGGLE_Q_HOLD:    *hold_ms = 600U; return (b0 & 0x00002000U) != 0U;
+        case LTOGGLE_DISP_HOLD: *hold_ms = 600U; return (b0 & 0x00000040U) != 0U;
+        case LTOGGLE_AFON_DISP: *hold_ms = 0U;
+            return ((b0 & 0x00000040U) != 0U) && ((b2 & 0x00400000U) != 0U);
+        case LTOGGLE_PLAY_HOLD: *hold_ms = 600U; return (b0 & 0x00000020U) != 0U;
+        case LTOGGLE_SET_HOLD:  *hold_ms = 600U; return (b0 & 0x00000010U) != 0U;
+        default:                *hold_ms = 0U;   return false;
+    }
+}
+
+/* Runs on every k19 packet (in the button task) and on every main-loop poll. The press time
+ * comes from the packet, so a hold is measured right even while the main loop is busy (SD
+ * writes, a RAW take), and a hold that ended while it was busy still counts on release. */
+static void poll_toggle_hotkey(uint32_t b0, uint32_t b2, uint32_t now_ms)
+{
+    uint32_t hold_ms = 0;
+    bool active = toggle_active(b0, b2, &hold_ms);
+
+    if (!active) {
+        if (g_tog_held && !g_tog_latched && hold_ms > 0U &&
+            (now_ms - g_tog_press_start_ms) >= hold_ms)
+            g_toggle_os = true;
+        g_tog_held    = false;
+        g_tog_latched = false;
+        return;
+    }
+    if (g_tog_latched)
+        return;
+    if (!g_tog_held) {
+        g_tog_held           = true;
+        g_tog_press_start_ms = now_ms;
+    }
+    if (hold_ms == 0U || (now_ms - g_tog_press_start_ms) >= hold_ms) {
+        g_tog_latched = true;
+        g_toggle_os   = true;
+    }
+}
+
+static void learn_note(const uint32_t cur[3])
+{
+    if (g_learn_state == 1U) {           /* waiting for a new bit */
+        static const uint32_t known[3] = { KNOWN_B0, 0U, KNOWN_B2 };
+        for (uint32_t b = 0; b < 3U; b++) {
+            uint32_t fresh = cur[b] & ~g_learn_base[b] & ~known[b];
+            g_learn_base[b] &= cur[b];   /* a released bit may be learned when pressed again */
+            if (fresh && g_learn_state == 1U) {
+                g_learn_bank  = (uint8_t)b;
+                g_learn_mask  = fresh & (0U - fresh);   /* lowest new bit */
+                g_learn_state = 3U;
+            }
+        }
+    } else if (g_learn_state == 3U) {    /* candidate held: a button, not a switch, releases */
+        if ((cur[g_learn_bank] & g_learn_mask) == 0U)
+            g_learn_state = 2U;
+    }
+}
+
+static void banks_note(const uint32_t cur[3], uint32_t now_ms)
+{
+    g_bank_now[0] = cur[0];
+    g_bank_now[1] = cur[1];
+    g_bank_now[2] = cur[2];
+    poll_toggle_hotkey(cur[0], cur[2], now_ms);
+    if (g_learn_state != 0U)
+        learn_note(cur);
+}
+
+static void process_banks(uint32_t now_ms)
+{
+    uint32_t b0 = g_bank_now[0], b1 = g_bank_now[1], b2 = g_bank_now[2];
+
+    /* Always evaluate the OS toggle (works both VISIBLE and HIDDEN) */
+    poll_toggle_hotkey(b0, b2, now_ms);
+
+    bool rec_now = ((g_rec_bank == 0U ? b0 : g_rec_bank == 1U ? b1 : b2) & g_rec_mask) != 0U;
+
+    /* When OS is hidden (Camera Passthrough Mode), do NOT queue camera presses into
+     * Lightbulb OS's UI queue; just keep prev masks synced. */
+    if (!kern_os_is_visible()) {
+        g_prev_banks[0] = b0; g_prev_banks[1] = b1; g_prev_banks[2] = b2;
+        g_rec_prev = rec_now;
+        return;
+    }
+
+    /* Reserved Home chord #1: simultaneous DISP (0x40) + Q (0x2000) */
+    bool allow_dispq = (g_chord_mode == LCHORD_BOTH || g_chord_mode == LCHORD_DISPQ_ONLY) &&
+                       (g_toggle_mode != LTOGGLE_DISP_Q);
+    bool allow_qhold = (g_chord_mode == LCHORD_BOTH || g_chord_mode == LCHORD_QHOLD_ONLY) &&
+                       (g_toggle_mode != LTOGGLE_Q_HOLD);
+
+    bool disp_q = allow_dispq && ((b0 & 0x2040U) == 0x2040U);
+    if (disp_q && !g_chord_latched) {
+        g_chord_latched = true;
+        g_home_chord    = true;
+    } else if (!disp_q && !(b0 & 0x2000U)) {
+        g_chord_latched = false;
+    }
+
+    /* Reserved Home chord #2: Q held continuously >= 1200 ms */
+    bool q_now = allow_qhold && ((b0 & 0x2000U) != 0);
+    if (q_now && !g_q_held) {
+        g_q_held = true;
+        g_q_press_start_ms = now_ms;
+    } else if (!q_now) {
+        g_q_held = false;
+    } else if (g_q_held && !g_chord_latched && (now_ms - g_q_press_start_ms) >= 1200U) {
+        g_chord_latched = true;
+        g_home_chord    = true;
+    }
+
+    static const struct { uint32_t mask; lantern_btn_t btn; } b0_map[] = {
+        { 0x00000001U, LBTN_LEFT    },
+        { 0x00000002U, LBTN_RIGHT   },
+        { 0x00000004U, LBTN_UP      },
+        { 0x00000008U, LBTN_DOWN    },
+        { 0x00000010U, LBTN_SET     },
+        { 0x00000020U, LBTN_PLAY    },
+        { 0x00000040U, LBTN_DISP    },
+        { 0x00002000U, LBTN_Q       },
+    };
+    uint32_t diff0 = b0 ^ g_prev_banks[0];
+    if (diff0) {
+        for (size_t i = 0; i < sizeof(b0_map) / sizeof(b0_map[0]); i++) {
+            if (diff0 & b0_map[i].mask)
+                push_ev(b0_map[i].btn, (b0 & b0_map[i].mask) != 0, now_ms);
+        }
+        bool shut_old = (g_prev_banks[0] & 0x00000300U) != 0;
+        bool shut_new = (b0 & 0x00000300U) != 0;
+        if (shut_old != shut_new)
+            push_ev(LBTN_SHUTTER, shut_new, now_ms);
+    }
+
+    static const struct { uint32_t mask; lantern_btn_t btn; } b2_map[] = {
+        { 0x00000001U, LBTN_LEFT      },
+        { 0x00000002U, LBTN_RIGHT     },
+        { 0x00000004U, LBTN_UP        },
+        { 0x00000008U, LBTN_DOWN      },
+        { 0x00000010U, LBTN_JOY_PRESS },
+        { 0x00400000U, LBTN_AFON      },
+    };
+    uint32_t diff2 = b2 ^ g_prev_banks[2];
+    if (diff2) {
+        for (size_t i = 0; i < sizeof(b2_map) / sizeof(b2_map[0]); i++) {
+            if (diff2 & b2_map[i].mask)
+                push_ev(b2_map[i].btn, (b2 & b2_map[i].mask) != 0, now_ms);
+        }
+    }
+
+    /* REC: the learned bit (bank 0 bit 0x800 until learned); quiet while learning */
+    if (rec_now != g_rec_prev && g_learn_state == 0U)
+        push_ev(LBTN_REC, rec_now, now_ms);
+    g_rec_prev = rec_now;
+
+    g_prev_banks[0] = b0; g_prev_banks[1] = b1; g_prev_banks[2] = b2;
+}
+
+__attribute__((unused)) static void census_note(uint32_t src, uint32_t event_id)
+{
+    uint32_t n = g_census_n;
+    for (uint32_t i = 0; i < n; i++) {
+        if (g_census[i].src == src && g_census[i].event_id == event_id) {
+            g_census[i].count++;
+            return;
+        }
+    }
+    if (n < CENSUS_CAP) {
+        g_census[n].src      = src;
+        g_census[n].event_id = event_id;
+        g_census[n].count    = 1U;
+        __asm__ volatile("" ::: "memory");
+        g_census_n = n + 1U;
+    }
+}
+
+static void input_reset_shared(void)
+{
+    for (int i = 0; i < 3; i++) { g_bank_now[i] = 0; g_prev_banks[i] = 0; }
+    g_rec_prev = false;
+    g_learn_state = 0U;
+    g_census_on = 0U;
+}
+
+void kern_input_raw_banks(uint32_t out[3])
+{
+    if (!out) return;
+    out[0] = g_bank_now[0]; out[1] = g_bank_now[1]; out[2] = g_bank_now[2];
+}
+
+int kern_input_set_rec_button(uint8_t bank, uint32_t mask)
+{
+    static const uint32_t known[3] = { KNOWN_B0, 0U, KNOWN_B2 };
+    if (bank > 2U || mask == 0U || (mask & (mask - 1U)) != 0U || (mask & known[bank]))
+        return -1;
+    g_rec_bank = bank;
+    g_rec_mask = mask;
+    g_rec_prev = false;
+    return 0;
+}
+
+void kern_input_get_rec_button(uint8_t *bank, uint32_t *mask)
+{
+    if (bank) *bank = g_rec_bank;
+    if (mask) *mask = g_rec_mask;
+}
+
+void kern_input_learn_rec_start(void)
+{
+    g_learn_base[0] = g_bank_now[0];
+    g_learn_base[1] = g_bank_now[1];
+    g_learn_base[2] = g_bank_now[2];
+    g_learn_mask  = 0U;
+    g_learn_bank  = 0U;
+    g_census_n    = 0U;
+    g_census_on   = 1U;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    g_learn_state = 1U;
+}
+
+int kern_input_learn_rec_state(uint8_t *bank, uint32_t *mask)
+{
+    uint8_t st = g_learn_state;
+    if (st == 2U) {
+        if (bank) *bank = g_learn_bank;
+        if (mask) *mask = g_learn_mask;
+        return 2;
+    }
+    return st == 0U ? 0 : 1;
+}
+
+void kern_input_learn_rec_stop(void)
+{
+    g_learn_state = 0U;
+    g_census_on   = 0U;
+    g_rec_prev    = ((g_rec_bank == 0U ? g_bank_now[0] : g_rec_bank == 1U ? g_bank_now[1]
+                                                                          : g_bank_now[2]) & g_rec_mask) != 0U;
+}
+
+uint32_t kern_input_census(lantern_input_census_t *out, uint32_t cap)
+{
+    uint32_t n = g_census_n;
+    if (out) {
+        for (uint32_t i = 0; i < n && i < cap; i++)
+            out[i] = g_census[i];
+    }
+    return n;
+}
+
 #ifndef LANTERN_HOST_TEST
 
 typedef uint32_t (*tsk4302_prefilter_fn)(const uint32_t *msg);
@@ -83,6 +360,7 @@ static volatile uint32_t g_hook_active   = 0;
 static volatile uint32_t g_suppress_ui   = 1;
 static volatile int32_t  g_in_hook       = 0;
 static volatile uint32_t g_cam_b0_held   = 0;
+static volatile uint32_t g_cam_b1_held   = 0;
 static volatile uint32_t g_cam_b2_held   = 0;
 static volatile uint32_t g_k19_hits      = 0;
 static volatile uint32_t g_suppressed    = 0;
@@ -107,22 +385,32 @@ static uint32_t lantern_tsk4302_hook(const uint32_t *msg)
             param >= 0x100000000UL && param < 0x1E0000000UL && (param & 3UL) == 0) {
             p = (volatile uint32_t *)(uintptr_t)param;
             uint32_t b0_held = p[0], b0_press = p[1], b0_rel = p[3];
+            uint32_t b1_held = p[4], b1_press = p[5], b1_rel = p[7];
             uint32_t b2_held = p[8], b2_press = p[9], b2_rel = p[11];
 
             uint32_t cur_b0 = (b0_held | b0_press) & ~b0_rel;
+            uint32_t cur_b1 = (b1_held | b1_press) & ~b1_rel;
             uint32_t cur_b2 = (b2_held | b2_press) & ~b2_rel;
             g_cam_b0_held = cur_b0;
+            g_cam_b1_held = cur_b1;
             g_cam_b2_held = cur_b2;
+            const uint32_t cur[3] = { cur_b0, cur_b1, cur_b2 };
+            banks_note(cur, kern_time_ms());
             __asm__ volatile("dmb ishst" ::: "memory");
             __atomic_fetch_add(&g_k19_hits, 1, __ATOMIC_RELAXED);
             is_k19 = true;
 
             if (g_suppress_ui) {
-                /* Suppress UI button banks 0 (p[0..3]) & 2 (p[8..11]) only;
-                 * leave bank 1 (p[4..7], dials/switches) untouched. */
+                /* Suppress UI button banks 0 (p[0..3]) & 2 (p[8..11]); bank 1 (p[4..7], dials and
+                 * switches) only loses the REC bit when REC was learned there. */
                 for (int i = 0; i < 4; i++) {
                     saved[i] = p[i];
                     p[i] = 0;
+                }
+                uint32_t keep1 = (g_rec_bank == 1U) ? ~g_rec_mask : 0xFFFFFFFFU;
+                for (int i = 4; i < 8; i++) {
+                    saved[i] = p[i];
+                    p[i] = saved[i] & keep1;
                 }
                 for (int i = 8; i < 12; i++) {
                     saved[i] = p[i];
@@ -131,6 +419,8 @@ static uint32_t lantern_tsk4302_hook(const uint32_t *msg)
                 __asm__ volatile("dmb ishst" ::: "memory");
                 zeroed = true;
             }
+        } else if (g_census_on) {
+            census_note(src_tsk, event_id);
         }
     }
 
@@ -144,9 +434,7 @@ static uint32_t lantern_tsk4302_hook(const uint32_t *msg)
     }
 
     if (zeroed) {
-        for (int i = 0; i < 4; i++)
-            p[i] = saved[i];
-        for (int i = 8; i < 12; i++)
+        for (int i = 0; i < 12; i++)
             p[i] = saved[i];
         __asm__ volatile("dmb ishst" ::: "memory");
         __atomic_fetch_add(&g_suppressed, 1, __ATOMIC_RELAXED);
@@ -163,8 +451,7 @@ void kern_input_init(uint64_t param0)
     g_ev_head          = 0;
     g_ev_tail          = 0;
     g_held_mask        = 0;
-    g_prev_b0          = 0;
-    g_prev_b2          = 0;
+    input_reset_shared();
     g_q_press_start_ms = 0;
     g_q_held           = false;
     g_chord_latched    = false;
@@ -193,6 +480,7 @@ void kern_input_init(uint64_t param0)
     }
 
     g_cam_b0_held = 0;
+    g_cam_b1_held = 0;
     g_cam_b2_held = 0;
     g_k19_hits    = 0;
     g_suppressed  = 0;
@@ -285,151 +573,12 @@ bool kern_input_get_suppress(void)
     return __atomic_load_n(&g_suppress_ui, __ATOMIC_ACQUIRE) != 0U;
 }
 
-static void poll_toggle_hotkey(uint32_t b0, uint32_t b2, uint32_t now_ms)
-{
-    bool active = false;
-    uint32_t hold_ms = 0;
-    switch (g_toggle_mode) {
-        case LTOGGLE_AFON_HOLD:
-            active  = (b2 & 0x00400000U) != 0U; /* AF-ON (dedicated thumb button) */
-            hold_ms = 500U;
-            break;
-        case LTOGGLE_DISP_Q:
-            active  = (b0 & 0x00002040U) == 0x00002040U; /* DISP + Q */
-            hold_ms = 0U;
-            break;
-        case LTOGGLE_Q_HOLD:
-            active  = (b0 & 0x00002000U) != 0U; /* Q */
-            hold_ms = 600U;
-            break;
-        case LTOGGLE_DISP_HOLD:
-            active  = (b0 & 0x00000040U) != 0U; /* DISP */
-            hold_ms = 600U;
-            break;
-        case LTOGGLE_AFON_DISP:
-            active  = ((b0 & 0x00000040U) != 0U) && ((b2 & 0x00400000U) != 0U); /* AF-ON + DISP */
-            hold_ms = 0U;
-            break;
-        case LTOGGLE_PLAY_HOLD:
-            active  = (b0 & 0x00000020U) != 0U; /* PLAY */
-            hold_ms = 600U;
-            break;
-        case LTOGGLE_SET_HOLD:
-            active  = (b0 & 0x00000010U) != 0U; /* MENU/SET */
-            hold_ms = 600U;
-            break;
-        default:
-            return;
-    }
-
-    if (!active) {
-        g_tog_held    = false;
-        g_tog_latched = false;
-        return;
-    }
-    if (g_tog_latched)
-        return;
-
-    if (hold_ms == 0U) {
-        g_tog_latched = true;
-        g_toggle_os   = true;
-    } else {
-        if (!g_tog_held) {
-            g_tog_held           = true;
-            g_tog_press_start_ms = now_ms;
-        } else if ((now_ms - g_tog_press_start_ms) >= hold_ms) {
-            g_tog_latched = true;
-            g_toggle_os   = true;
-        }
-    }
-}
-
 void kern_input_poll_hw(void)
 {
     if (!g_hooked)
         return;
     __asm__ volatile("dmb ishld" ::: "memory");
-    uint32_t b0 = g_cam_b0_held;
-    uint32_t b2 = g_cam_b2_held;
-    uint32_t now_ms = kern_time_ms();
-
-    /* Always evaluate the customizable OS Toggle Hotkey (works both VISIBLE & HIDDEN!) */
-    poll_toggle_hotkey(b0, b2, now_ms);
-
-    /* When OS is hidden (Camera Passthrough Mode), do NOT queue normal camera
-     * presses into Lightbulb OS's UI queue; just keep prev masks synced. */
-    if (!kern_os_is_visible()) {
-        g_prev_b0 = b0;
-        g_prev_b2 = b2;
-        return;
-    }
-
-    /* Reserved Home chord #1: simultaneous DISP (0x40) + Q (0x2000) */
-    bool allow_dispq = (g_chord_mode == LCHORD_BOTH || g_chord_mode == LCHORD_DISPQ_ONLY) &&
-                       (g_toggle_mode != LTOGGLE_DISP_Q);
-    bool allow_qhold = (g_chord_mode == LCHORD_BOTH || g_chord_mode == LCHORD_QHOLD_ONLY) &&
-                       (g_toggle_mode != LTOGGLE_Q_HOLD);
-
-    bool disp_q = allow_dispq && ((b0 & 0x2040U) == 0x2040U);
-    if (disp_q && !g_chord_latched) {
-        g_chord_latched = true;
-        g_home_chord    = true;
-    } else if (!disp_q && !(b0 & 0x2000U)) {
-        g_chord_latched = false;
-    }
-
-    /* Reserved Home chord #2: Q held continuously >= 1200 ms */
-    bool q_now = allow_qhold && ((b0 & 0x2000U) != 0);
-    if (q_now && !g_q_held) {
-        g_q_held = true;
-        g_q_press_start_ms = now_ms;
-    } else if (!q_now) {
-        g_q_held = false;
-    } else if (g_q_held && !g_chord_latched && (now_ms - g_q_press_start_ms) >= 1200U) {
-        g_chord_latched = true;
-        g_home_chord    = true;
-    }
-
-    static const struct { uint32_t mask; lantern_btn_t btn; } b0_map[] = {
-        { 0x00000001U, LBTN_LEFT    },
-        { 0x00000002U, LBTN_RIGHT   },
-        { 0x00000004U, LBTN_UP      },
-        { 0x00000008U, LBTN_DOWN    },
-        { 0x00000010U, LBTN_SET     },
-        { 0x00000020U, LBTN_PLAY    },
-        { 0x00000040U, LBTN_DISP    },
-        { 0x00000800U, LBTN_REC     },
-        { 0x00002000U, LBTN_Q       },
-    };
-    uint32_t diff0 = b0 ^ g_prev_b0;
-    if (diff0) {
-        for (size_t i = 0; i < sizeof(b0_map) / sizeof(b0_map[0]); i++) {
-            if (diff0 & b0_map[i].mask)
-                push_ev(b0_map[i].btn, (b0 & b0_map[i].mask) != 0, now_ms);
-        }
-        bool shut_old = (g_prev_b0 & 0x00000300U) != 0;
-        bool shut_new = (b0 & 0x00000300U) != 0;
-        if (shut_old != shut_new)
-            push_ev(LBTN_SHUTTER, shut_new, now_ms);
-        g_prev_b0 = b0;
-    }
-
-    static const struct { uint32_t mask; lantern_btn_t btn; } b2_map[] = {
-        { 0x00000001U, LBTN_LEFT      },
-        { 0x00000002U, LBTN_RIGHT     },
-        { 0x00000004U, LBTN_UP        },
-        { 0x00000008U, LBTN_DOWN      },
-        { 0x00000010U, LBTN_JOY_PRESS },
-        { 0x00400000U, LBTN_AFON      },
-    };
-    uint32_t diff2 = b2 ^ g_prev_b2;
-    if (diff2) {
-        for (size_t i = 0; i < sizeof(b2_map) / sizeof(b2_map[0]); i++) {
-            if (diff2 & b2_map[i].mask)
-                push_ev(b2_map[i].btn, (b2 & b2_map[i].mask) != 0, now_ms);
-        }
-        g_prev_b2 = b2;
-    }
+    process_banks(kern_time_ms());
 }
 
 bool kern_input_is_hooked(void) { return g_hooked; }
@@ -452,13 +601,21 @@ void kern_input_init(uint64_t param0)
     g_tog_latched   = false;
     g_host_hooked   = true;
     g_host_btn_boot = false;
+    input_reset_shared();
     g_host_suppress = (param0 & LANTERN_PARAM_NO_SUPPRESS) ? false : true;
 }
 
 void kern_input_shutdown(bool is_bg_task) { (void)is_bg_task; g_host_hooked = false; g_host_btn_boot = false; }
 void kern_input_install_btn_boot_hook(void) { g_host_btn_boot = false; }
 bool kern_input_btn_boot_hook_armed(void) { return g_host_btn_boot; }
-void kern_input_poll_hw(void) {}
+void kern_input_poll_hw(void) { process_banks(kern_time_ms()); }
+
+/* Host tests: what the TSK4302 hook would see in one k19 packet. */
+void kern_input_host_banks(uint32_t b0, uint32_t b1, uint32_t b2)
+{
+    const uint32_t cur[3] = { b0, b1, b2 };
+    banks_note(cur, kern_time_ms());
+}
 bool kern_input_is_hooked(void) { return g_host_hooked; }
 void kern_input_set_suppress(bool suppress) { g_host_suppress = suppress; }
 bool kern_input_get_suppress(void) { return g_host_suppress; }

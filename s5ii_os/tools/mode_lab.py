@@ -563,7 +563,7 @@ def _desc_dim_ops(
         {"kind": "dram32", "addr": desc_va + 0x4C, "val": mbs},
     ]
     if bitrate_mbps is not None:
-        bps = bitrate_mbps * 1_000_000
+        bps = bitrate_mbps * 960_000   # stock: 150 -> 144,000,000 (rate-control target 96% of nominal)
         kbps = bitrate_mbps * 1_000
         ops.append({"kind": "dram32", "addr": desc_va + 0x2C, "val": bps})
         ops.append({"kind": "dram32", "addr": desc_va + 0x30, "val": kbps})
@@ -662,6 +662,83 @@ def _fhd_scaler_and_tile_ops(w: int, h: int, lv_h: Optional[int] = None) -> List
     return ops
 
 
+# Slice table [slices, CTU rows per slice...] of the 4K 59.94p 3-slice tile entry: 3 slices of 2 rows
+SLICES_3X2_VA = 0x11DBF6F5E
+
+# Gaia HEVC rate-control tables (1868 B each, cb6f980) exclusively used by FHD_HFR_WIRED_DESCS
+# (verified bijection across all RCP ranges: zero non-FHD-HFR callers share these four tables).
+# +0x728 (u16): RC pipe rows (stock 2; loaded into rc_ctx+0x1fb8/+0x1f64 at 0x11F4D86EC/0x11F4E1250).
+# +0x72C..+0x740 (u32[6]): per-pipe (w, h) (stock 1920, 544, 1920, 544, 0, 0).
+# Gaia RC computes per-pipe bit caps and MB counts from these fields (0x11F4D8A9C, 0x11F4D974C):
+# leaving +0x728=2 starves pipe 2 to 0 bits; leaving 1920x544 under-counts MBs on wider 2-pipe HFR modes.
+FHD_HFR_RC_TABLES = (
+    0x11DCA6ADC,  # rcp 0x10ff (FHD 119.88p), 0x1100, 0x10c4
+    0x11DCA8F58,  # rcp 0x10fe (FHD 120.00p), 0x10c3
+    0x11DCA9DF0,  # rcp 0x105a (FHD 100.00p)
+    0x11DCA7974,  # rcp 0x105b (FHD 100p alt)
+)
+
+
+def _fhd_hfr_rc_ops(w: int, h: int, pipes: int = 2) -> List[Dict[str, Any]]:
+    """Sync the 4 FHD HFR Gaia HEVC rate-control tables (+0x728 pipe count, +0x72C..+0x740 pipe dims)."""
+    ops: List[Dict[str, Any]] = []
+    if pipes == 3:
+        rows6 = _balanced_ctu_rows(h, 6)
+        s0_h = sum(rows6[1:3]) * 32
+        s1_h = sum(rows6[3:5]) * 32
+        s2_h = h - s0_h - s1_h
+        fields = [
+            (0x728, 2, 3),
+            (0x72C, 1920, w), (0x730, 544, s0_h),
+            (0x734, 1920, w), (0x738, 544, s1_h),
+            (0x73C, 0, w), (0x740, 0, s2_h),
+        ]
+    else:
+        rows4 = _balanced_ctu_rows(h, 4)
+        s0_h = sum(rows4[1:3]) * 32
+        s1_h = h - s0_h
+        fields = [
+            (0x72C, 1920, w), (0x730, 544, s0_h),
+            (0x734, 1920, w), (0x738, 544, s1_h),
+        ]
+    for rc in FHD_HFR_RC_TABLES:
+        for off, stock, val in fields:
+            if val != stock:
+                ops.append({"kind": "dram32", "addr": rc + off, "stock": stock, "val": val})
+    return ops
+
+
+def _fhd_hfr_3pipe_ops(w: int, h: int) -> List[Dict[str, Any]]:
+    """Full HD 100/120p encoding over 3 pipes instead of 2, laid out like 4K 59.94p 3-sl.
+
+    Descriptor: +0x00 400 -> 600, +0x3C slices 2 -> 3, then per slice its macroblock rows and first
+    macroblock (+0x40/+0x48/+0x50 rows, +0x4C/+0x54 starts). The two 2-slice FHD tile entries get
+    6 CTU rows, the [3, 2, 2] slice table and three slice rects; the middle one borders both others.
+    The 4 FHD HFR Gaia RC tables get +0x728 = 3 and per-pipe (w, h) so pipe 2 gets its bit budget."""
+    mb_w, mb_h = w >> 4, (h + 15) >> 4
+    s = mb_h // 3
+    ops: List[Dict[str, Any]] = []
+    for d, _sl, _hs, _co in FHD_HFR_WIRED_DESCS:
+        ops += [
+            {"kind": "dram32", "addr": d + 0x00, "stock": 0x190, "val": 0x258},
+            {"kind": "dram32", "addr": d + 0x3C, "val": 3},
+            {"kind": "dram32", "addr": d + 0x40, "val": s},
+            {"kind": "dram32", "addr": d + 0x48, "val": s},
+            {"kind": "dram32", "addr": d + 0x4C, "val": mb_w * s},
+            {"kind": "dram32", "addr": d + 0x50, "val": mb_h - 2 * s},
+            {"kind": "dram32", "addr": d + 0x54, "val": 2 * mb_w * s},
+        ]
+    for entry in (TILE_FHD_1T_4RB_ENTRY, TILE_FHD_1T_4RD_ENTRY):
+        ops += _tile1_3sl_ops(entry, TILE_FHD_1T_2SL_RECTS, TILE_FHD_1T_WH, w, h, ROM_SLOT_FHD_ROWS4)
+        ops += _ptr64_ops(entry + 0x28, SLICES_3X2_VA)
+    ops += [
+        {"kind": "dram32", "addr": TILE_FHD_1T_2SL_RECTS + 0x30, "val": 2},  # slice 1 has one below
+        {"kind": "dram32", "addr": TILE_FHD_1T_2SL_RECTS + 0x5C, "val": 2},  # slice 2 has one above
+    ]
+    ops += _fhd_hfr_rc_ops(w, h, pipes=3)
+    return ops
+
+
 def _timing_row_ops(row_va: int, drv: int, fps100: int, timing_va: int) -> List[Dict[str, Any]]:
     return [
         {"kind": "dram32", "addr": row_va, "val": drv},
@@ -729,6 +806,74 @@ def menu_rows(m: Dict[str, Any]) -> List[List[int]]:
     for f in ("ntsc", "pal", "24"):
         shown = (both if f != "24" else []) + g(f"append_{f}")
         out += [shown, shown + g(f"append_wl_{f}")]
+    return out
+
+
+# Entries modes add to the MOV list -> (encoder settings, menu text) in memory
+APPEND_ENTRIES = {
+    0x94: (0x11DC3A588, 0x11F2007A0), 0xA6: (0x11DC3A4C8, 0x11F2007A0), 0xB8: (0x11DC35EA8, 0x11F200830),
+    0xCD: (0x11DC35DE8, 0x11F200830), 0xB5: (0x11DC373A8, 0x11F2004A0), 0xB6: (0x11DC368C8, 0x11F200560),
+    0xDB: (0x11DC31708, 0x11F2006E0), 0xD9: (0x11DC319A8, 0x11F200920), 0x13F: (0x11DC3F208, 0x11F200A40),
+    0x13B: (0x11DC3F868, 0x11F200A10), 0x16F: (0x11DC260C8, 0x11F200860), 0xFB: (0x11DC25EE8, 0x11F2009E0),
+    0xFD: (0x11DC2C968, 0x11F2003B0), 0xFE: (0x11DC2B3A8, 0x11F200440),
+}
+RECORDS_CSV = REPO_ROOT / "research" / "tables" / "rtdump" / "master_459.csv"
+# MOV list tables (menu_rows index, stock table, bytes): 16-byte rows, QID in the low 15 bits of the first word
+UI_LIST_TABLES = (
+    (0, UI_MOV_NTSC_STOCK, UI_MOV_NTSC_BYTES),
+    (2, UI_MOV_PAL_STOCK, UI_MOV_PAL_BYTES),
+    (4, UI_MOV_24_STOCK, UI_MOV_24_BYTES),
+)
+
+
+def menu_records() -> Dict[int, Tuple[Tuple[str, str, str], str]]:
+    """Each menu entry (QID): (size code, frame rate code, Mbps) and its chroma, from the decoded record table."""
+    import csv
+
+    with RECORDS_CSV.open() as f:
+        return {int(r["id_hex"], 16): ((r["w2_raster"], r["w3_fps"], r["w5_mbps"]), r["chroma_prof_label"])
+                for r in csv.DictReader(f)}
+
+
+def twin_swaps(m: Dict[str, Any], read32: Any, recs: Optional[Dict[int, Any]] = None) -> List[List[int]]:
+    """Stock list rows to point at the mode's own entry while the mode is on: [table, byte offset, new word].
+
+    A twin is the entry with the same size, frame rate and rate but the other chroma (4:2:2 H.264 next to
+    4:2:0 H.265). Menu texts are per size and frame rate, not per codec. A mode that renames "1920x1080(16:9),119.88p"
+    renames its H.264 4:2:2 twin (0x016E next to 0x016F) as well. That twin still has its stock encoder
+    settings, but the sensor, scaler and tiles it shares now produce the mode's size: it records a green
+    picture (PS529169, 3K CinemaScope 120p at 300 Mbps). Its rows get the mode's entry instead, keeping the
+    flag bits (0x8000 and the high half). A mode that keeps the stock picture size (12-bit 4K 48p) keeps its
+    twins: they record fine."""
+    now = {o["addr"]: o["val"] for o in m.get("ops", []) if o.get("kind") == "dram32"}
+
+    def resized(q: int) -> bool:
+        if q not in APPEND_ENTRIES:
+            return True
+        desc = APPEND_ENTRIES[q][0]
+        return any(now.get(desc + o, read32(desc + o)) != read32(desc + o) for o in (4, 8))
+
+    adds = [q for q in m.get("append_qids", []) if resized(q)]
+    if not adds:
+        return []
+    recs = recs if recs is not None else menu_records()
+    rows = menu_rows(m)
+    out: List[List[int]] = []
+    for t, stock, nbytes in UI_LIST_TABLES:
+        words = []
+        for off in range(0, nbytes, 16):
+            w = read32(stock + off)
+            if w is None:
+                raise RuntimeError(f"MOV list row 0x{stock + off:09x} is not in the dump")
+            words.append(w)
+        listed = {w & 0x7FFF for w in words} | set(rows[t])
+        for i, w in enumerate(words):
+            q = w & 0x7FFF
+            if q in adds or q not in recs:
+                continue
+            to = [a for a in adds if a in listed and a in recs and recs[a][0] == recs[q][0] and recs[a][1] != recs[q][1]]
+            if to:
+                out.append([t, i * 16, (w & ~0x7FFF) | to[0]])
     return out
 
 
@@ -1084,9 +1229,36 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 *_lv_aspect_ops(5, 2, c4k_w=5, c4k_h=2, route_xpan=True),
                 *_fhd_scaler_and_tile_ops(2880, 1152, lv_h=768),
                 *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 2880, 1152, sl, hs, co, br)],
+                *_fhd_hfr_rc_ops(2880, 1152, pipes=2),
                 _full_badge_op(),
                 *_utf16_diff(0x11F200860, "1920x1080(16:9),119.88p", "FF2x2 2880x1152 SC120p"),
                 *_utf16_diff(0x11F2009E0, "1920x1080(16:9),100.00p", "FF2x2 2880x1152 SC100p"),
+            ]),
+        },
+        # 3k_scope_hfr spreads 2880x1152 at 119.88p (398 Mpx/s) over 2 encoder pipes, 199 Mpx/s each. The
+        # clips came out at about 100 Mbps with 150 or 300 set, smeared, with soft keyframes: the pipes run
+        # out of time per frame (and stock Gaia RC still had 1920x544 per pipe). 2K Open Gate 120p (147 per
+        # pipe) reaches 162 Mbps and 4K 59.94p uses 3 pipes (166 each). This one splits the picture over 3
+        # pipes like 4K 59.94p: 133 Mpx/s each, including Gaia RC table +0x728=3 and +0x72C..+0x740 dims.
+        "3k_scope_hfr_3p": {
+            "id": "lab_3k_scope_hfr_3p",
+            "name": "3K CinemaScope 100/120p, 3 encoder pipes (2880x1152, against smearing)",
+            "group": "REC MODES",
+            "sensor": "drv=0x16 (3032x1186 11-bit 2x2, full width, the only one with 100p and 119.88p timing)",
+            "target_slot": "Appended: '2880x1152 SC120p 3P' (0x016F) & '2880x1152 SC100p 3P' (0x00FB)",
+            "desc": "3k_scope_hfr with 3 slices: descriptors, FHD 2-slice tiles (6 rows / 3 slices), and Gaia RC tables (+0x728=3, per-pipe dims)",
+            "append_qids": [0x016F, 0x00FB],
+            "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 54 * 4, "stock": 0x10, "val": DRV_FHD_HFR_22},
+            "ops": _dedup_ops([
+                *_lut_ops(LUT_SLOTS_FHD_HFR, DRV_FHD_HFR_22),
+                *[op for va in (ISP_CROP_GRP1_VAS + ISP_CROP_FF_16_9_VAS) for op in _crop_pair(va, 5760, 2304)],
+                *_lv_aspect_ops(5, 2, c4k_w=5, c4k_h=2, route_xpan=True),
+                *_fhd_scaler_and_tile_ops(2880, 1152, lv_h=768),
+                *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 2880, 1152, sl, hs, co, br)],
+                *_fhd_hfr_3pipe_ops(2880, 1152),
+                _full_badge_op(),
+                *_utf16_diff(0x11F200860, "1920x1080(16:9),119.88p", "2880x1152 SC120p 3P"),
+                *_utf16_diff(0x11F2009E0, "1920x1080(16:9),100.00p", "2880x1152 SC100p 3P"),
             ]),
         },
         "3k_ultra_hfr": {
@@ -1104,6 +1276,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 *_lv_aspect_ops(3, 1, c4k_w=3, c4k_h=1, route_xpan=True),
                 *_fhd_scaler_and_tile_ops(2880, 960, lv_h=640),
                 *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 2880, 960, sl, hs, co, br)],
+                *_fhd_hfr_rc_ops(2880, 960, pipes=2),
                 _full_badge_op(),
                 *_utf16_diff(0x11F200860, "1920x1080(16:9),119.88p", "FF2x2 2880x960 US120p"),
                 *_utf16_diff(0x11F2009E0, "1920x1080(16:9),100.00p", "FF2x2 2880x960 US100p"),
@@ -1124,6 +1297,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 *_lv_aspect_ops(3, 2, route_3_2=True),
                 *_fhd_scaler_and_tile_ops(2400, 1600),
                 *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 2400, 1600, sl, hs, co, br)],
+                *_fhd_hfr_rc_ops(2400, 1600, pipes=2),
                 _full_badge_op(),
                 *_utf16_diff(0x11F2009E0, "1920x1080(16:9),100.00p", "FF2x2 2400x1600 OG100p"),
             ]),
@@ -1164,6 +1338,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 *_lv_aspect_ops(3, 2, route_3_2=True),
                 *_fhd_scaler_and_tile_ops(1920, 1280),
                 *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 1920, 1280, sl, hs, co, br)],
+                *_fhd_hfr_rc_ops(1920, 1280, pipes=2),
                 _full_badge_op(),
                 *_utf16_diff(0x11F200860, "1920x1080(16:9),119.88p", "FF3x3 1920x1280 OG120p"),
                 *_utf16_diff(0x11F2009E0, "1920x1080(16:9),100.00p", "FF3x3 1920x1280 OG100p"),
@@ -1628,7 +1803,8 @@ def _open_bus(mock: bool, pace_ms: float = 2.0):
 
 
 def _build_menu_append_writes(
-    bus: Any, rows: List[List[int]], backup_cells: Dict[str, int], record_backup: bool
+    bus: Any, rows: List[List[int]], backup_cells: Dict[str, int], record_backup: bool,
+    swaps: Optional[List[List[int]]] = None,
 ) -> List[Tuple[int, int, int]]:
     if not any(rows):
         return []
@@ -1643,8 +1819,11 @@ def _build_menu_append_writes(
         if k1 not in backup_cells:
             backup_cells[k1] = (stock_target >> 32) & 0xFFFFFFFF
 
-    def _append_ui(qids: List[int], stock_va: int, stock_bytes: int, dst_va: int, ptr_va: int) -> None:
+    def _append_ui(t: int, qids: List[int], stock_va: int, stock_bytes: int, dst_va: int, ptr_va: int) -> None:
         writes.append((dst_va, stock_va & 0xFFFFFFFF, stock_bytes))
+        for st, so, sw in swaps or []:
+            if st == t:  # after the copy, before the pointer moves
+                writes.append((dst_va + so, sw, 4))
         off = stock_bytes
         for q in qids:
             writes.append((dst_va + off + 0, 0x01010000 | (q & 0x7FFF), 4))
@@ -1672,12 +1851,12 @@ def _build_menu_append_writes(
             writes.append((pva, dst_va & 0xFFFFFFFF, 4))
             writes.append((pva + 4, (dst_va >> 32) & 0xFFFFFFFF, 4))
 
-    _append_ui(rows[0], UI_MOV_NTSC_STOCK, UI_MOV_NTSC_BYTES, RING_UI_NTSC_VA, UI_MOV_NTSC_PTR_VA)
+    _append_ui(0, rows[0], UI_MOV_NTSC_STOCK, UI_MOV_NTSC_BYTES, RING_UI_NTSC_VA, UI_MOV_NTSC_PTR_VA)
     _append_wl(rows[1], WL_P001_NTSC_STOCK, WL_P001_NTSC_BYTES, RING_WL_NTSC_VA, WL_P001_PTR_VAS)
-    _append_ui(rows[2], UI_MOV_PAL_STOCK, UI_MOV_PAL_BYTES, RING_UI_PAL_VA, UI_MOV_PAL_PTR_VA)
+    _append_ui(2, rows[2], UI_MOV_PAL_STOCK, UI_MOV_PAL_BYTES, RING_UI_PAL_VA, UI_MOV_PAL_PTR_VA)
     _append_wl(rows[3], WL_P002_PAL_STOCK, WL_P002_PAL_BYTES, RING_WL_PAL_VA, WL_P002_PTR_VAS)
     if rows[4]:
-        _append_ui(rows[4], UI_MOV_24_STOCK, UI_MOV_24_BYTES, RING_UI_24_VA, UI_MOV_24_PTR_VA)
+        _append_ui(4, rows[4], UI_MOV_24_STOCK, UI_MOV_24_BYTES, RING_UI_24_VA, UI_MOV_24_PTR_VA)
     if rows[5]:
         _append_wl(rows[5], WL_P000_24_STOCK, WL_P000_24_BYTES, RING_WL_24_VA, WL_P000_PTR_VAS)
     return writes
@@ -1784,7 +1963,8 @@ def cmd_apply(args: argparse.Namespace) -> int:
         rows = menu_rows(m)
         menu_writes: List[Tuple[int, int, int]] = []
         if any(rows) and not getattr(args, "no_menu_append", False):
-            menu_writes = _build_menu_append_writes(bus, rows, cells, record_backup=bool(args.execute))
+            swaps = twin_swaps(m, lambda va: rtdump.read(va, 4) if rtdump.read(va, 4) is not None else bus.read32(va))
+            menu_writes = _build_menu_append_writes(bus, rows, cells, record_backup=bool(args.execute), swaps=swaps)
             for a, _, w in menu_writes:
                 if not _addr_allowed("dram16" if w == 2 else "dram32", a):
                     skipped.append(f"guardrail blocked menu_append @0x{a:09x}")

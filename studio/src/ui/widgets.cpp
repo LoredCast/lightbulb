@@ -60,7 +60,15 @@ void SectionLabel(const char* t) {
 
 static bool styled_button(const char* label, ImVec2 size, bool enabled, const char* why, ImU32 bg, ImU32 bg_hover,
                           ImU32 fg, ImU32 border) {
-  if (!enabled) ImGui::BeginDisabled();
+  // Disabled buttons recede: on black, a dimmed light fill would still be the brightest thing
+  // on screen. Every tier looks the same when disabled: near-black, a hairline, faint text.
+  if (!enabled) {
+    bg = bg_hover = IM_COL32(12, 12, 12, 255);
+    fg = IM_COL32(96, 96, 96, 255);
+    border = IM_COL32(34, 34, 34, 255);
+    ImGui::BeginDisabled();
+    ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.f);  // the colors above are already dim
+  }
   ImGui::PushStyleColor(ImGuiCol_Button, bg);
   ImGui::PushStyleColor(ImGuiCol_ButtonHovered, bg_hover);
   ImGui::PushStyleColor(ImGuiCol_ButtonActive, bg_hover);
@@ -73,6 +81,7 @@ static bool styled_button(const char* label, ImVec2 size, bool enabled, const ch
   ImGui::PopStyleVar();
   ImGui::PopStyleColor(5);
   if (!enabled) {
+    ImGui::PopStyleVar();
     ImGui::EndDisabled();
     if (why && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) Tooltip("%s", why);
   }
@@ -198,11 +207,8 @@ void Badge(const char* text, ImU32 color) {
   ImVec2 p = ImGui::GetCursorScreenPos();
   float line = ImGui::GetFrameHeight();
   float y = p.y + (line - (ts.y + pad.y * 2)) * 0.5f;
-  ImU32 bg = (color & 0x00FFFFFF) | (36u << 24);
-  auto* dl = ImGui::GetWindowDrawList();
-  dl->AddRectFilled({p.x, y}, {p.x + ts.x + pad.x * 2, y + ts.y + pad.y * 2}, bg, 6 * sc);
-  dl->AddText({p.x + pad.x, y + pad.y}, color, text);
-  ImGui::Dummy({ts.x + pad.x * 2, line});
+  ImGui::GetWindowDrawList()->AddText({p.x, y + pad.y}, color, text);  // colored text, no chip
+  ImGui::Dummy({ts.x, line});
   ImGui::PopFont();
 }
 
@@ -288,7 +294,7 @@ bool SegmentedTabs(const char* id, const std::vector<const char*>& labels, int* 
   return changed;
 }
 
-bool Segmented(const char* id, const std::vector<const char*>& labels, int* current) {
+bool Segmented(const char* id, const std::vector<const char*>& labels, int* current, float width) {
   ImGui::PushID(id);
   float sc = ImGui::GetStyle().FontScaleDpi;
   auto* dl = ImGui::GetWindowDrawList();
@@ -298,6 +304,17 @@ bool Segmented(const char* id, const std::vector<const char*>& labels, int* curr
   std::vector<float> widths;
   float total = pad;
   for (auto* l : labels) { widths.push_back(ImGui::CalcTextSize(l).x + 28 * sc); total += widths.back() + pad; }
+  if (width < 0) width = ImGui::GetContentRegionAvail().x;
+  if (width > total && !labels.empty()) {  // stretch: equal segments across the given width
+    float each = (width - pad * float(labels.size() + 1)) / float(labels.size());
+    float widest = *std::max_element(widths.begin(), widths.end());
+    if (each >= widest) std::fill(widths.begin(), widths.end(), each);
+    else {  // keep each label's room, share out the rest
+      float extra = (width - total) / float(labels.size());
+      for (auto& w : widths) w += extra;
+    }
+    total = width;
+  }
   dl->AddRectFilled(start, {start.x + total, start.y + h + pad * 2}, IM_COL32(18, 18, 18, 255), 10 * sc);
   dl->AddRect(start, {start.x + total, start.y + h + pad * 2}, IM_COL32(44, 44, 44, 255), 10 * sc);
   bool changed = false;
@@ -530,14 +547,52 @@ bool IconButton(const char* id, Icon icon, const char* tooltip, float side, bool
   float d = side > 0 ? side : TouchSize(ImGui::GetFrameHeight() / sc);
   ImVec2 p = ImGui::GetCursorScreenPos();
   bool hit = ImGui::InvisibleButton(id, {d, d});
-  bool hov = ImGui::IsItemHovered(), down = ImGui::IsItemActive(), focus = ImGui::IsItemFocused();
+  // Inside BeginDisabled: the icon fades (draw-list colours ignore the style's disabled alpha).
+  const bool off = (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
+  bool hov = !off && ImGui::IsItemHovered(), down = ImGui::IsItemActive(), focus = ImGui::IsItemFocused();
   auto* dl = ImGui::GetWindowDrawList();
   if (active || down || hov || focus)
     dl->AddRectFilled(p, {p.x + d, p.y + d}, down ? IM_COL32(56, 56, 60, 255) : active ? IM_COL32(44, 44, 48, 255) : IM_COL32(36, 36, 40, 255), 10 * sc);
   if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-  DrawIcon(dl, icon, {p.x + d * 0.5f, p.y + d * 0.5f}, std::min(d * 0.5f, 20 * sc), hov || active ? col::Text : IM_COL32(200, 200, 204, 255));
+  ImU32 ic = off ? IM_COL32(80, 80, 84, 255) : hov || active ? col::Text : IM_COL32(200, 200, 204, 255);
+  DrawIcon(dl, icon, {p.x + d * 0.5f, p.y + d * 0.5f}, std::min(d * 0.5f, 20 * sc), ic);
   if (tooltip && hov) Tooltip("%s", tooltip);
   return hit;
+}
+
+bool IconTextButton(const char* label, Icon icon, float height, bool enabled) {
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  float h = height > 0 ? height : ImGui::GetFrameHeight();
+  float is = ImGui::GetTextLineHeight() * 0.85f, gap = 8 * sc, padx = 12 * sc;
+  const char* end = ImGui::FindRenderedTextEnd(label);
+  ImGui::PushFont(fonts().bold, 0.f);
+  ImVec2 ts = ImGui::CalcTextSize(label, end);
+  ImGui::PopFont();
+  float w = padx + is + (ts.x > 0 ? gap + ts.x : 0) + padx;
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  if (!enabled) ImGui::BeginDisabled();
+  bool hit = ImGui::InvisibleButton(label, {w, h});
+  if (!enabled) ImGui::EndDisabled();
+  bool hov = enabled && ImGui::IsItemHovered(), down = enabled && ImGui::IsItemActive();
+  auto* dl = ImGui::GetWindowDrawList();
+  float r = ImGui::GetStyle().FrameRounding;
+  dl->AddRectFilled(p, {p.x + w, p.y + h}, !enabled ? IM_COL32(12, 12, 12, 255) : down || hov ? IM_COL32(34, 34, 34, 255) : IM_COL32(18, 18, 18, 255), r);
+  dl->AddRect(p, {p.x + w, p.y + h}, enabled ? IM_COL32(44, 44, 44, 255) : IM_COL32(34, 34, 34, 255), r);
+  ImU32 c = enabled ? col::Text : IM_COL32(96, 96, 96, 255);
+  DrawIcon(dl, icon, {p.x + padx + is * 0.5f, p.y + h * 0.5f}, is, c);
+  ImGui::PushFont(fonts().bold, 0.f);
+  dl->AddText({p.x + padx + is + gap, p.y + (h - ts.y) * 0.5f}, c, label, end);
+  ImGui::PopFont();
+  if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+  return hit && enabled;
+}
+
+float IconTextButtonWidth(const char* label) {
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  ImGui::PushFont(fonts().bold, 0.f);
+  float tw = ImGui::CalcTextSize(label, ImGui::FindRenderedTextEnd(label)).x;
+  ImGui::PopFont();
+  return 24 * sc + ImGui::GetTextLineHeight() * 0.85f + (tw > 0 ? 8 * sc + tw : 0);
 }
 
 bool LinkButton(const char* label, Icon icon) {
@@ -565,7 +620,7 @@ bool LinkButton(const char* label, Icon icon) {
 
 float PillWidth(const char* text) {
   ImGui::PushFont(fonts().bold, size::Small);
-  float w = ImGui::CalcTextSize(text).x + 16 * ImGui::GetStyle().FontScaleDpi;
+  float w = ImGui::CalcTextSize(text).x;
   ImGui::PopFont();
   return w;
 }
@@ -578,9 +633,9 @@ void Pill(const char* text, ImU32 color) {
   float line = std::max(ImGui::GetTextLineHeight(), ph);
   ImVec2 p = ImGui::GetCursorScreenPos();
   float y = p.y + (line - ph) * 0.5f;
-  auto* dl = ImGui::GetWindowDrawList();
-  dl->AddRectFilled({p.x, y}, {p.x + pw, y + ph}, (color & 0x00FFFFFF) | (40u << 24), ph * 0.5f);
-  dl->AddText({p.x + 8 * sc, y + 3 * sc}, color, text);
+  // Status in colored text only: a tinted chip behind it adds noise, not meaning.
+  ImGui::GetWindowDrawList()->AddText({p.x, y + 3 * sc}, color, text);
+  pw = ts.x;
   ImGui::Dummy({pw, line});
   ImGui::PopFont();
 }

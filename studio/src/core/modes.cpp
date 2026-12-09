@@ -45,6 +45,11 @@ Result<ModeCatalog> parse_modes(const std::string& text) {
         m.entries.push_back({e.at("size"), e.at("fps"), e.at("codec"), e.at("label"), e.at("mbps").get<int>()});
       m.group = jm.at("group");
       m.rows = jm.at("rows").get<MenuRows>();
+      for (auto& s : jm.value("swaps", json::array())) {
+        MenuSwap w{s.at(0).get<int>(), s.at(1).get<uint32_t>(), s.at(2).get<uint32_t>()};
+        if (w.table < 0 || w.table >= kMenuTables || (w.offset & 15) != 0) return err("Mode " + m.id + " has a bad menu swap");
+        m.swaps.push_back(w);
+      }
       for (auto& o : jm.at("ops")) {
         int i = o.at(0);
         if (i < 0 || i >= int(c.cells.size())) return err("Mode " + m.id + " uses an unknown cell");
@@ -85,6 +90,7 @@ ModeMerge merge_modes(const ModeCatalog& cat, const ModeSet& ids) {
   ModeMerge out;
   std::map<int, const RecMode*> owner;
   std::array<std::map<uint16_t, const RecMode*>, kMenuTables> qid_owner;
+  std::map<std::pair<int, uint32_t>, std::pair<uint32_t, const RecMode*>> swap_owner;  // (table, offset)
   for (auto& m : cat.modes) {
     if (!ids.count(m.id)) continue;
     std::map<const RecMode*, bool> clash;  // winner -> hard
@@ -99,6 +105,11 @@ ModeMerge merge_modes(const ModeCatalog& cat, const ModeSet& ids) {
         if (fresh) out.rows[t].push_back(q);
         else if (it->second != &m) clash[it->second] = true;
       }
+    for (auto& sw : m.swaps) {
+      auto [it, fresh] = swap_owner.try_emplace({sw.table, sw.offset}, sw.word, &m);
+      if (fresh) out.swaps.push_back(sw);
+      else if (it->second.first != sw.word) clash[it->second.second] = true;
+    }
     for (auto& w : cat.modes)
       if (auto it = clash.find(&w); it != clash.end()) out.conflicts.push_back({w.id, m.id, it->second});
   }

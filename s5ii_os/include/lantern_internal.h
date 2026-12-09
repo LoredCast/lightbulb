@@ -65,6 +65,18 @@ void     kern_disp_commit(void);
 void     kern_disp_release(void);
 void     kern_disp_clear(uint8_t color);
 void     kern_disp_clear_port2_transparent(void);
+void     kern_disp_invalidate(void);
+void     kern_disp_own_prime(void);
+/* Display commit probe and the own-GR0 experiment (kernel/kern_disp_own.c) */
+bool     kern_disp_own_map(uint64_t addr, uint64_t *out);
+bool     kern_disp_own_requested(void);
+bool     kern_disp_own_effective(void);
+void     kern_disp_own_refresh(void);
+uint8_t *kern_disp_own_buffer(void);
+int      kern_disp_own_probe(lantern_disp_probe_t *out);
+int      kern_disp_own_set(bool on);
+void     kern_disp_own_shutdown(void);
+void     kern_disp_own_log(void);
 void     kern_disp_fill_rect(int x, int y, int w, int h, uint8_t color);
 void     kern_disp_draw_rect(int x, int y, int w, int h, uint8_t color);
 void     kern_disp_draw_text(int x, int y, const char *s, uint8_t fg, uint8_t bg, int scale);
@@ -100,6 +112,17 @@ void     kern_input_set_suppress(bool suppress);
 bool     kern_input_get_suppress(void);
 void     kern_input_install_btn_boot_hook(void);
 bool     kern_input_btn_boot_hook_armed(void);
+/* Raw k19 button banks (0 = keys, 1 = dials/switches, 2 = joystick/AF-ON) and the REC button. */
+void     kern_input_raw_banks(uint32_t out[3]);
+int      kern_input_set_rec_button(uint8_t bank, uint32_t mask);
+void     kern_input_get_rec_button(uint8_t *bank, uint32_t *mask);
+void     kern_input_learn_rec_start(void);
+int      kern_input_learn_rec_state(uint8_t *bank, uint32_t *mask); /* 0 off, 1 waiting, 2 found */
+void     kern_input_learn_rec_stop(void);
+uint32_t kern_input_census(lantern_input_census_t *out, uint32_t cap);
+#ifdef LANTERN_HOST_TEST
+void     kern_input_host_banks(uint32_t b0, uint32_t b1, uint32_t b2);
+#endif
 
 /* ---------- OSAL Broker (kernel/kern_broker.c) ---------- */
 void     kern_broker_init(bool bg_mode, bool audio_allowed);

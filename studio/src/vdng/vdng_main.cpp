@@ -40,10 +40,26 @@ namespace {
 
 lb::VirtualDngFs g_fs;
 
-#if defined(LB_VDNG_FUSE3)
-int vdng_getattr(const char* path, struct stat* st, struct fuse_file_info*) {
+// WinFsp's FUSE layer has its own stat and offset types (the layout its DLL expects).
+#if defined(_WIN32)
+#include <windows.h>
+#include <fcntl.h>
+#ifndef O_ACCMODE
+#define O_ACCMODE (O_RDONLY | O_WRONLY | O_RDWR)
+#endif
+using vdng_stat = struct fuse_stat;
+using vdng_off = fuse_off_t;
+#define VDNG_SET_TIMES(st, t) ((st)->st_mtim.tv_sec = (st)->st_atim.tv_sec = (st)->st_ctim.tv_sec = (st)->st_birthtim.tv_sec = (t))
 #else
-int vdng_getattr(const char* path, struct stat* st) {
+using vdng_stat = struct stat;
+using vdng_off = off_t;
+#define VDNG_SET_TIMES(st, t) ((st)->st_mtime = (st)->st_atime = (st)->st_ctime = static_cast<time_t>(t))
+#endif
+
+#if defined(LB_VDNG_FUSE3)
+int vdng_getattr(const char* path, vdng_stat* st, struct fuse_file_info*) {
+#else
+int vdng_getattr(const char* path, vdng_stat* st) {
 #endif
   std::memset(st, 0, sizeof(*st));
   auto vs = g_fs.stat(path ? path : "/");
@@ -54,16 +70,14 @@ int vdng_getattr(const char* path, struct stat* st) {
   } else {
     st->st_mode = S_IFREG | 0444;
     st->st_nlink = 1;
-    st->st_size = static_cast<off_t>(vs.size);
+    st->st_size = static_cast<vdng_off>(vs.size);
   }
-  st->st_mtime = static_cast<time_t>(vs.mtime_sec);
-  st->st_atime = st->st_mtime;
-  st->st_ctime = st->st_mtime;
+  VDNG_SET_TIMES(st, vs.mtime_sec);
   return 0;
 }
 
 #if defined(LB_VDNG_FUSE3)
-int vdng_readdir(const char* path, void* buf, fuse_fill_dir_t filler, off_t,
+int vdng_readdir(const char* path, void* buf, fuse_fill_dir_t filler, vdng_off,
                  struct fuse_file_info*, enum fuse_readdir_flags) {
   auto vs = g_fs.stat(path ? path : "/");
   if (!vs.exists || !vs.is_dir) return -ENOENT;
@@ -75,7 +89,7 @@ int vdng_readdir(const char* path, void* buf, fuse_fill_dir_t filler, off_t,
   return 0;
 }
 #else
-int vdng_readdir(const char* path, void* buf, fuse_fill_dir_t filler, off_t,
+int vdng_readdir(const char* path, void* buf, fuse_fill_dir_t filler, vdng_off,
                  struct fuse_file_info*) {
   auto vs = g_fs.stat(path ? path : "/");
   if (!vs.exists || !vs.is_dir) return -ENOENT;
@@ -95,12 +109,29 @@ int vdng_open(const char* path, struct fuse_file_info* fi) {
   return 0;
 }
 
-int vdng_read(const char* path, char* buf, size_t size, off_t offset, struct fuse_file_info*) {
+int vdng_read(const char* path, char* buf, size_t size, vdng_off offset, struct fuse_file_info*) {
   if (offset < 0) return -EINVAL;
   int n = g_fs.read(path ? path : "", static_cast<uint64_t>(offset),
                     reinterpret_cast<uint8_t*>(buf), size);
   return n < 0 ? -ENOENT : n;
 }
+
+#if defined(_WIN32)
+// winfsp-x64.dll is delay-loaded (see CMakeLists.txt): it lives in the WinFsp folder, which is
+// not on PATH. Loading it here by its full path makes the first FUSE call find it.
+bool load_winfsp() {
+  for (const wchar_t* key : {L"SOFTWARE\\WOW6432Node\\WinFsp", L"SOFTWARE\\WinFsp"}) {
+    wchar_t dir[MAX_PATH];
+    DWORD n = sizeof dir;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, key, L"InstallDir", RRF_RT_REG_SZ, nullptr, dir, &n) != ERROR_SUCCESS) continue;
+    std::wstring dll = dir;
+    if (!dll.empty() && dll.back() != L'\\') dll += L'\\';
+    dll += L"bin\\winfsp-x64.dll";
+    if (LoadLibraryW(dll.c_str())) return true;
+  }
+  return LoadLibraryW(L"winfsp-x64.dll") != nullptr;
+}
+#endif
 
 void print_usage(const char* prog) {
   std::fprintf(stderr,
@@ -163,6 +194,12 @@ int main(int argc, char** argv) {
     return 2;
   }
 
+#if defined(_WIN32)
+  if (!load_winfsp()) {
+    std::fprintf(stderr, "lightbulb-vdng: WinFsp is not installed (https://winfsp.dev)\n");
+    return 3;  // Lightbulb Studio offers to install it
+  }
+#endif
   auto st = g_fs.open(std::filesystem::path(pos[0]), opt);
   if (!st) {
     std::fprintf(stderr, "lightbulb-vdng: %s\n", st.error().c_str());

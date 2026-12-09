@@ -49,6 +49,7 @@ HOST_COMMON_FLAGS := \
 KERN_SRCS := \
     runtime/lantern_libc.c \
     kernel/kern_disp.c \
+    kernel/kern_disp_own.c \
     kernel/kern_input.c \
     kernel/kern_broker.c \
     kernel/kern_instruments.c \
@@ -67,7 +68,8 @@ KERN_SRCS := \
     modules/mod_doom.c \
     modules/mod_settings.c \
     modules/mod_patches.c \
-    modules/mod_raw.c
+    modules/mod_raw.c \
+    modules/mod_dprobe.c
 
 A64_KERN_OBJS := \
     $(BUILD)/a64/crt0.o \
@@ -143,6 +145,9 @@ $(BUILD)/a64/lantern_libc.o: runtime/lantern_libc.c include/*.h | $(BUILD)/a64
 $(BUILD)/a64/kern_disp.o: kernel/kern_disp.c include/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
 
+$(BUILD)/a64/kern_disp_own.o: kernel/kern_disp_own.c include/*.h | $(BUILD)/a64
+	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
+
 $(BUILD)/a64/kern_input.o: kernel/kern_input.c include/*.h $(BUILD)/lantern_btn_boot_stub.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -I$(BUILD) -c $< -o $@
 
@@ -200,6 +205,9 @@ $(BUILD)/a64/mod_patches.o: modules/mod_patches.c include/*.h | $(BUILD)/a64
 $(BUILD)/a64/mod_raw.o: modules/mod_raw.c include/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
 
+$(BUILD)/a64/mod_dprobe.o: modules/mod_dprobe.c include/*.h | $(BUILD)/a64
+	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
+
 # --- AArch64 Isolated Doom Objects ---
 $(BUILD)/a64_dg/w_file_lantern.o: modules/w_file_lantern.c include/*.h | $(BUILD)/a64_dg
 	$(CLANG) $(A64_DOOM_CFLAGS) -c $< -o $@.tmp
@@ -228,6 +236,9 @@ $(BUILD)/host/lantern_libc.o: runtime/lantern_libc.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
 $(BUILD)/host/kern_disp.o: kernel/kern_disp.c include/*.h | $(BUILD)/host
+	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
+
+$(BUILD)/host/kern_disp_own.o: kernel/kern_disp_own.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
 $(BUILD)/host/kern_input.o: kernel/kern_input.c include/*.h $(BUILD)/lantern_btn_boot_stub.h | $(BUILD)/host
@@ -285,6 +296,9 @@ $(BUILD)/host/mod_patches.o: modules/mod_patches.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
 $(BUILD)/host/mod_raw.o: modules/mod_raw.c include/*.h | $(BUILD)/host
+	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
+
+$(BUILD)/host/mod_dprobe.o: modules/mod_dprobe.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
 $(BUILD)/host/lantern_host_test.o: host_test/lantern_host_test.c include/*.h | $(BUILD)/host

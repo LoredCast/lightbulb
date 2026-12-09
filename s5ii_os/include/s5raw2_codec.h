@@ -13,9 +13,11 @@
  *   - S5R2_LL12  : 12-bit linear (px >> 4), lossless after the cut.
  *   - S5R2_HQ/STD/CMP/V30 : noise-matched quantiser, step = k x sigma(level).
  *
- * Slices written today (flag BRICE) use same-colour left prediction and
- * block-adaptive Rice coding: one Rice parameter per 16 samples, plus a raw and
- * an all-zero block mode. The noise-matched codecs use a noise model chosen when
+ * Slices written today (flags BRICE + BLK16 = BRICE2) use same-colour MED
+ * prediction (left, two rows up, up-left) and block-adaptive Rice coding: one
+ * Rice parameter per 16 samples, coded against the previous block's, plus a raw
+ * and an all-zero block mode. Slices with BRICE alone (left prediction, a nibble
+ * table of modes per row) were written until 2026-12-09 and still decode. The noise-matched codecs use a noise model chosen when
  * recording starts, in 16-bit units:
  *   ISO models (flag NOISE_ISO, measured on white walls at ISO 640 and 4000):
  *     sigma^2 = 25 + (ISO / 4000) * max(0, v - 512); the slice payload starts with
@@ -47,6 +49,14 @@ extern "C" {
 #define S5R2_SLICE_FLAG_NOISE_V3 (1U << 5)/* noise model v3 on the 16-bit value (see s5r2_v3_index) */
 #define S5R2_SLICE_FLAG_BRICE    (1U << 6)/* block-adaptive Rice rows (see s5raw2_codec.c) */
 #define S5R2_SLICE_FLAG_NOISE_ISO (1U << 7)/* ISO noise model; payload starts with the 4-byte extension */
+/* BRICE together with BLK16 (never written together before): BRICE2 rows (see s5raw2_codec.c). */
+#define S5R2_SLICE_FLAGS_BRICE2  (S5R2_SLICE_FLAG_BRICE | S5R2_SLICE_FLAG_BLK16)
+
+/* BRICE2 row predictors (bits 24..25 of a row's seed word): the encoder picks one per take, and
+ * the recorder may step down mid-take when encoding runs late. */
+#define S5R2_PRED_MED   0U   /* best, 1.6x the encode time of LEFT */
+#define S5R2_PRED_AVG   1U   /* 1% bigger than MED, 1.33x */
+#define S5R2_PRED_LEFT  2U   /* 4% bigger than MED */
 
 /* Noise model v3, 16-bit units: sigma^2 = A + B * max(0, v - black). */
 #define S5R2_V3_BLACK        512U
@@ -100,6 +110,9 @@ uint32_t s5r2_iso_of_model(uint8_t model);
 /* Noise model the encoder uses from now on (0 = v3). Rebuilds the encode tables (a few ms):
  * call it before recording starts, never while slices are being encoded. */
 void     s5r2_set_encode_noise_model(uint8_t model);
+/* The predictor of BRICE2 rows encoded from now on (S5R2_PRED_*); MED by default. */
+void     s5r2_set_encode_pred(uint8_t pred);
+uint8_t  s5r2_encode_pred(void);
 uint8_t  s5r2_encode_noise_model(void);
 
 /* k ladder in milli-sigma (0.50 .. 3.60) for S5R2 AUTO rate control */

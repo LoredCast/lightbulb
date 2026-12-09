@@ -183,7 +183,17 @@ struct RawExportOptions {
   uint8_t antialias = 0;                 // s5rv_antialias strength (not for 8-bit)
   bool timecode = true;                  // write SMPTE TimeCodes and ReelName (Resolve's audio sync)
   uint32_t iso = 0;                      // ISO as shot (EXIF ISOSpeedRatings); 0 = not written
+  // Name of the sequence folder; "{clip}" is replaced by the clip name (RAW028). Empty = "{clip}_CinemaDNG".
+  std::string folder_name;
+  // When that folder already exists, use "<name>_2", "<name>_3", ... instead of writing into it.
+  bool new_folder_if_exists = true;
 };
+
+// The sequence folder name for a clip: the template with {clip} filled in, characters that
+// Windows, macOS or Linux refuse in a file name replaced by "_".
+std::string cinemadng_folder_name(const std::string& tmpl, const std::string& clip_stem);
+// `parent / name`, or the first of `parent / name_2`, `name_3`, ... that does not exist yet.
+std::filesystem::path unused_folder(const std::filesystem::path& parent, const std::string& name);
 
 struct RawExportReport {
   std::filesystem::path out_dir;

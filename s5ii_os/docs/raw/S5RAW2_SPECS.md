@@ -394,6 +394,31 @@ AUTO ladder (milli-σ): 500 600 750 850 1000 1100 1250 1400 1500 1700 2000 2250 
 - Speed (x86 host, scalar, no vectorisation): STD 2.4 ns/px vs 1.86 for v2 BLK16 (+30%); LOSSLESS10 1.7 vs 1.45. Camera v2 STD took 28–33 ms per 3K OG frame on 3 cores (budget 41.7 ms), so v3 needs a camera measurement (AVG_ENCODE_US in RAWnnn.TXT).
 - Studio: frames carry their k into de-band and white level (curve key). 12-bit and 10-bit DNG export store a noise-matched curve (0.2σ and 0.8σ steps) with a LinearizationTable. dcraw reads them within 0.17σ (12-bit) and 0.4σ (10-bit) of the 16-bit export.
 
+### 6.3.2 BRICE2 rows (2026-12-09)
+
+Slices written from 2026-12-09 carry `BRICE` and `BLK16` together (`S5R2_SLICE_FLAGS_BRICE2`; that pair was never written before). BRICE slices still decode as before.
+
+- Row: seeds (u32) with the row's predictor in bits 24..25, payload length (u32), then the payload (no nibble table).
+- Each 16-sample block starts with its mode, coded against the previous block's mode (2 before the first block): `1` the same, `0 1 s` one more (s = 0) or one less (s = 1), `0 0 mmmm` any mode. The block follows as in BRICE (Rice k 0..13, 14 raw, 15 all zero; k is the JPEG-LS choice).
+- Prediction (same colour; a = x − 2, b = two rows up, c = two rows up at x − 2): the first two rows of a slice use a, so slices stay self-contained. Below them the row's predictor: MED = clamp(a + b − c, min(a, b), max(a, b)) (LOCO-I), AVG = (a + b + 1) / 2, or LEFT = a.
+- Measured on RAW139 (2.39:1 3K, 12-bit linear, ISO 640, 6 frames; x86 scalar clang -O3, encode time vs BRICE):
+
+| Rows | LL12 bpp | MB/s at 2.39:1 24p | HQ bpp | Encode time |
+|---|---:|---:|---:|---:|
+| BRICE | 2.979 | 33.3 | 3.562 | 1.00 |
+| BRICE2 LEFT | 2.840 | 31.7 | 3.454 | 1.05 |
+| BRICE2 AVG | 2.754 | 30.8 | 3.383 | 1.33 |
+| BRICE2 MED | 2.725 | 30.4 | 3.359 | 1.60 |
+
+  A search of k − 1 .. k + 1 per block gained only 0.5%, and a green-diagonal predictor 2%. Neither is used.
+- The recorder starts each STREAM take on LEFT, because the camera's frame loop already peaks at about 38 ms of 41.7 ms with BRICE at 2.39:1 24p. It steps up to AVG and then MED while the frame's work plus a third of its encode time, plus the HUD, stays under 70% of the frame period for 48 frames. A loop over 90% of the period steps down at once, and the take stays there. BURST encodes after the capture and uses MED. RAWnnn.TXT reports `PRED_FRAMES_MED/AVG/LEFT`.
+
+### 6.3.3 12-bit lossless AUTO
+
+`RAW_CODEC_AUTO | S5R2_LL12` (the RAW module's default since 2026-12-09) records LL12 while the card keeps up. When the card falls behind it records S5R2 HQ, starting at 1.0σ and stepping up the AUTO ladder, then returns to lossless after 64 calm frames. The fallback starts at HQ and not at 0.5σ: in the shadows a noise-matched step is finer than one 12-bit step, so 0.5σ is larger than lossless there. HQ at 1.0σ is only smaller in the bright scenes that overflow a card in the first place (RAW139, dim: LL12 2.73 bpp, HQ 3.36). Each frame carries its codec in the frame flags (LL12 or HQ), and RAWnnn.TXT reports `LOSSLESS_FRAMES` and the k range of the lossy frames.
+
+The RAW module now offers only 12-bit lossless (AUTO or fixed) and S5R2 HQ/STD/CMP/V30 (AUTO from HQ or STD, or fixed). The legacy S5RV codecs still record through the API and still decode in Studio. A legacy choice saved in BULBCFG.TXT becomes 12-bit lossless AUTO.
+
 ### 6.4 Rate control
 
 - **Input:** the card budget (from the card's speed class or a pre-take benchmark), buffer fill and the previous frames' sizes.

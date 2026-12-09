@@ -56,17 +56,17 @@ void App::tab_start() {
     TextWrappedDim("Plug in the Lumix S5 II with a USB cable and switch it on.");
     if (!cam_error_.empty()) {
       VSpace(2);
-      ImGui::PushFont(fonts().mono, size::Small);
-      ImGui::PushStyleColor(ImGuiCol_Text, col::TextFaint);
-      ImGui::TextWrapped("%s", cam_error_.c_str());
-      ImGui::PopStyleColor();
-      ImGui::PopFont();
+      TextSmallWrappedDim("%s", cam_error_.c_str());  // a sentence for people, not a log line
     }
     VSpace(6);
-    if (SecondaryButton("Try again", {0, 0}, !b)) reset_camera();
-    if (!settings_.demo_mode && !platform::native_usb_available() && settings_.repo_root.empty()) {
-      ImGui::SameLine();
+    // The empty state's action is the screen's primary one, as on the SD card tab.
+    bool need_setup = !settings_.demo_mode && !platform::native_usb_available() && settings_.repo_root.empty();
+    if (need_setup) {
       if (PrimaryButton("Set up USB in Settings")) open_settings();
+      Flow(ButtonWidth("Try again"));
+      if (SecondaryButton("Try again", {0, 0}, !b, "Busy")) reset_camera();
+    } else if (PrimaryButton("Try again", {0, 0}, !b, "Busy")) {
+      reset_camera();
     }
   } else if (!cam_.pre.ok) {
     Hero("This camera can't run Lightbulb", col::Bad);
@@ -129,10 +129,13 @@ void App::tab_start() {
       const char* rec = compact_ ? "Back to REC" : "Back to REC, keep patches";
       if (PrimaryButton(rec, {compact_ ? ImGui::GetContentRegionAvail().x : 0, 48 * sc}, !b, "Busy")) unload_rec();
       if (ImGui::IsItemHovered()) Tooltip("Returns to recording with patches active and arms AF-ON + DISP to reboot Lightbulb from the card.");
-      Flow(ButtonWidth("Stop module"));
-      if (SecondaryButton("Stop module", {0, 48 * sc}, !b, "Busy")) rig(RigAction::StopModule);
-      Flow(ButtonWidth("Quit Lightbulb"));
-      if (DangerButton("Quit Lightbulb", {0, 48 * sc}, !b, "Busy"))
+      // On a phone: the main action full width, the two others in equal halves below it.
+      float half = compact_ ? (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f : 0.f;
+      if (!compact_) Flow(ButtonWidth("Stop module"));
+      if (SecondaryButton("Stop module", {half, 48 * sc}, !b, "Busy")) rig(RigAction::StopModule);
+      if (compact_) ImGui::SameLine();
+      else Flow(ButtonWidth("Quit Lightbulb"));
+      if (DangerButton("Quit Lightbulb", {half, 48 * sc}, !b, "Busy"))
         confirm_ = Confirm{"Quit Lightbulb?", "Stops Lightbulb on the camera. To keep recording with patches active, use Back to REC instead.",
                            "Quit Lightbulb", [this] { rig(RigAction::Quit); }};
     }
@@ -171,7 +174,7 @@ void App::tab_diagnostics() {
   TextWrappedDim("Logs and low-level details. The support bundle collects all of it in one file.");
   VSpace(6);
   int prev = diag_tab_;
-  if (compact_) Segmented("diag", {"Camera", "Card", "ISP", "Details"}, &diag_tab_);
+  if (compact_) Segmented("diag", {"Camera", "Card", "ISP", "Details"}, &diag_tab_, -1);
   else Segmented("diag", {"Camera log", "Card logs", "ISP audit", "Details"}, &diag_tab_);
   if (diag_tab_ != prev && diag_tab_ == 1) last_scan_ = {};
   const char* exp = narrow_ ? "Export bundle" : "Export support bundle";

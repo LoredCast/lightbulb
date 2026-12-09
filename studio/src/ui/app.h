@@ -134,11 +134,15 @@ class App {
   int raw_export_dng_bits_ = 12;      // 16, 12, 10 (LJ92) or 8
   bool raw_export_dng_lj92_ = true;   // Lossless JPEG (LJ92, Blackmagic CinemaDNG)
   bool raw_deband_ = true;            // smooth LOG7/LOG6 steps (preview and export)
+  bool raw_iso_other_ = false;        // the Export panel's "Other" ISO field is open
   int vdng_format_idx_ = 0;           // 0=12-bit packed (instant), 1=12-bit LJ92, 2=16-bit, 3=8-bit LOG
   std::filesystem::path vdng_mount_dir_;
   std::string vdng_status_;
   bool vdng_mounted_ = false;
   int64_t vdng_proc_handle_ = -1;     // pid on POSIX, HANDLE cast on Windows
+  bool winfsp_busy_ = false;
+  std::filesystem::path raw_dir_clips_for_;    // folder of a clip opened from outside the card
+  std::vector<std::filesystem::path> raw_dir_clips_;  // its .BIN files, newest first          // Windows: downloading the WinFsp installer
   int raw_export_fps_idx_ = 0; // 0=Auto, 1=23.976, 2=24, 3=25, 4=29.97, 5=30
   int raw_trim_in_ = 0;
   int raw_trim_out_ = 0;       // inclusive in UI (0..N-1)
@@ -172,7 +176,10 @@ class App {
   CameraStatus cam_{};
   Clock::time_point last_poll_{};
 
-  struct ToolView { std::string title; std::string text; bool ok = true; int tab = TabStart; };  // tab: where the result shows
+  struct ToolView {  // tab: where the result shows
+    std::string title; std::string text; bool ok = true; int tab = TabStart;
+    std::chrono::system_clock::time_point at = std::chrono::system_clock::now();
+  };
   std::optional<ToolView> tool_out_;
 
   // Patches
@@ -257,6 +264,7 @@ class App {
   float nav_reserve_ = 0;        // what the footer leaves free for it
   bool settings_dev_open_ = false, card_cfg_open_ = false;
   int raw_panel_ = 0;            // RAW tab below the player: 0 Grade, 1 Clips, 2 Export, 3 Details
+  int tools_tab_ = TabDiag;      // phone bar: the Tools page shown last (Diagnostics or Stability testing)
   float content_scroll_y_ = -1;  // for the touch scroll indicator
   Clock::time_point content_scrolled_at_{};
   // Fullscreen player: overlay auto-hide, zoom and pan, and the window state to restore.
@@ -304,6 +312,9 @@ class App {
   void vdng_mount(const std::filesystem::path& source_dir, const std::filesystem::path& mount_dir);
   void vdng_unmount();
   std::filesystem::path vdng_binary() const;
+#ifdef _WIN32
+  void install_winfsp();
+#endif
   void release_raw_texture();
   void raw_set_playing(bool playing);
   void raw_load_audio_async(const std::filesystem::path& wav_path, double expected_vid_sec);
