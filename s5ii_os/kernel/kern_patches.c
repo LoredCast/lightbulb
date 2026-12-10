@@ -273,13 +273,18 @@ bool kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes
         if (addr >= 0x10F9FEF40UL && end <= 0x10F9FEF80UL) return true; /* Rec File Format list */
         if (addr >= 0x11CB4A9F0UL && end <= 0x11CB4AA80UL) return true; /* Recording menu pointers */
         if (addr >= 0x11D001AE0UL && end <= 0x11D001D60UL) return true; /* Whitelist pointers */
+        if (addr >= 0x11DC20700UL && end <= 0x11DC22600UL) return true; /* Encoder stream buffer sizes */
         if (addr >= 0x11DC22600UL && end <= 0x11DC40800UL) return true; /* Bitrate and encoder settings */
         if (addr >= 0x11DCA7200UL && end <= 0x11DCAA540UL) return true; /* Gaia HEVC RC pipe tables (FHD HFR) */
+        if (addr >= 0x11DCB2EF4UL && end <= 0x11DCB2FD8UL) return true; /* 6K Open Gate RC pipe fields */
+        if (addr >= 0x11DCB6954UL && end <= 0x11DCB6A38UL) return true;
+        if (addr >= 0x11DCBF3F8UL && end <= 0x11DCBF4DCUL) return true;
         if (addr >= 0x11DD08000UL && end <= 0x11DD17800UL) return true; /* HEVC Master Mode + TILE tables */
         if (addr >= 0x11EAB4C00UL && end <= 0x11EAB4F00UL) return true; /* Sensor mode per slot */
         if (addr >= 0x11EABEF00UL && end <= 0x11EABF1B0UL) return true; /* Sensor crop table */
         if (addr >= 0x11EAC99E0UL && end <= 0x11EAC9A40UL) return true; /* Live view aspect */
         if (addr >= 0x11EADAC00UL && end <= 0x11EADB0F0UL) return true; /* Sensor timing table */
+        if (addr >= 0x11E6C47D0UL && end <= 0x11E6CE028UL) return true; /* avs_mov_util.c recording bitrate table */
         if (addr >= 0x11E757000UL && end <= 0x11E757400UL) return true; /* Rec Quality whitelists */
         if (addr >= 0x11EADA6B0UL && end <= 0x11EADA840UL) return true; /* IMX410 24-mode table */
         if (addr >= 0x11F200000UL && end <= 0x11F2C0000UL) return true; /* UTF-16LE GUI label strings */
@@ -594,10 +599,14 @@ static lantern_patch_choice_t *add_choice(lantern_patch_t *p, const char *label)
     return c;
 }
 
+static uint32_t g_ops_dropped = 0; /* ops that didn't fit in a choice (LANTERN_MAX_PATCH_OPS) */
+uint32_t kern_patches_ops_dropped(void) { return g_ops_dropped; }
+
 static void add_op(lantern_patch_choice_t *c, uint8_t kind, uintptr_t addr,
                    uint32_t clear_mask, uint32_t set_val, uint8_t count, uint16_t stride)
 {
-    if (!c || c->op_count >= LANTERN_MAX_PATCH_OPS) return;
+    if (!c) return;
+    if (c->op_count >= LANTERN_MAX_PATCH_OPS) { g_ops_dropped++; return; }
     lantern_patch_op_t *op = &c->ops[c->op_count++];
     op->kind       = kind;
     op->count      = count;
@@ -620,6 +629,12 @@ static void add_dram32(lantern_patch_choice_t *c, uintptr_t addr, uint32_t val)
 static void add_dram16(lantern_patch_choice_t *c, uintptr_t addr, uint16_t val)
 {
     add_op(c, LPATCH_OP_DRAM16, addr, 0xFFFFU, (uint32_t)val, 1U, 2U);
+}
+
+/* The same value at count addresses, stride bytes apart (one op) */
+static void add_dram32_n(lantern_patch_choice_t *c, uintptr_t addr, uint32_t val, uint32_t count, uint32_t stride)
+{
+    add_op(c, LPATCH_OP_DRAM32, addr, 0xFFFFFFFFU, val, count, stride);
 }
 
 /* Emit minimal UTF-16LE character diffs so camera Rec Quality GUI updates cleanly */
@@ -698,6 +713,74 @@ static void add_og_size_choice(lantern_patch_t *p, const char *label,
     add_code32(c, 0x11D153CDCUL, 0x5281F000U, enc_movz_w0((uint16_t)h));
     add_utf16_diff(c, 0x11F2005F0UL, "5952x3968(3:2),23.98p", lbl2398);
     add_utf16_diff(c, 0x11F200A10UL, "5952x3968(3:2),24.00p", lbl2400);
+}
+
+/* 6K Open Gate at 300M over 3 encoder pipes.
+ * The HEVC encoder caps a mode's average bitrate at slices x 96 Mbps (0x1_1CB8_82AC), so the stock
+ * 2-pipe 6K Open Gate can't go past 192M, and asking for more made it record at 2/3 of stock. Every
+ * stock 300M mode uses 3 pipes; this copies the layout of the stock 5888x3312 300M mode (3 tile
+ * columns, rcp 0x11BB) onto 5952x3968: columns of 1920, 2016 and 2016 px (60/63/63 CTUs), descriptor
+ * with 3 slices and level 6.1, rate-control tables with 3 columns, larger stream buffers.
+ * Column edges must be multiples of 96 px (32-px CTUs, input read in 12-pixel groups): with 1984-px
+ * columns the first 4 px of column 2 and 8 px of column 3 (1984 and 3968 mod 12) showed wrong pixels.
+ * All tables written here are used only by the four 6K Open Gate modes (rcp 0x1052/53/1136/37). */
+static void add_6k_og_300m_3pipe(lantern_patch_choice_t *c)
+{
+    const uint32_t mb_w = 5952U / 16U, mb_h = 3968U / 16U, s = mb_h / 3U;     /* 372, 248, 82 */
+    static const uintptr_t k_rc[3] = { 0x11DCB2894UL, 0x11DCB62F4UL, 0x11DCBED98UL };
+    const uintptr_t desc0 = 0x11DC3F808UL;                                    /* 4 descriptors, 0x60 apart */
+    add_dram32_n(c, 0x11DD087A8UL, S5II_HEVC_BR_300M_LO32, 2U, 0x18U);       /* 0x1052, 0x1053 */
+    add_dram32_n(c, 0x11DD09918UL, S5II_HEVC_BR_300M_LO32, 2U, 0x18U);       /* 0x1136, 0x1137 */
+    add_dram32_n(c, 0x10FA51094UL, 300U, 4U, 0x28U);                         /* menu Mbps, 4 rows */
+    for (int i = 0; i < 2; i++) {                    /* 2 descriptors per op: the guard allows 256 B per op */
+        uintptr_t d = desc0 + (uintptr_t)i * 0xC0UL;
+        add_dram32_n(c, d + 0x00UL, 600U, 2U, 0x60U);
+        add_dram32_n(c, d + 0x18UL, 61U, 2U, 0x60U);                         /* HEVC level 6.1 */
+        add_dram32_n(c, d + 0x2CUL, 288000000U, 2U, 0x60U);
+        add_dram32_n(c, d + 0x30UL, 300000U, 2U, 0x60U);
+        add_dram32_n(c, d + 0x3CUL, 3U, 2U, 0x60U);                          /* slices (pipes) */
+        add_dram32_n(c, d + 0x40UL, s, 2U, 0x60U);
+        add_dram32_n(c, d + 0x48UL, s, 2U, 0x60U);
+        add_dram32_n(c, d + 0x4CUL, mb_w * s, 2U, 0x60U);
+        add_dram32_n(c, d + 0x50UL, mb_h - 2U * s, 2U, 0x60U);
+        add_dram32_n(c, d + 0x54UL, 2U * mb_w * s, 2U, 0x60U);
+    }
+    /* Stream buffers: 116 MiB and 80 MiB like the stock 5728x3024 300M mode (stock 6K: 83-91 / 57-61) */
+    add_dram32(c, 0x11DC22628UL, 0x07400000U);
+    add_dram32(c, 0x11DC22428UL, 0x07400000U);
+    add_dram32(c, 0x11DC22508UL, 0x07400000U);
+    add_dram32(c, 0x11DC208E8UL, 0x05000000U);
+    add_dram32(c, 0x11DC20738UL, 0x05000000U);
+    add_dram32(c, 0x11DC20858UL, 0x05000000U);
+    /* Recording bitrate in the avs_mov_util.c table (60-byte rows, +0x18): mov_stc_if.c passes it to the
+     * encoder as the mode's base rate, so it sets the bitrate, not the master table's BR pointer.
+     * Rows of the 6K Open Gate profiles 0x1052/0x1053/0x1136/0x1137 only. */
+    add_dram32_n(c, 0x11E6C7038UL, 300000000U, 2U, 0x3CU);                   /* rows 172, 173 */
+    add_dram32(c, 0x11E6CC984UL, 300000000U);                                 /* row 553 */
+    add_dram32_n(c, 0x11E6CCDBCUL, 300000000U, 3U, 0x3CU);                   /* rows 571-573 */
+    /* Tile entry: the stock 5888x3312 300M column list [3, 60, 63] (the last column takes the rest,
+     * 63 CTUs here) and the stock 3-column helper arrays */
+    add_dram32(c, 0x11DD0CD58UL, 0x1DD12A44U);
+    add_dram32(c, 0x11DD0CD68UL, 0x1DD16EB4U);
+    add_dram32(c, 0x11DD0CD78UL, 0x1DBF6F34U);
+    /* Column rects (40 B each: right/left neighbour flags, 0, 0, x, y, w, h, W, H) */
+    add_dram32_n(c, 0x11DD15F98UL, 1920U, 2U, 0x20U);                        /* col 1 w, col 2 x */
+    add_dram32_n(c, 0x11DD15FA8UL, 2U, 2U, 0x2CU);                           /* col 2 right, col 3 left neighbour */
+    add_dram32(c, 0x11DD15FC0UL, 2016U);                                      /* col 2 w */
+    add_dram32(c, 0x11DD15FE0UL, 3936U);                                      /* col 3 x, y, w, h, W, H */
+    add_dram32(c, 0x11DD15FE8UL, 2016U);
+    add_dram32_n(c, 0x11DD15FECUL, 3968U, 2U, 8U);
+    add_dram32(c, 0x11DD15FF0UL, 5952U);
+    add_dram32(c, 0x11DD17510UL, 1920U);                                      /* per-column (w, h) */
+    add_dram32_n(c, 0x11DD17518UL, 2016U, 2U, 8U);
+    add_dram32(c, 0x11DD17524UL, 3968U);
+    for (int i = 0; i < 3; i++) {                                             /* rate-control tables */
+        add_dram32(c, k_rc[i] + 0x660UL, 6750208U);
+        add_dram32(c, k_rc[i] + 0x724UL, 0x00030000U);                       /* 3 columns */
+        add_dram32(c, k_rc[i] + 0x72CUL, 1920U);
+        add_dram32_n(c, k_rc[i] + 0x734UL, 2016U, 2U, 8U);
+        add_dram32_n(c, k_rc[i] + 0x730UL, 3968U, 3U, 8U);
+    }
 }
 
 /* Helper: replace 1 pair (normal + 0x8000 VFR) in NTSC_MOV_UI + P001_WL in-place! */
@@ -947,13 +1030,10 @@ static void register_builtin_patches(void)
     /* 13) 6K Open Gate Custom HEVC Bitrate (GUI-synced!) */
     p = reg_patch(
         "rec_6k_og_br", "6K Open Gate Bitrate",
-        "5952x3968 3:2 (all fps): 300M HQ, 150M Bal, or 100M Light",
+        "6K Open Gate, all fps: 300M on 3 pipes (untested), 150M, 100M",
         LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (200M)");
-    c = add_choice(p, "300M HIGH (+50%)");
-    add_hevc_br(c, 0x11DD087C0UL, 0x11DC3F808UL, 0x10FA510E4UL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
-    add_hevc_br(c, 0x11DD087A8UL, 0x11DC3F868UL, 0x10FA5110CUL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
-    add_hevc_br(c, 0x11DD09930UL, 0x11DC3F8C8UL, 0x10FA510BCUL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
-    add_hevc_br(c, 0x11DD09918UL, 0x11DC3F928UL, 0x10FA51094UL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
+    c = add_choice(p, "300M 3-PIPE [TEST]");
+    add_6k_og_300m_3pipe(c);
     c = add_choice(p, "150M BALANCED (-25%)");
     add_hevc_br(c, 0x11DD087C0UL, 0x11DC3F808UL, 0x10FA510E4UL, S5II_HEVC_BR_150M_LO32, 0U,   144000000U, 150000U, 150U);
     add_hevc_br(c, 0x11DD087A8UL, 0x11DC3F868UL, 0x10FA5110CUL, S5II_HEVC_BR_150M_LO32, 0U,   144000000U, 150000U, 150U);
@@ -970,12 +1050,12 @@ static void register_builtin_patches(void)
         "rec_384k_og_br", "3.84K Open Gate 200M",
         "Raises MP4 Lite 3840x2560 3:2 from 50M to 200M HQ (4.0x!)",
         LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (50M LITE)");
-    c = add_choice(p, "200M HQ (4.0x!)");
+    c = add_choice(p, "200M [GETS ~96M]");
     add_hevc_br(c, 0x11DD0A0C8UL, 0x11DC37768UL, 0x10FA52B24UL, S5II_HEVC_BR_200M_LO32, 0U,   192000000U, 200000U, 200U);
     add_hevc_br(c, 0x11DD0A0E0UL, 0x11DC377C8UL, 0x10FA52B4CUL, S5II_HEVC_BR_200M_LO32, 0U,   192000000U, 200000U, 200U);
     add_hevc_br(c, 0x11DD0A0B0UL, 0x11DC37828UL, 0UL,           S5II_HEVC_BR_200M_LO32, 0U,   192000000U, 200000U, 0U);
     add_hevc_br(c, 0x11DD0A098UL, 0x11DC37888UL, 0UL,           S5II_HEVC_BR_200M_LO32, 0U,   192000000U, 200000U, 0U);
-    c = add_choice(p, "150M MED (3.0x)");
+    c = add_choice(p, "150M [GETS ~96M]");
     add_hevc_br(c, 0x11DD0A0C8UL, 0x11DC37768UL, 0x10FA52B24UL, S5II_HEVC_BR_150M_LO32, 0U,   144000000U, 150000U, 150U);
     add_hevc_br(c, 0x11DD0A0E0UL, 0x11DC377C8UL, 0x10FA52B4CUL, S5II_HEVC_BR_150M_LO32, 0U,   144000000U, 150000U, 150U);
     add_hevc_br(c, 0x11DD0A0B0UL, 0x11DC37828UL, 0UL,           S5II_HEVC_BR_150M_LO32, 0U,   144000000U, 150000U, 0U);
@@ -991,7 +1071,7 @@ static void register_builtin_patches(void)
         "rec_59k_br", "5.9K / CS6K Bitrate",
         "5.9K & CS6K (24-30p): 300M HQ (+50%) or 100M Light + GUI sync",
         LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (200M)");
-    c = add_choice(p, "300M HIGH (+50%)");
+    c = add_choice(p, "300M [NOT WORKING]");
     add_hevc_br(c, 0x11DD08850UL, 0x11DC3ED88UL, 0x10FA51184UL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
     add_hevc_br(c, 0x11DD08838UL, 0x11DC3EE48UL, 0x10FA511ACUL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
     add_hevc_br(c, 0x11DD08820UL, 0x11DC3EF08UL, 0x10FA511FCUL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
@@ -1012,7 +1092,7 @@ static void register_builtin_patches(void)
         "rec_6k_dci_br", "6K 17:9 DCI Bitrate",
         "5952x3136 17:9 DCI (24-30p): 300M HQ (+50%) or 100M Light",
         LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (200M)");
-    c = add_choice(p, "300M HIGH (+50%)");
+    c = add_choice(p, "300M [NOT WORKING]");
     add_hevc_br(c, 0x11DD09DE0UL, 0x11DC3F688UL, 0x10FA5129CUL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
     add_hevc_br(c, 0x11DD09DF8UL, 0x11DC3F6E8UL, 0x10FA51274UL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
     add_hevc_br(c, 0x11DD09E10UL, 0x11DC3F748UL, 0x10FA5124CUL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
@@ -1037,7 +1117,7 @@ static void register_builtin_patches(void)
     add_hevc_br(c, 0x11DD08730UL, 0x11DC39988UL, 0x10FA5160CUL, S5II_HEVC_BR_200M_LO32, 0U,   192000000U, 200000U, 200U);
     add_hevc_br(c, 0x11DD08718UL, 0x11DC39CE8UL, 0x10FA5165CUL, S5II_HEVC_BR_200M_LO32, 0U,   192000000U, 200000U, 200U);
     add_hevc_br(c, 0x11DD08700UL, 0x11DC3A048UL, 0x10FA5188CUL, S5II_HEVC_BR_200M_LO32, 0U,   192000000U, 200000U, 200U);
-    c = add_choice(p, "300M MAX (2.0x)");
+    c = add_choice(p, "300M [NOT WORKING]");
     add_hevc_br(c, 0x11DD083B8UL, 0x11DC32D88UL, 0x10FA51954UL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
     add_hevc_br(c, 0x11DD08E20UL, 0x11DC33868UL, 0x10FA5197CUL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
     add_hevc_br(c, 0x11DD083A0UL, 0x11DC34528UL, 0x10FA519CCUL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
@@ -1052,7 +1132,7 @@ static void register_builtin_patches(void)
         "rec_4k60_br", "4K/C4K 48-60p Bitrate",
         "Boosts 4K & C4K 48/50/60p LongGOP from 200M to 300M (+50%)",
         LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (200M)");
-    c = add_choice(p, "300M HIGH (+50%)");
+    c = add_choice(p, "300M [NOT WORKING]");
     add_hevc_br(c, 0x11DD08358UL, 0x11DC373A8UL, 0x10FA4FFB4UL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
     add_hevc_br(c, 0x11DD08370UL, 0x11DC368C8UL, 0x10FA4FFDCUL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);
     add_hevc_br(c, 0x11DD088C8UL, 0x11DC3A588UL, 0x10FA4FD0CUL, S5II_HEVC_BR_300M_LO32, 600U, 288000000U, 300000U, 300U);

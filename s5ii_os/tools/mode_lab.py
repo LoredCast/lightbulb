@@ -1477,9 +1477,14 @@ def _addr_allowed(kind: str, addr: int) -> bool:
             (0x10FA4EC00, 0x10FA53600),
             (0x11CB4A9F0, 0x11CB4AA80),
             (0x11D001AE0, 0x11D001D60),
+            (0x11DC20700, 0x11DC22600),  # encoder stream buffer sizes
             (0x11DC22600, 0x11DC40800),
             (0x11DCA7200, 0x11DCAA540),  # encoder rate-control pipe fields (Full HD 100/120p)
+            (0x11DCB2EF4, 0x11DCB2FD8),  # 6K Open Gate rate-control pipe fields
+            (0x11DCB6954, 0x11DCB6A38),
+            (0x11DCBF3F8, 0x11DCBF4DC),
             (0x11DD08000, 0x11DD17800),
+            (0x11E6C47D0, 0x11E6CE028),  # avs_mov_util.c recording bitrate table
             (0x11E757000, 0x11E757400),
             (0x11EAB4C00, 0x11EAB4F00),
             (0x11EABEF00, 0x11EABF1B0),

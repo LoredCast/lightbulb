@@ -92,8 +92,8 @@ static void test_catalog() {
         ++ops;
         if (op.stock) ++with_stock;
       }
-  CHECK(ops == 712);
-  CHECK(with_stock == 709);
+  CHECK(ops == 752);
+  CHECK(with_stock == 714);
 }
 
 static void test_guardrails() {
@@ -899,7 +899,7 @@ static void test_modes() {
   int tested = 0, blocked = 0;
   for (auto& m : c.modes) tested += m.tested;
   for (auto& x : c.cells) blocked += !addr_allowed(x.kind, x.addr);
-  CHECK(tested == 8 && blocked == 0);  // full_height_48p moved to Experimental (8px center strip caveat)
+  CHECK(tested == 12 && blocked == 0);  // full_height_48p is Experimental (8px center strip); 4 All-Intra modes tested (issue #3)
   auto conflict = [&](const char* a, const char* b) {
     auto m = merge_modes(c, {a, b});
     return m.conflicts.empty() ? 0 : m.conflicts[0].hard ? 2 : 1;

@@ -53,6 +53,11 @@ static int          g_row_count = 0;
 static int          g_sel = 0;
 static int          g_scroll = 0;
 static bool         g_dirty = true;
+/* Choices and settings as last saved (or as found on entry): leaving with changes saves them,
+ * so a patch switched off here stays off after a restart. */
+static uint8_t            g_saved_choice[LANTERN_MAX_PATCHES];
+static lantern_settings_t g_saved_settings;
+static void remember_saved_state(void);
 static char         g_banner[76] = "L/R/SET changes patch  |  DISP switches category tab";
 static uint8_t      g_banner_col = LCOL_CYAN;
 static char         g_summary[64] = "STOCK (0 active)";
@@ -521,6 +526,7 @@ static void adjust_selected_row(int dir)
         case RK_SAVE_SD: {
             int rc = kern_settings_save_sd();
             if (rc == 0) {
+                remember_saved_state();
                 snprintf(g_banner, sizeof(g_banner), "Saved all %u patches to %s",
                          (unsigned)kern_patches_count(), LANTERN_CFG_SD_PATH);
                 g_banner_col = LCOL_GREEN;
@@ -544,6 +550,34 @@ static void adjust_selected_row(int dir)
     g_dirty = true;
 }
 
+static void remember_saved_state(void)
+{
+    for (uint32_t i = 0; i < kern_patches_count() && i < LANTERN_MAX_PATCHES; i++)
+        g_saved_choice[i] = kern_patches_get(i)->cur_choice;
+    g_saved_settings = *kern_get_settings();
+    sync_settings_from_patches(&g_saved_settings);
+}
+
+static bool changed_since_saved(void)
+{
+    for (uint32_t i = 0; i < kern_patches_count() && i < LANTERN_MAX_PATCHES; i++)
+        if (g_saved_choice[i] != kern_patches_get(i)->cur_choice) return true;
+    lantern_settings_t now = *kern_get_settings();
+    sync_settings_from_patches(&now);
+    return memcmp(&now, &g_saved_settings, sizeof(now)) != 0;
+}
+
+static void save_if_changed(void)
+{
+    if (!changed_since_saved()) return;
+    lantern_settings_t s = *kern_get_settings();
+    sync_settings_from_patches(&s);
+    kern_apply_settings(&s);
+    int rc = kern_settings_save_sd();
+    lantern_log_printf("PATCHES: changed choices saved on exit (rc=%d)\n", rc);
+    if (rc == 0) remember_saved_state();
+}
+
 static int patches_start(const lantern_svc_table_t *svc)
 {
     g_svc    = svc;
@@ -552,6 +586,7 @@ static int patches_start(const lantern_svc_table_t *svc)
     g_sel    = 0;
     g_scroll = 0;
     rebuild_rows();
+    remember_saved_state();
     update_banner_for_selection();
     refresh_summary();
     render_patches();
@@ -598,6 +633,7 @@ static bool patches_tick(void)
                 break;
             }
             case LBTN_Q:
+                save_if_changed();
                 g_status = MOD_IDLE;
                 return false;
             default:

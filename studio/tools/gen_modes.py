@@ -24,7 +24,8 @@ BROKEN = ["3k_og_hfr", "6k_xpan_48p", "6k_xpan_60p"]
 # Listed first, in this order. Keep the order even when a mode leaves TESTED.
 FIRST = ["full_height_48p", "6k_xpan240_48p", "6k_xpan83_48p", "3k_og_60p", "3k_og_48p", "ff_12bit_48p", "2k_og_120p"]
 # Recorded cleanly on the camera.
-TESTED = {"6k_xpan240_48p", "6k_xpan83_48p", "3k_og_60p", "3k_og_48p", "ff_12bit_48p", "2k_og_120p", "3k_scope_hfr", "3k_scope_hfr_3p"}
+TESTED = {"6k_xpan240_48p", "6k_xpan83_48p", "3k_og_60p", "3k_og_48p", "ff_12bit_48p", "2k_og_120p", "3k_scope_hfr", "3k_scope_hfr_3p",
+          "alli_4k_400", "alli_4k_600", "alli_c4k_600", "alli_800"}
 NAMES = {
     "full_height_48p": "Full height 4:3",
     "6k_xpan_60p": "6K XPan, 50/60p",
@@ -63,12 +64,14 @@ NOTES = {
     "6k_xpan83_48p": "Tested at 48p (3840x1440 and 4096x1536): full sensor width (5952x2232) at true 8:3 (2.67:1) proportions. Live view looks stretched; the recording is not.",
     "6k_xpan83_60p": "Full sensor width (5952x2232) recorded as 3840x1440 (8:3, 2.67:1). Untested at 50/60p: 59.94p reads as many pixels per second as the old XPan 60p, which stopped after a few seconds; try 50p first.",
     "3k_og_24p": "24p sensor timing was missing and is added now.",
+    "alli_fhd_200": "Tested at 23.98p, 29.97p and 59.94p: clean picture. Broken at 50p and 25p (50 Hz): the file plays but the picture is green noise. 48p not tested.",
+    "alli_4k_400": "Tested at 25p: 412 to 417 Mbps, decodes cleanly.",
     "alli_c4k_400": "29.97p was recorded once in an early test, with another method.",
     "alli_fhd_hfr": "Uses the stock Full HD 100/120p sensor mode.",
-    "alli_4k_600": "About 75 MB/s: needs a V90 card.",
-    "alli_c4k_600": "About 75 MB/s: needs a V90 card.",
+    "alli_4k_600": "Tested at 59.94p: about 600 Mbps, every frame there, decodes cleanly. About 75 MB/s: recorded 110 s on a V60 card, V90 is safer.",
+    "alli_c4k_600": "Tested at 59.94p: about 600 Mbps, every frame there, decodes cleanly. About 75 MB/s: recorded 110 s on a V60 card, V90 is safer.",
     "alli_33k_600": "About 75 MB/s: needs a V90 card.",
-    "alli_800": "About 100 MB/s, more than V90 guarantees. The camera's 800 Mbps check is raised.",
+    "alli_800": "Tested in 4K and C4K at 59.94p: about 800 Mbps, every frame there, decodes cleanly, takes of 80 to 93 s on a V60 card. About 100 MB/s, more than V90 guarantees; longer takes not tested. 3.3K not tested. The camera's 800 Mbps check is raised.",
     "prores_fhd": "29.97p was recorded in early tests, with another method.",
     "prores_c4k": "65 to 81 MB/s: needs a V90 card. The camera's size check for ProRes is raised.",
     "prores_33k": "61 to 76 MB/s: needs a V90 card. The camera's size check for ProRes is raised.",

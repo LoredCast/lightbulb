@@ -208,13 +208,13 @@ sudo udevadm control --reload</code></pre></div>
       <summary>All-Intra <small>H.264 4:2:2, not fully tested</small></summary>
       <div class="body">
         <div class="table"><table>
-          <thead><tr><th>Size</th><th>Speeds</th><th>Mbps</th></tr></thead>
+          <thead><tr><th>Size</th><th>Speeds</th><th>Mbps</th><th>State</th></tr></thead>
           <tbody>
-            <tr><td>Full HD</td><td>23.98–59.94p</td><td>200</td></tr>
-            <tr><td>Full HD</td><td>100, 119.88p</td><td>400</td></tr>
-            <tr><td>4K, C4K, 3.3K 4:3</td><td>23.98–29.97p</td><td>400</td></tr>
-            <tr><td>4K, C4K</td><td>47.95–59.94p</td><td>600, 800</td></tr>
-            <tr><td>3.3K 4:3</td><td>47.95–50p</td><td>600, 800</td></tr>
+            <tr><td>Full HD</td><td>23.98–59.94p</td><td>200</td><td><span class="st part">Tested at 23.98, 29.97, 59.94p; green at 25p and 50p</span></td></tr>
+            <tr><td>Full HD</td><td>100, 119.88p</td><td>400</td><td><span class="st no">Not tested</span></td></tr>
+            <tr><td>4K, C4K, 3.3K 4:3</td><td>23.98–29.97p</td><td>400</td><td><span class="st ok">4K tested at 25p</span></td></tr>
+            <tr><td>4K, C4K</td><td>47.95–59.94p</td><td>600, 800</td><td><span class="st ok">Tested at 59.94p</span></td></tr>
+            <tr><td>3.3K 4:3</td><td>47.95–50p</td><td>600, 800</td><td><span class="st no">Not tested</span></td></tr>
           </tbody>
         </table></div>
       </div>
@@ -258,12 +258,12 @@ sudo udevadm control --reload</code></pre></div>
             <tr><td>CinemaScope 4K 48/60p, full width<span class="sub">Stock: APS-C 4K</span></td><td>4096×1728, 3840×1600</td></tr>
             <tr><td>Open Gate size<span class="sub">Stock: 5952×3968</span></td><td>5376×3584, 4608×3072, 4224×2816, 2880×1920</td></tr>
             <tr><td>Extra MOV menu modes<span class="sub">Stock: none</span></td><td>True 24p, 48p, 3.3K 60p, Full HD 120p; or 4K 120p</td></tr>
-            <tr><td>6K Open Gate bitrate<span class="sub">Stock: 200 Mbps</span></td><td>300, 150, 100</td></tr>
-            <tr><td>3.84K Open Gate bitrate<span class="sub">Stock: 50 Mbps</span></td><td>200, 150, 100</td></tr>
-            <tr><td>5.9K, 6K CinemaScope bitrate<span class="sub">Stock: 200 Mbps</span></td><td>300, 100</td></tr>
-            <tr><td>6K 17:9 bitrate<span class="sub">Stock: 200 Mbps</span></td><td>300, 100</td></tr>
-            <tr><td>4K, C4K bitrate, 24–30p<span class="sub">Stock: 150 Mbps</span></td><td>200, 300</td></tr>
-            <tr><td>4K, C4K bitrate, 48–60p<span class="sub">Stock: 200 Mbps</span></td><td>300</td></tr>
+            <tr><td>6K Open Gate bitrate<span class="sub">Stock: 200 Mbps</span></td><td>150, 100; 300 over 3 encoder pipes, not tested</td></tr>
+            <tr><td>3.84K Open Gate bitrate<span class="sub">Stock: 50 Mbps</span></td><td>100; 200 and 150 record about 96</td></tr>
+            <tr><td>5.9K, 6K CinemaScope bitrate<span class="sub">Stock: 200 Mbps</span></td><td>100; 300 doesn't work yet</td></tr>
+            <tr><td>6K 17:9 bitrate<span class="sub">Stock: 200 Mbps</span></td><td>100; 300 doesn't work yet</td></tr>
+            <tr><td>4K, C4K bitrate, 24–30p<span class="sub">Stock: 150 Mbps</span></td><td>200; 300 doesn't work yet</td></tr>
+            <tr><td>4K, C4K bitrate, 48–60p<span class="sub">Stock: 200 Mbps</span></td><td>300 doesn't work yet</td></tr>
             <tr><td>All 300 Mbps modes</td><td>400 (V90 card or USB drive)</td></tr>
             <tr><td>5.9K, 6K time limit, 25/30p<span class="sub">Stock: 30 minutes</span></td><td>None</td></tr>
             <tr><td>Sensor lab<span class="sub">Stock: 6064×4040</span></td><td>2.57:1 6K, 4.52:1 6K, 3:2 3K, 2.63:1 120p, 3.18:1 3K, 3:2 APS-C 4.1K, 3:1 strip</td></tr>
