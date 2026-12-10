@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+**Bitrates** (issue #3)
+- The encoder caps each mode at 96 Mbps per pipe (slice), so 2-pipe modes top out at 192 Mbps and 1-pipe modes at 96. Asking for more doesn't raise the bitrate, and 6K Open Gate at "300M" recorded about 140, below stock.
+- 6K Open Gate 300M now spreads the picture over 3 encoder pipes, laid out like the S5 IIX's 5888×3312 300M mode: 3 tile columns of 1920, 2016 and 2016 px, 3-column rate control and larger stream buffers. Column edges sit on multiples of 96 px: the first layout (1984-px columns) left thin seams at x=1984 (4 px) and x=3968 (8 px), because the encoder reads its input in groups of 12 pixels. Tested at 23.98p: the 1920/2016/2016 columns record without seams. The bitrate still stays at about 200 Mbps; the 200 comes from somewhere not found yet.
+- Patch changes to the encoder layout take effect only from a clean start: the camera keeps the layout it set up for the mode. One test that mixed an old layout left on by Studio with a new one hung the camera until the battery was pulled.
+- Choices that can't reach the encoder say so: the other 300M choices read *300M [NOT WORKING]*, and 3.84K Open Gate 200M/150M read *[GETS ~96M]*.
+
+**Menus**
+- Camera Patches now saves your choices when you leave it with Q, if anything changed. Before, a patch or mode switched off there came back at the next start unless you pressed Save to SD.
+
+**All-Intra**
+- Full HD All-Intra records a green picture at 50p and 25p, but a clean one at 23.98p, 29.97p and 59.94p. The encoder settings are the stock S5 IIX ones and look right; the cause isn't found yet, and the mode note says so.
+- Tested by a user: 4K 400 at 25p, and 4K/C4K 600 and 800 at 59.94p, all decoding cleanly. These modes are marked tested.
+
 ## Studio 2.5.0, OS 1.8
 
 **RAW video recorded in the camera**

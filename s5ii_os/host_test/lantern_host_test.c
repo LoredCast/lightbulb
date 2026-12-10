@@ -1744,12 +1744,28 @@ int main(int argc, char **argv)
         }
 
         /* Test [REC MODES] patches: 6K OG 300M (with GUI mbps), CS6K Fast 15ms, Sensor Lab, Extra Menu */
+        const uint32_t host_stock_6k_slices = kern_patches_host_read_dram32(0x11DC3F844UL);
+        const uint32_t host_stock_6k_cols = kern_patches_host_read_dram32(0x11DD0CD58UL);
         CHECK(kern_patches_set_by_id("rec_6k_og_br", 1U) == 0 &&
               kern_patches_host_read_dram32(0x11DD087C0UL) == S5II_HEVC_BR_300M_LO32 &&
               kern_patches_host_read_dram32(0x11DC3F834UL) == 288000000U &&
               kern_patches_host_read_dram32(0x11DC3F838UL) == 300000U &&
               kern_patches_host_read_dram32(0x10FA510E4UL) == 300U,
               "v1.3: 6K Open Gate 300M updates Master Table BR + DESC + GUI mbps (300)");
+        CHECK(kern_patches_host_read_dram32(0x11DC3F844UL) == 3U &&             /* 3 slices, all 4 rates */
+              kern_patches_host_read_dram32(0x11DC3F964UL) == 3U &&
+              kern_patches_host_read_dram32(0x11DC3F820UL) == 61U &&
+              kern_patches_host_read_dram32(0x11DC3F8B4UL) == 0x7728U &&
+              kern_patches_host_read_dram32(0x11DD0CD58UL) == 0x1DD12A44U &&   /* tile: 3 columns 1920/2016/2016 */
+              kern_patches_host_read_dram32(0x11DD15FE0UL) == 3936U &&
+              kern_patches_host_read_dram32(0x11DD17520UL) == 2016U &&
+              kern_patches_host_read_dram32(0x11DCBF4BCUL) == 0x00030000U &&    /* RC: 3 columns */
+              kern_patches_host_read_dram32(0x11DCB6A30UL) == 2016U &&
+              kern_patches_host_read_dram32(0x11DCB2FD4UL) == 3968U &&
+              kern_patches_host_read_dram32(0x11DC22628UL) == 0x07400000U &&
+              kern_patches_host_read_dram32(0x11E6CCE34UL) == 300000000U,          /* avs recording bitrate */
+              "6K Open Gate 300M runs over 3 encoder pipes (3 slices, 3 tile columns, RC columns, buffers)");
+        CHECK(kern_patches_ops_dropped() == 0U, "Every patch choice fits in LANTERN_MAX_PATCH_OPS");
         CHECK(kern_patches_set_by_id("rec_cs6k", 2U) == 0 &&
               kern_patches_host_read_dram32(0x11DD08858UL) == 0x1DC3F208U &&
               kern_patches_host_read_dram32(0x11DD0CCF8UL) == 0x1DD15D00U &&
@@ -1792,9 +1808,9 @@ int main(int argc, char **argv)
               kern_patches_host_read_dram32(0x11CB4A9F8UL) == 0x028D1000U &&
               kern_patches_host_read_dram32(0x1028D1260UL) == 0x010100D6U,
               "Modes: ProRes and All-Intra entries, gate and 24 Hz list");
-        /* 2k_og_120p is tested; full_height_48p is not (its centre strip is still there) */
-        CHECK(kern_patches_count_by_group_active(LPATCH_GRP_EXPERIMENTAL) == 8 &&
-              kern_patches_count_by_group_active(LPATCH_GRP_REC_MODE) == 1, "Modes: tested and experimental groups");
+        /* 2k_og_120p and alli_4k_400 are tested; full_height_48p is not (its centre strip is still there) */
+        CHECK(kern_patches_count_by_group_active(LPATCH_GRP_EXPERIMENTAL) == 7 &&
+              kern_patches_count_by_group_active(LPATCH_GRP_REC_MODE) == 2, "Modes: tested and experimental groups");
         /* 3K Scope over 3 encoder pipes: descriptors laid out like 4K 59.94p 3-sl, the 2-slice Full HD tile
          * entry as 6 rows in 3 slices; it can't be on with the 2-pipe 3K Scope, and off is stock again */
         CHECK(kern_patches_set_by_id("2k_og_120p", 0U) == 0, "Modes: 2K Open Gate 120p off (shares the Full HD 120p cells)");
@@ -1925,6 +1941,8 @@ int main(int argc, char **argv)
               kern_patches_set_by_id("rec_extra_menu", 0U) == 0 &&
               kern_patches_set_by_id("rec_300m_turbo", 0U) == 0 &&
               kern_patches_host_read_dram32(0x11DD087C0UL) == S5II_HEVC_BR_200M_LO32 &&
+              kern_patches_host_read_dram32(0x11DC3F844UL) == host_stock_6k_slices &&
+              kern_patches_host_read_dram32(0x11DD0CD58UL) == host_stock_6k_cols &&
               kern_patches_host_read_dram32(0x11DD08858UL) == 0x1DC3ED88U &&
               kern_patches_host_read_dram32(0x11DD0CCF8UL) == 0x1DD15BC0U &&
               kern_patches_host_read_code32(0x11CE5A05CUL) == 0x5282E000U &&
@@ -2216,6 +2234,24 @@ int main(int argc, char **argv)
         lantern_settings_t rs = *kern_get_settings();
         rs.rec_bank = 0U; rs.rec_mask = 0x800U;
         (void)kern_apply_settings(&rs);
+    }
+
+    printf("\n--- Step 4C2: Camera Patches saves changed choices on exit ---\n");
+    {
+        int pi = kern_patches_find_by_id("rec_6k_og_br");
+        CHECK(pi >= 0 && kern_launch_module(4) == 0 && kern_module_status(4) == MOD_RUNNING,
+              "Patches exit-save: Camera Patches open");
+        (void)kern_patches_set_choice((uint32_t)pi, 2U);
+        tap_btn(LBTN_Q);
+        (void)kern_patches_set_choice((uint32_t)pi, 0U);
+        CHECK(kern_settings_load_sd() == 0 && kern_patches_get((uint32_t)pi)->cur_choice == 2U,
+              "Patches exit-save: a choice changed in Camera Patches is in BULBCFG.TXT after Q");
+        CHECK(kern_launch_module(4) == 0, "Patches exit-save: reopened");
+        (void)kern_patches_set_choice((uint32_t)pi, 0U);
+        tap_btn(LBTN_Q);
+        (void)kern_patches_set_choice((uint32_t)pi, 2U);
+        CHECK(kern_settings_load_sd() == 0 && kern_patches_get((uint32_t)pi)->cur_choice == 0U,
+              "Patches exit-save: switching it back off is saved too");
     }
 
     printf("\n--- Step 4D: Display Probe and the own-GR0 mapping ---\n");

@@ -110,6 +110,41 @@ def _hevc_br_ops(
     return ops
 
 
+def _og6k_300m_3pipe_ops() -> List[Dict[str, Any]]:
+    """6K Open Gate at 300M over 3 encoder pipes (same ops as add_6k_og_300m_3pipe in kern_patches.c).
+
+    The HEVC encoder caps a mode's average at slices x 96 Mbps, so 2-pipe 6K Open Gate can't pass 192M.
+    This copies the stock 5888x3312 300M layout (3 tile columns) onto 5952x3968."""
+    mb_w, mb_h = 5952 // 16, 3968 // 16
+    s = mb_h // 3
+    d32 = lambda a, v, n=1, st=4: {"kind": "dram32", "addr": a, "val": v, **({"count": n, "stride": st} if n > 1 else {})}
+    d16 = lambda a, v, n=1, st=2: {"kind": "dram16", "addr": a, "val": v, **({"count": n, "stride": st} if n > 1 else {})}
+    desc0 = 0x11DC3F808
+    ops = [d32(0x11DD087A8, HEVC_BR_300M, 2, 0x18), d32(0x11DD09918, HEVC_BR_300M, 2, 0x18)]
+    ops += [
+        d32(0x10FA51094, 300, 4, 0x28),
+        d32(0x11DC22628, 0x07400000), d32(0x11DC22428, 0x07400000), d32(0x11DC22508, 0x07400000),
+        d32(0x11DC208E8, 0x05000000), d32(0x11DC20738, 0x05000000), d32(0x11DC20858, 0x05000000),
+        # Recording bitrate in the avs_mov_util.c table: the encoder's base rate for these profiles
+        d32(0x11E6C7038, 300000000, 2, 0x3C), d32(0x11E6CC984, 300000000), d32(0x11E6CCDBC, 300000000, 3, 0x3C),
+        # Columns 1920/2016/2016 (stock 5888 300M list [3, 60, 63]): edges on multiples of 96 px
+        d32(0x11DD0CD58, 0x1DD12A44), d32(0x11DD0CD68, 0x1DD16EB4), d32(0x11DD0CD78, 0x1DBF6F34),
+        d32(0x11DD15F98, 1920, 2, 0x20), d32(0x11DD15FA8, 2, 2, 0x2C), d32(0x11DD15FC0, 2016),
+        d32(0x11DD15FE0, 3936), d32(0x11DD15FE8, 2016), d32(0x11DD15FEC, 3968, 2, 8), d32(0x11DD15FF0, 5952),
+        d32(0x11DD17510, 1920), d32(0x11DD17518, 2016, 2, 8), d32(0x11DD17524, 3968),
+    ]
+    # The C side writes these as 2 descriptors per op (the guard allows 256 bytes per op)
+    for d in (desc0, desc0 + 0xC0):
+        ops += [d32(d + 0x00, 600, 2, 0x60), d32(d + 0x18, 61, 2, 0x60), d32(d + 0x2C, 288000000, 2, 0x60),
+                d32(d + 0x30, 300000, 2, 0x60), d32(d + 0x3C, 3, 2, 0x60), d32(d + 0x40, s, 2, 0x60),
+                d32(d + 0x48, s, 2, 0x60), d32(d + 0x4C, mb_w * s, 2, 0x60), d32(d + 0x50, mb_h - 2 * s, 2, 0x60),
+                d32(d + 0x54, 2 * mb_w * s, 2, 0x60)]
+    for rc in (0x11DCB2894, 0x11DCB62F4, 0x11DCBED98):
+        ops += [d32(rc + 0x660, 6750208), d32(rc + 0x724, 0x00030000),
+                d32(rc + 0x72C, 1920), d32(rc + 0x734, 2016, 2, 8), d32(rc + 0x730, 3968, 3, 8)]
+    return ops
+
+
 def _tile2_ops(tile_va: int, w: int, h: int, w0: int, w1: int) -> List[Dict[str, Any]]:
     return [
         {"kind": "dram32", "addr": tile_va + 0x18, "val": w0},
@@ -476,19 +511,14 @@ def build_patch_catalog() -> List[Dict[str, Any]]:
             "id": "rec_6k_og_br",
             "name": "6K Open Gate Bitrate",
             "group": "REC MODES",
-            "desc": "5952x3968 3:2 (all fps): 300M HQ, 150M Bal, or 100M Light + GUI",
+            "desc": "6K Open Gate, all fps: 300M on 3 pipes (untested), 150M, 100M",
             "probe": {"kind": "dram32", "addr": 0x11DD087C0},
             "choices": [
                 {"label": "STOCK (200M)", "probe_val": HEVC_BR_200M, "ops": []},
                 {
-                    "label": "300M HIGH (+50%)",
+                    "label": "300M 3-PIPE [TEST]",
                     "probe_val": HEVC_BR_300M,
-                    "ops": [
-                        *_hevc_br_ops(0x11DD087C0, 0x11DC3F808, 0x10FA510E4, HEVC_BR_300M, 600, 288000000, 300000, 300),
-                        *_hevc_br_ops(0x11DD087A8, 0x11DC3F868, 0x10FA5110C, HEVC_BR_300M, 600, 288000000, 300000, 300),
-                        *_hevc_br_ops(0x11DD09930, 0x11DC3F8C8, 0x10FA510BC, HEVC_BR_300M, 600, 288000000, 300000, 300),
-                        *_hevc_br_ops(0x11DD09918, 0x11DC3F928, 0x10FA51094, HEVC_BR_300M, 600, 288000000, 300000, 300),
-                    ],
+                    "ops": _og6k_300m_3pipe_ops(),
                 },
                 {
                     "label": "150M BALANCED (-25%)",
@@ -521,7 +551,7 @@ def build_patch_catalog() -> List[Dict[str, Any]]:
             "choices": [
                 {"label": "STOCK (50M LITE)", "probe_val": HEVC_BR_50M, "ops": []},
                 {
-                    "label": "200M HQ (4.0x!)",
+                    "label": "200M [GETS ~96M]",
                     "probe_val": HEVC_BR_200M,
                     "ops": [
                         *_hevc_br_ops(0x11DD0A0C8, 0x11DC37768, 0x10FA52B24, HEVC_BR_200M, 0, 192000000, 200000, 200),
@@ -531,7 +561,7 @@ def build_patch_catalog() -> List[Dict[str, Any]]:
                     ],
                 },
                 {
-                    "label": "150M MED (3.0x)",
+                    "label": "150M [GETS ~96M]",
                     "probe_val": HEVC_BR_150M,
                     "ops": [
                         *_hevc_br_ops(0x11DD0A0C8, 0x11DC37768, 0x10FA52B24, HEVC_BR_150M, 0, 144000000, 150000, 150),
@@ -561,7 +591,7 @@ def build_patch_catalog() -> List[Dict[str, Any]]:
             "choices": [
                 {"label": "STOCK (200M)", "probe_val": HEVC_BR_200M, "ops": []},
                 {
-                    "label": "300M HIGH (+50%)",
+                    "label": "300M [NOT WORKING]",
                     "probe_val": HEVC_BR_300M,
                     "ops": [
                         *_hevc_br_ops(0x11DD08850, 0x11DC3ED88, 0x10FA51184, HEVC_BR_300M, 600, 288000000, 300000, 300),
@@ -599,7 +629,7 @@ def build_patch_catalog() -> List[Dict[str, Any]]:
             "choices": [
                 {"label": "STOCK (200M)", "probe_val": HEVC_BR_200M, "ops": []},
                 {
-                    "label": "300M HIGH (+50%)",
+                    "label": "300M [NOT WORKING]",
                     "probe_val": HEVC_BR_300M,
                     "ops": [
                         *_hevc_br_ops(0x11DD09DE0, 0x11DC3F688, 0x10FA5129C, HEVC_BR_300M, 600, 288000000, 300000, 300),
@@ -643,7 +673,7 @@ def build_patch_catalog() -> List[Dict[str, Any]]:
                     ],
                 },
                 {
-                    "label": "300M MAX (2.0x)",
+                    "label": "300M [NOT WORKING]",
                     "probe_val": HEVC_BR_300M,
                     "ops": [
                         *_hevc_br_ops(0x11DD083B8, 0x11DC32D88, 0x10FA51954, HEVC_BR_300M, 600, 288000000, 300000, 300),
@@ -667,7 +697,7 @@ def build_patch_catalog() -> List[Dict[str, Any]]:
             "choices": [
                 {"label": "STOCK (200M)", "probe_val": HEVC_BR_200M, "ops": []},
                 {
-                    "label": "300M HIGH (+50%)",
+                    "label": "300M [NOT WORKING]",
                     "probe_val": HEVC_BR_300M,
                     "ops": [
                         *_hevc_br_ops(0x11DD08358, 0x11DC373A8, 0x10FA4FFB4, HEVC_BR_300M, 600, 288000000, 300000, 300),
@@ -786,9 +816,15 @@ def _addr_allowed(kind: str, addr: int) -> bool:
             (0x110C83000, 0x110CA0000),
             (0x1172B0000, 0x117880000),
             (0x117D1A510, 0x117D1A538),
+            (0x11DC20700, 0x11DC22600),  # encoder stream buffer sizes
             (0x11DC22600, 0x11DC22A00),
             (0x11DC30000, 0x11DC40800),
+            (0x11DCB2EF4, 0x11DCB2FD8),  # 6K Open Gate rate-control pipe fields
+            (0x11DCB6954, 0x11DCB6A38),
+            (0x11DCBF3F8, 0x11DCBF4DC),
             (0x11DD08000, 0x11DD16200),
+            (0x11DD17510, 0x11DD17530),  # 6K Open Gate tile column sizes
+            (0x11E6C47D0, 0x11E6CE028),  # avs_mov_util.c recording bitrate table
             (0x11E757000, 0x11E757400),
             (0x11EADA6B0, 0x11EADA840),
             (0x11F200000, 0x11F2C0000),
