@@ -158,6 +158,8 @@ const char* studio_asset_name() {
   return "lightbulb-studio-setup.exe";
 #elif defined(__linux__) && defined(__x86_64__)
   return "lightbulb-studio-linux-x86_64";
+#elif defined(__APPLE__) && defined(__aarch64__)
+  return "lightbulb-studio-macos-arm64.zip";  // no self-update: the bar opens the download page
 #else
   return "";
 #endif

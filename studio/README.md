@@ -117,7 +117,7 @@ Studio checks GitHub for new releases at start and every 6 hours. You can turn t
 - **Lightbulb OS:** the newest `BULB.TXT` is downloaded automatically. It's used unless you picked a file or built your own. It goes onto a card only when you press Install or Update.
 - **Studio:** a bar offers the new version. Release builds install it: on Windows and Linux the program file is replaced, and Android asks you first. Builds you made yourself only open the download page.
 - Each download must match the SHA-256 that GitHub lists for it. If it doesn't, nothing changes.
-- Linux uses `curl` or `wget`. There are no update builds for macOS yet.
+- Linux uses `curl` or `wget`. On macOS the bar only opens the download page: replacing the program inside the signed app would break it.
 
 ## How Studio talks to the camera
 
@@ -136,7 +136,7 @@ Studio checks GitHub for new releases at start and every 6 hours. You can turn t
 | OS | What you need |
 |---|---|
 | Linux | `libusb-1.0` and the udev rule below, so you don't need root. |
-| macOS | `brew install libusb`. No driver needed. |
+| macOS | Nothing: libusb is built in, and no driver is needed. |
 | Windows | The WinUSB driver for `04DA:2370`, installed once with Zadig, as for pyusb. |
 | Android | Nothing. Allow access when Android asks. |
 
@@ -193,7 +193,12 @@ Tested with Wine, not yet on a real Windows PC or with a camera.
 
 ### macOS (Apple Silicon)
 
-`brew install cmake ninja sdl3 libusb pkg-config`, then the same CMake commands. The platform file (`src/platform/macos`) is written but not built or tested yet.
+GitHub builds `lightbulb-studio-macos-arm64.zip` with `Lightbulb Studio.app` inside (`packaging/macos/build_app.sh`). SDL3 and libusb are built into the program, so nothing else needs to be installed.
+
+- The app is signed ad hoc, not by a registered developer, so macOS blocks the first start. Right-click it and pick *Open*, or run `xattr -dr com.apple.quarantine "Lightbulb Studio.app"`.
+- Virtual CinemaDNG (`lightbulb-vdng`) needs macFUSE and is not in the zip.
+- To build it yourself: `brew install cmake ninja`, then the same CMake commands. `packaging/macos/build_app.sh build/release` makes the zip.
+- Not yet run on a real Mac or with a camera.
 
 ### Android (9 or newer)
 

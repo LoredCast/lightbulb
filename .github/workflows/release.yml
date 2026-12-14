@@ -1,5 +1,5 @@
 # Pushing a tag builds, tests and publishes a release:
-#   studio-v2.2.0  Lightbulb Studio for Linux, Windows and Android
+#   studio-v2.2.0  Lightbulb Studio for Linux, Windows, macOS and Android
 #   os-v1.3        Lightbulb OS (BULB.TXT)
 name: Release
 on:

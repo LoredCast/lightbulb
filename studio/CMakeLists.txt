@@ -127,7 +127,7 @@ option(LB_NATIVE_USB "Talk to the camera with libusb instead of the Python helpe
 set(LB_HAVE_LIBUSB OFF)
 if(LB_NATIVE_USB)
   find_package(PkgConfig QUIET)
-  if(ANDROID OR (WIN32 AND NOT MSVC))
+  if(ANDROID OR APPLE OR (WIN32 AND NOT MSVC))
     include(cmake/Libusb.cmake)
     set(LB_HAVE_LIBUSB ON)
     target_link_libraries(lb_core PUBLIC lb_libusb)
@@ -223,11 +223,21 @@ target_link_libraries(${LB_APP_TARGET} PRIVATE lb_core imgui SDL3::SDL3)
 target_compile_definitions(${LB_APP_TARGET} PRIVATE LB_VERSION="${PROJECT_VERSION}")
 # Release builds may replace themselves with a newer release. Your own builds only tell you about it.
 option(LB_SELF_UPDATE "Let the app install its own updates (official releases)" OFF)
-if(LB_SELF_UPDATE)
+# Not on macOS: replacing the program inside the signed .app would break it, so the update bar opens
+# the download page there.
+if(LB_SELF_UPDATE AND NOT APPLE)
   target_compile_definitions(${LB_APP_TARGET} PRIVATE LB_SELF_UPDATE)
 endif()
 if(APPLE)
-  set_target_properties(${LB_APP_TARGET} PROPERTIES MACOSX_BUNDLE TRUE)
+  set_source_files_properties(packaging/macos/lightbulb.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+  target_sources(${LB_APP_TARGET} PRIVATE packaging/macos/lightbulb.icns)
+  set_target_properties(${LB_APP_TARGET} PROPERTIES
+    MACOSX_BUNDLE TRUE
+    MACOSX_BUNDLE_BUNDLE_NAME "Lightbulb Studio"
+    MACOSX_BUNDLE_GUI_IDENTIFIER org.s5iiunlock.LightbulbStudio
+    MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+    MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
+    MACOSX_BUNDLE_ICON_FILE lightbulb.icns)
 endif()
 
 if(NOT ANDROID AND NOT WIN32 AND NOT APPLE)

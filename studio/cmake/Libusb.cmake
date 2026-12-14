@@ -1,5 +1,5 @@
-# Builds libusb from its release sources (Windows and Android, where there is no
-# system package). Defines the static library target `lb_libusb`.
+# Builds libusb from its release sources (Windows, macOS and Android), so the app needs no
+# libusb install. Defines the static library target `lb_libusb`.
 include(FetchContent)
 if(POLICY CMP0135)
   cmake_policy(SET CMP0135 NEW)
@@ -16,6 +16,9 @@ if(WIN32)
        ${U}/os/windows_usbdk.c ${U}/os/windows_winusb.c)
   set(cfg ${CMAKE_CURRENT_BINARY_DIR}/libusb_config)
   file(WRITE ${cfg}/config.h "#define DEFAULT_VISIBILITY\n#define ENABLE_LOGGING 1\n#define PLATFORM_WINDOWS 1\n#define PRINTF_FORMAT(a, b)\n#define _WIN32_WINNT 0x0A00\n")
+elseif(APPLE)
+  list(APPEND src ${U}/os/events_posix.c ${U}/os/threads_posix.c ${U}/os/darwin_usb.c)
+  set(cfg ${libusb_src_SOURCE_DIR}/Xcode)
 else()
   list(APPEND src ${U}/os/events_posix.c ${U}/os/threads_posix.c ${U}/os/linux_usbfs.c ${U}/os/linux_netlink.c)
   set(cfg ${libusb_src_SOURCE_DIR}/android)
@@ -24,5 +27,7 @@ add_library(lb_libusb STATIC ${src})
 target_include_directories(lb_libusb SYSTEM PUBLIC ${U} PRIVATE ${U}/os ${cfg})
 if(ANDROID)
   target_link_libraries(lb_libusb PUBLIC log)
+elseif(APPLE)
+  target_link_libraries(lb_libusb PUBLIC objc "-framework IOKit" "-framework CoreFoundation" "-framework Security")
 endif()
 target_compile_options(lb_libusb PRIVATE -w)

@@ -99,7 +99,7 @@
       <li>
         <h3>USB access</h3>
         <p><b>Windows:</b> install the WinUSB driver once with <a href="https://zadig.akeo.ie/">Zadig</a>. With the camera in <a href="#start">Service Mode</a> and connected: <em>Options → List All Devices</em>, pick <code>04DA 2370</code>, WinUSB, <em>Install Driver</em>.</p>
-        <p><b>macOS:</b> <code>brew install libusb</code>.</p>
+        <p><b>macOS:</b> nothing to install.</p>
         <p><b>Linux:</b> add this rule, then replug the camera.</p>
         <div class="code"><pre><code>echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="04da", ATTR{idProduct}=="2370", MODE="0660", TAG+="uaccess"' \
   | sudo tee /etc/udev/rules.d/70-lumix-s5ii.rules

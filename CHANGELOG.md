@@ -21,6 +21,10 @@
 
 **3K CinemaScope 100/120p**
 - Fast motion still smears in the recorded file. The 3-pipe mode now also loosens the rate control and raises the HEVC level, but the smearing isn't fixed yet.
+- The Full HD 100/120p rate control the mode uses still differs from every 4K 3-pipe mode in its likely motion search range, reference frames, bit weights and keyframe interval (48 or 60 frames, so a smear lasts up to 0.4 s). Four test patches under Experimental, *3K 120p Test: Search*, *Refs*, *Bits* and *GOP*, each copy one of these groups from stock 4K 59.94p. They can be combined. Not tested on the camera yet.
+
+**Studio**
+- macOS (Apple Silicon): GitHub now builds `lightbulb-studio-macos-arm64.zip` with SDL3 and libusb built in. The app is signed ad hoc, so the first start needs right-click → *Open*. On macOS the update bar opens the download page. Not yet run on a real Mac.
 
 **Bitrates** (issue #3)
 - The encoder caps each mode at 96 Mbps per pipe (slice), so 2-pipe modes top out at 192 Mbps and 1-pipe modes at 96. Asking for more doesn't raise the bitrate, and 6K Open Gate at "300M" recorded about 140, below stock.
