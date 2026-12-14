@@ -65,10 +65,16 @@ void     kern_disp_commit(void);
 void     kern_disp_release(void);
 void     kern_disp_clear(uint8_t color);
 void     kern_disp_clear_port2_transparent(void);
+void     kern_disp_stage_frame(bool staging);
+void     kern_disp_ready_start(void);
+void     kern_disp_ready_stop(void);
+void     kern_disp_ready_frame(uint64_t addr, const volatile uint32_t *layout);
+void     kern_disp_ready_dot(void);
 void     kern_disp_invalidate(void);
 void     kern_disp_own_prime(void);
 /* Display commit probe and the own-GR0 experiment (kernel/kern_disp_own.c) */
 bool     kern_disp_own_map(uint64_t addr, uint64_t *out);
+int      kern_disp_watch_commits(void);
 bool     kern_disp_own_requested(void);
 bool     kern_disp_own_effective(void);
 void     kern_disp_own_refresh(void);
@@ -77,10 +83,32 @@ int      kern_disp_own_probe(lantern_disp_probe_t *out);
 int      kern_disp_own_set(bool on);
 void     kern_disp_own_shutdown(void);
 void     kern_disp_own_log(void);
+/* Stable display on plane 0x15 (kernel/kern_disp_plane.c) */
+int      kern_disp_plane_set(bool on);
+bool     kern_disp_plane_requested(void);
+bool     kern_disp_plane_active(void);
+bool     kern_disp_plane_owns(uint32_t disp);
+uint8_t  kern_disp_plane_slot19(uint32_t disp, uint8_t base);
+void     kern_disp_plane_commit(const uint8_t *fb, int s0, int s1);
+void     kern_disp_plane_commit_rows(const uint8_t *fb, const uint8_t *dirty_rows);
+void     kern_disp_plane_set_nonblock(bool nb);
+void     kern_disp_plane_tick(const uint8_t *fb);
+void     kern_disp_plane_osal_service(void);
+void     kern_disp_plane_status(lantern_disp_plane_status_t *out);
+int      kern_disp_plane_variant(int v);
+void     kern_disp_plane_log(void);
+void     kern_disp_plane_shutdown(void);
+void     kern_disp_plane_scale_rows(uint32_t *dst, size_t pitch_words, const uint8_t *fb, int s0, int s1,
+                                    bool clean);
+void     kern_disp_repaint_port2_all(void);
 void     kern_disp_fill_rect(int x, int y, int w, int h, uint8_t color);
 void     kern_disp_draw_rect(int x, int y, int w, int h, uint8_t color);
 void     kern_disp_draw_text(int x, int y, const char *s, uint8_t fg, uint8_t bg, int scale);
 void     kern_disp_draw_text_ex(int x, int y, const char *s, uint8_t fg, uint8_t bg, int sx, int sy);
+int      kern_disp_ui_measure(const char *s, uint8_t font_id);
+void     kern_disp_ui_text(int x, int y, const char *s, uint8_t fg, uint8_t font_id);
+void     kern_disp_ui_text_right(int rx, int y, const char *s, uint8_t fg, uint8_t font_id);
+void     kern_disp_ui_icon(int x, int y, uint8_t icon_id, uint8_t fg);
 void     kern_disp_anti_clear_tick(void);
 void     kern_disp_anti_clear_rec_hud(void);
 void     kern_disp_anti_clear_rec_idle(void);
@@ -104,7 +132,7 @@ void     kern_input_flush(void);
 bool     kern_input_home_chord_triggered(void);
 void     kern_input_clear_home_chord(void);
 bool     kern_input_toggle_triggered(void);
-void     kern_input_clear_toggle(void);
+bool     kern_input_take_toggle(void);
 bool     kern_input_is_hooked(void);
 void     kern_input_set_chord_mode(uint8_t mode);
 void     kern_input_set_toggle_mode(uint8_t mode);
@@ -121,7 +149,7 @@ int      kern_input_learn_rec_state(uint8_t *bank, uint32_t *mask); /* 0 off, 1 
 void     kern_input_learn_rec_stop(void);
 uint32_t kern_input_census(lantern_input_census_t *out, uint32_t cap);
 #ifdef LANTERN_HOST_TEST
-void     kern_input_host_banks(uint32_t b0, uint32_t b1, uint32_t b2);
+uint32_t kern_input_host_banks(uint32_t b0, uint32_t b1, uint32_t b2);
 #endif
 
 /* ---------- OSAL Broker (kernel/kern_broker.c) ---------- */
@@ -133,7 +161,10 @@ void     kern_broker_set_speaker_vol(uint8_t vol);
 int      kern_broker_disp_hide_gr1(void);
 int      kern_broker_disp_restore_gr1(void);
 void     kern_broker_disp_keep_gr1_hidden(void);
+uint8_t  kern_broker_gr1_slot19_base(void);
+void     kern_broker_osal_kick(void);
 bool     kern_broker_is_gr1_hidden(void);
+int      kern_broker_read_at(const char *path, uint64_t off, void *dst, size_t cap, size_t *got);
 int      kern_broker_file_read(const char *path, void *dst, size_t max_bytes, size_t *out_bytes);
 int      kern_broker_file_read_prog(const char *path, void *dst, size_t max_bytes, size_t *out_bytes,
                                     lantern_progress_cb_t cb, void *ctx);
@@ -178,6 +209,27 @@ int      kern_inst_capture_regsnap(const char *label, uint32_t *out_job_id, uint
 int      kern_inst_capture_regdiff(uint32_t base_id, uint32_t follow_id, lantern_regdiff_t *out_diff);
 void     kern_inst_timing_sample(lantern_timing_sample_t *out);
 int      kern_inst_frame_probe(lantern_frame_probe_t *out);
+bool kern_inst_logc_menu(lantern_logc_menu_t *out);
+bool kern_inst_logc_patch(unsigned slot);
+bool kern_inst_logc_internal_set(bool enable);
+bool kern_inst_logc_internal_active(void);
+bool kern_inst_logc_lut_loaded(void);
+void kern_inst_logc_build_lut33(uint8_t *buf);
+void kern_inst_logc_tick(void);
+bool kern_inst_logc_style(lantern_logc_style_t *out);
+#ifdef LANTERN_HOST_TEST
+void kern_inst_logc_set_host_targets(uint64_t *ref1, uint64_t *ref2, uint32_t *map, uint8_t *cache);
+const uint8_t *kern_inst_logc_lut_buf(void);
+#endif
+uint64_t kern_usb_log_cursor(void);
+const char *kern_usb_log_summary(uint64_t start, char *out, size_t cap);
+int      kern_raw_sensor_info(uint32_t *width, uint32_t *height, uint32_t *binning);
+bool     kern_raw_sensor_covers(unsigned w, unsigned h);
+size_t   kern_raw_readout(char *buf, size_t cap);
+int kern_raw_sen_dual(char *detail, size_t cap);
+bool kern_raw_check_packed(const uint8_t *base, unsigned width, unsigned height,
+                           unsigned stride, unsigned *flat, unsigned *blank);
+int      kern_inst_raw_tap_1x1_1frame(lantern_raw_tap_result_t *out);
 int      kern_inst_raw_probe_export(lantern_raw_probe_summary_t *out);
 int      kern_inst_sd_bench(uint32_t total_mib, lantern_sd_bench_result_t *out);
 int      kern_inst_linux_dump(lantern_linux_dump_result_t *out, lantern_progress_cb_t cb, void *ctx);
@@ -193,6 +245,13 @@ void     kern_inst_linux_dump_set_test_image(const uint8_t *base, size_t len);
 int      kern_inst_sd_bench_prog(uint32_t total_mib, lantern_sd_bench_result_t *out,
                                  lantern_sd_bench_cb_t cb, void *cb_ctx);
 int      kern_inst_raw_tap_1frame(lantern_raw_tap_result_t *out);
+#ifdef LANTERN_HOST_TEST
+int kern_raw_host_auto_step(const uint16_t *src, unsigned w, unsigned h, uint8_t *scratch,
+                            size_t cap, size_t payload, size_t budget, bool target24);
+unsigned kern_raw_host_dual_offset(const uint8_t *raw);
+void kern_raw_host_packed_frame(const uint8_t *p);
+void kern_raw_host_bad_word_probe(bool bad);
+#endif
 void     kern_raw_rec_init(void *frame_pool, size_t frame_pool_bytes,
                            void *export_mem, size_t export_bytes);
 int      kern_raw_fmt_probe(lantern_raw_fmt_result_t *out);
@@ -302,11 +361,119 @@ const char  *kern_module_last_error(uint32_t idx);
 int      kern_launch_module(uint32_t idx);
 int      kern_stop_active_module(void);
 void     kern_request_shutdown(void);
+void     kern_request_rec_exit(void);
 bool     kern_shutdown_requested(void);
 bool     kern_step_once(void);
 uint32_t kern_get_doom_launches(void);
 uint32_t kern_get_wb_exports(void);
 void     kern_inc_wb_exports(void);
+
+/* ---------- RTOS USB 3.1 DWC3 + xHCI + SCSI BOT + exFAT (Path R) ---------- */
+typedef struct {
+    uint8_t  speed;          /* xHCI PSIV: 1=FS, 2=LS, 3=HS, 4=SS, 5=SSP */
+    uint8_t  port;           /* 1-based root hub port */
+    uint8_t  slot_id;
+    uint8_t  config_val;
+    uint8_t  iface_num;
+    uint8_t  bulk_in_ep;     /* endpoint number 1..15 */
+    uint8_t  bulk_out_ep;    /* endpoint number 1..15 */
+    uint8_t  nports;
+    uint16_t vid;
+    uint16_t pid;
+    uint16_t bulk_in_mps;
+    uint16_t bulk_out_mps;
+    uint32_t gctl;
+    uint32_t gsts;
+    uint32_t caplength;
+    uint32_t hcsparams1;
+    uint32_t hccparams1;
+    uint32_t usbcmd;
+    uint32_t usbsts;
+    uint32_t portsc[4];
+    uint32_t vbus_pdr_pre;
+    uint32_t vbus_pdr_post;
+    uint32_t vbus_ddr;
+    uint32_t vbus_epcr;
+    uint8_t  submicon_anchor_ok;
+    uint8_t  submicon_host_pre;
+    uint8_t  submicon_host_post;
+    uint8_t  submicon_pad;
+    uint32_t glue_rst32;
+    uint32_t glue_ctl32;
+    uint64_t glue_rst64;
+} lb_usb_dev_info_t;
+
+typedef struct {
+    char     vendor[9];
+    char     product[17];
+    char     rev[5];
+    uint32_t block_size;
+    uint64_t block_count;
+    uint8_t  use_rw16;
+    uint8_t  max_lun;
+    uint8_t  lun;
+} lb_msc_info_t;
+
+typedef struct {
+    uint8_t  part_type;            /* 0=VBR/superfloppy, 1=MBR, 2=GPT */
+    uint64_t part_lba;
+    uint64_t part_sectors;
+    uint32_t bytes_per_sector;
+    uint32_t sectors_per_cluster;
+    uint32_t cluster_bytes;
+    uint32_t cluster_count;
+    uint32_t free_clusters;
+    uint64_t fat_lba;
+    uint32_t fat_sectors;
+    uint8_t  num_fats;
+    uint64_t heap_lba;
+    uint32_t root_cluster;
+    uint32_t bitmap_cluster;
+    uint64_t bitmap_len;
+    uint64_t volume_sectors;
+    uint16_t volume_flags;
+    const char *check;           /* last mount check, also available on failure */
+} lb_exfat_info_t;
+
+int      kern_xhci_start_and_enum(lb_usb_dev_info_t *info, char *err, size_t err_cap);
+void     kern_xhci_stop(void);
+bool     kern_xhci_is_up(void);
+int      kern_xhci_control_xfer(uint8_t bmReqType, uint8_t bReq, uint16_t wVal, uint16_t wIdx,
+                                void *buf, uint16_t wLen, bool dir_in);
+int      kern_xhci_bulk_xfer(bool dir_in, void *buf, size_t len, size_t *actual_out, uint32_t timeout_ms);
+int      kern_xhci_reset_endpoint(bool dir_in);
+void    *kern_xhci_bounce_buf(size_t *cap_out);
+
+int      kern_msc_init(const lb_usb_dev_info_t *usb, lb_msc_info_t *out);
+int      kern_msc_read(uint64_t lba, uint32_t count, void *buf);
+int      kern_msc_write(uint64_t lba, uint32_t count, const void *buf);
+int      kern_msc_sync_cache(void);
+void     kern_msc_reset_state(void);
+
+void     kern_msc_trace_reset(void);
+void     kern_msc_timing_reset(void);
+int      kern_msc_timing_report(char *out, size_t cap);
+int      kern_msc_trace_report(char *out, size_t cap);
+unsigned kern_xhci_bulk_cc(void);
+int      kern_exfat_mount(const lb_msc_info_t *msc, lb_exfat_info_t *out);
+void     kern_exfat_unmount(void);
+bool     kern_exfat_is_mounted(void);
+int      kern_exfat_open_movie(const char *name);
+int      kern_exfat_set_movie_name(const char *name);
+uint32_t kern_exfat_cluster_bytes(void);
+uint64_t kern_exfat_movie_size(void);
+int      kern_exfat_movie_write_at(uint64_t off, const void *buf, size_t bytes);
+int      kern_exfat_movie_prepend_clusters(const void *hdr_data, size_t hdr_bytes, size_t padded_bytes);
+int      kern_exfat_movie_read_at(uint64_t off, void *buf, size_t cap, size_t *got);
+int      kern_exfat_last_movie_read_at(uint64_t off, void *buf, size_t cap, size_t *got);
+int      kern_movie_commit(uint64_t expected_bytes);
+void     kern_exfat_abort_movie(void);
+int      kern_exfat_open_clip(uint32_t clip_idx);
+int      kern_exfat_write(const void *buf, size_t len);
+int      kern_exfat_frame_begin(void);
+int      kern_exfat_frame_end(const void *hdr32);
+int      kern_exfat_close_clip(void);
+int      kern_exfat_verify_clip(uint64_t bytes, uint32_t crc);
 
 /* ---------- Home Shell UI (shell/home_ui.c) ---------- */
 void     home_ui_init(void);
@@ -317,6 +484,7 @@ bool     home_ui_is_idle(void);
 
 /* ---------- Host-Test HAL ---------- */
 #ifdef LANTERN_HOST_TEST
+void     kern_disp_plane_host_buffer(uint32_t *first_frame);
 uint16_t kern_patches_host_read_tdnr0(void);
 uint32_t kern_patches_host_read_code32(uintptr_t addr);
 uint32_t kern_patches_host_read_dram32(uintptr_t addr);
@@ -330,6 +498,7 @@ void     host_hal_advance_ms(uint32_t ms);
 void     host_hal_tick_audio(uint32_t frames);
 uint32_t host_hal_audio_peak(void);
 uint32_t host_hal_audio_frames(void);
+int      host_hal_read_at(const char *path, uint64_t off, void *dst, size_t cap, size_t *got);
 int      host_hal_file_read(const char *path, void *dst, size_t max_bytes, size_t *out_bytes);
 int      host_hal_file_write(const char *path, const void *src, size_t bytes,
                              char *actual_path_out, size_t actual_path_cap);

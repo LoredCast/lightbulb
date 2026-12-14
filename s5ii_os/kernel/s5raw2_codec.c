@@ -35,13 +35,14 @@
 extern void kern_raw_keepalive_tick(void);
 #endif
 
-/* 16-step k ladder (milli-sigma of the real noise) for AUTO rate control. Each step up
+/* Noise step ladder (milli-sigma of the real noise) for AUTO rate control. Each step up
  * saves about 0.1-0.25 bits per pixel. */
 const uint16_t s5r2_k_ladder[S5R2_K_STEPS] = {
     500U,  600U,  750U,  850U,
     1000U, 1100U, 1250U, 1400U,
     1500U, 1700U, 2000U, 2250U,
-    2500U, 2800U, 3200U, 3600U
+    2500U, 2800U, 3200U, 3600U,
+    4000U, 4500U, 5000U, 5500U, 6000U
 };
 
 const uint32_t s5r2_iso_steps[S5R2_ISO_STEPS] = {
@@ -58,6 +59,12 @@ static uint16_t g_v3_dec[S5R2_K_STEPS][S5R2_V3_MAX_CODES];
 static uint16_t g_v3_ncodes[S5R2_K_STEPS];
 static uint8_t  g_v3_bits[S5R2_K_STEPS];
 static uint8_t  g_tab_model = 0U;
+/* Compact 8 KiB 12-bit quantiser table for the active frame's (model, k_step)
+ * so Cortex-A53 32 KiB L1D is never thrashed by the 32 KiB 14-bit table. */
+static uint16_t g_v3_enc12[4096] __attribute__((aligned(64)));
+static int      g_v3_enc12_idx   = -1;
+static uint8_t  g_v3_enc12_model = 0xFFU;
+static bool     g_s5r2_fast_blk16 = false;
 
 /* Precomputed encode/decode LUTs for each k step (true S5 II noise model v2: 1.13 + 0.194*sig).
  * V2 produces 185..715 codes (8..10 bits -> uint16_t LUT, 8 KiB per active k step in L1). */
@@ -66,6 +73,9 @@ static uint16_t g_s5r2_ncodes[S5R2_K_STEPS];
 static uint8_t  g_s5r2_bits[S5R2_K_STEPS];
 static uint8_t  g_s5r2_hlut[4096]; /* 16-bin perceptual exposure histogram LUT */
 static bool     g_s5r2_inited = false;
+/* Four deltas in [-2,+1]. Each entry holds the exact four unary
+ * codewords in the low half and their total length in the high half. */
+static uint32_t g_small_rice[256];
 
 static uint32_t isqrt_u64(uint64_t x)
 {
@@ -292,6 +302,15 @@ void s5r2_codec_init(void)
         code += (k_ends[s] - pos) >> k_sh[s];
         pos = k_ends[s];
     }
+    for (unsigned i=0; i<256; ++i) {
+        uint32_t n=0, bits=0;
+        for (unsigned j=0; j<4; ++j) {
+            unsigned d = (i >> (2*j)) & 3;
+            n += d<2 ? 4-2*d : 2*d-3;
+            bits |= 1U << (n-1);
+        }
+        g_small_rice[i] = bits | (n<<16);
+    }
     g_s5r2_inited = true;
 }
 
@@ -301,6 +320,8 @@ void s5r2_set_encode_noise_model(uint8_t model)
     if (!g_s5r2_inited) s5r2_codec_init();
     if (model == g_tab_model) return;
     g_tab_model = model;
+    g_v3_enc12_idx = -1;
+    g_v3_enc12_model = 0xFFU;
     for (uint32_t i = 0; i < S5R2_K_STEPS; i++)
         g_v3_ncodes[i] = (uint16_t)s5r2_build_model_lut(model, s5r2_k_ladder[i], g_v3_enc[i], g_v3_dec[i],
                                                         NULL, &g_v3_bits[i]);
@@ -309,6 +330,39 @@ void s5r2_set_encode_noise_model(uint8_t model)
 uint8_t s5r2_encode_noise_model(void)
 {
     return g_tab_model;
+}
+
+void s5r2_set_encode_fast_blk16(bool on)
+{
+    g_s5r2_fast_blk16 = on;
+}
+
+bool s5r2_encode_fast_blk16(void)
+{
+    return g_s5r2_fast_blk16;
+}
+
+const uint16_t *s5r2_prepare_enc12(s5rv_codec_t codec, uint16_t k_override_x1000)
+{
+    if (!g_s5r2_inited) s5r2_codec_init();
+    if (!s5r2_codec_is_s5r2(codec) ||
+        codec == S5RV_CODEC_LOSSLESS10 || codec == S5RV_CODEC_S5R2_LL12)
+        return NULL;
+    uint16_t req_k = (k_override_x1000 > 0U) ? k_override_x1000 : s5r2_default_k_x1000(codec);
+    int idx = find_k_step(req_k);
+    if (g_v3_enc12_idx != idx || g_v3_enc12_model != g_tab_model) {
+        const uint16_t *src = g_v3_enc[idx];
+        for (uint32_t v = 0U; v < 4096U; ++v) g_v3_enc12[v] = src[v << 2];
+        g_v3_enc12_idx = idx;
+        g_v3_enc12_model = g_tab_model;
+    }
+    return g_v3_enc12;
+}
+
+const uint16_t *s5r2_active_enc12(const uint16_t *lut14)
+{
+    if (!lut14 || g_v3_enc12_idx < 0 || g_v3_enc12_model != g_tab_model) return NULL;
+    return (lut14 == g_v3_enc[g_v3_enc12_idx]) ? g_v3_enc12 : NULL;
 }
 
 bool s5r2_codec_is_s5r2(s5rv_codec_t codec)
@@ -432,7 +486,7 @@ static void read_slice_hdr(const uint8_t *src, s5r2_slice_hdr_t *h)
 /* ---------- Context-Adaptive Golomb-Rice Engine ---------- */
 #define S5R2_Q_LIMIT  12U   /* bounded escape: 12 zeros + 1 + code_bits <= 25 bits */
 #define S5R2_N_CTX    4U    /* 4 gradient contexts per CFA plane */
-#define S5R2_MAX_W    4096U
+#define S5R2_MAX_W    6144U  /* Codec limit only. DMA window checks are separate. */
 
 typedef struct {
     uint32_t A;
@@ -581,11 +635,11 @@ static inline int32_t iabs32(int32_t x)
 
 static inline void sample_row_stats(const uint16_t *row, uint32_t width,
                                     uint32_t s_hist[16], uint32_t *s_samples,
-                                    uint32_t *s_clipped, uint32_t *s_peak)
+                                    uint32_t *s_clipped, uint32_t *s_peak, unsigned shift)
 {
     for (uint32_t x = 0U; x + 2U <= width; x += 32U) {
-        uint32_t sp12 = row[x] >> 4;
-        uint32_t sp2  = row[x + 1U] >> 4;
+        uint32_t sp12 = (row[x] >> shift) & 4095;
+        uint32_t sp2  = (row[x+1] >> shift) & 4095;
         if (sp2 > sp12) sp12 = sp2;
         s_hist[g_s5r2_hlut[sp12]]++;
         (*s_samples)++;
@@ -773,6 +827,13 @@ uint8_t s5r2_encode_pred(void)
     p0 = v2_; p1 = v3_; \
 } while (0)
 
+#define BR2_PUT_MODE(mode_) do { \
+    if (mode_ == pk)                                BR_PUT(1U, 1U); \
+    else if (mode_ == pk + 1U || mode_ + 1U == pk)  BR_PUT(2U | ((mode_ < pk) ? 4U : 0U), 3U); \
+    else                                            BR_PUT(mode_ << 2, 6U); \
+    pk = mode_; \
+} while (0)
+
 /* Code one block u[0..cnt): the mode (against pk), then the block as in BRICE. The Rice k is the
  * JPEG-LS choice, the smallest k with n * 2^k >= sum|e| (sum(u) / 2 standing in for sum|e|),
  * which keeps sum(u >> k) <= 2n: the unary part of a block stays within 48 bits. */
@@ -788,10 +849,7 @@ uint8_t s5r2_encode_pred(void)
             if (ul_ + (cnt) * mode_ >= (cnt) * ub) mode_ = BR_MODE_RAW; \
         } \
     } \
-    if (mode_ == pk)                                BR_PUT(1U, 1U); \
-    else if (mode_ == pk + 1U || mode_ + 1U == pk)  BR_PUT(2U | ((mode_ < pk) ? 4U : 0U), 3U); \
-    else                                            BR_PUT(mode_ << 2, 6U); \
-    pk = mode_; \
+    BR2_PUT_MODE(mode_); \
     if (mode_ == BR_MODE_RAW) { \
         if (FULL16 && dst_aligned) { BLK16_PACK16_ALIGNED(ub, u, wp, acc, nbits); } \
         else { for (uint32_t i_ = 0; i_ < (cnt); i_++) BR_PUT(u[i_], ub); } \
@@ -808,16 +866,46 @@ uint8_t s5r2_encode_pred(void)
     } \
 } while (0)
 
+/* Four independent 16-bit lanes in a general register. Codes are at most
+ * 4095. The guard bit prevents a borrow from crossing a lane. */
+#define BR2_ONES 0x0001000100010001ULL
+static inline uint64_t br2_left4(uint64_t v, uint64_t prev)
+{
+    uint64_t d = (v | (BR2_ONES * 0x8000)) - ((v << 32) | (prev >> 32));
+    uint64_t sign = ((d >> 15) & BR2_ONES) + BR2_ONES * 0x1fff;
+    return (((d & (BR2_ONES * 0xfff)) << 1) ^ sign) & (BR2_ONES * 0x1fff);
+}
+
+/* Inclusive prefix lengths locate the four unary terminators. For a full
+ * Rice block sum(u >> k) <= 33, so even the last shift fits in 64 bits. */
+static inline uint64_t br2_unary4(uint64_t u, unsigned k, unsigned *n)
+{
+    uint64_t q = (u >> k) & (BR2_ONES * 63);
+    uint64_t ends = (q + BR2_ONES + *n) * BR2_ONES;
+    *n = (unsigned)(ends >> 48);
+    return (1ULL << (ends & 63)) | (1ULL << ((ends >> 16) & 63)) |
+           (1ULL << ((ends >> 32) & 63)) | (1ULL << (ends >> 48));
+}
+
+/* Gather the low k bits of four lanes in order. Only used for k <= 4. */
+static inline uint32_t br2_low4(uint64_t u, unsigned k)
+{
+    uint64_t mask = (1U << k) - 1U;
+    uint64_t gather = 1ULL | (1ULL << (16-k)) | (1ULL << (32-2*k)) | (1ULL << (48-3*k));
+    return (uint32_t)(((u & (mask * BR2_ONES)) * gather) >> (48-3*k)) & ((1U << (4*k))-1U);
+}
+
 static inline __attribute__((always_inline)) size_t brice2_row_core(
     const uint16_t *row, const uint16_t *above, uint32_t width, const uint16_t *lut, bool use_lut,
-    uint32_t shift, uint32_t code_bits, uint8_t *dst, bool dst_aligned, bool src_aligned, uint32_t PRED)
+    uint32_t shift, uint32_t code_bits, uint8_t *dst, bool dst_aligned, bool src_aligned, uint32_t PRED,
+    const uint16_t *right, uint32_t split)
 {
     const uint32_t ub = code_bits + 1U;
     if (PRED == S5R2_PRED_LEFT) above = NULL;   /* the same as no row above */
     const bool HAS_ABOVE = (above != NULL);
 #define BR2_CODE(v) (use_lut ? (uint32_t)lut[s5r2_v3_index(v)] : ((uint32_t)(v) >> shift))
-    uint32_t p0 = BR2_CODE(row[0]);
-    uint32_t p1 = BR2_CODE(row[1]);
+    uint32_t p0 = BR2_CODE(right ? (uint16_t)(row[0]<<4) : row[0]);
+    uint32_t p1 = BR2_CODE(right ? (uint16_t)(row[1]<<4) : row[1]);
     uint32_t c0 = 0U, c1 = 0U;
     if (HAS_ABOVE) { c0 = BR2_CODE(above[0]); c1 = BR2_CODE(above[1]); }
     wr_le32(dst, (p0 & 0xFFFU) | ((p1 & 0xFFFU) << 12) | (PRED << 24));
@@ -832,11 +920,128 @@ static inline __attribute__((always_inline)) size_t brice2_row_core(
     uint32_t x = 0U;
     for (; x + 16U <= width; x += 16U) {
         uint32_t sum = 0U;
-        if ((x & 63U) == 0U) {
-            __builtin_prefetch(row + x + 64U, 0, 0);
-            if (HAS_ABOVE) __builtin_prefetch(above + x + 64U, 0, 0);
+        /* Split DMA spans meet at a block boundary. Keep both predictors
+         * across the join and never form a pointer before the right span. */
+        const uint16_t *block = right && x >= split ? right+(x-split) : row+x;
+        if (!(x & 31U) && x+128 < (right && x<split ? split : width)) {
+            __builtin_prefetch(block+128, 0, 3);
+            if (HAS_ABOVE) __builtin_prefetch(above+x+128, 0, 3);
         }
-        if (src_aligned) {
+        if (src_aligned && PRED == S5R2_PRED_LEFT) {
+            uint64_t z[4], sums = 0, small[4];
+            const bool try_small = !use_lut && !shift && !right;
+            uint64_t prev = ((uint64_t)p0 << 32) | ((uint64_t)p1 << 48);
+            const uint64_t *r = (const uint64_t *)(const void *)block;
+            uint64_t initial = prev;
+            if (try_small) {
+                for (unsigned j=0; j<4; ++j) {
+                    small[j] = r[j]+2*BR2_ONES - ((r[j]<<32)|(prev>>32));
+                    prev = r[j];
+                }
+            } else {
+                for (unsigned j = 0; j < 4; ++j) {
+                    uint64_t q = r[j];
+                    if (right) q = (q << 4) & (BR2_ONES * 0xfff0);
+                    uint64_t v = use_lut ?
+                        (uint64_t)lut[(q >> 2) & 16383] |
+                        ((uint64_t)lut[(q >> 18) & 16383] << 16) |
+                        ((uint64_t)lut[(q >> 34) & 16383] << 32) |
+                        ((uint64_t)lut[q >> 50] << 48) :
+                        (q >> shift) & (BR2_ONES * (65535U >> shift));
+                    z[j] = br2_left4(v, prev);
+                    sums += z[j];
+                    prev = v;
+                }
+            }
+            p0 = (prev >> 32) & 0xffff;
+            p1 = prev >> 48;
+            /* If a subtraction borrows, its first negative lane fails
+             * this check. All passing lanes can be gathered in one multiply. */
+            if (try_small && !((small[0]|small[1]|small[2]|small[3]) & (BR2_ONES*0xfffc))) {
+                uint32_t w[4];
+                for (unsigned j=0;j<4;++j)
+                    w[j] = g_small_rice[br2_low4(small[j],2)];
+                uint32_t n=(w[0]>>16)+(w[1]>>16)+(w[2]>>16)+(w[3]>>16);
+                if (n==16) { BR2_PUT_MODE(BR_MODE_ZERO); continue; }
+                if (n<=49 && ub>5) {
+                    uint64_t a=(uint16_t)w[0] | ((uint64_t)(uint16_t)w[1] << (w[0]>>16));
+                    uint64_t b=(uint16_t)w[2] | ((uint64_t)(uint16_t)w[3] << (w[2]>>16));
+                    uint64_t bits = a | (b << ((w[0]>>16)+(w[1]>>16)));
+                    if (!pk && n<32) {
+                        BR_PUT((bits<<1)|1U,n+1);
+                    } else {
+                        BR2_PUT_MODE(0U);
+                        BR_PUT((uint32_t)bits, n>32 ? 32U : n);
+                        if (n>32) BR_PUT(bits>>32,n-32);
+                    }
+                    continue;
+                }
+            }
+            if (try_small) {
+                for (unsigned j=0; j<4; ++j) {
+                    z[j] = br2_left4(r[j],initial);
+                    initial = r[j];
+                    sums += z[j];
+                }
+            }
+            /* Each lane sums four 13-bit values. Fold once before widening. */
+            uint32_t pairs = (uint32_t)sums + (uint32_t)(sums >> 32);
+            sum = (pairs & 65535) + (pairs >> 16);
+            /* For 16 samples, floor(sum/2) <= 16*16 selects k <= 4.
+             * Larger blocks take the scalar packer, including raw escapes. */
+            /* A flat block has no residual bits. Emit its exact mode
+             * directly, without spilling 16 lanes to the scalar packer. */
+            if (!sum) {
+                BR2_PUT_MODE(BR_MODE_ZERO);
+                continue;
+            }
+            /* k=0 accounts for most blocks at 24p. Every quotient
+             * equals its residual. Compute the four groups independently
+             * and join them in a tree, avoiding serial prefix lengths. */
+            if ((use_lut || shift==0) && sum <= 33 && ub > 5) {
+                unsigned n0=0, n1=0, n2=0, n3=0;
+                uint64_t w0 = br2_unary4(z[0],0,&n0);
+                uint64_t w1 = br2_unary4(z[1],0,&n1);
+                uint64_t w2 = br2_unary4(z[2],0,&n2);
+                uint64_t w3 = br2_unary4(z[3],0,&n3);
+                uint64_t w = (w0 | (w1<<n0)) | ((w2 | (w3<<n2)) << (n0+n1));
+                unsigned n = 16 + sum;
+                if (!pk && n < 32) {
+                    BR_PUT(w | 1, n+1);
+                } else {
+                    BR2_PUT_MODE(0U);
+                    BR_PUT((uint32_t)(w >> 1), n > 32 ? 32U : n);
+                    if (n > 32) BR_PUT(w >> 33, n-32);
+                }
+                continue;
+            }
+            if (sum <= 513 && ub > 5) {
+                unsigned k = sum <= 33 ? 0 : 32U - (unsigned)__builtin_clz(((sum >> 1)-1U) >> 4);
+                unsigned n = 0;
+                uint64_t bits = 0;
+                for (unsigned j = 0; j < 4; ++j) bits |= br2_unary4(z[j], k, &n);
+                bits >>= 1;
+                /* A costly block must use the exact same raw escape as BR2_BLOCK. */
+                if (n + 16*k < 16*ub) {
+                    BR2_PUT_MODE(k);
+                    if (n > 32) { BR_PUT((uint32_t)bits, 32U); BR_PUT(bits >> 32, n-32); }
+                    else BR_PUT(bits, n);
+                    if (k == 1) {
+                        uint32_t lo = br2_low4(z[0], 1) | (br2_low4(z[1], 1) << 4);
+                        uint32_t hi = br2_low4(z[2], 1) | (br2_low4(z[3], 1) << 4);
+                        BR_PUT(lo | (hi << 8), 16);
+                    } else if (k) {
+                        uint32_t a = br2_low4(z[0], k) | (br2_low4(z[1], k) << (4*k));
+                        uint32_t b = br2_low4(z[2], k) | (br2_low4(z[3], k) << (4*k));
+                        BR_PUT(a, 8*k);
+                        BR_PUT(b, 8*k);
+                    }
+                    continue;
+                }
+            }
+            for (unsigned j = 0; j < 16; ++j)
+                u[j] = (uint16_t)(z[j/4] >> (16*(j%4)));
+        } else if (src_aligned) {
             const uint64_t *r64 = (const uint64_t *)(const void *)(row + x);
             const uint64_t *a64 = HAS_ABOVE ? (const uint64_t *)(const void *)(above + x) : NULL;
             for (uint32_t j = 0; j < 4U; j++) BR2_RES4(r64[j], HAS_ABOVE ? a64[j] : 0ULL, j * 4U);
@@ -886,12 +1091,12 @@ static inline __attribute__((always_inline)) size_t brice2_row_core(
 /* One copy per case, so the per-sample loop has no tests of them. */
 #define BR2_ROW_CASES(LUT, USE_LUT, SHIFT) do { \
     if (!dst_aligned || !src_aligned) \
-        return brice2_row_core(row, above, width, LUT, USE_LUT, SHIFT, code_bits, dst, dst_aligned, false, pred); \
+        return brice2_row_core(row, above, width, LUT, USE_LUT, SHIFT, code_bits, dst, dst_aligned, false, pred, NULL, 0); \
     if (!above || pred == S5R2_PRED_LEFT) \
-        return brice2_row_core(row, NULL, width, LUT, USE_LUT, SHIFT, code_bits, dst, true, true, S5R2_PRED_LEFT); \
+        return brice2_row_core(row, NULL, width, LUT, USE_LUT, SHIFT, code_bits, dst, true, true, S5R2_PRED_LEFT, NULL, 0); \
     if (pred == S5R2_PRED_AVG) \
-        return brice2_row_core(row, above, width, LUT, USE_LUT, SHIFT, code_bits, dst, true, true, S5R2_PRED_AVG); \
-    return brice2_row_core(row, above, width, LUT, USE_LUT, SHIFT, code_bits, dst, true, true, S5R2_PRED_MED); \
+        return brice2_row_core(row, above, width, LUT, USE_LUT, SHIFT, code_bits, dst, true, true, S5R2_PRED_AVG, NULL, 0); \
+    return brice2_row_core(row, above, width, LUT, USE_LUT, SHIFT, code_bits, dst, true, true, S5R2_PRED_MED, NULL, 0); \
 } while (0)
 
 static __attribute__((noinline)) size_t brice2_row_lut(const uint16_t *row, const uint16_t *above, uint32_t width,
@@ -906,6 +1111,403 @@ static __attribute__((noinline)) size_t brice2_row_lin(const uint16_t *row, cons
                                                        bool dst_aligned, bool src_aligned, uint32_t pred)
 {
     BR2_ROW_CASES(NULL, false, shift);
+}
+
+/* ---------- Branchless SWAR BLK16 fast encoder (oversampled 6K->3K 24p) ----------
+ * Emits standard S5R2_SLICE_FLAG_BLK16 rows (decoded by both Lightbulb OS and Studio).
+ * Packs 16 zigzagged left-predicted residuals per block with 0 Rice unary loops and
+ * 0 per-block branch mispredictions for bw <= 4 (~98% of blocks). */
+static const uint64_t g_blk16_mul[5] = {
+    0ULL,
+    (1ULL << 60) | (1ULL << 45) | (1ULL << 30) | (1ULL << 15),
+    (1ULL << 56) | (1ULL << 42) | (1ULL << 28) | (1ULL << 14),
+    (1ULL << 52) | (1ULL << 39) | (1ULL << 26) | (1ULL << 13),
+    (1ULL << 48) | (1ULL << 36) | (1ULL << 24) | (1ULL << 12),
+};
+
+static __attribute__((noinline)) uint8_t *blk16_cold_pack(
+    uint64_t z0, uint64_t z1, uint64_t z2, uint64_t z3,
+    uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3, uint64_t prev,
+    uint32_t bw, uint32_t code_bits, uint32_t *bw_out,
+    uint8_t *wp, uint64_t *acc_p, uint32_t *nbits_p)
+{
+    uint64_t acc = *acc_p;
+    uint32_t nbits = *nbits_p;
+    uint32_t u[16];
+    if (bw > code_bits) {
+        const int32_t half_mod = (int32_t)(1U << (code_bits - 1U));
+        const int32_t mod_size = (int32_t)(1U << code_bits);
+        uint32_t pp0 = (uint32_t)((prev >> 32) & 0xFFFFU);
+        uint32_t pp1 = (uint32_t)(prev >> 48);
+        const uint64_t ca[4] = { c0, c1, c2, c3 };
+        uint32_t or_u = 0U;
+        for (uint32_t j = 0U; j < 4U; ++j) {
+            uint64_t q = ca[j];
+            for (uint32_t k = 0U; k < 4U; k += 2U) {
+                uint32_t v0 = (uint32_t)((q >> (16U * k)) & 0xFFFFU);
+                uint32_t v1 = (uint32_t)((q >> (16U * (k + 1U))) & 0xFFFFU);
+                int32_t d0 = (int32_t)v0 - (int32_t)pp0;
+                if (d0 >= half_mod) d0 -= mod_size;
+                else if (d0 < -half_mod) d0 += mod_size;
+                uint32_t u0 = ((uint32_t)d0 << 1) ^ (uint32_t)(d0 >> 31);
+                int32_t d1 = (int32_t)v1 - (int32_t)pp1;
+                if (d1 >= half_mod) d1 -= mod_size;
+                else if (d1 < -half_mod) d1 += mod_size;
+                uint32_t u1 = ((uint32_t)d1 << 1) ^ (uint32_t)(d1 >> 31);
+                u[j * 4U + k]      = u0;
+                u[j * 4U + k + 1U] = u1;
+                or_u |= u0 | u1;
+                pp0 = v0; pp1 = v1;
+            }
+        }
+        bw = or_u ? (32U - (uint32_t)__builtin_clz(or_u)) : 0U;
+    } else {
+        const uint64_t za[4] = { z0, z1, z2, z3 };
+        for (uint32_t j = 0U; j < 16U; ++j)
+            u[j] = (uint16_t)(za[j >> 2] >> (16U * (j & 3U)));
+    }
+    *bw_out = bw;
+    if (bw) { BLK16_PACK16_ALIGNED(bw, u, wp, acc, nbits); }
+    *acc_p = acc;
+    *nbits_p = nbits;
+    return wp;
+}
+
+static __attribute__((noinline)) uint8_t *blk16_cold_pack8(
+    uint64_t z0, uint64_t z1, uint64_t c0, uint64_t c1, uint64_t prev,
+    uint32_t bw, uint32_t code_bits, uint32_t *bw_out,
+    uint8_t *wp, uint64_t *acc_p, uint32_t *nbits_p)
+{
+    uint64_t acc = *acc_p;
+    uint32_t nbits = *nbits_p;
+    uint32_t u[8];
+    if (bw > code_bits) {
+        const int32_t half_mod = (int32_t)(1U << (code_bits - 1U));
+        const int32_t mod_size = (int32_t)(1U << code_bits);
+        uint32_t pp0 = (uint32_t)((prev >> 32) & 0xFFFFU);
+        uint32_t pp1 = (uint32_t)(prev >> 48);
+        const uint64_t ca[2] = { c0, c1 };
+        uint32_t or_u = 0U;
+        for (uint32_t j = 0U; j < 2U; ++j) {
+            uint64_t q = ca[j];
+            for (uint32_t k = 0U; k < 4U; k += 2U) {
+                uint32_t v0 = (uint32_t)((q >> (16U * k)) & 0xFFFFU);
+                uint32_t v1 = (uint32_t)((q >> (16U * (k + 1U))) & 0xFFFFU);
+                int32_t d0 = (int32_t)v0 - (int32_t)pp0;
+                if (d0 >= half_mod) d0 -= mod_size;
+                else if (d0 < -half_mod) d0 += mod_size;
+                uint32_t u0 = ((uint32_t)d0 << 1) ^ (uint32_t)(d0 >> 31);
+                int32_t d1 = (int32_t)v1 - (int32_t)pp1;
+                if (d1 >= half_mod) d1 -= mod_size;
+                else if (d1 < -half_mod) d1 += mod_size;
+                uint32_t u1 = ((uint32_t)d1 << 1) ^ (uint32_t)(d1 >> 31);
+                u[j * 4U + k]      = u0;
+                u[j * 4U + k + 1U] = u1;
+                or_u |= u0 | u1;
+                pp0 = v0; pp1 = v1;
+            }
+        }
+        bw = or_u ? (32U - (uint32_t)__builtin_clz(or_u)) : 0U;
+    } else {
+        const uint64_t za[2] = { z0, z1 };
+        for (uint32_t j = 0U; j < 8U; ++j)
+            u[j] = (uint16_t)(za[j >> 2] >> (16U * (j & 3U)));
+    }
+    *bw_out = bw;
+    if (bw) {
+        for (uint32_t i = 0U; i < 8U; ++i) {
+            acc |= ((uint64_t)u[i] << nbits);
+            nbits += bw;
+            if (nbits >= 32U) BLK16_FLUSH32_A(wp, acc, nbits);
+        }
+    }
+    *acc_p = acc;
+    *nbits_p = nbits;
+    return wp;
+}
+
+/* Inline branchless 4-lane packer for bw in 5..8 (where 4*bw <= 32 and bw <= code_bits). */
+#define BLK16_PACK4_BW58(z, sh16, m2, w2, w4, wp, acc, nbits) do { \
+    uint64_t _hi = (z) >> 32; \
+    uint64_t _p  = (((z) | ((z) >> (sh16))) & (m2)) | ((((_hi | (_hi >> (sh16))) & (m2))) << (w2)); \
+    (acc) |= (_p << (nbits)); \
+    (nbits) += (w4); \
+    *(uint32_t *)(void *)(wp) = (uint32_t)(acc); \
+    uint32_t _f = (nbits) >> 5; \
+    (wp) += _f << 2; (acc) >>= (_f << 5); (nbits) &= 31U; \
+} while (0)
+
+static inline __attribute__((always_inline)) size_t blk16_row_core(
+    const uint16_t *restrict row, uint32_t width, const uint16_t *lut, bool use_lut,
+    uint32_t shift, uint32_t code_bits, uint8_t *restrict dst)
+{
+    const uint32_t nb_full = width >> 4;
+    const bool has_tail8 = ((width & 8U) != 0U);
+    const uint32_t nb = nb_full + (has_tail8 ? 1U : 0U);
+    const uint32_t hb = (nb + 1U) >> 1;
+    const size_t hdr_total = (4U + (size_t)hb + 3U) & ~((size_t)3U);
+    uint32_t p0 = use_lut ? (uint32_t)lut[s5r2_v3_index(row[0])] : ((uint32_t)row[0] >> shift);
+    uint32_t p1 = use_lut ? (uint32_t)lut[s5r2_v3_index(row[1])] : ((uint32_t)row[1] >> shift);
+    wr_le32(dst, (p0 & 0xFFFU) | ((p1 & 0xFFFU) << 12));
+    uint8_t *nib = dst + 4U;
+    wr_le32(dst + hdr_total - 4U, 0U);
+
+    uint8_t *wp = dst + hdr_total;
+    uint64_t acc = 0ULL;
+    uint32_t nbits = 0U;
+    uint64_t prev = ((uint64_t)p0 << 32) | ((uint64_t)p1 << 48);
+    const uint64_t *r = (const uint64_t *)(const void *)row;
+    const uint64_t lmask = BR2_ONES * (65535U >> shift);
+    uint32_t nib_lo = 0U;
+
+    for (uint32_t b = 0U; b < nb_full; ++b, r += 4) {
+        uint64_t c0, c1, c2, c3;
+        if (use_lut) {
+            uint64_t q0 = r[0], q1 = r[1], q2 = r[2], q3 = r[3];
+            c0 = (uint64_t)lut[(q0 >> 2) & 16383U] | ((uint64_t)lut[(q0 >> 18) & 16383U] << 16) |
+                 ((uint64_t)lut[(q0 >> 34) & 16383U] << 32) | ((uint64_t)lut[q0 >> 50] << 48);
+            c1 = (uint64_t)lut[(q1 >> 2) & 16383U] | ((uint64_t)lut[(q1 >> 18) & 16383U] << 16) |
+                 ((uint64_t)lut[(q1 >> 34) & 16383U] << 32) | ((uint64_t)lut[q1 >> 50] << 48);
+            c2 = (uint64_t)lut[(q2 >> 2) & 16383U] | ((uint64_t)lut[(q2 >> 18) & 16383U] << 16) |
+                 ((uint64_t)lut[(q2 >> 34) & 16383U] << 32) | ((uint64_t)lut[q2 >> 50] << 48);
+            c3 = (uint64_t)lut[(q3 >> 2) & 16383U] | ((uint64_t)lut[(q3 >> 18) & 16383U] << 16) |
+                 ((uint64_t)lut[(q3 >> 34) & 16383U] << 32) | ((uint64_t)lut[q3 >> 50] << 48);
+        } else if (shift == 0U) {
+            c0 = r[0]; c1 = r[1]; c2 = r[2]; c3 = r[3];
+        } else {
+            c0 = (r[0] >> shift) & lmask;
+            c1 = (r[1] >> shift) & lmask;
+            c2 = (r[2] >> shift) & lmask;
+            c3 = (r[3] >> shift) & lmask;
+        }
+        uint64_t z0 = br2_left4(c0, prev);
+        uint64_t z1 = br2_left4(c1, c0);
+        uint64_t z2 = br2_left4(c2, c1);
+        uint64_t z3 = br2_left4(c3, c2);
+        uint64_t prev_in = prev;
+        prev = c3;
+        uint64_t or_z = z0 | z1 | z2 | z3;
+        uint32_t m = (uint32_t)or_z | (uint32_t)(or_z >> 32);
+        m = (m & 0xFFFFU) | (m >> 16);
+        uint32_t bw = m ? (32U - (uint32_t)__builtin_clz(m)) : 0U;
+
+        if (__builtin_expect(bw <= 4U, 1)) {
+            uint64_t gm = g_blk16_mul[bw];
+            uint32_t sh = (64U - (bw << 2)) & 63U;
+            uint32_t w4 = bw << 2;
+            uint32_t w8 = bw << 3;
+            uint64_t lo = ((z0 * gm) >> sh) | (((z1 * gm) >> sh) << w4);
+            uint64_t hi = ((z2 * gm) >> sh) | (((z3 * gm) >> sh) << w4);
+            acc |= lo << nbits; nbits += w8;
+            *(uint32_t *)(void *)wp = (uint32_t)acc;
+            uint32_t f0 = nbits >> 5;
+            wp += f0 << 2; acc >>= (f0 << 5); nbits &= 31U;
+            acc |= hi << nbits; nbits += w8;
+            *(uint32_t *)(void *)wp = (uint32_t)acc;
+            uint32_t f1 = nbits >> 5;
+            wp += f1 << 2; acc >>= (f1 << 5); nbits &= 31U;
+        } else if (bw <= 8U && bw <= code_bits) {
+            uint32_t sh16 = 16U - bw;
+            uint32_t w2 = bw << 1;
+            uint32_t w4 = bw << 2;
+            uint64_t m2 = (1ULL << w2) - 1ULL;
+            BLK16_PACK4_BW58(z0, sh16, m2, w2, w4, wp, acc, nbits);
+            BLK16_PACK4_BW58(z1, sh16, m2, w2, w4, wp, acc, nbits);
+            BLK16_PACK4_BW58(z2, sh16, m2, w2, w4, wp, acc, nbits);
+            BLK16_PACK4_BW58(z3, sh16, m2, w2, w4, wp, acc, nbits);
+        } else {
+            uint64_t a_c = acc;
+            uint32_t n_c = nbits, bw_c = bw;
+            wp = blk16_cold_pack(z0, z1, z2, z3, c0, c1, c2, c3, prev_in,
+                                 bw_c, code_bits, &bw_c, wp, &a_c, &n_c);
+            acc = a_c; nbits = n_c; bw = bw_c;
+        }
+        if (b & 1U) nib[b >> 1] = (uint8_t)(nib_lo | (bw << 4));
+        else nib_lo = bw;
+    }
+    if (has_tail8) {
+        uint64_t c0, c1;
+        if (use_lut) {
+            uint64_t q0 = r[0], q1 = r[1];
+            c0 = (uint64_t)lut[(q0 >> 2) & 16383U] | ((uint64_t)lut[(q0 >> 18) & 16383U] << 16) |
+                 ((uint64_t)lut[(q0 >> 34) & 16383U] << 32) | ((uint64_t)lut[q0 >> 50] << 48);
+            c1 = (uint64_t)lut[(q1 >> 2) & 16383U] | ((uint64_t)lut[(q1 >> 18) & 16383U] << 16) |
+                 ((uint64_t)lut[(q1 >> 34) & 16383U] << 32) | ((uint64_t)lut[q1 >> 50] << 48);
+        } else if (shift == 0U) {
+            c0 = r[0]; c1 = r[1];
+        } else {
+            c0 = (r[0] >> shift) & lmask;
+            c1 = (r[1] >> shift) & lmask;
+        }
+        uint64_t z0 = br2_left4(c0, prev);
+        uint64_t z1 = br2_left4(c1, c0);
+        uint64_t or_z = z0 | z1;
+        uint32_t m = (uint32_t)or_z | (uint32_t)(or_z >> 32);
+        m = (m & 0xFFFFU) | (m >> 16);
+        uint32_t bw = m ? (32U - (uint32_t)__builtin_clz(m)) : 0U;
+        if (bw <= 4U) {
+            uint64_t gm = g_blk16_mul[bw];
+            uint32_t sh = (64U - (bw << 2)) & 63U;
+            uint32_t w4 = bw << 2;
+            uint32_t w8 = bw << 3;
+            uint64_t lo = ((z0 * gm) >> sh) | (((z1 * gm) >> sh) << w4);
+            acc |= lo << nbits; nbits += w8;
+            *(uint32_t *)(void *)wp = (uint32_t)acc;
+            uint32_t f0 = nbits >> 5;
+            wp += f0 << 2; acc >>= (f0 << 5); nbits &= 31U;
+        } else if (bw <= 8U && bw <= code_bits) {
+            uint32_t sh16 = 16U - bw;
+            uint32_t w2 = bw << 1;
+            uint32_t w4 = bw << 2;
+            uint64_t m2 = (1ULL << w2) - 1ULL;
+            BLK16_PACK4_BW58(z0, sh16, m2, w2, w4, wp, acc, nbits);
+            BLK16_PACK4_BW58(z1, sh16, m2, w2, w4, wp, acc, nbits);
+        } else {
+            uint64_t a_c = acc;
+            uint32_t n_c = nbits, bw_c = bw;
+            wp = blk16_cold_pack8(z0, z1, c0, c1, prev, bw_c, code_bits, &bw_c, wp, &a_c, &n_c);
+            acc = a_c; nbits = n_c; bw = bw_c;
+        }
+        if (nb_full & 1U) nib[nb_full >> 1] = (uint8_t)(nib_lo | (bw << 4));
+        else nib_lo = bw;
+    }
+    if (nb & 1U) nib[nb >> 1] = (uint8_t)nib_lo;
+    if (nbits > 0U) {
+        *(uint32_t *)(void *)wp = (uint32_t)acc;
+        wp += 4U;
+    }
+    return (size_t)(wp - dst);
+}
+
+static __attribute__((noinline)) size_t blk16_row_codes_fast(
+    const uint16_t *row, uint32_t width, uint32_t code_bits, uint8_t *dst)
+{
+    return blk16_row_core(row, width, NULL, false, 0U, code_bits, dst);
+}
+
+static __attribute__((noinline)) size_t blk16_row_lin_fast(
+    const uint16_t *row, uint32_t width, uint32_t shift, uint32_t code_bits, uint8_t *dst)
+{
+    return blk16_row_core(row, width, NULL, false, shift, code_bits, dst);
+}
+
+static __attribute__((noinline)) size_t blk16_row_lut_fast(
+    const uint16_t *row, uint32_t width, const uint16_t *lut, uint32_t code_bits, uint8_t *dst)
+{
+    return blk16_row_core(row, width, lut, true, 0U, code_bits, dst);
+}
+
+/* Split-span 12-bit right-justified DMA (SEN_1X1 6K CinemaScope / Open Gate) BLK16 encoder.
+ * Uses L1-resident 8 KiB lut12 when quantized, or direct 12-bit masking for LL12/LOSSLESS10. */
+static inline __attribute__((always_inline)) size_t blk16_row_split12_core(
+    const uint16_t *restrict left, const uint16_t *restrict right, uint32_t split,
+    uint32_t width, const uint16_t *lut12, bool use_lut12, uint32_t rshift,
+    uint32_t code_bits, uint8_t *restrict dst)
+{
+    const uint32_t nb = width >> 4;
+    const uint32_t sb = split >> 4;
+    const uint32_t hb = (nb + 1U) >> 1;
+    const size_t hdr_total = (4U + (size_t)hb + 3U) & ~((size_t)3U);
+    uint32_t p0 = use_lut12 ? (uint32_t)lut12[left[0] & 0xFFFU] : ((uint32_t)(left[0] & 0xFFFU) >> rshift);
+    uint32_t p1 = use_lut12 ? (uint32_t)lut12[left[1] & 0xFFFU] : ((uint32_t)(left[1] & 0xFFFU) >> rshift);
+    wr_le32(dst, (p0 & 0xFFFU) | ((p1 & 0xFFFU) << 12));
+    uint8_t *nib = dst + 4U;
+    wr_le32(dst + hdr_total - 4U, 0U);
+
+    uint8_t *wp = dst + hdr_total;
+    uint64_t acc = 0ULL;
+    uint32_t nbits = 0U;
+    uint64_t prev = ((uint64_t)p0 << 32) | ((uint64_t)p1 << 48);
+    const uint64_t lmask = BR2_ONES * (4095U >> rshift);
+    uint32_t nib_lo = 0U;
+
+    for (uint32_t b = 0U; b < nb; ++b) {
+        const uint16_t *blk = (b >= sb) ? (right + ((b - sb) << 4)) : (left + (b << 4));
+        if (!(b & 1U) && ((b < sb) ? (b + 8U < sb) : (b + 8U < nb)))
+            __builtin_prefetch(blk + 128, 0, 3);
+        const uint64_t *r = (const uint64_t *)(const void *)blk;
+        uint64_t c0, c1, c2, c3;
+        if (use_lut12) {
+            uint64_t q0 = r[0], q1 = r[1], q2 = r[2], q3 = r[3];
+            c0 = (uint64_t)lut12[q0 & 4095U] | ((uint64_t)lut12[(q0 >> 16) & 4095U] << 16) |
+                 ((uint64_t)lut12[(q0 >> 32) & 4095U] << 32) | ((uint64_t)lut12[(q0 >> 48) & 4095U] << 48);
+            c1 = (uint64_t)lut12[q1 & 4095U] | ((uint64_t)lut12[(q1 >> 16) & 4095U] << 16) |
+                 ((uint64_t)lut12[(q1 >> 32) & 4095U] << 32) | ((uint64_t)lut12[(q1 >> 48) & 4095U] << 48);
+            c2 = (uint64_t)lut12[q2 & 4095U] | ((uint64_t)lut12[(q2 >> 16) & 4095U] << 16) |
+                 ((uint64_t)lut12[(q2 >> 32) & 4095U] << 32) | ((uint64_t)lut12[(q2 >> 48) & 4095U] << 48);
+            c3 = (uint64_t)lut12[q3 & 4095U] | ((uint64_t)lut12[(q3 >> 16) & 4095U] << 16) |
+                 ((uint64_t)lut12[(q3 >> 32) & 4095U] << 32) | ((uint64_t)lut12[(q3 >> 48) & 4095U] << 48);
+        } else if (rshift == 0U) {
+            c0 = r[0] & lmask; c1 = r[1] & lmask; c2 = r[2] & lmask; c3 = r[3] & lmask;
+        } else {
+            c0 = (r[0] >> rshift) & lmask; c1 = (r[1] >> rshift) & lmask;
+            c2 = (r[2] >> rshift) & lmask; c3 = (r[3] >> rshift) & lmask;
+        }
+        uint64_t z0 = br2_left4(c0, prev);
+        uint64_t z1 = br2_left4(c1, c0);
+        uint64_t z2 = br2_left4(c2, c1);
+        uint64_t z3 = br2_left4(c3, c2);
+        uint64_t prev_in = prev;
+        prev = c3;
+        uint64_t or_z = z0 | z1 | z2 | z3;
+        uint32_t m = (uint32_t)or_z | (uint32_t)(or_z >> 32);
+        m = (m & 0xFFFFU) | (m >> 16);
+        uint32_t bw = m ? (32U - (uint32_t)__builtin_clz(m)) : 0U;
+
+        if (__builtin_expect(bw <= 4U, 1)) {
+            uint64_t gm = g_blk16_mul[bw];
+            uint32_t sh = (64U - (bw << 2)) & 63U;
+            uint32_t w4 = bw << 2;
+            uint32_t w8 = bw << 3;
+            uint64_t lo = ((z0 * gm) >> sh) | (((z1 * gm) >> sh) << w4);
+            uint64_t hi = ((z2 * gm) >> sh) | (((z3 * gm) >> sh) << w4);
+            acc |= lo << nbits; nbits += w8;
+            *(uint32_t *)(void *)wp = (uint32_t)acc;
+            uint32_t f0 = nbits >> 5;
+            wp += f0 << 2; acc >>= (f0 << 5); nbits &= 31U;
+            acc |= hi << nbits; nbits += w8;
+            *(uint32_t *)(void *)wp = (uint32_t)acc;
+            uint32_t f1 = nbits >> 5;
+            wp += f1 << 2; acc >>= (f1 << 5); nbits &= 31U;
+        } else if (bw <= 8U && bw <= code_bits) {
+            uint32_t sh16 = 16U - bw;
+            uint32_t w2 = bw << 1;
+            uint32_t w4 = bw << 2;
+            uint64_t m2 = (1ULL << w2) - 1ULL;
+            BLK16_PACK4_BW58(z0, sh16, m2, w2, w4, wp, acc, nbits);
+            BLK16_PACK4_BW58(z1, sh16, m2, w2, w4, wp, acc, nbits);
+            BLK16_PACK4_BW58(z2, sh16, m2, w2, w4, wp, acc, nbits);
+            BLK16_PACK4_BW58(z3, sh16, m2, w2, w4, wp, acc, nbits);
+        } else {
+            uint64_t a_c = acc;
+            uint32_t n_c = nbits, bw_c = bw;
+            wp = blk16_cold_pack(z0, z1, z2, z3, c0, c1, c2, c3, prev_in,
+                                 bw_c, code_bits, &bw_c, wp, &a_c, &n_c);
+            acc = a_c; nbits = n_c; bw = bw_c;
+        }
+        if (b & 1U) nib[b >> 1] = (uint8_t)(nib_lo | (bw << 4));
+        else nib_lo = bw;
+    }
+    if (nb & 1U) nib[nb >> 1] = (uint8_t)nib_lo;
+    if (nbits > 0U) {
+        *(uint32_t *)(void *)wp = (uint32_t)acc;
+        wp += 4U;
+    }
+    return (size_t)(wp - dst);
+}
+
+static __attribute__((noinline)) size_t blk16_row_split12_lin_fast(
+    const uint16_t *left, const uint16_t *right, uint32_t split,
+    uint32_t width, uint32_t rshift, uint32_t code_bits, uint8_t *dst)
+{
+    return blk16_row_split12_core(left, right, split, width, NULL, false, rshift, code_bits, dst);
+}
+
+static __attribute__((noinline)) size_t blk16_row_split12_lut12_fast(
+    const uint16_t *left, const uint16_t *right, uint32_t split,
+    uint32_t width, const uint16_t *lut12, uint32_t code_bits, uint8_t *dst)
+{
+    return blk16_row_split12_core(left, right, split, width, lut12, true, 0U, code_bits, dst);
 }
 
 /* Decode a BRICE2 slice: the codes go to dst first (MED reads the codes two rows up), then
@@ -1026,19 +1628,26 @@ static int brice2_decode_slice(const uint8_t *pay, size_t plen, uint32_t srows, 
     return 0;
 }
 
-size_t s5r2_encode_rows(s5rv_codec_t codec,
+static size_t encode_rows_impl(s5rv_codec_t codec,
                         uint16_t k_override_x1000,
                         const uint16_t *src_u16, uint32_t width,
                         uint32_t y0, uint32_t y1,
                         uint32_t row_stride_bytes,
                         uint8_t *out, size_t out_cap,
                         s5rv_exposure_stats_t *stats_out,
-                        bool keepalive)
+                        bool keepalive, s5r2_fill_pair_fn fill, const void *context, uint16_t *pair,
+                        const uint16_t *right, uint32_t split)
 {
     if (!g_s5r2_inited) s5r2_codec_init();
     if (!src_u16 || !out || !s5r2_codec_is_s5r2(codec)) return 0U;
     if (width < 16U || width > S5R2_MAX_W || (width & 1U) || y1 <= y0 || (y0 & 1U) || (y1 & 1U)) return 0U;
-    if (row_stride_bytes < width * 2U) return 0U;
+    if (right) {
+        if (g_br2_pred != S5R2_PRED_LEFT || !split || split >= width ||
+            (width & 15U) || (split & 31U) || row_stride_bytes/2 < split ||
+            row_stride_bytes/2 < width-split ||
+            (((uintptr_t)src_u16 | (uintptr_t)right | row_stride_bytes) & 7U) ||
+            ((uintptr_t)out & 3U)) return 0;
+    } else if (row_stride_bytes < width * 2U) return 0U;
 
     const uint16_t *lut = NULL;
     uint8_t  shift_in   = 4U;
@@ -1076,9 +1685,15 @@ size_t s5r2_encode_rows(s5rv_codec_t codec,
     if (stats_out) memset(s_hist, 0, sizeof(s_hist));
 
     const bool out_aligned = (((uintptr_t)out & 3U) == 0U);
-    const bool src_aligned = (((uintptr_t)src_u16 & 7U) == 0U) && ((row_stride_bytes & 7U) == 0U);
+    const bool src_aligned = (((uintptr_t)src_u16 & 7U) == 0U) && ((row_stride_bytes & 7U) == 0U) &&
+                             (!right || ((((uintptr_t)right & 7U) == 0U) && !(split & 15U)));
+    const uint16_t *lut12  = lut ? s5r2_active_enc12(lut) : NULL;
     const size_t row_max   = blk16_row_max_bytes(width, code_bits);
     const uint32_t pred    = g_br2_pred;
+    const bool use_blk16   = g_s5r2_fast_blk16 && out_aligned && src_aligned &&
+                             (right ? !(width & 15U) : !(width & 7U)) && pred == S5R2_PRED_LEFT &&
+                             (!right || !lut || lut12 != NULL);
+    if (use_blk16) base_flags = (uint8_t)((base_flags & ~S5R2_SLICE_FLAG_BRICE) | S5R2_SLICE_FLAG_BLK16);
     (void)keepalive;
     size_t out_pos = 0U;
 
@@ -1097,16 +1712,55 @@ size_t s5r2_encode_rows(s5rv_codec_t codec,
             p += ext_bytes;
         }
 
+        bool codes = false;
         for (uint32_t ry = 0; ry < srows; ry++) {
             uint32_t y = sy + ry;
 #if !defined(LANTERN_HOST_TEST) && !defined(LB_STUDIO_BUILD)
             if (keepalive && (y & 63U) == 63U) kern_raw_keepalive_tick();
 #endif
-            const uint16_t *row = (const uint16_t *)((const uint8_t *)src_u16 + (size_t)y * row_stride_bytes);
-            if (stats_out && (y & 7U) <= 1U) {
-                sample_row_stats(row, width, s_hist, &s_samples, &s_clipped, &s_peak);
+            const uint16_t *row;
+            if (fill) {
+                if (!(y & 1U)) {
+                    /* Histogram pairs must stay linear. Non-histogram pairs may emit
+                     * direct quantized codes (lut) or unshifted 12-bit codes (S5R2_LUT_RAW12). */
+                    const uint16_t *want = lut ? lut : (shift_in == 4U ? S5R2_LUT_RAW12 : NULL);
+                    const uint16_t *map = src_aligned && out_aligned && !(width & 7U) &&
+                        (!stats_out || (y & 7U)) ? want : NULL;
+                    codes = fill(context, y, width, pair, map);
+                    if (codes && !map) return 0;
+                }
+                row = pair + (y & 1U) * width;
+            } else {
+                row = (const uint16_t *)((const uint8_t *)src_u16 + (size_t)y * row_stride_bytes);
             }
-            const uint16_t *above = (ry >= 2U)
+            const uint16_t *r = right ? right+(size_t)y*(row_stride_bytes/2) : NULL;
+            if (stats_out && (y & 7U) <= 1U) {
+                sample_row_stats(row, r ? split : width, s_hist, &s_samples, &s_clipped, &s_peak, r ? 0 : 4);
+                if (r) sample_row_stats(r, width-split, s_hist, &s_samples, &s_clipped, &s_peak, 0);
+            }
+            if (use_blk16) {
+                if (r) {
+                    if (lut12)  p += blk16_row_split12_lut12_fast(row, r, split, width, lut12, code_bits, p);
+                    else        p += blk16_row_split12_lin_fast(row, r, split, width, shift_in >= 4U ? shift_in - 4U : 0U, code_bits, p);
+                } else if (codes) {
+                    p += blk16_row_codes_fast(row, width, code_bits, p);
+                } else if (lut) {
+                    p += blk16_row_lut_fast(row, width, lut, code_bits, p);
+                } else {
+                    p += blk16_row_lin_fast(row, width, shift_in, code_bits, p);
+                }
+                continue;
+            }
+            if (codes) {
+                p += brice2_row_core(row,NULL,width,NULL,false,0,code_bits,p,true,true,S5R2_PRED_LEFT,NULL,0);
+                continue;
+            }
+            if (r) {
+                p += lut ? brice2_row_core(row,NULL,width,lut,true,0,code_bits,p,true,true,S5R2_PRED_LEFT,r,split)
+                         : brice2_row_core(row,NULL,width,NULL,false,shift_in,code_bits,p,true,true,S5R2_PRED_LEFT,r,split);
+                continue;
+            }
+            const uint16_t *above = (ry >= 2U && !fill)
                 ? (const uint16_t *)((const uint8_t *)row - 2U * (size_t)row_stride_bytes) : NULL;
             p += lut ? brice2_row_lut(row, above, width, lut, code_bits, p, out_aligned, src_aligned, pred)
                      : brice2_row_lin(row, above, width, shift_in, code_bits, p, out_aligned, src_aligned, pred);
@@ -1133,6 +1787,38 @@ size_t s5r2_encode_rows(s5rv_codec_t codec,
     }
 
     return out_pos;
+}
+
+size_t s5r2_encode_rows(s5rv_codec_t codec,
+                        uint16_t k_override_x1000,
+                        const uint16_t *src_u16, uint32_t width,
+                        uint32_t y0, uint32_t y1,
+                        uint32_t row_stride_bytes,
+                        uint8_t *out, size_t out_cap,
+                        s5rv_exposure_stats_t *stats_out,
+                        bool keepalive)
+{
+    return encode_rows_impl(codec, k_override_x1000, src_u16, width, y0, y1, row_stride_bytes,
+                            out, out_cap, stats_out, keepalive, NULL, NULL, NULL, NULL, 0);
+}
+
+size_t s5r2_encode_split12(s5rv_codec_t codec, uint16_t k, const uint16_t *left, const uint16_t *right,
+                            uint32_t split, uint32_t width, uint32_t y0, uint32_t y1, uint32_t stride,
+                            uint8_t *out, size_t cap, s5rv_exposure_stats_t *stats, bool keepalive)
+{
+    if (!right) return 0;
+    return encode_rows_impl(codec, k, left, width, y0, y1, stride, out, cap,
+                            stats, keepalive, NULL, NULL, NULL, right, split);
+}
+
+size_t s5r2_encode_pairs(s5rv_codec_t codec, uint16_t k_override_x1000,
+                         uint16_t *pair, uint32_t width, uint32_t y0, uint32_t y1,
+                         s5r2_fill_pair_fn fill, const void *context,
+                         uint8_t *out, size_t out_cap, s5rv_exposure_stats_t *stats, bool keepalive)
+{
+    if (!fill || g_br2_pred != S5R2_PRED_LEFT) return 0;
+    return encode_rows_impl(codec, k_override_x1000, pair, width, y0, y1, 2U * width,
+                            out, out_cap, stats, keepalive, fill, context, pair, NULL, 0);
 }
 
 /* ---------- Decoder (Slice Indexing + Parallel-Safe Slice Decode) ---------- */
@@ -1274,7 +1960,7 @@ int s5r2_decode_slice(const uint8_t *frame_in, size_t frame_len,
     size_t         plen = sh->payload_bytes;
     uint8_t        model = 0U;
     if (sh->flags & S5R2_SLICE_FLAG_NOISE_ISO) {
-        if (plen < S5R2_SLICE_EXT_BYTES || !(sh->flags & S5R2_SLICE_FLAG_BRICE)) return -10;
+        if (plen < S5R2_SLICE_EXT_BYTES || !(sh->flags & (S5R2_SLICE_FLAG_BRICE | S5R2_SLICE_FLAG_BLK16))) return -10;
         model = pay[0];
         if (model == 0U || model > S5R2_ISO_STEPS || !sh->k_x1000) return -10;
         pay  += S5R2_SLICE_EXT_BYTES;
@@ -1322,11 +2008,35 @@ int s5r2_decode_slice(const uint8_t *frame_in, size_t frame_len,
 
     /* Determine reconstruction map */
     const uint16_t *dec_lut = NULL;
+    const uint16_t *out16   = NULL;
     uint16_t custom_dec[1024];
+#if !defined(LB_STUDIO_BUILD) && !defined(LANTERN_HOST_TEST)
+    uint16_t custom16_blk[S5R2_V3_MAX_CODES];
+#endif
     uint8_t  out_shift = 4U;
 
     if (sh->k_x1000 == 0U) {
         out_shift = (sh->flags & S5R2_SLICE_FLAG_10B_LIN) ? 6U : 4U;
+    } else if ((sh->flags & (S5R2_SLICE_FLAG_NOISE_V3 | S5R2_SLICE_FLAG_NOISE_ISO)) != 0U) {
+        int idx = find_k_step(sh->k_x1000);
+        if (s5r2_k_ladder[idx] == sh->k_x1000 && model == g_tab_model) {
+            out16 = g_v3_dec[idx];
+        } else {
+#if defined(LB_STUDIO_BUILD) || defined(LANTERN_HOST_TEST)
+            static _Thread_local uint16_t tl_dec_b[S5R2_V3_MAX_CODES];
+            static _Thread_local uint32_t tl_key_b = 0U;
+            uint32_t key = 0x80000000U | ((uint32_t)model << 16) | sh->k_x1000;
+            if (tl_key_b != key) {
+                (void)s5r2_build_model_lut(model, sh->k_x1000, NULL, tl_dec_b, NULL, NULL);
+                tl_key_b = key;
+            }
+            out16 = tl_dec_b;
+#else
+            (void)s5r2_build_model_lut(model, sh->k_x1000, NULL, custom16_blk, NULL, NULL);
+            out16 = custom16_blk;
+#endif
+        }
+        out_shift = 0U;
     } else if ((sh->flags & S5R2_SLICE_FLAG_NOISE_V2) == 0U && (sh->flags & S5R2_SLICE_FLAG_NOISE_V1) != 0U) {
         /* Backward-compatibility path for earlier v1 clips (RAW031/032/035/044/045) */
         (void)build_noise_lut_ex(sh->k_x1000, true, NULL, custom_dec, NULL);
@@ -1393,9 +2103,11 @@ int s5r2_decode_slice(const uint8_t *frame_in, size_t frame_len,
                 uint32_t bw_mask = (bw > 0U) ? ((1U << bw) - 1U) : 0U;
 
                 if (bw == 0U) {
+                    uint16_t r0 = out16 ? out16[p0] : (dec_lut ? (uint16_t)(dec_lut[p0] << 4) : (uint16_t)(p0 << out_shift));
+                    uint16_t r1 = out16 ? out16[p1] : (dec_lut ? (uint16_t)(dec_lut[p1] << 4) : (uint16_t)(p1 << out_shift));
                     for (uint32_t i = 0; i < cnt; i += 2U) {
-                        drow[x + i + 0U] = dec_lut ? (uint16_t)(dec_lut[p0] << 4) : (uint16_t)(p0 << out_shift);
-                        drow[x + i + 1U] = dec_lut ? (uint16_t)(dec_lut[p1] << 4) : (uint16_t)(p1 << out_shift);
+                        drow[x + i + 0U] = r0;
+                        drow[x + i + 1U] = r1;
                     }
                     continue;
                 }
@@ -1419,8 +2131,8 @@ int s5r2_decode_slice(const uint8_t *frame_in, size_t frame_len,
                     p1 = ((uint32_t)((int32_t)p1 + d1)) & mask;
                     if (p1 > max_code) p1 = max_code;
 
-                    drow[x + i + 0U] = dec_lut ? (uint16_t)(dec_lut[p0] << 4) : (uint16_t)(p0 << out_shift);
-                    drow[x + i + 1U] = dec_lut ? (uint16_t)(dec_lut[p1] << 4) : (uint16_t)(p1 << out_shift);
+                    drow[x + i + 0U] = out16 ? out16[p0] : (dec_lut ? (uint16_t)(dec_lut[p0] << 4) : (uint16_t)(p0 << out_shift));
+                    drow[x + i + 1U] = out16 ? out16[p1] : (dec_lut ? (uint16_t)(dec_lut[p1] << 4) : (uint16_t)(p1 << out_shift));
                 }
             }
             rpos += row_bytes;

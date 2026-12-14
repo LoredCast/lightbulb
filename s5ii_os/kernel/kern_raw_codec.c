@@ -139,9 +139,14 @@ void s5rv_codec_init(void)
 
 uint32_t s5rv_crc32(const void *data, size_t len)
 {
+    return s5rv_crc32_extend(0, data, len);
+}
+
+uint32_t s5rv_crc32_extend(uint32_t prior, const void *data, size_t len)
+{
     if (!g_codec_inited) s5rv_codec_init();
     const uint8_t *p = (const uint8_t *)data;
-    uint32_t crc = 0xFFFFFFFFU;
+    uint32_t crc = ~prior;
     for (size_t i = 0; i < len; i++) {
         crc = g_crc_tbl[(crc ^ p[i]) & 0xFFU] ^ (crc >> 8);
     }

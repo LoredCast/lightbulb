@@ -8,6 +8,8 @@ disassembly they refer to are in `../firmware/`.
 | `s5ii_11f2_dispatch_sequence.md` | S5 II `0x0011F2xx` OSAL Dispatch Sequence |
 | `s5ii_11f2_event_type1.md` | S5 II `event_type=1` Handler (`0x11D085FE0`) vs. `event_type=0` Path (`0x11D0857D0`) |
 | `s5ii_11f2_payloads.md` | S5 II `0x0011F2xx` OSAL Event Payload Schemas |
+| [Recording checks](s5ii_recording_2026-12-12.md) | Bayer geometry, clip quality, menu resources and LogC3 conversion |
+| `s5ii_afon_passthrough.md` | AF-ON hold, camera passthrough and LCD recovery |
 | `s5ii_allintra_test_plan.md` | S5 II stock-mode All-Intra acceptance test plan |
 | `s5ii_dfs_api_map.md` | S5 II — RTOS DFS API Map (M5 SD I/O) |
 | `s5ii_dfs_opcode_table.md` | S5 II — Complete RTOS DFS Opcode & Wrapper Table (M5 SD I/O) |
@@ -30,3 +32,4 @@ disassembly they refer to are in `../firmware/`.
 | `s5ii_port2_geometry.md` | S5 II — Port-2 CLUT8 Geometry Solved (Live Capture) |
 | `s5ii_port2_neon_task.md` | NEON Task — Port-2 CLUT8 Display Geometry / CLUT / Refresh |
 | `s5ii_port2_plane_analysis.md` | S5 II — Port-2 CLUT8 Display Plane Analysis (Offline) |
+| `s5ii_plane15_stable_display.md` | S5 II — Stable Display on Plane 0x15 (layer votes, plane API, design) |

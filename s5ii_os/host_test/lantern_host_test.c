@@ -13,6 +13,7 @@
  *   - Ordered shutdown
  */
 
+#include "lb_ssd.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -27,6 +28,7 @@
 #include "lantern_modes.h"
 #include "lantern_patch.h"
 #include "lantern_raw.h"
+#include "s5raw2_codec.h"
 #include "../../s5ii_doom/s5ii_sound.h"
 
 extern void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0);
@@ -51,7 +53,7 @@ extern uint32_t mod_doom_last_tics(void);
 typedef struct { uint64_t addr; uint32_t val; } mmio_entry_t;
 typedef struct { uint32_t reg;  uint32_t val; int rc; } crus_entry_t;
 
-static mmio_entry_t g_mmio[128];
+static mmio_entry_t g_mmio[512];
 static size_t       g_mmio_n = 0;
 static crus_entry_t g_crus[32];
 static size_t       g_crus_n = 0;
@@ -123,7 +125,7 @@ void host_hal_set_mmio(uint64_t addr, uint32_t val)
     for (size_t i = 0; i < g_mmio_n; i++) {
         if (g_mmio[i].addr == addr) { g_mmio[i].val = val; return; }
     }
-    if (g_mmio_n < 128) { g_mmio[g_mmio_n].addr = addr; g_mmio[g_mmio_n].val = val; g_mmio_n++; }
+    if (g_mmio_n < sizeof(g_mmio)/sizeof(g_mmio[0])) { g_mmio[g_mmio_n].addr = addr; g_mmio[g_mmio_n].val = val; g_mmio_n++; }
 }
 
 void host_hal_set_crus(uint32_t reg, uint32_t val, int rc)
@@ -145,6 +147,15 @@ static bool host_raw_stall_once(const lantern_raw_rec_progress_t *prog, void *ct
     if (*stalls == 0U) host_hal_advance_ms(100U);
     (*stalls)++;
     return true;
+}
+
+/* Independent sample reference for the first 5952x3968 frame. */
+static unsigned host_sensor_sample(const uint8_t *packed, unsigned x, unsigned y)
+{
+    if (!packed) return (x*3U + y*2U) & 4095U;
+    const uint8_t *p = packed + (size_t)y*8960 + (x/2)*3;
+    return x & 1 ? (p[1] >> 4) | ((unsigned)p[2] << 4)
+                 : p[0] | ((p[1] & 15U) << 8);
 }
 
 /* A whole text file from the fake SD card, NUL-terminated (NULL if missing) */
@@ -193,6 +204,20 @@ static void dfs_to_host_path(const char *dfs_path, char *out, size_t cap)
     for (const char *s = dfs_path; *s && p + 2 < cap; s++)
         out[p++] = (*s == '\\') ? '/' : *s;
     out[p] = '\0';
+}
+
+int host_hal_read_at(const char *path, uint64_t off, void *dst, size_t cap, size_t *got)
+{
+    char hp[512];
+    dfs_to_host_path(path, hp, sizeof(hp));
+    FILE *fp = fopen(hp, "rb");
+    *got = 0;
+    if (!fp) return -2;
+    int rc = fseek(fp, (long)off, SEEK_SET);
+    if (!rc) *got = fread(dst, 1, cap, fp);
+    if (ferror(fp)) rc = -5;
+    fclose(fp);
+    return rc;
 }
 
 int host_hal_file_read(const char *path, void *dst, size_t max_bytes, size_t *out_bytes)
@@ -459,7 +484,7 @@ static const lantern_module_t g_mod_older_v01 = {
 
 static const lantern_module_t g_mod_future_v09 = {
     .id = 91, .name = "FutureV09", .category = LANTERN_MOD_CAT_RESEARCH,
-    .min_abi_major = 0, .min_abi_minor = 10,
+    .min_abi_major = 0, .min_abi_minor = LANTERN_SVC_ABI_MINOR + 1U, /* always one newer than the runtime */
     .svc_mask = LANTERN_SVC_DISP,
     .start = adhoc_ok_start, .tick = adhoc_ok_tick, .request_stop = adhoc_ok_stop,
     .get_status = adhoc_ok_status, .get_summary = adhoc_ok_summary, .release = adhoc_ok_release,
@@ -480,6 +505,399 @@ static const lantern_module_t g_mod_stuck_degrade = {
     .start = adhoc_stuck_start, .tick = adhoc_stuck_tick, .request_stop = adhoc_stuck_stop,
     .get_status = adhoc_ok_status, .get_summary = adhoc_ok_summary, .release = adhoc_stuck_release,
 };
+
+typedef struct {
+    uint8_t *root;
+    unsigned redraws;
+    uint64_t first_bytes;
+} ssd_capture_watch_t;
+
+static bool observe_ssd_frame(const lantern_raw_rec_progress_t *prog, void *ctx)
+{
+    ssd_capture_watch_t *watch = ctx;
+    if (!watch->redraws && watch->root[32] == 0x85)
+        memcpy(&watch->first_bytes, watch->root + 64 + 24, 8);
+    watch->redraws++;
+    host_hal_advance_ms(350);
+    (void)prog;
+    return true;
+}
+
+static bool copy_bayer_pair(const void *src, unsigned y, unsigned width, uint16_t *pair, const uint16_t *lut)
+{
+    const uint16_t *row = (const uint16_t *)src + y*width;
+    if (lut == S5R2_LUT_RAW12) {
+        for (unsigned x=0; x<2*width; ++x) pair[x]=row[x] >> 4;
+        return true;
+    }
+    if (lut) {
+        for (unsigned x=0; x<2*width; ++x) pair[x]=lut[row[x] >> 2];
+        return true;
+    }
+    memcpy(pair,row,2*width*sizeof(*pair));
+    return false;
+}
+
+static void test_movie_mirror(const char *sd_dir, uint8_t *rdir)
+{
+    char path[512], tmp[512];
+    snprintf(path,sizeof(path),"%s/DCIM",sd_dir);
+    mkdir(path,0755);
+    snprintf(path,sizeof(path),"%s/DCIM/160_PANA",sd_dir);
+    mkdir(path,0755);
+    snprintf(path,sizeof(path),"%s/DCIM/160_PANA/PS529189.MOV",sd_dir);
+    snprintf(tmp,sizeof(tmp),"%s/DCIM/160_PANA/PS529189.mdt",sd_dir);
+    const char *src = getenv("LB_MOV_FIXTURE");
+    uint8_t *data = NULL;
+    size_t size = 0;
+    if (src && *src) {
+        FILE *f = fopen(src,"rb");
+        if (f && !fseek(f,0,SEEK_END)) {
+            long len = ftell(f);
+            if (len>2097152 && len<146800640 && !fseek(f,0,SEEK_SET)) {
+                data = malloc(len);
+                if (data) size = fread(data,1,len,f);
+            }
+        }
+        if (f) fclose(f);
+    } else {
+        const uint8_t boxes[] = {0,0,0,12,'f','t','y','p','q','t',' ',' ',
+                                0,0,0,12,'m','o','o','v',0,1,2,3,0,32,0,15,'m','d','a','t'};
+        size = 2097152 + 39;
+        data = calloc(1,size);
+        if (data) memcpy(data,boxes,sizeof(boxes));
+    }
+    CHECK(data && size>2097152, "Movie mirror fixture ready");
+    if (!data || size<=2097152) { free(data); return; }
+    CHECK(kern_movie_arm("160_PANA/../../BAD.MOV")==-22, "Mirror rejects path traversal");
+    CHECK(!kern_movie_arm("160_PANA/PS529189.MOV"), "Arm one SD + SSD movie");
+    FILE *f=fopen(tmp,"wb");
+    CHECK(f && fwrite(data,1,2097152,f)==2097152, "Temporary SD movie opens");
+    if (f) fclose(f);
+    kern_movie_tick();
+    kern_movie_cancel();
+    CHECK(!kern_movie_active() && !rdir[224], "Aborting a staged movie leaves no SSD directory entry");
+    remove(tmp);
+    CHECK(!kern_movie_arm("160_PANA/PS529189.MOV"), "Re-arm after cancellation");
+    data[8]^=0x40;
+    data[1048591]^=1;
+    f=fopen(tmp,"wb");
+    if (f) { fwrite(data,1,2097152,f); fclose(f); }
+    kern_movie_tick(); host_hal_advance_ms(550); kern_movie_tick();
+    CHECK(strstr(kern_movie_status(),"Waiting for PS529189.MOV") && !rdir[224],
+          "Mirror never touches active .mdt while camera is recording");
+    data[8]^=0x40;
+    data[1048591]^=1;
+    f=fopen(tmp,"wb");
+    if (f) { fwrite(data,1,size,f); fclose(f); }
+    CHECK(!rename(tmp,path),"Stock movie finalized");
+    for (unsigned i=0; kern_movie_active() && i<320; ++i) {
+        host_hal_advance_ms(510); kern_movie_tick();
+    }
+    printf("Movie mirror %zu bytes, %s\n",size,kern_movie_status());
+    CHECK(!kern_movie_active() && strstr(kern_movie_status(),"SSD saved") &&
+          !kern_exfat_verify_clip(size,s5rv_crc32(data,size)),
+          "MOV on RTOS exFAT matches SD after header and payload rewrites plus partial tail");
+    char next[22]="160_PANA/PS529189.MOV";
+    kern_movie_skip_existing(next);
+    CHECK(!strcmp(next,"160_PANA/PS529190.MOV"), "Mirror advances past a stale DCF hint with carry");
+    /* Verify gap + .mvd/.mdt skipping: 191.mvd, gap 192-193, 194.mdt -> advances to 195 */
+    {
+        char p1[256], p2[256];
+        snprintf(p1, sizeof(p1), "%s/DCIM/160_PANA/PS529191.mvd", sd_dir);
+        snprintf(p2, sizeof(p2), "%s/DCIM/160_PANA/PS529194.mdt", sd_dir);
+        FILE *f1 = fopen(p1, "wb"); if (f1) { fputc(0, f1); fclose(f1); }
+        FILE *f2 = fopen(p2, "wb"); if (f2) { fputc(0, f2); fclose(f2); }
+        char gap[22] = "160_PANA/PS529191.MOV";
+        kern_movie_skip_existing(gap);
+        CHECK(!strcmp(gap, "160_PANA/PS529195.MOV"),
+              "Mirror skips .mvd/.mdt leftovers and small Direct-SSD gaps");
+        remove(p1);
+        remove(p2);
+    }
+    CHECK(kern_movie_arm("160_PANA/PS529189.MOV")==-17, "Skip existing source");
+    remove(path);
+    CHECK(kern_movie_arm("160_PANA/PS529189.MOV")==-17, "Refuse to replace an SSD movie");
+    snprintf(path,sizeof(path),"%s/DCIM/160_PANA/PS529190.MP4",sd_dir);
+    CHECK(!kern_movie_arm("160_PANA/PS529190.MP4"), "Arm MP4");
+    f=fopen(path,"wb");
+    if (f) { fwrite(data,1,2097152,f); fclose(f); }
+    for (unsigned i=0; i<10; ++i) { host_hal_advance_ms(260); kern_movie_tick(); }
+    CHECK(kern_movie_active() && !rdir[320], "Truncated mdat cannot publish an MP4");
+    kern_movie_cancel();
+    remove(path);
+    const char *mp4 = getenv("LB_MP4_FIXTURE");
+    if (mp4 && *mp4) {
+        FILE *input = fopen(mp4,"rb");
+        bool valid = input && !fseek(input,0,SEEK_END);
+        long len = valid ? ftell(input) : 0;
+        valid = valid && len>0 && len<16777216 && !fseek(input,0,SEEK_SET);
+        uint8_t *clip = valid ? malloc(len) : NULL;
+        valid = valid && clip && fread(clip,1,len,input)==(size_t)len;
+        if (input) fclose(input);
+        CHECK(valid && !kern_movie_arm("160_PANA/PS529190.MP4"), "Waiting for a locked MP4 source");
+        host_hal_advance_ms(260); kern_movie_tick();
+        f = fopen(path,"wb");
+        if (f && valid) valid = fwrite(clip,1,len,f)==(size_t)len;
+        if (f) fclose(f);
+        for (unsigned i=0; kern_movie_active() && i<64; ++i) {
+            host_hal_advance_ms(260); kern_movie_tick();
+        }
+        CHECK(valid && strstr(kern_movie_status(),"SSD saved") &&
+              !kern_exfat_verify_clip(len,s5rv_crc32(clip,len)),
+              "Camera MP4 reaches exFAT intact when only the finalized file can be read");
+        remove(path);
+        free(clip);
+    }
+    /* Feed muxer bytes without a broker file or SD source. Exercise the
+     * media-size backfill, a clustered write and a pending partial tail. */
+    const uint32_t expected = s5rv_crc32(data,size);
+    unsigned char patch[19]={0};
+    const size_t cross=(1024U*1024U)-7;
+    bool direct=!kern_exfat_open_movie("TEST0001.MOV") &&
+        kern_exfat_movie_write_at(12,data,1)==-22 &&
+        !kern_exfat_movie_write_at(0,data,13) &&
+        !kern_exfat_movie_write_at(13,data+13,size-16) &&
+        !kern_exfat_movie_write_at(4,patch,sizeof(patch)) &&
+        !kern_exfat_movie_write_at(cross,patch,sizeof(patch)) &&
+        !kern_exfat_movie_write_at(size-9,patch,6) &&
+        !kern_exfat_movie_write_at(4,data+4,sizeof(patch)) &&
+        !kern_exfat_movie_write_at(cross,data+cross,sizeof(patch)) &&
+        !kern_exfat_movie_write_at(size-9,data+size-9,9) &&
+        !kern_movie_commit(size) && !kern_exfat_verify_clip(size,expected);
+    CHECK(direct, "Direct MOV sink handles seeks, cluster crossings and tail growth without SD");
+    CHECK(!kern_exfat_open_movie("TEST0002.MOV") &&
+          !kern_exfat_movie_write_at(0,data,size-1) && kern_movie_commit(size-1)==-5 &&
+          !kern_exfat_open_movie("TEST0002.MOV"), "Reject truncated direct MOV and release its name");
+    kern_exfat_abort_movie();
+
+    /* Full 13-call RTOS Direct Movie SSD lifecycle:
+     * AvOpen(.mdt) -> AvInfo -> AvStart -> ring-wrapping AvWriteAsync -> AvClose
+     * -> Open(.mdt) -> Seek+Write(header backfill + tail) -> GetPos/GetFileSize
+     * -> Close -> Rename(.mdt -> .MP4) -> post-record read-only Open/Read/Close. */
+    {
+        static uint32_t g_dm_cb_bytes = 0, g_dm_cb_errs = 0;
+        g_dm_cb_bytes = 0; g_dm_cb_errs = 0;
+        typedef struct { void *ctx; uint16_t err; uint16_t pad; uint32_t wrote; } dm_cb_res_t;
+        /* Local non-capturing callback helper via static fn not needed; inline check below */
+        uint8_t *ring = (uint8_t *)malloc(1024U * 1024U);
+        uint8_t *rdback = (uint8_t *)malloc(size);
+        CHECK(ring && rdback, "Direct Movie host ring + readback alloc");
+        if (ring && rdback) {
+            uint8_t stream_ctx[0xB0];
+            memset(stream_ctx, 0, sizeof(stream_ctx));
+            uint64_t rstart = (uint64_t)(uintptr_t)ring;
+            uint64_t rend   = rstart + 1024U * 1024U;
+            memcpy(stream_ctx + 0x18, &rstart, 8);
+            memcpy(stream_ctx + 0x20, &rend, 8);
+
+            CHECK(kern_movie_direct_arm() == 0 && kern_movie_direct_active(),
+                  "Direct Movie SSD arms cleanly when SSD mounted");
+            /* Non-DCIM files and non-AV .mdt opens must pass through untouched */
+            uint64_t non_fh = 0, mdt_fh = 0;
+            CHECK(kern_movie_hook_dfs_open(1, &non_fh, "\\DATA\\BULBCFG.TXT", 1, 3, NULL) == 0 &&
+                  non_fh == 0x100ULL &&
+                  kern_movie_hook_dfs_open(1, &mdt_fh, "\\DCIM\\160_PANA\\PS529199.mdt", 1, 3, NULL) == 0 &&
+                  mdt_fh == 0x100ULL,
+                  "Direct Movie passes non-DCIM paths and non-AV .mdt opens straight to SD");
+
+            uint64_t av_fh = 0;
+            uint32_t av_info[5] = {0};
+            bool ok_dm = (kern_movie_hook_dfs_avopen(0x99ULL, &av_fh, "\\DCIM\\160_PANA\\PS529199.mdt", 1, 1, NULL) == 0) &&
+                         (av_fh != 0x101ULL) &&
+                         (kern_movie_hook_dfs_avinfo(av_fh, av_info) == 0) && (av_info[2] == 4U * 1024U * 1024U) &&
+                         (kern_movie_hook_dfs_avstart(av_fh, NULL, 0) == 0);
+            /* Stream body via ring-wrapping AvWriteAsync7 (steady state) + AvWriteAsync (tail) + AvSeek */
+            size_t stream_end = size - 11U;
+            size_t off = 0, rpos = 800U * 1024U; /* force ring wrap! */
+            unsigned chunk_idx = 0;
+            while (ok_dm && off < stream_end) {
+                size_t chunk = stream_end - off;
+                if (chunk > 512U * 1024U) chunk = 512U * 1024U;
+                size_t p1 = (1024U * 1024U) - rpos;
+                if (p1 > chunk) p1 = chunk;
+                memcpy(ring + rpos, data + off, p1);
+                if (chunk > p1) memcpy(ring, data + off + p1, chunk - p1);
+                if (off == 0 && p1 >= 16) memset(ring + rpos, 0, 16);
+                if (off + chunk < stream_end) {
+                    ok_dm = (kern_movie_hook_dfs_avwrite_async7(0x99ULL, av_fh, NULL, stream_ctx,
+                                                                ring + rpos, (uint32_t)chunk, 0) == 0);
+                } else {
+                    ok_dm = (kern_movie_hook_dfs_avseek(av_fh, (int64_t)off, 0, 0, NULL) == 0) &&
+                            (kern_movie_hook_dfs_avwrite_async(0x99ULL, av_fh, NULL, stream_ctx,
+                                                               ring + rpos, 0, (uint32_t)chunk, 0) == 0);
+                }
+                kern_movie_direct_host_pump();
+                off += chunk;
+                rpos = (rpos + chunk) % (1024U * 1024U);
+                ++chunk_idx;
+            }
+            (void)chunk_idx;
+            ok_dm &= (kern_movie_hook_dfs_avclose(av_fh, NULL) == 0);
+            /* Finalize pass: Open(.mdt) -> Seek(0) -> Write(first 16 B) -> Seek(END) -> Write(tail 11 B) -> Close -> Rename(.MP4) */
+            uint64_t wr_fh = 0, fsz = 0, fpos = 0;
+            uint32_t wrote = 0, got = 0;
+            ok_dm &= (kern_movie_hook_dfs_open(0x99ULL, &wr_fh, "\\DCIM\\160_PANA\\PS529199.mdt", 2, 1, NULL) == 0) &&
+                     (kern_movie_hook_dfs_seek(wr_fh, 0, 0, 0, NULL) == 0) &&
+                     (kern_movie_hook_dfs_write(wr_fh, data, 16, &wrote, 0, NULL) == 0 && wrote == 16) &&
+                     (kern_movie_hook_dfs_seek(wr_fh, 0, 2, 0, NULL) == 0) &&
+                     (kern_movie_hook_dfs_getpos(wr_fh, &fpos, NULL) == 0 && fpos == stream_end) &&
+                     (kern_movie_hook_dfs_write(wr_fh, data + stream_end, 11, &wrote, 0, NULL) == 0 && wrote == 11) &&
+                     (kern_movie_hook_dfs_getfilesize(wr_fh, &fsz) == 0 && fsz == size) &&
+                     (kern_movie_hook_dfs_close(wr_fh, NULL) == 0) &&
+                     (kern_movie_hook_dfs_rename(0x99ULL, "\\DCIM\\160_PANA\\PS529199.mdt",
+                                                 "\\DCIM\\160_PANA\\PS529199.MP4", NULL) == 0);
+            /* Post-record read-only verification pass (simulates camera thumbnail/DB read) */
+            uint64_t rd_fh = 0;
+            ok_dm &= (kern_movie_hook_dfs_open(0x99ULL, &rd_fh, "\\DCIM\\160_PANA\\PS529199.MP4", 0, 2, NULL) == 0);
+            size_t rtot = 0;
+            while (ok_dm && rtot < size) {
+                uint32_t want = (size - rtot > 65536U) ? 65536U : (uint32_t)(size - rtot);
+                ok_dm = (kern_movie_hook_dfs_read(rd_fh, rdback + rtot, want, &got, 0, NULL) == 0 && got > 0);
+                rtot += got;
+            }
+            ok_dm &= (kern_movie_hook_dfs_close(rd_fh, NULL) == 0) &&
+                     (rtot == size) && (s5rv_crc32(rdback, size) == expected);
+            CHECK(ok_dm, "Direct Movie SSD full 13-call DFS lifecycle (ring wrap, backfill, rename .MP4, readback CRC exact)");
+
+            /* Second back-to-back take via stock .mvd + .mdt DFS_Combine -> DFS_Rename(.MOV):
+             * non-cluster-aligned .mvd (40 KiB on 32 KiB exFAT clusters) with co64 + trailing free. */
+            {
+                const uint32_t cl_sz = kern_exfat_cluster_bytes();
+                const size_t mvd_sz = (size_t)cl_sz + 8192U; /* forces cluster pad! */
+                const size_t mdt_sz = 90000U;
+                uint8_t *mvd = (uint8_t *)calloc(1, mvd_sz);
+                uint8_t *mdt = (uint8_t *)malloc(mdt_sz);
+                CHECK(mvd && mdt && cl_sz >= 4096U, "Combine test buffers allocated");
+                if (mvd && mdt && cl_sz >= 4096U) {
+                    /* Build minimal valid ISO BMFF .mvd: ftyp(24) + moov(co64 @ offset 0x38) + free(rest) */
+                    /* ftyp @ 0..24 */
+                    mvd[3] = 24; memcpy(mvd + 4, "ftypqt  ", 8);
+                    /* moov @ 24: moov(8) + trak(8) + mdia(8) + minf(8) + stbl(8) + co64(24) = 64 B */
+                    uint32_t moov_sz = 64, trak_sz = 56, mdia_sz = 48, minf_sz = 40, stbl_sz = 32, co64_sz = 24;
+                    mvd[24+3] = (uint8_t)moov_sz; memcpy(mvd + 24 + 4, "moov", 4);
+                    mvd[32+3] = (uint8_t)trak_sz; memcpy(mvd + 32 + 4, "trak", 4);
+                    mvd[40+3] = (uint8_t)mdia_sz; memcpy(mvd + 40 + 4, "mdia", 4);
+                    mvd[48+3] = (uint8_t)minf_sz; memcpy(mvd + 48 + 4, "minf", 4);
+                    mvd[56+3] = (uint8_t)stbl_sz; memcpy(mvd + 56 + 4, "stbl", 4);
+                    mvd[64+3] = (uint8_t)co64_sz; memcpy(mvd + 64 + 4, "co64", 4);
+                    mvd[76+3] = 1; /* entry count = 1 */
+                    uint64_t orig_chunk_off = (uint64_t)mvd_sz + 16ULL; /* points into mdat! */
+                    for (int b = 0; b < 8; ++b) mvd[80 + b] = (uint8_t)(orig_chunk_off >> (56 - b * 8));
+                    /* trailing free @ 88..mvd_sz */
+                    uint32_t free_sz = (uint32_t)(mvd_sz - 88U);
+                    mvd[88] = (uint8_t)(free_sz >> 24); mvd[89] = (uint8_t)(free_sz >> 16);
+                    mvd[90] = (uint8_t)(free_sz >> 8);  mvd[91] = (uint8_t)free_sz;
+                    memcpy(mvd + 92, "free", 4);
+                    /* mdt payload: free(16) + mdat(mdt_sz - 16) */
+                    memset(mdt, 0, mdt_sz);
+                    mdt[3] = 16; memcpy(mdt + 4, "free", 4);
+                    uint32_t mdat_sz = (uint32_t)(mdt_sz - 16U);
+                    mdt[16] = (uint8_t)(mdat_sz >> 24); mdt[17] = (uint8_t)(mdat_sz >> 16);
+                    mdt[18] = (uint8_t)(mdat_sz >> 8);  mdt[19] = (uint8_t)mdat_sz;
+                    memcpy(mdt + 20, "mdat", 4);
+                    for (size_t i = 24; i < mdt_sz; ++i) mdt[i] = (uint8_t)((i * 37U + 13U) & 0xFFU);
+
+                    kern_movie_direct_host_set_mvd(mvd, mvd_sz);
+                    uint64_t av2 = 0, rd2 = 0;
+                    uint32_t attr2 = 0;
+                    uint64_t sctx2[5] = {0};
+                    bool ok_cb = (kern_movie_hook_dfs_avopen(0x99ULL, &av2, "\\DCIM\\160_PANA\\PS529200.mdt", 1, 1, NULL) == 0) &&
+                                 (kern_movie_hook_dfs_avstart(av2, NULL, 0) == 0) &&
+                                 (kern_movie_hook_dfs_avwrite_async7(0x99ULL, av2, NULL, sctx2, mdt, (uint32_t)mdt_sz, 0) == 0);
+                    kern_movie_direct_host_pump();
+                    ok_cb &= (kern_movie_hook_dfs_avclose(av2, NULL) == 0) &&
+                             (kern_movie_hook_dfs_combine(0x99ULL, "\\DCIM\\160_PANA\\PS529200.mvd",
+                                                          "\\DCIM\\160_PANA\\PS529200.mdt", 0, NULL) == 0) &&
+                             (kern_movie_hook_dfs_rename(0x99ULL, "\\DCIM\\160_PANA\\PS529200.mvd",
+                                                         "\\DCIM\\160_PANA\\PS529200.MOV", NULL) == 0) &&
+                             (kern_movie_hook_dfs_getattr(0x99ULL, "\\DCIM\\160_PANA\\PS529200.MOV", &attr2, NULL) == 0 && attr2 == 0x20U) &&
+                             (kern_movie_hook_dfs_setattr(0x99ULL, "\\DCIM\\160_PANA\\PS529200.MOV", 0x20U, NULL) == 0);
+                    size_t pad_exp = cl_sz - (mvd_sz % cl_sz);
+                    size_t total_exp = mvd_sz + pad_exp + mdt_sz;
+                    uint8_t *comb = (uint8_t *)malloc(total_exp);
+                    ok_cb &= (comb != NULL) &&
+                             (kern_movie_hook_dfs_open(0x99ULL, &rd2, "\\DCIM\\160_PANA\\PS529200.MOV", 0, 2, NULL) == 0);
+                    size_t got_tot = 0;
+                    while (ok_cb && got_tot < total_exp) {
+                        uint32_t rd_n = 0;
+                        uint32_t req_n = (total_exp - got_tot > 32768U) ? 32768U : (uint32_t)(total_exp - got_tot);
+                        ok_cb = (kern_movie_hook_dfs_read(rd2, comb + got_tot, req_n, &rd_n, 0, NULL) == 0 && rd_n > 0);
+                        got_tot += rd_n;
+                    }
+                    ok_cb &= (kern_movie_hook_dfs_close(rd2, NULL) == 0) && (got_tot == total_exp);
+                    if (ok_cb) {
+                        uint64_t new_co64 = 0;
+                        for (int b = 0; b < 8; ++b) new_co64 = (new_co64 << 8) | comb[80 + b];
+                        uint32_t new_free = ((uint32_t)comb[88] << 24) | ((uint32_t)comb[89] << 16) |
+                                            ((uint32_t)comb[90] << 8)  | comb[91];
+                        ok_cb = (new_co64 == orig_chunk_off + pad_exp) &&
+                                (new_free == free_sz + pad_exp) &&
+                                (memcmp(comb + mvd_sz + pad_exp, mdt, mdt_sz) == 0);
+                    }
+                    CHECK(ok_cb, "Direct Movie SSD .mvd+.mdt DFS_Combine cluster-aligned co64+free prepend and exact mdat readback");
+                    free(comb);
+                    kern_movie_direct_host_set_mvd(NULL, 0);
+                }
+                free(mvd);
+                free(mdt);
+            }
+
+            /* 2984-wide (width % 16 == 8) FAST_BLK16 + bw 5..8 inline packer round-trip test */
+            {
+                const uint32_t W = 2984U, H = 32U;
+                uint16_t *src29 = (uint16_t *)aligned_alloc(64, (size_t)W * H * sizeof(uint16_t));
+                uint16_t *dec29 = (uint16_t *)aligned_alloc(64, (size_t)W * H * sizeof(uint16_t));
+                uint8_t  *enc29 = (uint8_t *)aligned_alloc(64, s5r2_codec_bound(S5RV_CODEC_S5R2_LL12, W, H));
+                CHECK(src29 && dec29 && enc29, "2984x32 FAST_BLK16 test buffers allocated");
+                if (src29 && dec29 && enc29) {
+                    /* Mix smooth (bw=0..4), noisy 12-bit (bw=5..8), and sharp edge (bw>8) columns including tail [2976..2983] */
+                    uint32_t rng = 0x12345678U;
+                    for (uint32_t y = 0; y < H; ++y) {
+                        for (uint32_t x = 0; x < W; ++x) {
+                            rng = rng * 1664525U + 1013904223U;
+                            uint32_t v;
+                            if (x < 800U) v = 1000U + ((rng >> 28) & 7U);                 /* bw <= 4 */
+                            else if (x < 2000U) v = 2000U + ((rng >> 24) & 127U);         /* bw 5..8 */
+                            else if (x < 2960U) v = (rng >> 20) & 4095U;                  /* bw > 8 */
+                            else v = (y & 1U) ? ((rng >> 24) & 255U) : (x * 7U & 4095U);  /* tail8 mix */
+                            src29[(size_t)y * W + x] = (uint16_t)(v << 4);
+                        }
+                    }
+                    s5r2_set_encode_pred(S5R2_PRED_LEFT);
+                    s5r2_set_encode_fast_blk16(true);
+                    const s5rv_codec_t cs[3] = { S5RV_CODEC_S5R2_LL12, S5RV_CODEC_LOSSLESS10, S5RV_CODEC_S5R2_V30 };
+                    bool all_blk16_ok = true;
+                    for (int ci = 0; ci < 3; ++ci) {
+                        size_t cap29 = s5r2_codec_bound(cs[ci], W, H);
+                        size_t n = s5r2_encode_rows(cs[ci], 0, src29, W, 0, H, W * 2U, enc29, cap29, NULL, false);
+                        bool flag_ok = (n > 16U) && ((enc29[9] & S5R2_SLICE_FLAG_BLK16) != 0U);
+                        memset(dec29, 0, (size_t)W * H * sizeof(uint16_t));
+                        int drc = s5r2_decode_frame(enc29, n, dec29, W, H);
+                        bool match = (drc == 0) && flag_ok;
+                        if (match && cs[ci] == S5RV_CODEC_S5R2_LL12) {
+                            match = (memcmp(src29, dec29, (size_t)W * H * sizeof(uint16_t)) == 0);
+                        } else if (match && cs[ci] == S5RV_CODEC_LOSSLESS10) {
+                            for (size_t i = 0; i < (size_t)W * H; ++i)
+                                if (dec29[i] != (uint16_t)(src29[i] & 0xFFC0U)) { match = false; break; }
+                        }
+                        if (!match) all_blk16_ok = false;
+                    }
+                    s5r2_set_encode_fast_blk16(false);
+                    CHECK(all_blk16_ok, "2984x32 FAST_BLK16 (8-px tail + bw 5..8 inline packer) exact decode for LL12/LL10/V30");
+                }
+                free(src29); free(dec29); free(enc29);
+            }
+
+            kern_movie_direct_disarm();
+            CHECK(!kern_movie_direct_active(), "Direct Movie SSD disarms cleanly");
+            (void)g_dm_cb_bytes; (void)g_dm_cb_errs;
+        }
+        free(ring);
+        free(rdback);
+    }
+    free(data);
+}
 
 int main(int argc, char **argv)
 {
@@ -528,8 +946,8 @@ int main(int argc, char **argv)
           "A8: Stale QUIT from prior session does NOT trigger shutdown");
     CHECK(sizeof(lantern_status_page_t) <= LANTERN_STATUS_SIZE,
           "Status page struct fits inside 256 B LANTERN_STATUS_SIZE window");
-    CHECK(kern_module_count() == 7,
-          "Kernel registry has 7 modules (Workbench, Inspector, Doom, Settings, Camera Patches, Direct RAW Video, Display Probe)");
+    CHECK(kern_module_count() == 8,
+          "Kernel registry includes SSD Recording as module 7");
     CHECK(kern_broker_is_gr1_hidden(), "Boot hides Pipe-0 GR1 HUD");
     CHECK(kern_input_is_hooked(), "Boot installs TSK4302 input manager");
     CHECK(count_nonblack_pixels(kern_disp_get_backbuf()) > 20000, "Home Shell renders large high-contrast UI");
@@ -561,6 +979,27 @@ int main(int argc, char **argv)
     tap_btn(LBTN_Q);
     CHECK(kern_module_status(4) == MOD_IDLE, "Camera Patches returned cleanly to Home");
 
+    tap_btn(LBTN_DOWN);
+    tap_btn(LBTN_SET);
+    CHECK(kern_module_status(7)==MOD_RUNNING, "Home opens SSD Recording independently of RAW");
+    tap_btn(LBTN_DOWN);
+    uint32_t movie_commits=kern_disp_commit_count();
+    tap_btn(LBTN_SET);
+    CHECK(kern_disp_commit_count()>movie_commits && kern_module_status(7)==MOD_RUNNING,
+          "Mirror commits the editor immediately without an AF-ON cycle");
+    tap_btn(LBTN_RIGHT);
+    tap_btn(LBTN_UP);
+    tap_btn(LBTN_DOWN);
+    tap_btn(LBTN_LEFT);
+    kern_os_set_visible(false);
+    kern_os_set_visible(true);
+    tap_btn(LBTN_DISP);
+    CHECK(kern_module_status(7)==MOD_RUNNING && !kern_movie_active(), "DISP backs out of Mirror after AF-ON");
+    tap_btn(LBTN_DOWN);
+    tap_btn(LBTN_SET);
+    CHECK(!kern_movie_active(), "Direct cannot accidentally arm SD mirroring");
+    tap_btn(LBTN_Q);
+    CHECK(kern_module_status(7)==MOD_IDLE, "Q leaves SSD Recording");
     /* ======================================================================
      * STEP 1: Research Workbench — PWCH-BASELINE + PARTIAL + Export
      * ====================================================================== */
@@ -742,6 +1181,159 @@ int main(int argc, char **argv)
         }
     }
 
+    /* The stock style selector, registered preset banks and LUT Library live
+     * in separate pages. Only materialize the pages touched by this fixture. */
+    {
+        const uintptr_t va = S5II_SETTINGS_SHADOW_VA;
+        const size_t size = S5II_UI_CONFIG_VA - va + 0x20000;
+        uint8_t *img = calloc(1, size);
+        lantern_logc_style_t style;
+        CHECK(img && !kern_inst_logc_style(&style), "LogC3: unavailable without camera data");
+        if (img) {
+            uint8_t *ui = img + (S5II_UI_CONFIG_VA - va);
+            uint8_t *lib = ui + 0x114bc;
+            for (unsigned i = 0; i < 41; ++i) {
+                lib[i*0x308] = (uint8_t)i;
+                lib[i*0x308+4] = (uint8_t)i;
+            }
+            lib[6] = 10;
+            lib[0x308+6] = 47;
+            ui[0xe0c] = 0x27;
+            img[0xf610+3] = 10;
+            img[0x1011d+3] = 1;
+            img[0x10133+3] = 1;
+            kern_inst_memsnap_set_test(NULL, 0, img, va, size, 0);
+            CHECK(kern_inst_logc_style(&style) && !style.imported && !style.matching && style.selected == 4,
+                  "LogC3: ARRI 709 alone is not a conversion");
+            uint8_t *name = lib + 10*0x308 + 8;
+            const char *filename = "VLOGC3.cube";
+            for (unsigned i = 0; filename[i]; ++i) name[i*2] = (uint8_t)filename[i];
+            img[0x10133+3] = 10;
+            img[0x1011d+1] = 1;
+            img[0x10133+1] = 10;
+            img[0x1011d+7] = img[0x10128+7] = 1;
+            img[0x10133+7] = 10;
+            img[0x10133+9] = 10; /* disabled */
+            img[0x10133+8] = 255;
+            img[0x1011d+8] = 1;
+            CHECK(kern_inst_logc_style(&style) && style.imported == 1 && style.matching == 8 &&
+                  style.needs_base == 2 && style.stacked == 128,
+                  "LogC3: saved slots distinguish V-Log, wrong base, stacked and disabled LUTs");
+            lantern_logc_menu_t menu;
+            uint8_t *title = ui + 0x51d0 + 46*3;
+            const char *stock = "MY PHOTO STYLE 4";
+            for (unsigned j = 0; stock[j]; ++j) title[2*j] = (uint8_t)stock[j];
+            uint8_t *flag = ui + 0x4f01 + 0x27;
+            lib[10*0x308+6] = 10;
+            img[0x101d0+6] = 99;
+            CHECK(!kern_inst_logc_patch(4), "LogC3: refuse reduced strength");
+            img[0x101d0+6] = 100;
+            title[0] = 'X';
+            CHECK(!kern_inst_logc_patch(4) && title[0] == 'X', "LogC3: preserve custom name");
+            title[0] = 'M';
+            uint32_t before = s5rv_crc32(img, 0x106400);
+            CHECK(!kern_inst_logc_patch(2) && !kern_inst_logc_patch(11) && kern_inst_logc_patch(4) &&
+                  *flag == 1 && title[0] == 'L' && title[10] == ' ' && title[12] == 'L' &&
+                  kern_inst_logc_menu(&menu) && menu.patched == 4 && menu.full == 8 && !menu.loaded,
+                  "LogC3: session menu patch exposes only the verified preset");
+            ui[0x1bc6] = 1;
+            ui[0x1bc8] = 10;
+            ui[0x1c8a] = 100;
+            CHECK(kern_inst_logc_menu(&menu) && menu.loaded && kern_inst_logc_patch(0) &&
+                  title[0] == 'M' && !*flag && before == s5rv_crc32(img, 0x106400),
+                  "LogC3: check live routing, undo and preserve settings shadow");
+            CHECK(kern_inst_logc_patch(4), "LogC3: allow reapply");
+            img[0x101d0+6] = 50;
+            kern_inst_logc_tick();
+            CHECK(title[0] == 'M' && !*flag, "LogC3: auto-remove after preset changes");
+            img[0x101d0+6] = 100;
+            *flag = 1;
+            CHECK(kern_inst_logc_patch(4), "LogC3: label already enabled slot");
+            title[0] = 'Y';
+            kern_inst_logc_tick();
+            CHECK(title[0] == 'Y' && *flag && kern_inst_logc_menu(&menu) && !menu.patched,
+                  "LogC3: leave subsequent camera edits intact");
+            name[22] = '2';
+            CHECK(kern_inst_logc_style(&style) && !style.imported && !style.matching,
+                  "LogC3: ignore a longer filename sharing the prefix");
+            name[22] = 0;
+            img[S5II_STYLE_BANK_FLAGS_VA - va] = ui[0x5d11] = 1;
+            ui[0xe0c] = 10;
+            img[0xf9ef+9] = 10;
+            img[0x10180+9] = 1;
+            img[0x10196+9] = 10;
+            CHECK(kern_inst_logc_style(&style) && style.matching == 512 && !style.selected,
+                  "LogC3: alternate settings bank, second LUT layer, slot ten");
+            kern_inst_memsnap_set_test(NULL, 0, img, va, size, S5II_SETTINGS_SHADOW_VA + 0x10000);
+            CHECK(!kern_inst_logc_style(&style) && !style.matching, "LogC3: reject missing settings page");
+            kern_inst_memsnap_set_test(NULL, 0, NULL, 0, 0, 0);
+            free(img);
+        }
+    }
+
+    /* The probe must ignore pre-existing printk records and never export raw text. */
+    {
+        const uint64_t base = 0x103880000ULL;
+        const size_t size = 0xd60000, ring_size = 131072;
+        uint8_t *image = calloc(1, size);
+        CHECK(image != NULL, "USB: allocate Linux image fixture");
+        if (image) {
+            uint8_t *ring = image + 0xd3db80;
+            uint64_t *next = (uint64_t *)(image + 0xd3adf8);
+            uint32_t *idx = (uint32_t *)(image + 0xd3ae08);
+            strcpy((char *)image + 0x6f00bc, "Linux version 4.19.124 ");
+            strcpy((char *)image + 0x6f00bc + 97, "#1 SMP Thu Jan 22 11:25:10 JST 2026");
+            *(uint64_t *)(image + 0xc6bc48) = 0xffffff8008080000ULL + 0xd3db80;
+            *(uint32_t *)(image + 0xc6bcac) = ring_size;
+            *(uint64_t *)(image + 0xd3ae00) = 10;
+            *next = 11;
+            *idx = ring_size - 128;
+            ring[*idx + 8] = 96;
+            ring[*idx + 10] = 14;
+            memcpy(ring + *idx + 16, "USB disconnect", 14);
+            kern_inst_memsnap_set_test(NULL, 0, image, base, size, 0);
+            uint64_t start = kern_usb_log_cursor();
+            CHECK(start == 11, "USB: known image and mapped ring");
+            /* A 32-byte wrap marker follows the old message. */
+            const char *msgs[] = {
+                "xhci-hcd: new USB bus registered", "New USB device found, idVendor=1d6b",
+                "New USB device found, idVendor=abcd", "scsi host0: uas",
+                "sd 0:0:0:0: [sda] Attached SCSI disk", " sda: sda1",
+                "unrelated text, private serial", "USB disconnect",
+                "usb 2-1: device descriptor read/64, error -71"
+            };
+            for (size_t i = 0; i < sizeof(msgs) / sizeof(*msgs); ++i) {
+                ring[i*96 + 8] = 96;
+                ring[i*96 + 10] = (uint8_t)strlen(msgs[i]);
+                memcpy(ring + i*96 + 16, msgs[i], strlen(msgs[i]));
+                ++*next;
+            }
+            char result[144];
+            CHECK(!strcmp(kern_usb_log_summary(start, result, sizeof(result)),
+                          "LINUX=OK buses=1 devices=1 storage=1 disks=1 sda1=1 errors=1 disconnects=1"),
+                  "USB: wrapped interval excludes boot and hub, counts events without device details");
+            CHECK(!strcmp(kern_usb_log_summary(9, result, sizeof(result)), "LINUX=STALE"),
+                  "USB: overwritten interval rejected");
+            ring[8] = 12;
+            CHECK(!strcmp(kern_usb_log_summary(start, result, sizeof(result)), "LINUX=BAD_RECORD"),
+                  "USB: malformed record rejected");
+            *idx = ring_size - 8;
+            CHECK(!strcmp(kern_usb_log_summary(start, result, sizeof(result)), "LINUX=BAD_INDEX"),
+                  "USB: truncated record header rejected");
+            kern_inst_memsnap_set_test(NULL, 0, image, base, size, base + 0xd40000);
+            CHECK(kern_usb_log_cursor() == UINT64_MAX, "USB: missing ring page rejected");
+            kern_inst_memsnap_set_test(NULL, 0, image, base, size, 0);
+            image[0xc6bc48 + 3] ^= 1;
+            CHECK(!strcmp(kern_usb_log_summary(start, result, sizeof(result)),
+                          "LINUX=UNAVAILABLE reason=layout"), "USB: relocated buffer rejected");
+            image[0xc6bc48 + 3] ^= 1;
+            image[0x6f00bc + 97] = 0;
+            CHECK(kern_usb_log_cursor() == UINT64_MAX, "USB: different Linux build rejected");
+            kern_inst_memsnap_set_test(NULL, 0, NULL, 0, 0, 0);
+            free(image);
+        }
+    }
+
     /* Camera ISO from the RTOS exposure state: three copies and the 1/6-stop index must agree. */
     {
         const uint64_t cva = 0x115CA5000ULL;
@@ -902,6 +1494,19 @@ int main(int argc, char **argv)
 
         lantern_raw_rec_cfg_t bcfg = { S5RV_CODEC_LOSSLESS12, S5RV_CROP_FULL, S5RV_REC_BURST, 1U, 4U };
         lantern_raw_rec_result_t bres;
+        host_hal_set_mmio(S5II_IMPRO_B2B0_P2M0_BASE + 0x5cU, 5952);
+        CHECK(kern_raw_record(&bcfg, &bres, NULL, NULL) == -22 && !bres.frames_recorded &&
+              strstr(bres.detail, "5952") && kern_raw_fmt_probe(&fr) == -22,
+              "RAW: no fabricated 2K frame when the live window is unsupported");
+        const uintptr_t desc = S5II_IMX410_MODES_BASE_VA + S5II_IMX410_MODE_STRIDE;
+        host_hal_set_mmio(S5II_IMX410_MODE_PTR_VA, (uint32_t)desc);
+        host_hal_set_mmio(S5II_IMX410_MODE_PTR_VA + 4, (uint32_t)(desc >> 32));
+        host_hal_set_mmio(desc + 0x3cU, 6064U << 16);
+        host_hal_set_mmio(desc + 0x40U, 4040U);
+        host_hal_set_mmio(desc + 0x24U, 0x10001U);
+        host_hal_set_mmio(0x1172C1FF8UL, 5952U);
+        host_hal_set_mmio(0x1172C1FFCUL, 3968U);
+        host_hal_set_mmio(S5II_IMPRO_B2B0_P2M0_BASE + 0x5cU, 2008U);
         int brc = kern_raw_record(&bcfg, &bres, NULL, NULL);
         CHECK(brc == 0 && bres.frames_recorded == 4U && bres.stop_reason == 0U &&
               strstr(bres.clip_path, "RAW000.BIN") != NULL &&
@@ -986,7 +1591,7 @@ int main(int argc, char **argv)
          * and full STREAM recording in LOSSLESS10 + S5R2_STD smooth AUTO! */
         {
             const uint32_t W = 256U, H = 132U;
-            static uint16_t s5_src[256U * 132U];
+            _Alignas(8) static uint16_t s5_src[256U * 132U];
             static uint16_t s5_dec[256U * 132U];
             static uint8_t  s5_enc[256U * 132U * 3U];
             static uint8_t  s5_band[256U * 132U * 3U];
@@ -1063,6 +1668,64 @@ int main(int argc, char **argv)
             }
             CHECK(trunc_rej && rnd_exact, "S5RAW2: rejects truncated payloads and raw-slice escape preserves random noise bit-exact");
 
+            /* Compare the register-packed LEFT path to the scalar encoder
+             * selected for a source offset by one 16-bit pixel. Include a
+             * partial block, dark flats, low noise and full-range jumps. */
+            _Alignas(8) static uint16_t offset_src[256U * 132U + 1U];
+            uint8_t saved_pred = s5r2_encode_pred();
+            s5r2_set_encode_pred(S5R2_PRED_LEFT);
+            bool same = true;
+            for (unsigned i = 0; i < W * H; ++i) {
+                unsigned shift = (i / W) % 17;
+                s5_src[i] = (uint16_t)(s5_src[i] >> shift);
+                offset_src[i + 1] = s5_src[i];
+            }
+            for (unsigned c = S5RV_CODEC_LOSSLESS10; c <= S5RV_CODEC_S5R2_V30; ++c) {
+                size_t fast = s5rv_codec_encode(c, s5_src, W-8, H, 2*W, s5_enc, sizeof(s5_enc));
+                size_t ref = s5rv_codec_encode(c, offset_src+1, W-8, H, 2*W, s5_band, sizeof(s5_band));
+                same &= fast && fast == ref && !memcmp(s5_enc, s5_band, fast);
+            }
+            _Alignas(8) uint16_t pair[2 * 256];
+            bool feed_ok = true;
+            for (unsigned c = S5RV_CODEC_LOSSLESS10; c <= S5RV_CODEC_S5R2_V30; ++c) {
+                s5rv_exposure_stats_t a = {0}, b = {0};
+                size_t fast = s5r2_encode_pairs(c, 0, pair, W, 0, H, copy_bayer_pair, s5_src,
+                                                s5_enc, sizeof(s5_enc), &a, false);
+                size_t ref = s5r2_encode_rows(c, 0, s5_src, W, 0, H, 2 * W, s5_band, sizeof(s5_band), &b, false);
+                feed_ok &= fast && fast == ref && !memcmp(s5_enc, s5_band, fast) && !memcmp(&a, &b, sizeof(a));
+            }
+            CHECK(feed_ok, "S5RAW2: two-row input preserves slice bytes and exposure statistics");
+            _Alignas(8) static uint16_t words[256U * 132U];
+            for (unsigned i=0; i<W*H; ++i) {
+                s5_src[i] &= 0xfff0;
+                words[i] = s5_src[i] >> 4;
+            }
+            bool direct_ok = true;
+            for (unsigned c=S5RV_CODEC_LOSSLESS10; c<=S5RV_CODEC_S5R2_V30; ++c) {
+                s5rv_exposure_stats_t a = {0}, b = {0};
+                size_t fast = s5r2_encode_split12(c,0,words,words+96,96,W,0,H,2*W,s5_enc,sizeof(s5_enc),&a,false);
+                size_t ref = s5r2_encode_rows(c,0,s5_src,W,0,H,2*W,s5_band,sizeof(s5_band),&b,false);
+                direct_ok &= fast && fast==ref && !memcmp(s5_enc,s5_band,fast) && !memcmp(&a,&b,sizeof(a));
+            }
+            CHECK(direct_ok, "6K split DMA spans match contiguous samples and statistics across all codecs");
+            /* LL12 quantizes in steps of 16. Near black the first noise
+             * steps can be finer, so LL12 can be the smaller stream. */
+            for (unsigned i = 0; i < W * H; ++i) {
+                rng = rng * 1664525U + 1013904223U;
+                s5_src[i] = 512U + ((rng >> 24) & 127U);
+            }
+            int fit = kern_raw_host_auto_step(s5_src, W, H, s5_enc, sizeof(s5_enc), 1000, 1000, false);
+            int tight = kern_raw_host_auto_step(s5_src, W, H, s5_enc, sizeof(s5_enc), 1000, 550, false);
+            int deep = kern_raw_host_auto_step(s5_src, W, H, s5_enc, sizeof(s5_enc), 1000, 100, true);
+            CHECK(deep == S5R2_K_STEPS - 1 && s5r2_k_ladder[deep] == 6000,
+                  "S5RAW2: 24p Auto reaches its extended ceiling under severe pressure");
+            memset(s5_src, 0, sizeof(s5_src));
+            int flat = kern_raw_host_auto_step(s5_src, W, H, s5_enc, sizeof(s5_enc), 1000, 550, false);
+            CHECK(fit == -1 && flat == -1 && tight > 4 && tight < S5R2_NORMAL_STEPS,
+                  "S5RAW2: AUTO stays lossless when it fits or cannot shrink and skips oversized HQ");
+            s5r2_set_encode_pred(saved_pred);
+            CHECK(same, "S5RAW2: aligned LEFT is byte-identical to scalar for all six codecs");
+
             /* 5) Full STREAM recorder in LOSSLESS10 (FULL OG) and S5R2_STD smooth AUTO */
             lantern_raw_rec_cfg_t c10 = { S5RV_CODEC_LOSSLESS10, S5RV_CROP_FULL, S5RV_REC_STREAM, 0U, 3U, 0ULL, 1U, 0U };
             lantern_raw_rec_result_t r10;
@@ -1072,6 +1735,9 @@ int main(int argc, char **argv)
             lantern_raw_rec_result_t ra;
             CHECK(kern_raw_record(&ca, &ra, NULL, NULL) == 0 && ra.frames_recorded == 3U,
                   "S5RAW2: STREAM recorder captured 3 S5R2_STD smooth-AUTO Open Gate frames cleanly");
+            ca.codec_id = S5RV_CODEC_S5R2_V30;
+            CHECK(kern_raw_record(&ca, &ra, NULL, NULL) == 0 && ra.frames_recorded == 3U,
+                  "S5RAW2: STREAM recorder captured 3 frames with 24p Auto");
 
             /* 12-bit lossless AUTO: lossless while the card keeps up (the host card always does),
              * each frame tagged with its codec, BRICE2 rows starting on the LEFT predictor. */
@@ -1088,6 +1754,9 @@ int main(int argc, char **argv)
                 size_t tn = 0;
                 int trc = host_hal_file_read(tpath, txt, sizeof(txt) - 1U, &tn);
                 txt[trc == 0 ? tn : 0] = '\0';
+                CHECK(strstr(txt, "SENSOR_MODE=1\nSENSOR_ACTIVE=6064x4040\nSENSOR_BIN=1x1\n") &&
+                      strstr(txt, "ISP_CROP=5952x3968\nB2B_WINDOW=2008x1344\nGEOM=128x64"),
+                      "RAW: clip separates sensor sampling, ISP, Bayer tap and saved pixels");
                 unsigned med = 0, avg = 0, left = 99;
                 const char *pm = strstr(txt, "PRED_FRAMES_MED="), *pa = strstr(txt, "PRED_FRAMES_AVG="),
                            *pl = strstr(txt, "PRED_FRAMES_LEFT=");
@@ -1173,6 +1842,17 @@ int main(int argc, char **argv)
      * ====================================================================== */
     printf("\n--- Step 1C: Settings Page ---\n");
     CHECK(kern_launch_module(3) == 0, "Settings launched cleanly");
+    {
+        lantern_settings_t before = *kern_get_settings();
+        for (int i = 0; i < 3; ++i) tap_btn(LBTN_UP);
+        tap_btn(LBTN_SET); /* LogC3 Style */
+        tap_btn(LBTN_SET); /* refresh */
+        tap_btn(LBTN_Q);
+        CHECK(kern_module_status(3) == MOD_RUNNING &&
+              !memcmp(&before, kern_get_settings(), sizeof(before)),
+              "LogC3: open, refresh and return to Settings without changing preferences");
+        for (int i = 0; i < 3; ++i) tap_btn(LBTN_DOWN);
+    }
     /* Camera rows first, look rows next, Doom rows last (Row 0 = Camera OSD,
      * Row 4 = Font, Row 5 = Theme, Row 11 = Doom Volume). */
     tap_btn(LBTN_SET);  /* row 0: Camera OSD -> shown */
@@ -1273,7 +1953,7 @@ int main(int argc, char **argv)
     CHECK(kern_launch_module_adhoc(&g_mod_future_v09, LANTERN_SVC_ALL_KNOWN) == -38 &&
           g_adhoc_starts == starts_before_reject &&
           kern_disp_commit_count() == commits_before_reject,
-          "A1: Future ABI v0.10 module rejected BEFORE start() or display/focus grab");
+          "A1: Future ABI module rejected BEFORE start() or display/focus grab");
 
     CHECK(kern_launch_module_adhoc(&g_mod_missing_svc, LANTERN_SVC_ALL_KNOWN) == -95 &&
           g_adhoc_starts == starts_before_reject &&
@@ -1639,6 +2319,21 @@ int main(int argc, char **argv)
         tap_btn(LBTN_Q);
         CHECK(kern_module_status(4) == MOD_IDLE, "v0.6: Camera Patches exited cleanly back to Home");
 
+        CHECK(kern_launch_module(4) == 0, "Camera Patches: open before AF-ON");
+        lantern_settings_t before_hide = *kern_get_settings();
+        before_hide.tdnr_keep_on_exit ^= 1U;
+        kern_apply_settings(&before_hide);
+        kern_os_set_visible(false);
+        char saved_cfg[8192];
+        size_t saved_len = 0;
+        CHECK(kern_broker_file_read(LANTERN_CFG_SD_PATH, saved_cfg, sizeof(saved_cfg)-1, &saved_len) == 0 &&
+              saved_len > 0, "Camera Patches: read config after AF-ON");
+        saved_cfg[saved_len] = 0;
+        CHECK(strstr(saved_cfg, before_hide.tdnr_keep_on_exit ? "tdnr_keep_on_exit=1" : "tdnr_keep_on_exit=0"),
+              "Camera Patches: AF-ON saves changed exit preference like Q");
+        kern_os_set_visible(true);
+        tap_btn(LBTN_Q);
+
         /* Leave SW ALL OFF active with keep_on_exit=0 to verify full auto-restore at Step 5! */
         lantern_settings_t keep0 = *kern_get_settings();
         keep0.tdnr_keep_on_exit = 0;
@@ -1816,6 +2511,10 @@ int main(int argc, char **argv)
         CHECK(kern_patches_set_by_id("2k_og_120p", 0U) == 0, "Modes: 2K Open Gate 120p off (shares the Full HD 120p cells)");
         CHECK(kern_patches_set_by_id("3k_scope_hfr_3p", 1U) == 0 &&
               kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x00UL) == 0x258U &&
+              kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x18UL) == 52U &&
+              kern_patches_host_read_dram32(0x11DD09538UL) == 0x1DC22208U &&
+              kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x2CUL) == 192000000U &&
+              kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x30UL) == 200000U &&
               kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x3CUL) == 3U &&
               kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x40UL) == 24U &&
               kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x4CUL) == 4320U &&
@@ -1823,6 +2522,12 @@ int main(int argc, char **argv)
               kern_patches_host_read_dram32(0x11DD0CDF8UL + 0x28UL) == 0x1DBF6F5EU &&
               kern_patches_host_read_dram32(0x11DD13FA0UL + 0x64UL) == 768U &&
               kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x04UL) == 2880U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x378UL) == 0U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x4CCUL) == 50000000U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x4D0UL) == 70000000U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x574UL) == 6U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x584UL) == 0xFFFFFFFDU &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x5C4UL) == 23U &&
               kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x728UL) == 3U &&
               kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x72CUL) == 2880U &&
               kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x730UL) == 384U &&
@@ -1830,17 +2535,24 @@ int main(int argc, char **argv)
               kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x740UL) == 384U &&
               kern_patches_set_by_id("3k_scope_hfr", 1U) == 0 &&
               kern_patches_get((uint32_t)kern_patches_find_by_id("3k_scope_hfr_3p"))->cur_choice == 0U &&
+              kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x2CUL) == 144000000U &&
               kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x3CUL) == 2U &&
               kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x04UL) == 2880U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x378UL) == 1U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x4CCUL) == 5000000U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x4D0UL) == 12000000U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x574UL) == 2U &&
               kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x728UL) == 2U &&
               kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x730UL) == 576U &&
               kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x73CUL) == 0U &&
               kern_patches_set_by_id("3k_scope_hfr", 0U) == 0 &&
               kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x00UL) == 0x190U &&
+              kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x18UL) == 51U &&
+              kern_patches_host_read_dram32(0x11DD09538UL) == 0x1DC21B18U &&
               kern_patches_host_read_dram32(0x11DD0CDF8UL + 0x28UL) == 0x1DBF6F4AU &&
               kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x72CUL) == 1920U &&
               kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x730UL) == 544U,
-              "Modes: 3K Scope on 3 pipes; the 2-pipe 3K Scope replaces it; then everything is stock");
+              "Modes: 3K Scope on 3 pipes (200M + relaxed RC); 2-pipe replaces it; then everything is stock");
         CHECK(kern_patches_set_by_id("2k_og_120p", 1U) == 0, "Modes: 2K Open Gate 120p back on");
         /* A size patch and a mode that need the same cells with different values: the mode sets the patch
          * to stock, and switching the mode off leaves everything stock */
@@ -1867,7 +2579,12 @@ int main(int argc, char **argv)
         uint32_t bx = 0, bo = 0;
         for (uint32_t i = 0; i < kern_modes_count(); i++) {
             if (strcmp(kern_modes_get(i)->id, "6k_xpan240_60p") == 0) bx = 1U << i;
-            if (strcmp(kern_modes_get(i)->id, "3k_og_60p") == 0) bo = 1U << i;
+            if (strcmp(kern_modes_get(i)->id, "3k_og_60p") == 0) {
+                bo = 1U << i;
+                CHECK(!strcmp(kern_modes_get(i)->raster, "2880x1920") &&
+                      !strcmp(kern_modes_get(i)->fps, "50.00-59.94p"),
+                      "Modes: Open Gate badge uses recorded raster and rates");
+            }
         }
         uint32_t mask0 = kern_modes_mask();
         CHECK(ix >= 0 && io >= 0 && bx && bo && kern_modes_apply(mask0 | bx | bo) == -7 && kern_modes_mask() == mask0,
@@ -2099,7 +2816,8 @@ int main(int argc, char **argv)
         CHECK(fb[mid] != LCOL_TRANSP, "RAW: DISP opens the settings again");
         tap_btn(LBTN_UP);
         tap_btn(LBTN_UP);
-        tap_btn(LBTN_UP);  /* CODEC -> MODE -> LIVE VIEW -> HOME MENU (wraps) */
+        tap_btn(LBTN_UP);
+        tap_btn(LBTN_UP);  /* CODEC -> USB SSD -> MODE -> LIVE VIEW -> HOME MENU (wraps) */
         dump_fb("raw_settings_home");
         tap_btn(LBTN_SET);
         CHECK(kern_module_status(5) != MOD_RUNNING, "RAW: the HOME MENU row goes back to Home");
@@ -2116,7 +2834,7 @@ int main(int argc, char **argv)
         ts.toggle_hotkey = LTOGGLE_AFON_HOLD;
         (void)kern_apply_settings(&ts);
         kern_input_flush();
-        kern_input_clear_toggle();
+        (void)kern_input_take_toggle();
         CHECK(kern_os_is_visible() && kern_launch_module(5) == 0, "Toggle: RAW open before the hold");
         kern_step_once();
 
@@ -2147,6 +2865,66 @@ int main(int argc, char **argv)
         host_hal_advance_ms(600);
         kern_step_once();
         CHECK(kern_os_is_visible(), "Toggle: a short AF-ON tap does nothing");
+
+        /* The packet mask must follow the original press, even if suppression
+         * changes several times during a long hold. */
+        kern_stop_active_module();
+        CHECK(!(kern_input_host_banks(0, 0, AFON) & AFON), "Toggle: UI owns the first AF-ON press");
+        host_hal_advance_ms(499);
+        kern_step_once();
+        ts = *kern_get_settings();
+        kern_apply_settings(&ts);
+        host_hal_advance_ms(1);
+        kern_step_once();
+        CHECK(!kern_os_is_visible(), "Toggle: unrelated settings preserve the exact 500 ms threshold");
+        for (int n = 0; n < 8; n++) {
+            kern_apply_settings(&ts);
+            kern_input_host_banks(0, 0, AFON);
+            host_hal_advance_ms(200);
+            kern_step_once();
+        }
+        CHECK(!kern_os_is_visible() && !kern_input_toggle_triggered(), "Toggle: holding through repeat packets never toggles twice");
+        const size_t dot = 240U * S5II_PORT2_WIN_W + 18U;
+        CHECK(fb[dot] == 5 && fb[dot - 8] == 0xF8 && fb[dot - 9] == LCOL_TRANSP,
+              "Toggle: 16 pixel yellow circle with a translucent edge");
+        kern_disp_clear(LCOL_TRANSP);
+        kern_disp_fill_rect(18, 240, 1, 1, LCOL_WHITE);
+        kern_step_once();
+        CHECK(fb[dot] == LCOL_WHITE && fb[dot+1] == 5 && fb[dot+8] == LCOL_TRANSP,
+              "Toggle: dot returns after a clear and respects camera pixels");
+        uint32_t gr[5] = {0, 0, S5II_PORT2_PITCH, S5II_PORT2_WIN_W, S5II_PORT2_WIN_H};
+        const uint64_t base = S5II_PORT2_BASE_A + LANTERN_UNCACHED_DELTA;
+        kern_disp_clear(LCOL_TRANSP);
+        kern_disp_ready_frame(base + 64, gr);
+        kern_disp_ready_frame(base + 3 * S5II_PORT2_BUF_STRIDE, gr);
+        gr[2]++;
+        kern_disp_ready_frame(base, gr);
+        gr[2]--;
+        CHECK(fb[dot] == LCOL_TRANSP, "Toggle: skip offset, foreign and wrong-pitch frame submissions");
+        bool continuous = true;
+        for (unsigned i = 0; i < 180; i++) {
+            kern_disp_clear(LCOL_TRANSP);
+            kern_disp_ready_frame(base + (i % 3) * S5II_PORT2_BUF_STRIDE, gr);
+            continuous &= fb[dot] == 5 && fb[dot - 8] == 0xF8 && fb[dot + 8] == LCOL_TRANSP;
+        }
+        CHECK(continuous, "Toggle: 180 cleared LCD frames get a dot before submission without polling");
+        CHECK(kern_input_host_banks(0, 0, 0) == ~AFON, "Toggle: UI release stays masked while camera buttons pass");
+        CHECK(kern_input_host_banks(0, 0, AFON) & AFON, "Toggle: camera owns the return press");
+        host_hal_advance_ms(500);
+        kern_step_once();
+        CHECK(kern_os_is_visible() && kern_input_host_banks(0, 0, 0) == AFON,
+              "Toggle: camera gets its AF-ON release after the menu returns");
+        kern_disp_clear(LCOL_TRANSP);
+        kern_disp_ready_dot();
+        kern_disp_ready_frame(base, gr);
+        CHECK(fb[dot] == LCOL_TRANSP, "Toggle: no ready dot over the visible UI");
+        home_ui_render();
+        kern_input_host_banks(0, 0, AFON);
+        host_hal_advance_ms(499);
+        kern_input_host_banks(0, 0, 0);
+        host_hal_advance_ms(200);
+        kern_step_once();
+        CHECK(kern_os_is_visible(), "Toggle: late poll cannot turn 499 ms into a hold");
 
         /* The toggle ends a RAW take cleanly instead of being lost while recording blocks. */
         kern_stop_active_module();
@@ -2283,6 +3061,145 @@ int main(int argc, char **argv)
         CHECK(kern_module_status(6) != MOD_RUNNING, "Display Probe: Q goes back to Home");
     }
 
+    printf("\n--- Step 4E: Stable display (plane 0x15) ---\n");
+    {
+        /* 4:3 scaler: 720x480 CLUT8 -> 960x640 ARGB8888, linear between source pixels */
+        static uint8_t  src[S5II_PORT2_WIN_W * S5II_PORT2_WIN_H];
+        static uint32_t dst[LANTERN_DISP_PLANE_W * LANTERN_DISP_PLANE_H];
+        memset(src, LCOL_WHITE, sizeof(src));
+        for (int y = 0; y < S5II_PORT2_WIN_H; y++)
+            for (int x = 0; x < S5II_PORT2_WIN_W / 2; x++)
+                src[y * S5II_PORT2_WIN_W + x] = LCOL_BLACK;     /* left half black, right half white */
+        src[(S5II_PORT2_WIN_H - 1) * S5II_PORT2_WIN_W + S5II_PORT2_WIN_W - 1] = LCOL_TRANSP;
+        memset(dst, 0xEE, sizeof(dst));
+        kern_disp_plane_scale_rows(dst, LANTERN_DISP_PLANE_W, src, 0, S5II_PORT2_WIN_H, false);
+        const uint32_t W = LANTERN_DISP_PLANE_W, H = LANTERN_DISP_PLANE_H;
+        bool solid = true;
+        for (uint32_t y = 0; y < H; y++) {
+            if (dst[y * W + 10] != 0xFF010101U || dst[y * W + W / 2 + 10] != 0xFFFFFFFFU) solid = false;
+        }
+        CHECK(solid && dst[0] == 0xFF010101U && dst[W - 2] == 0xFFFFFFFFU,
+              "Stable display: scaler keeps flat colours exact (palette black 0xFF010101, white)");
+        uint32_t edge = dst[100 * W + 479];   /* between source x 359 (black) and 360 (white) */
+        CHECK(dst[100 * W + 478] == 0xFF010101U && edge != 0xFF010101U && edge != 0xFFFFFFFFU &&
+              (edge >> 24) == 0xFFU && dst[100 * W + 480] == 0xFFFFFFFFU,
+              "Stable display: the 4:3 edge pixel is blended, its neighbours are not");
+        CHECK((dst[(H - 1) * W + W - 1] >> 24) == 0U && (dst[(H - 1) * W + W - 1] & 0xFFFFFFU) == 0U,
+              "Stable display: transparent index 0xFA stays fully transparent at the corner");
+        /* only the rows that read the changed source rows are written */
+        memset(dst, 0xEE, sizeof(dst));
+        kern_disp_plane_scale_rows(dst, LANTERN_DISP_PLANE_W, src, 30, 33, false);
+        CHECK(dst[38 * W] == 0xEEEEEEEEU && dst[39 * W] != 0xEEEEEEEEU &&
+              dst[43 * W] != 0xEEEEEEEEU && dst[44 * W] == 0xEEEEEEEEU,
+              "Stable display: source rows 30..32 rewrite destination rows 39..43 only");
+
+        src[0] = LCOL_RED;
+        src[3] = LCOL_BLUE;
+        kern_disp_plane_scale_rows(dst, W, src, 0, 1, false);
+        CHECK(dst[0] == 0xFF0505F2U && dst[4] == 0xFFF20302U,
+              "Stable display: mode 1 puts red in the low byte and blue in bits 16..23");
+
+        /* no display firmware on the host: refused cleanly, GR0 stays */
+        const uint8_t *fb = kern_disp_get_backbuf();
+        uint8_t before = fb[240 * S5II_PORT2_WIN_W + 360];
+        int prc = kern_disp_plane_set(true);
+        lantern_disp_plane_status_t ps;
+        kern_disp_plane_status(&ps);
+        CHECK(prc == -(100 + LPLANE_WHY_HOST) && !kern_disp_plane_requested() && ps.state == LPLANE_OFF &&
+              ps.stop_reason == LPLANE_WHY_HOST && fb[240 * S5II_PORT2_WIN_W + 360] == before,
+              "Stable display: refused without firmware, back to GR0 and nothing drawn");
+        kern_disp_commit();
+        kern_disp_plane_tick(fb);
+        CHECK(!kern_disp_plane_active() && kern_disp_plane_set(false) == 0,
+              "Stable display: commits and ticks stay on GR0 while it is off");
+        CHECK(kern_disp_plane_slot19(0, S5II_DISP_VOTE_HIDE_GR1_GR2) == S5II_DISP_VOTE_HIDE_GR1_GR2 &&
+              kern_disp_plane_slot19(1, S5II_DISP_VOTE_ALLOW_ALL) == S5II_DISP_VOTE_ALLOW_ALL,
+              "Stable display: slot 19 votes unchanged while the plane is off");
+
+        /* Reproduce the card log: enable via Probe, return Home, hide and show repeatedly. */
+        static uint32_t first[LANTERN_DISP_PLANE_W * LANTERN_DISP_PLANE_H];
+        kern_disp_plane_host_buffer(first);
+        CHECK(kern_launch_module(6) == 0, "Stable display: open Probe with simulated LCD");
+        tap_btn(LBTN_DISP);
+        tap_btn(LBTN_Q);
+        CHECK(kern_disp_plane_active() && !kern_get_settings()->stable_display,
+              "Stable display: Probe works independently of the saved setting");
+        for (int cycle = 0; cycle < 3; cycle++) {
+            kern_input_host_banks(0, 0, 0x00400000U);
+            host_hal_advance_ms(600);
+            kern_input_host_banks(0, 0, 0);
+            kern_step_once();
+            memset(src, LCOL_TRANSP, sizeof(src));
+            for (int y = -8; y < 8; y++)
+                for (int x = -8; x < 8; x++) {
+                    /* Independent 16x16 area samples per LCD pixel. */
+                    unsigned coverage = 0;
+                    for (int j = 0; j < 16; ++j)
+                        for (int i = 0; i < 16; ++i) {
+                            int dx = 32*x + 2*i + 1, dy = 32*y + 2*j + 1;
+                            coverage += dx*dx + dy*dy < 248*248;
+                        }
+                    if (coverage >= 64)
+                        src[(240+y)*S5II_PORT2_WIN_W + 18+x] = coverage >= 192 ? 5 : 0xF8;
+                }
+            CHECK(!kern_os_is_visible() && !kern_disp_plane_requested() && !kern_disp_plane_active() &&
+                  !memcmp(fb, src, sizeof(src)), "Stable display: AF-ON leaves only a round yellow dot");
+            memset(first, 0xEE, sizeof(first));
+            kern_input_host_banks(0, 0, 0x00400000U);
+            host_hal_advance_ms(600);
+            kern_input_host_banks(0, 0, 0);
+            kern_step_once();
+            kern_disp_plane_scale_rows(dst, W, fb, 0, S5II_PORT2_WIN_H, false);
+            CHECK(kern_os_is_visible() && kern_disp_plane_active() && count_nonblack_pixels(fb) > 2000 &&
+                  !memcmp(first, dst, sizeof(dst)), "Stable display: AF-ON resumes with the complete Home frame");
+        }
+        CHECK(kern_launch_module(6) == 0, "Stable display: open Probe before passthrough");
+        kern_os_set_visible(false);
+        kern_os_set_visible(true);
+        kern_disp_plane_scale_rows(dst, W, fb, 0, S5II_PORT2_WIN_H, false);
+        CHECK(kern_module_status(6) == MOD_RUNNING && kern_disp_plane_active() &&
+              !memcmp(first, dst, sizeof(dst)), "Stable display: restored tool fills the first frame");
+        tap_btn(LBTN_DISP);
+        CHECK(!kern_disp_plane_requested(), "Stable display: DISP immediately after resume switches off");
+        tap_btn(LBTN_Q);
+
+        (void)kern_disp_plane_variant(2);
+        CHECK(kern_disp_plane_set(true) == 0, "Stable display: simulate a video-off test");
+        kern_os_set_visible(false);
+        kern_os_set_visible(true);
+        CHECK(!kern_disp_plane_requested() && !kern_disp_plane_active(),
+              "Stable display: AF-ON still escapes a blank test variant");
+        (void)kern_disp_plane_variant(0);
+
+        lantern_settings_t ss = *kern_get_settings();
+        ss.stable_display = 1U;
+        (void)kern_apply_settings(&ss);
+        kern_os_set_visible(false);
+        kern_os_set_visible(true);
+        CHECK(kern_disp_plane_active() && kern_get_settings()->stable_display,
+              "Stable display: Settings stays on across passthrough");
+        kern_os_set_visible(false);
+        kern_disp_plane_host_buffer(NULL);
+        kern_os_set_visible(true);
+        CHECK(!kern_disp_plane_requested() && !kern_get_settings()->stable_display &&
+              count_nonblack_pixels(fb) > 2000, "Stable display: failed resume falls back to Home on GR0");
+
+        /* the setting is saved and loaded with the config file */
+        ss = *kern_get_settings();
+        ss.stable_display = 1U;
+        (void)kern_apply_settings(&ss);
+        CHECK(kern_settings_save_sd() == 0, "Stable display: setting saved");
+        ss.stable_display = 0U;
+        (void)kern_apply_settings(&ss);
+        CHECK(kern_settings_load_sd() == 0 && kern_get_settings()->stable_display == 0U &&
+              !kern_disp_plane_requested(),
+              "Stable display: a saved 'on' is not loaded while the plane is being tested");
+        ss = *kern_get_settings();
+        ss.stable_display = 0U;
+        (void)kern_apply_settings(&ss);
+        CHECK(!kern_disp_plane_requested(), "Stable display: setting off");
+    }
+
     /* Docs only (LB_FB_DUMP_DIR set): a tour of the screens for the README, no checks. A few
      * noise reduction patches and a recording mode are on, so the lists show more than stock. */
     if (getenv("LB_FB_DUMP_DIR")) {
@@ -2315,6 +3232,11 @@ int main(int argc, char **argv)
         if (kern_launch_module(3) == 0) {           /* Settings */
             kern_step_once();
             dump_fb("tour_settings");
+            tap_btn(LBTN_Q);
+        }
+        if (kern_launch_module(7) == 0) {           /* SSD Recording */
+            kern_step_once();
+            dump_fb("tour_ssd");
             tap_btn(LBTN_Q);
         }
         for (size_t i = 0; i < sizeof(k_tour_on) / sizeof(k_tour_on[0]); i++)
@@ -2352,6 +3274,928 @@ int main(int argc, char **argv)
               isp_after.b2r_hpf_ctl == 1U,
               "v1.3: Teardown auto-restored ALL SW ISP bypass opcodes & 3DNR table to stock");
     }
+
+    /* Keep & Exit must not change what ordinary Quit does next time. */
+    lantern_kernel_boot_common(395000UL, boot_p0);
+    lantern_settings_t rec_settings = *kern_get_settings();
+    rec_settings.tdnr_keep_on_exit = 0;
+    kern_apply_settings(&rec_settings);
+    CHECK(kern_launch_module(4) == 0, "Keep & Exit: open Camera Patches");
+    tap_btn(LBTN_UP);
+    tap_btn(LBTN_UP);
+    tap_btn(LBTN_UP);
+    tap_btn(LBTN_SET);
+    CHECK(kern_shutdown_requested() && !kern_get_settings()->tdnr_keep_on_exit,
+          "Keep & Exit: request REC without changing ordinary Quit");
+    lantern_kernel_teardown_common(false);
+    lantern_kernel_boot_common(395000UL, boot_p0);
+    CHECK(!kern_get_settings()->tdnr_keep_on_exit, "Keep & Exit: next boot still restores stock on ordinary Quit");
+    lantern_kernel_teardown_common(false);
+    CHECK(kern_active_patch_count() == 0U, "Keep & Exit: next ordinary Quit restores stock");
+
+    /* The camera log showed six AF-ON returns from a stock-layer boot. */
+    {
+        static uint32_t lcd[LANTERN_DISP_PLANE_W * LANTERN_DISP_PLANE_H];
+        static uint32_t expected[LANTERN_DISP_PLANE_W * LANTERN_DISP_PLANE_H];
+        lantern_kernel_boot_common(395000UL, boot_p0);
+        kern_input_set_toggle_mode(LTOGGLE_AFON_HOLD);
+        kern_disp_plane_host_buffer(lcd);
+        CHECK(!kern_disp_plane_active() && !kern_get_settings()->stable_display,
+              "Recovery: normal boot on shared GR0");
+        for (int i = 0; i < 6; i++) {
+            kern_input_host_banks(0, 0, 0x00400000U);
+            host_hal_advance_ms(510);
+            kern_step_once();
+            kern_input_host_banks(0, 0, 0);
+            CHECK(!kern_os_is_visible() && !kern_disp_plane_requested(), "Recovery: camera owns the LCD");
+            memset(lcd, 0, sizeof(lcd));
+            kern_input_host_banks(0, 0, 0x00400000U);
+            host_hal_advance_ms(510);
+            kern_step_once();
+            kern_input_host_banks(0, 0, 0);
+            const uint8_t *fb = kern_disp_get_backbuf();
+            kern_disp_plane_scale_rows(expected, LANTERN_DISP_PLANE_W, fb, 0, S5II_PORT2_WIN_H, false);
+            CHECK(kern_os_is_visible() && kern_disp_plane_active() && !kern_get_settings()->stable_display &&
+                  count_nonblack_pixels(fb) > 2000 && !memcmp(lcd, expected, sizeof(lcd)),
+                  "Recovery: full private Home frame with the saved preference unchanged");
+        }
+        CHECK(kern_launch_module(3) == 0, "Recovery: open Settings");
+        tap_btn(LBTN_UP);
+        tap_btn(LBTN_UP);
+        tap_btn(LBTN_SET);
+        tap_btn(LBTN_Q);
+        kern_os_set_visible(false);
+        kern_os_set_visible(true);
+        CHECK(!kern_disp_plane_requested() && !kern_get_settings()->stable_display,
+              "Recovery: explicit session opt-out survives the next return");
+        char trace_msg[96], trace_path[128];
+        kern_ssd_trace_begin();
+        bool tracing = !kern_ssd_trace_poll(false, trace_msg, sizeof(trace_msg));
+        host_hal_set_mmio(S5II_USB_HOST_STATE_VA, 4);
+        host_hal_set_mmio(S5II_USB_SETTING_VA & ~3UL, 0x100);
+        host_hal_set_mmio(S5II_USB_LINK_A_VA, 2);
+        host_hal_set_mmio(S5II_USB_LINK_B_VA, 9);
+        host_hal_set_mmio(S5II_USB_LINK_MASK_VA & ~3UL, 0x10000);
+        host_hal_set_mmio(S5II_USB_CONFIG_VA + 0x6a08, 0x10001);
+        host_hal_advance_ms(15000);
+        bool finished = kern_ssd_trace_poll(false, trace_msg, sizeof(trace_msg));
+        snprintf(trace_path, sizeof(trace_path), "%s/DATA/USBHOST.TXT", sd_dir);
+        char *log = host_read_text(trace_path);
+        CHECK(tracing && finished && log && strstr(log, "SCHEMA=usbhost-v2") &&
+              strstr(log, "15000 0 4 0 0 1 0 0001 0 0 2 9 0 0001 0000 0 0 1\n") &&
+              strstr(log, "END=timer samples=2 changes=1\nLINUX=UNAVAILABLE"),
+              "USB: trace distinguishes settings, live USB state and writer readiness");
+        free(log);
+        /* Drive the actual staging ring, mailbox and filesystem writer together. */
+        char dest[128], path[192];
+        snprintf(dest, sizeof(dest), "%s/ssd", sd_dir);
+        lantern_raw_rec_cfg_t usb = {
+            .codec_id = S5RV_CODEC_S5R2_LL12, .rec_mode = S5RV_REC_STREAM,
+            .crop_id = S5RV_CROP_FULL, .enable_payload_crc = 1, .max_frames = 16, .usb_ssd = 1
+        };
+        lantern_raw_rec_result_t take;
+        CHECK(kern_raw_record(&usb, &take, NULL, NULL) == -19 &&
+              take.stop_reason == 3 && !take.clip_path[0],
+              "SSD: offline destination fails before capture without falling back to SD");
+        CHECK(!mkdir(dest, 0700) && !lb_ssd_host_attach(dest) && !kern_ssd_ping(),
+              "SSD: attach a temporary volume and handshake");
+        lb_ssd_host_detach();
+        CHECK(!kern_ssd_present() && kern_ssd_ping() < 0 && !lb_ssd_host_attach(dest),
+              "SSD: idle removal clears readiness and permits a fresh handshake");
+        host_hal_set_mmio(S5II_IMPRO_B2B0_P2M0_BASE + 0x58U, 672U);
+        host_hal_set_mmio(S5II_IMPRO_B2B0_P2M0_BASE + 0x5cU, 2008U);
+        for (uintptr_t ch = 0; ch <= 0x100; ch += 0x100) {
+            host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + ch, 2U);
+            host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + ch + 0x20U, 1U);
+        }
+        int urc = kern_raw_record(&usb, &take, NULL, NULL);
+        unsigned id = 1000;
+        bool valid = urc == 0 && !take.stop_reason && take.frames_recorded == usb.max_frames &&
+                     sscanf(take.clip_path, "SSD/RAW%3u.BIN", &id) == 1;
+        snprintf(path, sizeof(path), "%s/RAW%03u.BIN", dest, id);
+        FILE *uf = valid ? fopen(path, "rb") : NULL;
+        s5rv_file_hdr_t h;
+        valid = uf && fread(&h, 1, sizeof(h), uf) == sizeof(h) && h.magic == S5RV_FILE_MAGIC &&
+                h.header_crc32 == s5rv_crc32(&h, offsetof(s5rv_file_hdr_t, header_crc32));
+        static uint8_t bytes[65536];
+        static uint16_t decoded[32768];
+        for (unsigned j = 0; valid && j < usb.max_frames; j++) {
+            s5rv_frame_hdr_t f;
+            valid = fread(&f, 1, sizeof(f), uf) == sizeof(f) && f.seq == j && f.magic == S5RV_FRAME_MAGIC &&
+                    f.payload_bytes <= sizeof(bytes) && fread(bytes, 1, f.payload_bytes, uf) == f.payload_bytes &&
+                    f.payload_crc32 == s5rv_crc32(bytes, f.payload_bytes) &&
+                    (size_t)h.width * h.height <= sizeof(decoded) / 2 &&
+                    s5rv_codec_decode_ex(h.codec_id, h.flags, bytes, f.payload_bytes, decoded, h.width, h.height) == 0;
+        }
+        s5rv_end_hdr_t end;
+        CHECK(valid && ftell(uf) > 16384 && fread(&end, 1, sizeof(end), uf) == sizeof(end) &&
+              end.magic == S5RV_END_MAGIC && end.frame_count == usb.max_frames &&
+              end.total_bytes + sizeof(end) == (size_t)ftell(uf) &&
+              end.footer_crc32 == s5rv_crc32(&end, offsetof(s5rv_end_hdr_t, footer_crc32)) && fgetc(uf) == EOF,
+              "SSD: decode 16 strict LL12 frames across staging slots and verify CRCs and footer");
+        if (uf) fclose(uf);
+        snprintf(path, sizeof(path), "%s/DATA/RAW%03u.BIN", sd_dir, id);
+        CHECK(access(path, F_OK) != 0 && kern_ssd_open(id) == -EEXIST,
+              "SSD: refuse to overwrite the clip, no video copy on SD");
+        snprintf(path, sizeof(path), "%s/DATA/RAW%03u.TXT", sd_dir, id);
+        char *info = host_read_text(path);
+        CHECK(info && strstr(info, "DESTINATION=USB_SSD") && strstr(info, "LOSSLESS_FRAMES=16") &&
+              strstr(info, "STREAM_WAIT_MS=") && strstr(info, "AVG_APPEND_US=") &&
+              strstr(info, "ENCODE_OVER_BUDGET=") && strstr(info, "WAIT_OVER_BUDGET="),
+              "SSD: sidecar identifies destination, strict lossless frames and stream timing");
+        free(info);
+        /* A volume with clips from a different card may already hold the next
+         * filename. Refuse the rollover and keep the first segment intact. */
+        const unsigned collision = (id + 2U) % 1000U;
+        CHECK(!kern_ssd_open(collision) && !kern_ssd_close(), "SSD: reserve the next split name");
+        usb.split_bytes = 16384U;
+        usb.auto_quality = 1U;
+        int split = kern_raw_record(&usb, &take, NULL, NULL);
+        snprintf(path, sizeof(path), "%s/DATA/RAW%03u.TXT", sd_dir, collision);
+        CHECK(split < 0 && take.stop_reason == 3 && take.segments_written == 1 &&
+              access(path, F_OK) != 0, "SSD: split collision leaves the previous segment and existing file alone");
+        usb.max_frames = 10;
+        CHECK(!kern_raw_record(&usb, &take, NULL, NULL) && !take.stop_reason &&
+              take.segments_written > 1, "SSD: split an AUTO take across exclusive files");
+        const uint8_t *base = kern_inst_frame_pool_ptr(NULL);
+        CHECK(!kern_ssd_open(999) && kern_ssd_submit(bytes, 50) == -22 &&
+              kern_ssd_submit(base, LB_SSD_CHUNK + 1U) == -22 &&
+              !kern_ssd_submit(base, 37) && kern_ssd_submit(base, 16) == -16,
+              "SSD: reject out-of-window, oversized and overlapping requests");
+        lb_ssd_host_detach();
+        CHECK(kern_ssd_wait(NULL) < 0 && !kern_ssd_present() && kern_ssd_close() < 0,
+              "SSD: unplug during write fails closed");
+        /* Exercise the actual 71 MiB frame pool, 8 MiB export workspace and
+         * USB file writer. No downscaled host geometry in this test. */
+        const unsigned width = 5952, height = 3968;
+        const size_t bound = s5rv_codec_bound(S5RV_CODEC_S5R2_LL12, width, height);
+        uint8_t *full = aligned_alloc(64, LANTERN_FRAME_POOL_SIZE);
+        uint8_t *workspace = malloc(LANTERN_EXPORT_SIZE);
+        uint8_t *encoded = malloc(bound);
+        uint16_t *pixels = malloc(2U * width * height);
+        CHECK(full && workspace && encoded && pixels, "6K: allocate real-size storage");
+        if (full && workspace && encoded && pixels) {
+            kern_raw_rec_init(full, LANTERN_FRAME_POOL_SIZE, workspace, LANTERN_EXPORT_SIZE);
+            CHECK(!lb_ssd_host_attach(dest), "6K: attach SSD to full-size pool");
+            /* Simulate a partial append on an exclusive new file. */
+            memset(full, 0x45, 256);
+            CHECK(!kern_ssd_open(997) && !kern_ssd_submit(full, 128) && !kern_ssd_wait(NULL) &&
+                  !kern_ssd_frame_begin() && kern_ssd_frame_begin() == -22 &&
+                  !kern_ssd_submit(full, 128) && !kern_ssd_wait(NULL),
+                  "6K: reserve one header after committed bytes");
+            s5rv_frame_hdr_t invalid = {.magic = S5RV_FRAME_MAGIC, .payload_bytes = 127};
+            memcpy(full, &invalid, sizeof(invalid));
+            CHECK(kern_ssd_frame_end(full) == -22 && kern_ssd_close() < 0,
+                  "6K: reject a mismatched frame length and report interruption");
+            snprintf(path, sizeof(path), "%s/RAW997.BIN", dest);
+            struct stat st;
+            CHECK(!stat(path, &st) && st.st_size == 128,
+                  "6K: roll back only the unfinished frame");
+            usb.max_frames = 2;
+            usb.auto_quality = 0;
+            usb.split_bytes = 0;
+            for (unsigned ch = 0; ch <= 0x100; ch += 0x100) {
+                uintptr_t window = S5II_IMPRO_B2B0_P2M0_BASE + ch;
+                host_hal_set_mmio(window + 4, 1);
+                host_hal_set_mmio(window + 0x50, 0);
+                host_hal_set_mmio(window + 0x54, 22);
+                host_hal_set_mmio(window + 0x58, height / 2);
+                host_hal_set_mmio(window + 0x5c, width - (ch ? 16 : 0));
+            }
+            CHECK(kern_raw_record(&usb, &take, NULL, NULL) == -22 && !take.frames_recorded,
+                  "6K: reject inconsistent live windows before arming DMA");
+            host_hal_set_mmio(S5II_IMPRO_B2B0_P2M0_BASE + 0x15c, width);
+            uintptr_t sensor = S5II_IMX410_MODES_BASE_VA + S5II_IMX410_MODE_STRIDE;
+            host_hal_set_mmio(S5II_IMX410_MODE_PTR_VA, (uint32_t)sensor);
+            host_hal_set_mmio(S5II_IMX410_MODE_PTR_VA + 4, (uint32_t)(sensor >> 32));
+            host_hal_set_mmio(sensor + 0x3cU, 6064U << 16);
+            host_hal_set_mmio(sensor + 0x40U, 4040U);
+            host_hal_set_mmio(sensor + 0x24U, 0x20002U);
+            CHECK(kern_raw_record(&usb, &take, NULL, NULL) == -22 && !take.frames_recorded,
+                  "6K: reject a binned sensor despite wide windows");
+            host_hal_set_mmio(sensor + 0x24U, 0x10001U);
+            usb.auto_quality = 1;
+            CHECK(kern_raw_record(&usb, &take, NULL, NULL) == 0 && !take.stop_reason && take.frames_recorded == 2,
+                  "6K: AUTO quality + S5R2 codecs succeed on the zero-copy packed path");
+            usb.auto_quality = 0;
+            int wide_rc = kern_raw_record(&usb, &take, NULL, NULL);
+            valid = wide_rc == 0 && !take.stop_reason && take.frames_recorded == 2 &&
+                    take.width_px == width && take.height_lines == height &&
+                    sscanf(take.clip_path, "SSD/RAW%3u.BIN", &id) == 1;
+            if (!valid) printf("6K capture rc %d, %s\n", wide_rc, take.detail);
+            snprintf(path, sizeof(path), "%s/RAW%03u.BIN", dest, id);
+            uf = valid ? fopen(path, "rb") : NULL;
+            valid = uf && fread(&h, 1, sizeof(h), uf) == sizeof(h) && h.magic == S5RV_FILE_MAGIC &&
+                    h.width == width && h.height == height && h.bits_in == 12 &&
+                    h.codec_id == S5RV_CODEC_S5R2_LL12 && h.p2m_ctl == 0x200;
+            for (unsigned j = 0; valid && j < 2; ++j) {
+                s5rv_frame_hdr_t f;
+                valid = fread(&f, 1, sizeof(f), uf) == sizeof(f) && f.seq == j &&
+                        f.magic == S5RV_FRAME_MAGIC && f.payload_bytes <= bound &&
+                        f.header_crc32 == s5rv_crc32(&f, offsetof(s5rv_frame_hdr_t, header_crc32)) &&
+                        fread(encoded, 1, f.payload_bytes, uf) == f.payload_bytes &&
+                        f.payload_crc32 == s5rv_crc32(encoded, f.payload_bytes) &&
+                        !s5rv_codec_decode_ex(h.codec_id, h.flags, encoded, f.payload_bytes, pixels, width, height);
+                for (unsigned y = 0; valid && y < height; ++y) {
+                    for (unsigned x = 0; x < width; ++x) {
+                        unsigned sample = (x*3U + y*2U + j*12U) & 0xfffU;
+                        if (pixels[y*width+x] != sample*16) { valid = false; break; }
+                    }
+                }
+            }
+            CHECK(valid && fread(&end, 1, sizeof(end), uf) == sizeof(end) &&
+                  end.magic == S5RV_END_MAGIC && end.frame_count == 2 &&
+                  end.total_bytes + sizeof(end) == (size_t)ftell(uf) &&
+                  end.footer_crc32 == s5rv_crc32(&end, offsetof(s5rv_end_hdr_t, footer_crc32)) &&
+                  fgetc(uf) == EOF, "6K: two 5952x3968 LL12 frames, every sample, CRCs and final length");
+            if (uf) fclose(uf);
+            usb.max_frames = 1;
+            usb.crop_id = S5RV_CROP_16_9;
+            usb.enable_payload_crc = 0;
+            valid = !kern_raw_record(&usb, &take, NULL, NULL) && take.frames_recorded == 1 &&
+                    sscanf(take.clip_path, "SSD/RAW%3u.BIN", &id) == 1;
+            snprintf(path, sizeof(path), "%s/RAW%03u.BIN", dest, id);
+            uf = valid ? fopen(path, "rb") : NULL;
+            s5rv_frame_hdr_t last;
+            CHECK(uf && fread(&h, 1, sizeof(h), uf) == sizeof(h) && h.height == 3348 &&
+                  h.width == width && fread(&last, 1, sizeof(last), uf) == sizeof(last) &&
+                  !last.payload_crc32 && !(last.flags & S5RV_FRAME_FLAG_CRC) &&
+                  last.payload_bytes <= bound && fread(encoded, 1, last.payload_bytes, uf) == last.payload_bytes &&
+                  !s5rv_codec_decode_ex(h.codec_id, h.flags, encoded, last.payload_bytes, pixels, width, h.height) &&
+                  pixels[width*h.height-1] == (((width-1)*3 + (h.height-1)*2) & 4095U)*16U &&
+                  fread(&end, 1, sizeof(end), uf) == sizeof(end) && end.magic == S5RV_END_MAGIC,
+                  "6K: 16:9 partial final slice and normal streaming without payload CRC");
+            if (uf) fclose(uf);
+            lb_ssd_host_detach();
+
+            /* ================================================================
+             * STEP 5A: Session LogC3 LUT selection and ISP cache
+             * ================================================================ */
+            printf("\n--- Step 5A: Session LogC3 LUT ---\n");
+            {
+                uint8_t *lut_tmp = (uint8_t *)malloc(0x34A60U);
+                CHECK(lut_tmp != NULL, "LogC3: allocate 33x33x33 LUT buffer");
+                if (lut_tmp) {
+                    kern_inst_logc_build_lut33(lut_tmp);
+                    uint32_t lut_base = (uint32_t)lut_tmp[0x10] | ((uint32_t)lut_tmp[0x11] << 8) |
+                                        ((uint32_t)lut_tmp[0x12] << 16) | ((uint32_t)lut_tmp[0x13] << 24);
+                    const uint16_t *rgb = (const uint16_t *)(lut_tmp + 0x14);
+                    /* V-Log 0% scene black is at code 0.125 = index 4/32 -> ARRI LogC3 0.092809 (~6082) */
+                    size_t b_idx = (4U * 33U * 33U + 4U * 33U + 4U) * 3U;
+                    uint16_t blk_r = rgb[b_idx], blk_g = rgb[b_idx + 1U], blk_b = rgb[b_idx + 2U];
+                    size_t w_idx = (32U * 33U * 33U + 32U * 33U + 32U) * 3U;
+                    uint16_t wht_r = rgb[w_idx], wht_g = rgb[w_idx + 1U], wht_b = rgb[w_idx + 2U];
+                    bool mono_gray = true;
+                    uint16_t prev_g = 0;
+                    for (unsigned i = 0; i < 33U; i++) {
+                        size_t idx = (i * 33U * 33U + i * 33U + i) * 3U;
+                        uint16_t r = rgb[idx], g = rgb[idx + 1U], b = rgb[idx + 2U];
+                        int dg1 = (int)r - (int)g, dg2 = (int)b - (int)g;
+                        if (dg1 < -16 || dg1 > 16 || dg2 < -16 || dg2 > 16) mono_gray = false;
+                        if (i > 0U && g < prev_g) mono_gray = false;
+                        prev_g = g;
+                    }
+                    /* buf[0]=0, buf[1]=33 -> ldrh==0x2100 static/ROM guard in 0x11D227E30 */
+                    CHECK(lut_tmp[0] == 0U && lut_tmp[1] == 33U && lut_base == 10U &&
+                          blk_r >= 6065U && blk_r <= 6100U && blk_r == blk_g && blk_g == blk_b &&
+                          wht_r >= 58000U && wht_r == wht_g && wht_g == wht_b && mono_gray,
+                          "LogC3: 3D LUT static 0x2100 header, V-Log 0% black (6082), neutral monotonic gray ramp");
+                    free(lut_tmp);
+                }
+
+                const uint64_t base = S5II_UI_CONFIG_VA & ~0xfffULL;
+                static uint8_t img[0x14000];
+                uint8_t *ui = img + (S5II_UI_CONFIG_VA - base);
+                uint8_t *row = ui + 0x114bc + 4*0x308;
+                row[0] = row[4] = 4;
+                for (unsigned j = 0; j < 11; j++) row[8+2*j] = "Sample LUT3"[j];
+                ui[0xe0c] = 10;
+                kern_inst_memsnap_set_test(NULL, 0, img, base, sizeof(img), 0);
+                uint64_t ref1 = 0x11EA7E0F0ULL, ref2 = ref1;
+                uint32_t map[] = {0x51000400,0x39000020,0xb900005f,0xd65f03c0,
+                                  0x39000020,0x52800040,0xb9000040,0xd65f03c0};
+                uint8_t cache[60] = {0};
+                kern_inst_logc_set_host_targets(&ref1, &ref2, map, cache);
+                map[2]++;
+                CHECK(!kern_inst_logc_internal_set(true) && row[8] == 'S' && ref1 == 0x11EA7E0F0ULL,
+                      "LogC3: mapper mismatch fails closed");
+                map[2]--;
+                row[8] = 'X';
+                CHECK(!kern_inst_logc_internal_set(true) && row[8] == 'X',
+                      "LogC3: refuse a modified Sample LUT3 entry");
+                row[8] = 'S';
+                ui[0x1bc6] = 1;
+                ui[0x1bc8] = 4;
+                CHECK(!kern_inst_logc_internal_set(true), "LogC3: refuse a slot already in use");
+                ui[0x1bc6] = 0;
+                CHECK(kern_inst_logc_internal_set(true) && kern_inst_logc_internal_active() &&
+                      ref1 == (uintptr_t)kern_inst_logc_lut_buf() && ref2 == ref1 &&
+                      row[6] == 10 && row[8] == 'L' && map[0] == 0x7100101f &&
+                      !kern_inst_logc_lut_loaded(), "LogC3: expose slot without claiming a live conversion");
+                ui[0x1bc6] = 1;
+                ui[0x1c8a] = 100;
+                cache[0] = cache[8] = cache[16] = cache[24] = cache[54] = 1;
+                cache[26] = 3;
+                kern_inst_logc_tick();
+                CHECK(!kern_inst_logc_lut_loaded(), "LogC3: selected slot with stale ISP data stays unconfirmed");
+                memcpy(cache+32, &ref1, 8);
+                kern_inst_logc_tick();
+                CHECK(kern_inst_logc_lut_loaded(), "LogC3: confirm matching stock cache pointer and strength");
+                ui[0x1bc6] = 0;
+                kern_inst_logc_tick();
+                CHECK(!kern_inst_logc_lut_loaded() && kern_inst_logc_internal_set(false) &&
+                      ref1 == 0x11EA7E0F0ULL && ref1 == ref2 && row[6] == 0 && row[8] == 'S' &&
+                      map[0] == 0x51000400 && map[6] == 0xb9000040,
+                      "LogC3: restore the stock sample, name, base and mapper");
+                kern_inst_logc_set_host_targets(NULL, NULL, NULL, NULL);
+                kern_inst_memsnap_set_test(NULL, 0U, NULL, 0ULL, 0U, 0ULL);
+            }
+
+            /* ================================================================
+             * STEP 5B: SEN pair diagnostic
+             *          alongside Binned Tap (SRO0_P2M0/1)
+             * ================================================================ */
+            printf("\n--- Step 5B: Sequential SEN samples on idle channels ---\n");
+            {
+                /* B2B0 runs binned 2984x1992 while IMX410 runs 1x1 6064x4040 with ISP crop 5952x3968 */
+                for (unsigned ch = 0; ch <= 0x100; ch += 0x100) {
+                    uintptr_t b2b = S5II_IMPRO_B2B0_P2M0_BASE + ch;
+                    host_hal_set_mmio(b2b + 4, 1);
+                    host_hal_set_mmio(b2b + 0x08, 0x300U);
+                    host_hal_set_mmio(b2b + 0x0c, 0x200U);
+                    host_hal_set_mmio(b2b + 0x50, 0);
+                    host_hal_set_mmio(b2b + 0x54, 0);
+                    host_hal_set_mmio(b2b + 0x58, 996U);
+                    host_hal_set_mmio(b2b + 0x5c, 2984U);
+                    /* SEN_PWCH0..3 idle + PWF ready for host polling */
+                    uintptr_t spw = S5II_IMPRO_PWCH0_BASE + ch;
+                    host_hal_set_mmio(spw + 0x00, 2U);
+                    host_hal_set_mmio(spw + 0x04, 0U);
+                    host_hal_set_mmio(spw + 0x20, 1U);
+                    host_hal_set_mmio(spw + 0x24, 0U);
+                }
+                for (unsigned ch = 0x200; ch <= 0x300; ch += 0x100) {
+                    uintptr_t spw = S5II_IMPRO_PWCH0_BASE + ch;
+                    host_hal_set_mmio(spw + 0x00, 2U);
+                    host_hal_set_mmio(spw + 0x04, 0U);
+                    host_hal_set_mmio(spw + 0x20, 1U);
+                    host_hal_set_mmio(spw + 0x24, 0U);
+                }
+                host_hal_set_mmio(0x1172C1FF8UL, width);
+                host_hal_set_mmio(0x1172C1FFCUL, height);
+                uintptr_t sensor = S5II_IMX410_MODES_BASE_VA + S5II_IMX410_MODE_STRIDE;
+                host_hal_set_mmio(S5II_IMX410_MODE_PTR_VA, (uint32_t)sensor);
+                host_hal_set_mmio(S5II_IMX410_MODE_PTR_VA + 4, (uint32_t)(sensor >> 32));
+                host_hal_set_mmio(sensor + 0x3cU, 6064U << 16);
+                host_hal_set_mmio(sensor + 0x40U, 4040U);
+
+                /* Reject 1x1 tap when sensor is binned (2x2) */
+                host_hal_set_mmio(sensor + 0x24U, 0x20002U);
+                lantern_raw_rec_cfg_t sen_sd = {
+                    .codec_id = S5RV_CODEC_S5R2_LL12, .crop_id = S5RV_CROP_1080P,
+                    .rec_mode = S5RV_REC_STREAM, .tap_source = S5RV_TAP_SEN_1X1, .max_frames = 2
+                };
+                host_hal_set_mmio(S5II_IMPRO_P2M0_BASE, 1);
+                CHECK(kern_raw_record(&sen_sd, &take, NULL, NULL) == -16 &&
+                      lantern_mmio_read32(S5II_IMPRO_P2M0_BASE) == 1,
+                      "1x1 SEN: do not disturb a busy P2M channel even with an idle PWCH");
+                for (unsigned ch = 0; ch <= 0x300; ch += 0x100) {
+                    host_hal_set_mmio(S5II_IMPRO_P2M0_BASE + ch, 2);
+                    host_hal_set_mmio(S5II_IMPRO_P2M0_BASE + ch + 4, 0);
+                }
+                CHECK(kern_raw_record(&sen_sd, &take, NULL, NULL) == -22,
+                      "1x1 SEN: rejects 2x2 binned sensor");
+
+                /* Accept 1x1 sensor: 1080p 1:1 sensor center crop works on SD! */
+                host_hal_set_mmio(sensor + 0x24U, 0x10001U);
+                CHECK(kern_raw_record(&sen_sd, &take, NULL, NULL) == 0 && !take.stop_reason &&
+                      take.width_px == 1920U && take.height_lines == 1080U && take.frames_recorded == 2U,
+                      "1x1 SEN: 1080p 1:1 sensor center-crop records cleanly to SD");
+                unsigned sen_id = 0;
+                char sen_txt_path[256];
+                sen_txt_path[0] = '\0';
+                if (sscanf(take.txt_path, "\\DATA\\RAW%3u.TXT", &sen_id) == 1 ||
+                    sscanf(take.txt_path, "/DATA/RAW%3u.TXT", &sen_id) == 1) {
+                    snprintf(sen_txt_path, sizeof(sen_txt_path), "%s/DATA/RAW%03u.TXT", sd_dir, sen_id);
+                }
+                char *stxt = sen_txt_path[0] ? host_read_text(sen_txt_path) : NULL;
+                CHECK(stxt && strstr(stxt, "TAP=SEN_1X1") != NULL,
+                      "1x1 SEN: clip sidecar records TAP=SEN_1X1");
+                free(stxt);
+
+                /* Full 6K 1x1 SEN to SD (without USB SSD) is rejected cleanly */
+                sen_sd.crop_id = S5RV_CROP_FULL;
+                CHECK(kern_raw_record(&sen_sd, &take, NULL, NULL) == -22,
+                      "1x1 SEN: full 5952x3968 requires USB SSD + fixed 12-bit lossless");
+
+                /* Sequential pair diagnostic using the real 71 MiB frame pool */
+                kern_inst_init(workspace, 65536U, workspace + 65536U, LANTERN_EXPORT_SIZE - 65536U,
+                               full, LANTERN_FRAME_POOL_SIZE);
+                for (unsigned k = 0; k < 8; ++k) {
+                    host_hal_set_mmio(S5II_IMPRO_P2M0_BASE + k*256, 2);
+                    host_hal_set_mmio(S5II_IMPRO_PWCH0_BASE + k*256, 2);
+                }
+                host_hal_set_mmio(S5II_IMPRO_P2M0_BASE + 0x204, 1);
+                lantern_raw_tap_result_t t1x1;
+                memset(&t1x1, 0, sizeof(t1x1));
+                CHECK(kern_inst_raw_tap_1x1_1frame(&t1x1) == 0 && t1x1.captured == 1U &&
+                      t1x1.width_px == 2976 && t1x1.height_lines == 1984 &&
+                      strstr(t1x1.detail, "3/4") && lantern_mmio_read32(S5II_IMPRO_P2M0_BASE+0x204) == 1,
+                      "SEN pairs: sample narrow windows only on idle pairs and leave a busy channel alone");
+                char dual_result[96];
+                CHECK(kern_raw_sen_dual(dual_result, sizeof(dual_result)) == -16 &&
+                      lantern_mmio_read32(S5II_IMPRO_P2M0_BASE+0x204) == 1,
+                      "SEN dual: refuse if channel 2 is in use");
+                host_hal_set_mmio(S5II_IMPRO_P2M0_BASE + 0x204, 0);
+                CHECK(!kern_raw_sen_dual(dual_result, sizeof(dual_result)) &&
+                      strstr(dual_result, "OFFSET 2988") && !lantern_mmio_read32(S5II_IMPRO_P2M0_BASE+0x304),
+                      "SEN dual: match 84-column overlap and restore all four channels");
+                /* Row 123 is outside the search sample. The full overlap
+                 * check still has to catch a single mismatching byte. */
+                full[(3968+123)*4608 + 5] ^= 1;
+                CHECK(!kern_raw_host_dual_offset(full),
+                      "SEN dual: reject one damaged row between sampled rows");
+                full[(3968+123)*4608 + 5] ^= 1;
+                for (unsigned y = 0; y < 3968; ++y) {
+                    memset(full + y*4608 + 2988*3/2, 0, 84*3/2);
+                    memset(full + (3968+y)*4608, 0, 84*3/2);
+                }
+                CHECK(!kern_raw_host_dual_offset(full),
+                      "SEN dual: reject untextured margins even with identical bytes");
+            }
+
+            /* ================================================================
+             * STEP 5C: End-to-End USB-C SSD Recording via RTOS Path R
+             *          (xHCI + SCSI BOT + GPT/MBR exFAT + 3K SRO0 & 6K 1x1 SEN)
+             * ================================================================ */
+            printf("\n--- Step 5C: RTOS native USB-C SSD (xHCI + BOT + GPT/MBR exFAT + 6K 1x1 SEN) ---\n");
+            {
+                /* Format a real spec-compliant exFAT disk image (MBR or GPT) in RAM */
+                const uint32_t bps = 512U;
+                unsigned flat_rows, zero_rows;
+                memset(full, 0, 8960U * height);
+                CHECK(!kern_raw_check_packed(full, width, height, 8960, &flat_rows, &zero_rows) &&
+                      zero_rows == height, "6K: all zero sensor raster rejected");
+                memset(full, 0xa5, 8960U * height);
+                CHECK(!kern_raw_check_packed(full, width, height, 8960, &flat_rows, &zero_rows) &&
+                      flat_rows == height, "6K: sentinel-only raster rejected");
+                const char *replay = getenv("LB_RAW1X1");
+                uint8_t *packed = NULL;
+                if (replay && *replay) {
+                    FILE *in = fopen(replay, "rb");
+                    packed = malloc(8960U * height);
+                    bool ok = in && packed && fread(packed, 8960, height, in) == height && fgetc(in) == EOF;
+                    if (in) fclose(in);
+                    CHECK(ok, "6K: read packed 5952x3968 sensor fixture");
+                    if (!ok) { free(packed); packed = NULL; }
+                }
+                const uint32_t part_lba = 2048U;
+                const uint32_t disk_capacity = getenv("LB_MOV_FIXTURE") ? 458752U : 196608U;
+                uint8_t *disk = calloc(disk_capacity, bps);
+                CHECK(disk != NULL, "RTOS SSD: allocate 96 MiB virtual USB-C SSD image");
+                if (disk) {
+                    for (unsigned scenario = 0; scenario < 5; scenario++) {
+                        const bool scope = scenario >= 3;
+                        const bool bad_words = scenario == 4;
+                        const uint32_t total_secs = bad_words ? disk_capacity : 196608U;
+                        const bool hs = scenario >= 2;
+                        const bool mode_gpt = scenario != 1;
+                        const bool wide_disk = scenario != 0;
+                        const uint32_t spc = hs ? 2048U : 64U;
+                        lb_ssd_rtos_host_set_hs(hs);
+                        kern_raw_host_packed_frame(hs ? packed : NULL);
+                        memset(disk, 0, (size_t)total_secs * bps);
+                        const uint32_t part_secs = total_secs - part_lba - 64U;
+                        const uint32_t fat_off   = 32U;
+                        const uint32_t fat_len   = 32U;
+                        const uint32_t heap_off  = 64U;
+                        const uint32_t cl_count  = (part_secs - heap_off) / spc;
+                        const uint32_t bm_cl     = 2U;
+                        const uint32_t root_cl   = 3U;
+
+                        /* Partition table: MBR (mode_gpt=0) or Protective MBR + GPT (mode_gpt=1) */
+                        uint8_t *mbr = disk;
+                        mbr[510] = 0x55U; mbr[511] = 0xAAU;
+                        if (mode_gpt) {
+                            mbr[446 + 4] = 0xEEU; /* GPT protective */
+                            uint32_t ps = 1U, pc = total_secs - 1U;
+                            memcpy(mbr + 446 + 8, &ps, 4);
+                            memcpy(mbr + 446 + 12, &pc, 4);
+                            uint8_t *gpt = disk + bps;
+                            memcpy(gpt, "EFI PART", 8);
+                            uint64_t pe_lba = 2ULL;
+                            uint32_t pe_cnt = 128U, pe_sz = 128U;
+                            memcpy(gpt + 72, &pe_lba, 8);
+                            memcpy(gpt + 80, &pe_cnt, 4);
+                            memcpy(gpt + 84, &pe_sz, 4);
+                            uint8_t *pe = disk + 2U * bps;
+                            pe[0] = 0xA2U; pe[1] = 0xA0U; /* Microsoft Basic Data GUID */
+                            uint64_t fl = part_lba, ll = (uint64_t)part_lba + part_secs - 1ULL;
+                            memcpy(pe + 32, &fl, 8);
+                            memcpy(pe + 40, &ll, 8);
+                        } else {
+                            mbr[446 + 4] = 0x07U; /* exFAT/NTFS MBR partition */
+                            memcpy(mbr + 446 + 8, &part_lba, 4);
+                            memcpy(mbr + 446 + 12, &part_secs, 4);
+                        }
+
+                        /* exFAT VBR at part_lba */
+                        uint8_t *vbr = disk + (size_t)part_lba * bps;
+                        memcpy(vbr + 3, "EXFAT   ", 8);
+                        uint64_t po = part_lba, vl = part_secs;
+                        memcpy(vbr + 64, &po, 8);
+                        memcpy(vbr + 72, &vl, 8);
+                        memcpy(vbr + 80, &fat_off, 4);
+                        memcpy(vbr + 84, &fat_len, 4);
+                        memcpy(vbr + 88, &heap_off, 4);
+                        memcpy(vbr + 92, &cl_count, 4);
+                        memcpy(vbr + 96, &root_cl, 4);
+                        vbr[108] = 9U;  /* 512 B/sector */
+                        vbr[109] = hs ? 11U : 6U;
+                        vbr[110] = 1U;  /* 1 FAT */
+                        vbr[510] = 0x55U; vbr[511] = 0xAAU;
+
+                        /* FAT entries for bitmap (cl 2) and root dir (cl 3) */
+                        uint32_t *fat = (uint32_t *)(disk + (size_t)(part_lba + fat_off) * bps);
+                        fat[0] = 0xFFFFFFF8U; fat[1] = 0xFFFFFFFFU;
+                        fat[bm_cl] = 0xFFFFFFFFU; fat[root_cl] = 0xFFFFFFFFU;
+
+                        /* Allocation Bitmap (cluster 2): mark clusters 2 and 3 allocated */
+                        uint8_t *bm = disk + (size_t)(part_lba + heap_off + (bm_cl - 2U) * spc) * bps;
+                        bm[0] = 0x03U;
+
+                        /* Root Directory (cluster 3): 0x81 Allocation Bitmap entry */
+                        uint8_t *rdir = disk + (size_t)(part_lba + heap_off + (root_cl - 2U) * spc) * bps;
+                        rdir[0] = 0x81U;
+                        memcpy(rdir + 20, &bm_cl, 4);
+                        uint64_t bm_len = (cl_count + 7U) / 8U;
+                        memcpy(rdir + 24, &bm_len, 8);
+
+                        CHECK(lb_ssd_rtos_host_attach_disk(disk, total_secs, bps) == 0,
+                              mode_gpt ? "RTOS SSD (GPT): attach virtual disk" : "RTOS SSD (MBR): attach virtual disk");
+                        char mdetail[96];
+                        if (scenario == 0) {
+                            vbr[106] = 2;
+                            fat[4] = 0xFFFFFFFFU; /* un-synced FAT entry: dirty mount must not clobber cluster 4 */
+                            CHECK(kern_ssd_rtos_mount(mdetail, sizeof(mdetail)) == 0 &&
+                                  strstr(mdetail, "DIRTY") && kern_ssd_rtos_mounted() &&
+                                  vbr[106] == 2,
+                                  "RTOS SSD: dirty volume mounts cleanly while keeping dirty flag intact");
+                            CHECK(kern_exfat_open_clip(777U) == 0 &&
+                                  kern_exfat_write("TEST", 4U) == 0 &&
+                                  kern_exfat_close_clip() == 0 &&
+                                  (bm[0] & (1U << 2)) == 0U && /* cluster 4 (bit 2) untouched */
+                                  (bm[0] & (1U << 3)) != 0U,   /* allocated cluster 5 (bit 3) instead */
+                                  "RTOS SSD: dirty allocation skips non-zero FAT clusters");
+                            kern_ssd_rtos_unmount();
+                            /* Restore clean test image for subsequent checks */
+                            fat[4] = 0U;
+                            bm[0] = 0x03U;
+                            memset(rdir + 32, 0, 96);
+                            vbr[106] = 4;
+                            CHECK(kern_ssd_rtos_mount(mdetail, sizeof(mdetail)) == -5 &&
+                                  strstr(mdetail, "media failure") && !kern_ssd_rtos_mounted(),
+                                  "RTOS SSD: media error is distinct from dirty exFAT");
+                            vbr[106] = 0;
+                            uint64_t over = vl + 1;
+                            memcpy(vbr + 72, &over, 8);
+                            CHECK(kern_ssd_rtos_mount(mdetail, sizeof(mdetail)) == -22 &&
+                                  strstr(mdetail, "volume length") && !kern_ssd_rtos_mounted(),
+                                  "RTOS SSD: reject overlong volumes with a specific reason");
+                            memcpy(vbr + 72, &vl, 8);
+                        }
+                        CHECK(kern_ssd_rtos_mount(mdetail, sizeof(mdetail)) == 0 &&
+                              kern_ssd_present() && kern_ssd_rtos_mounted() &&
+                              lb_ssd_rtos_host_vbus_is_on(),
+                              mode_gpt ? "RTOS SSD (GPT): mount via xHCI+VBUS+BOT+exFAT" : "RTOS SSD (MBR): mount via xHCI+VBUS+BOT+exFAT");
+
+                        /* Record either 3K SRO0 (on GPT) or full 6K 5952x3968 1x1 SEN (on MBR)! */
+                        lantern_raw_rec_cfg_t rcfg;
+                        memset(&rcfg, 0, sizeof(rcfg));
+                        rcfg.codec_id           = S5RV_CODEC_S5R2_LL12;
+                        rcfg.crop_id            = scope ? S5RV_CROP_239 : S5RV_CROP_FULL;
+                        rcfg.rec_mode           = S5RV_REC_STREAM;
+                        rcfg.usb_ssd            = 1U;
+                        rcfg.enable_payload_crc = !hs;
+                        rcfg.tap_source         = !wide_disk ? S5RV_TAP_SRO0_BIN : S5RV_TAP_SEN_1X1;
+                        rcfg.max_frames         = wide_disk ? 2U : 5U;
+
+                        ssd_capture_watch_t watch = { .root = rdir };
+                        if (hs && packed) {
+                            unsigned flat, blank;
+                            if (!kern_raw_check_packed(packed, width, height, 8960, &flat, &blank)) {
+                                CHECK(kern_raw_record(&rcfg, &take, NULL, NULL) == -22 && !take.frames_recorded &&
+                                      take.stop_reason == 4 && !rdir[32] && bm[0] == 3,
+                                      "6K: reject invalid sensor fixture before creating a file or allocating clusters");
+                                printf("Rejected raw fixture: blank=%u flat=%u\n", blank, flat);
+                                kern_raw_host_packed_frame(NULL);
+                                free(packed);
+                                packed = NULL;
+                            }
+                        }
+                        kern_raw_host_bad_word_probe(bad_words);
+                        int rrc = kern_raw_record(&rcfg, &take, hs ? observe_ssd_frame : NULL, &watch);
+                        kern_raw_host_bad_word_probe(false);
+                        if (hs && !scope) {
+                            CHECK(kern_ssd_slow_link() && watch.first_bytes > 96 && watch.redraws == 2,
+                                  "6K GPT USB2: first frame published during capture and both HUD updates delivered");
+                            printf("6K GPT USB2: first frame %llu bytes including headers, fixture=%s\n",
+                                   (unsigned long long)watch.first_bytes, packed ? "camera" : "synthetic");
+                        }
+                        unsigned cid = 0;
+                        bool r_ok = (rrc == 0 && !take.stop_reason && take.frames_recorded == rcfg.max_frames &&
+                                     sscanf(take.clip_path, "SSD/RAW%3u.BIN", &cid) == 1);
+                        if (!r_ok) printf("RTOS SSD rec failed rc=%d (%s)\n", rrc, take.detail);
+                        CHECK(r_ok, !wide_disk ? "RTOS SSD (GPT): record 3K SRO0 LL12 clip"
+                                             : "RTOS SSD: record 6K 1x1 SEN LL12 clip");
+                        if (scenario == 0) {
+                            char path[512];
+                            snprintf(path,sizeof(path),"%s/DATA/RAW%03u.TXT",sd_dir,cid);
+                            char *txt = host_read_text(path);
+                            CHECK(txt && strstr(txt,"SRO_BANKS=3") && strstr(txt,"SRO_QUEUE_FULL=0"),
+                                  "Binned open gate wraps the three-bank queue without reusing a held frame");
+                            free(txt);
+                            CHECK(!kern_ssd_test_clip(mdetail, sizeof(mdetail)) && strstr(mdetail, "READBACK OK") &&
+                                  rdir[128] == 0x85, "RTOS SSD: three-frame write, sync, directory and media CRC readback");
+                            uint8_t bytes[768] = {0};
+                            s5rv_frame_hdr_t h = { .magic = S5RV_FRAME_MAGIC, .payload_bytes = sizeof(bytes) };
+                            CHECK(!kern_ssd_open(997) && !kern_ssd_submit(bytes, 128) && !kern_ssd_wait(NULL) &&
+                                  !kern_ssd_frame_begin() && !kern_ssd_submit(bytes, sizeof(bytes)) &&
+                                  !kern_ssd_wait(NULL) && kern_ssd_frame_end(&h) == -22,
+                                  "RTOS SSD: reject frame with a bad header CRC");
+                            h.payload_bytes--;
+                            h.header_crc32 = s5rv_crc32(&h, offsetof(s5rv_frame_hdr_t, header_crc32));
+                            CHECK(kern_ssd_frame_end(&h) == -22 && kern_ssd_close() == -5,
+                                  "RTOS SSD: reject incorrect frame size and report partial write");
+                            uint64_t committed, valid_bytes;
+                            memcpy(&committed, rdir + 256 + 24, 8);
+                            memcpy(&valid_bytes, rdir + 256 + 8, 8);
+                            CHECK(rdir[224] == 0x85 && committed == 128 && valid_bytes == 128 &&
+                                  kern_ssd_open(997) == -17,
+                                  "RTOS SSD: truncate incomplete frame and protect existing clip");
+                        }
+                        if (hs) {
+                            CHECK(lb_ssd_host_max_command() == 65536U,
+                                  "USB2: split large 6K staging buffers into 64 KiB SCSI requests");
+                            uint8_t before[512];
+                            memcpy(before, bm, sizeof(before));
+                            lb_ssd_host_fail_write(1);
+                            CHECK(kern_ssd_test_clip(mdetail, sizeof(mdetail)) == -5 &&
+                                  strstr(mdetail, "UNMOUNTED") && !kern_ssd_rtos_mounted() &&
+                                  !lb_ssd_rtos_host_vbus_is_on() && !rdir[128] &&
+                                  !memcmp(before, bm, sizeof(before)),
+                                  "USB2: first payload error releases allocations, avoids empty clip and unmounts");
+                            char test_path[512];
+                            snprintf(test_path, sizeof(test_path), "%s/DATA/SSDTEST.TXT", sd_dir);
+                            char *report = host_read_text(test_path);
+                            CHECK(report && strstr(report, "FIRST_ERROR=-5") &&
+                                  strstr(report, "OP=2a") && strstr(report, "CSW=1") &&
+                                  strstr(report, "REQUEST=65536") && strstr(report, "BYTES=0\n"),
+                                  "USB2: first failed command survives sense, cleanup and logging");
+                            free(report);
+                            kern_ssd_shutdown();
+                            CHECK(!kern_xhci_is_up() && !kern_ssd_rtos_mounted(),
+                                  "Exit after failed USB2 test is idempotent");
+                            lb_ssd_host_fail_write(2);
+                            CHECK(!kern_ssd_rtos_mount(mdetail, sizeof(mdetail)) &&
+                                  kern_ssd_test_clip(mdetail, sizeof(mdetail)) == -5 && !rdir[128] &&
+                                  !memcmp(before, bm, sizeof(before)) && !kern_xhci_is_up(),
+                                  "USB2: roll back a stream after one successful block and one rejected block");
+                            CHECK(!kern_ssd_rtos_mount(mdetail, sizeof(mdetail)) &&
+                                  !kern_ssd_test_clip(mdetail, sizeof(mdetail)) && rdir[128] == 0x85 &&
+                                  strstr(mdetail, "READBACK OK"),
+                                  "USB2: remount after failed write, record and read back 3 frames");
+                            if (bad_words) test_movie_mirror(sd_dir,rdir);
+                            kern_ssd_shutdown();
+                            CHECK(!kern_xhci_is_up() && !kern_ssd_rtos_mounted() &&
+                                  !lb_ssd_rtos_host_vbus_is_on(), "Exit with mounted USB2 drive releases storage");
+                        }
+                        CHECK(kern_ssd_rtos_unmount() == 0 && !kern_ssd_rtos_mounted(),
+                              !wide_disk ? "RTOS SSD (GPT): clean unmount" : "RTOS SSD: clean unmount");
+
+                        /* Independently parse the exFAT root directory entry set (0x85/0xC0/0xC1)
+                         * right out of the raw disk image and verify checksum, hash, and EVERY PIXEL! */
+                        char expect_nm[16];
+                        snprintf(expect_nm, sizeof(expect_nm), "RAW%03u.BIN", cid);
+                        uint8_t *e0 = rdir + 32; /* immediately after 0x81 bitmap entry */
+                        uint8_t *e1 = rdir + 64;
+                        uint8_t *e2 = rdir + 96;
+                        uint16_t csum = 0;
+                        for (size_t i = 0; i < 96U; i++) {
+                            if (i == 2U || i == 3U) continue;
+                            csum = (uint16_t)(((csum & 1U) ? 0x8000U : 0U) + (csum >> 1) + e0[i]);
+                        }
+                        uint16_t stored_csum = (uint16_t)e0[2] | ((uint16_t)e0[3] << 8);
+                        uint32_t f_cl = 0;
+                        uint64_t f_sz = 0;
+                        memcpy(&f_cl, e1 + 20, 4);
+                        memcpy(&f_sz, e1 + 24, 8);
+                        bool name_ok = (e0[0] == 0x85U && e0[1] == 2U && e1[0] == 0xC0U && e2[0] == 0xC1U &&
+                                        e1[1] == 0x03U /* AllocationPossible|NoFatChain */ &&
+                                        e1[3] == 10U && stored_csum == csum && f_cl >= 4U && f_sz > 1024ULL);
+                        for (size_t i = 0; name_ok && i < 10U; i++) {
+                            if (e2[2U + i * 2U] != (uint8_t)expect_nm[i] || e2[3U + i * 2U] != 0U) name_ok = false;
+                        }
+                        CHECK(name_ok, !wide_disk ? "RTOS SSD (GPT): valid exFAT 0x85/0xC0/0xC1 entry set & checksum"
+                                                : "RTOS SSD: valid exFAT 0x85/0xC0/0xC1 entry set & checksum");
+
+                        if (name_ok) {
+                            const uint8_t *fdata = disk + (size_t)(part_lba + heap_off + (f_cl - 2U) * spc) * bps;
+                            size_t pos = 0;
+                            s5rv_file_hdr_t fh;
+                            memcpy(&fh, fdata, sizeof(fh)); pos += sizeof(fh);
+                            uint32_t exp_w = !wide_disk ? 2984U : width;
+                            uint32_t exp_h = !wide_disk ? 1992U : scope ? 2496U : height;
+                            bool dec_ok = (!scope || fh.p2m_ctl == (bad_words ? 0x200 : 0x300)) && (fh.magic == S5RV_FILE_MAGIC && fh.width == exp_w && fh.height == exp_h &&
+                                           fh.codec_id == S5RV_CODEC_S5R2_LL12);
+                            for (unsigned j = 0; dec_ok && j < rcfg.max_frames; j++) {
+                                s5rv_frame_hdr_t fr;
+                                if (pos + sizeof(fr) > f_sz) { dec_ok = false; break; }
+                                memcpy(&fr, fdata + pos, sizeof(fr)); pos += sizeof(fr);
+                                if (fr.magic != S5RV_FRAME_MAGIC || fr.seq != j ||
+                                    fr.header_crc32 != s5rv_crc32(&fr, offsetof(s5rv_frame_hdr_t, header_crc32)) ||
+                                    pos + fr.payload_bytes > f_sz ||
+                                    fr.payload_crc32 != (hs ? 0U : s5rv_crc32(fdata + pos, fr.payload_bytes)) ||
+                                    s5rv_codec_decode_ex(fh.codec_id, fh.flags, fdata + pos, fr.payload_bytes,
+                                                         pixels, exp_w, exp_h) != 0) {
+                                    dec_ok = false;
+                                    break;
+                                }
+                                pos += fr.payload_bytes;
+                                if (wide_disk) {
+                                    /* Verify EVERY SINGLE PIXEL of the 6K 5952x3968 1x1 SEN capture! */
+                                    for (unsigned y = 0; dec_ok && y < exp_h; y++) {
+                                        for (unsigned x = 0; x < exp_w; x++) {
+                                            unsigned sy = y + (scope ? 736U : 0U);
+                                            unsigned sample = (x * 3U + sy * 2U + j * 12U) & 0xFFFU;
+                                            if (hs && packed) {
+                                                const uint8_t *pair = packed + sy*8960 + (x/2)*3;
+                                                unsigned word = pair[0] | (pair[1]<<8) | (pair[2]<<16);
+                                                sample = (word >> (12*(x&1))) & 4095;
+                                            }
+                                            if (pixels[y * exp_w + x] != sample * 16U) { dec_ok = false; break; }
+                                        }
+                                    }
+                                }
+                            }
+                            s5rv_end_hdr_t fe;
+                            if (dec_ok && pos + sizeof(fe) == f_sz) {
+                                memcpy(&fe, fdata + pos, sizeof(fe));
+                                dec_ok = (fe.magic == S5RV_END_MAGIC && fe.frame_count == rcfg.max_frames &&
+                                          fe.total_bytes + sizeof(fe) == f_sz &&
+                                          fe.footer_crc32 == s5rv_crc32(&fe, offsetof(s5rv_end_hdr_t, footer_crc32)));
+                            } else {
+                                dec_ok = false;
+                            }
+                            CHECK(dec_ok, !wide_disk ? "RTOS SSD (GPT): decode 3K SRO0 frames + CRCs + footer from exFAT image"
+                                                   : bad_words ? "RTOS SSD: invalid words fall back to packed 6K scope, all pixels match"
+                                                   : scope ? "RTOS SSD: both 5952x2496 word DMA frames match every input pixel"
+                                                   : "RTOS SSD: decode BOTH 6K 5952x3968 1x1 SEN frames (every pixel!) from exFAT image");
+                        }
+                        CHECK(kern_ssd_rtos_unmount() == 0 && !lb_ssd_rtos_host_vbus_is_on(),
+                              !wide_disk ? "RTOS SSD (GPT): unmount turns VBUS OFF cleanly" : "RTOS SSD: unmount turns VBUS OFF cleanly");
+                        if (!wide_disk) {
+                            char busy_msg[96] = {0};
+                            lb_ssd_rtos_host_set_pc_busy(true);
+                            CHECK(kern_ssd_rtos_mount(busy_msg, sizeof(busy_msg)) == -16 &&
+                                  !kern_ssd_rtos_mounted() && !lb_ssd_rtos_host_vbus_is_on() &&
+                                  strstr(busy_msg, "PC"),
+                                  "RTOS SSD: refuse mount safely when PC host is connected (VBUS stays OFF)");
+                            lb_ssd_rtos_host_set_pc_busy(false);
+                        }
+                        lb_ssd_rtos_host_detach_disk();
+                    }
+                    kern_raw_host_packed_frame(packed);
+                    lb_ssd_rtos_host_set_hs(false);
+                    free(disk);
+
+                    /* Verify 6K->3K oversampled 2x2 Bayer tap (S5RV_TAP_SEN_3K) to SD card:
+                     * both Full 3:2 (2976x1984) and 2.39:1 Scope (2976x1248), checking exact
+                     * 2x2 Bayer average + PDAF Blue-row skip on every decoded pixel! */
+                    for (unsigned variant=0; variant<4; ++variant) {
+                        bool hd = variant == 3;
+                        unsigned cols = hd ? 1920U : 2976U;
+                        unsigned rows = hd ? 1080U : variant == 0 ? 1248U : variant == 1 ? 1984U : 1674U;
+                        unsigned vstart = 32U + (3968U - 2*rows)/4;
+                        lantern_raw_rec_cfg_t c3k;
+                        memset(&c3k, 0, sizeof(c3k));
+                        c3k.codec_id   = S5RV_CODEC_S5R2_LL12;
+                        c3k.crop_id    = hd ? S5RV_CROP_1080P : variant == 0 ? S5RV_CROP_239 : variant == 1 ? S5RV_CROP_FULL : S5RV_CROP_16_9;
+                        c3k.rec_mode   = S5RV_REC_STREAM;
+                        c3k.tap_source = S5RV_TAP_SEN_3K;
+                        c3k.max_frames = 2U;
+                        lantern_raw_rec_result_t r3k;
+                        int rc3k = kern_raw_record(&c3k, &r3k, NULL, NULL);
+                        CHECK(rc3k == 0 && !r3k.stop_reason && r3k.frames_recorded == 2U &&
+                              r3k.width_px == cols && r3k.height_lines == rows,
+                              "6K->3K Oversampled (SEN_6K3K): record two LL12 frames to SD");
+                        if (rc3k == 0) {
+                            char cpath[512];
+                            snprintf(cpath, sizeof(cpath), "%s/%s", sd_dir, r3k.txt_path+1);
+                            for (char *q=cpath; *q; ++q) if (*q == '\\') *q = '/';
+                            char *txt = host_read_text(cpath);
+                            CHECK(txt && strstr(txt, "SEN_DMA_BITS=12") &&
+                                  strstr(txt, "SEN_BANKS=2") && strstr(txt, "SEN_STRIPES=0"),
+                                  "Oversampled RAW: packed DMA double buffering with unstriped encode");
+                            free(txt);
+                            const char *rel = r3k.clip_path;
+                            while (*rel == '\\' || *rel == '/') rel++;
+                            snprintf(cpath, sizeof(cpath), "%s/%s", sd_dir, rel);
+                            for (char *q = cpath; *q; q++) if (*q == '\\') *q = '/';
+                            FILE *cf = fopen(cpath, "rb");
+                            bool ok3k = (cf != NULL);
+                            if (cf) {
+                                s5rv_file_hdr_t fh3;
+                                s5rv_frame_hdr_t fr3;
+                                ok3k = (fread(&fh3, sizeof(fh3), 1, cf) == 1 &&
+                                        fh3.magic == S5RV_FILE_MAGIC &&
+                                        fh3.width == cols && fh3.height == rows &&
+                                        fh3.bits_in == 12U && fh3.p2m_ctl == 0x200 &&
+                                        fread(&fr3, sizeof(fr3), 1, cf) == 1 &&
+                                        fr3.magic == S5RV_FRAME_MAGIC);
+                                if (ok3k) {
+                                    uint8_t *pbuf = (uint8_t *)malloc(fr3.payload_bytes);
+                                    ok3k = (pbuf && fread(pbuf, 1, fr3.payload_bytes, cf) == fr3.payload_bytes &&
+                                            s5rv_codec_decode_ex(fh3.codec_id, fh3.flags, pbuf,
+                                                                 fr3.payload_bytes, pixels, cols, rows) == 0);
+                                    free(pbuf);
+                                }
+                                fclose(cf);
+                            }
+                            /* Verify exact 2x2 RGGB Bayer average + PDAF Blue-row skip across all pixels! */
+                            const unsigned abs_y0 = (vstart - 32U) * 2U;
+                            for (unsigned oy = 0; ok3k && oy < rows; oy++) {
+                                unsigned qy = oy >> 1;
+                                unsigned y_a = abs_y0 + qy * 4U + (oy & 1U);
+                                unsigned y_b = y_a + 2U;
+                                bool odd_y = (oy & 1U) != 0U;
+                                for (unsigned ox = 0; ox < cols; ox++) {
+                                    unsigned qx = ox >> 1;
+                                    unsigned x_a = (hd ? 1056U : 0U) + qx * 4U + (ox & 1U);
+                                    unsigned x_b = x_a + 2U;
+                                    unsigned a0 = host_sensor_sample(packed, x_a, y_a);
+                                    unsigned a1 = host_sensor_sample(packed, x_b, y_a);
+                                    unsigned b0 = host_sensor_sample(packed, x_a, y_b);
+                                    unsigned b1 = host_sensor_sample(packed, x_b, y_b);
+                                    unsigned exp12;
+                                    if (odd_y && (ox & 1U) && (y_a % 12U) == 5U)
+                                        exp12 = (b0 + b1 + 1U) >> 1;
+                                    else if (odd_y && (ox & 1U) && (y_b % 12U) == 5U)
+                                        exp12 = (a0 + a1 + 1U) >> 1;
+                                    else
+                                        exp12 = (a0 + a1 + b0 + b1 + 2U) >> 2;
+                                    if (pixels[oy * cols + ox] != exp12 * 16U) { ok3k = false; break; }
+                                }
+                            }
+                            CHECK(ok3k, "6K->3K Oversampled (SEN_6K3K): every output pixel matches exact 2x2 Bayer + PDAF-skip!");
+                        }
+                    }
+                }
+                kern_raw_host_packed_frame(NULL);
+                free(packed);
+            }
+
+            kern_raw_rec_init(NULL, 0, NULL, 0);
+        }
+        free(full); free(workspace); free(encoded); free(pixels);
+        kern_disp_plane_host_buffer(NULL);
+        lantern_kernel_teardown_common(false);
+    }
+
+    /* Exercise packet vs poll ordering independently of display and SD work. */
+    kern_input_init(boot_p0);
+    kern_input_set_toggle_mode(LTOGGLE_AFON_HOLD);
+    host_hal_advance_ms(0xffffffffU - kern_time_ms() - 230U);
+    bool holds_ok = true;
+    for (unsigned i = 0; i < 2048U; i++) {
+        const uint32_t af = 0x00400000U;
+        uint32_t duration = 499U + (i % 3U);
+        kern_input_host_banks(0, 0, af);
+        host_hal_advance_ms(duration);
+        if (i & 1U) kern_input_poll_hw();
+        if (i & 2U) kern_input_host_banks(0, 0, af);
+        unsigned hits = kern_input_take_toggle();
+        kern_input_set_toggle_mode(LTOGGLE_AFON_HOLD);
+        kern_input_host_banks(0, 0, 0);
+        host_hal_advance_ms(i % 37U);
+        kern_input_poll_hw();
+        hits += kern_input_take_toggle();
+        if (hits != (duration >= 500U)) holds_ok = false;
+        kern_input_flush();
+    }
+    CHECK(holds_ok, "Toggle: 2048 presses around 500 ms, repeats, delayed polls and clock wrap");
+    kern_input_set_toggle_mode(LTOGGLE_DISP_Q);
+    kern_input_host_banks(0x2040, 0, 0);
+    CHECK(kern_input_take_toggle(), "Toggle: immediate custom chord still works");
+    kern_input_host_banks(0x2040, 0, 0);
+    kern_input_host_banks(0, 0, 0);
+    CHECK(!kern_input_take_toggle(), "Toggle: chord repeat and release do not retrigger");
+    kern_input_shutdown(false);
+    kern_input_init(boot_p0 | LANTERN_PARAM_NO_NATIVE_KEY);
+    kern_os_set_visible(false);
+    CHECK(!kern_input_is_hooked() && kern_disp_get_backbuf()[240U * S5II_PORT2_WIN_W + 18U] == LCOL_TRANSP,
+          "Toggle: no ready dot when native input is disabled");
+    kern_input_shutdown(false);
 
     char rm_cmd[384];
     snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", sd_dir);

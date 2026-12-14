@@ -40,12 +40,14 @@ static bool     g_chord_latched    = false;
 static volatile bool g_home_chord  = false;
 static uint8_t  g_chord_mode       = LCHORD_BOTH;
 
-/* v1.0: Reliable customizable OS Toggle (default: Hold AF-ON 0.5s — dedicated thumb button!) */
-static uint8_t  g_toggle_mode        = LTOGGLE_AFON_HOLD;
-static uint32_t g_tog_press_start_ms = 0;
-static bool     g_tog_held           = false;
-static bool     g_tog_latched        = false;
-static volatile bool g_toggle_os     = false;
+/* One atomic snapshot across TSK4302 and the shell. High word = press time in ms.
+ * Only packets change DOWN. Polls can expire a hold, never synthesize an edge. */
+#define TOG_MODE    0xffULL
+#define TOG_DOWN    (1ULL << 8)
+#define TOG_FIRED   (1ULL << 9)
+#define TOG_PENDING (1ULL << 10)
+#define AFON_BIT    0x00400000U
+static uint64_t g_toggle = LTOGGLE_AFON_HOLD;
 
 void kern_input_set_chord_mode(uint8_t mode)
 {
@@ -55,11 +57,10 @@ void kern_input_set_chord_mode(uint8_t mode)
 
 void kern_input_set_toggle_mode(uint8_t mode)
 {
-    if (mode < LTOGGLE_COUNT) {
-        g_toggle_mode = mode;
-        g_tog_held    = false;
-        g_tog_latched = false;
-    }
+    if (mode >= LTOGGLE_COUNT) return;
+    /* Applying unrelated settings during a hold must not rearm the same press. */
+    if ((__atomic_load_n(&g_toggle, __ATOMIC_ACQUIRE) & TOG_MODE) != mode)
+        __atomic_store_n(&g_toggle, mode, __ATOMIC_RELEASE);
 }
 
 static void push_ev(lantern_btn_t btn, bool pressed, uint32_t now_ms)
@@ -76,7 +77,7 @@ static void push_ev(lantern_btn_t btn, bool pressed, uint32_t now_ms)
         return;
     }
     if (btn == LBTN_TOGGLE_OS && pressed) {
-        g_toggle_os = true;
+        __atomic_fetch_or(&g_toggle, TOG_PENDING, __ATOMIC_RELEASE);
         return;
     }
 
@@ -98,47 +99,47 @@ static void push_ev(lantern_btn_t btn, bool pressed, uint32_t now_ms)
 
 static volatile uint32_t g_bank_now[3];   /* latest k19 banks, written per packet */
 static uint32_t          g_prev_banks[3];
+static bool g_afon_blocked; /* packet producer only: which side saw the press */
 
-static bool toggle_active(uint32_t b0, uint32_t b2, uint32_t *hold_ms)
+static bool toggle_active(uint8_t mode, uint32_t b0, uint32_t b2, uint32_t *hold_ms)
 {
-    switch (g_toggle_mode) {
-        case LTOGGLE_AFON_HOLD: *hold_ms = 500U; return (b2 & 0x00400000U) != 0U;
+    switch (mode) {
+        case LTOGGLE_AFON_HOLD: *hold_ms = 500U; return (b2 & AFON_BIT) != 0U;
         case LTOGGLE_DISP_Q:    *hold_ms = 0U;   return (b0 & 0x00002040U) == 0x00002040U;
         case LTOGGLE_Q_HOLD:    *hold_ms = 600U; return (b0 & 0x00002000U) != 0U;
         case LTOGGLE_DISP_HOLD: *hold_ms = 600U; return (b0 & 0x00000040U) != 0U;
         case LTOGGLE_AFON_DISP: *hold_ms = 0U;
-            return ((b0 & 0x00000040U) != 0U) && ((b2 & 0x00400000U) != 0U);
+            return ((b0 & 0x00000040U) != 0U) && ((b2 & AFON_BIT) != 0U);
         case LTOGGLE_PLAY_HOLD: *hold_ms = 600U; return (b0 & 0x00000020U) != 0U;
         case LTOGGLE_SET_HOLD:  *hold_ms = 600U; return (b0 & 0x00000010U) != 0U;
         default:                *hold_ms = 0U;   return false;
     }
 }
 
-/* Runs on every k19 packet (in the button task) and on every main-loop poll. The press time
- * comes from the packet, so a hold is measured right even while the main loop is busy (SD
- * writes, a RAW take), and a hold that ended while it was busy still counts on release. */
-static void poll_toggle_hotkey(uint32_t b0, uint32_t b2, uint32_t now_ms)
+/* A release packet can complete a hold even if the shell was busy for its
+ * entire duration. A timer racing that release can only win once. */
+static void update_toggle(bool packet, uint32_t b0, uint32_t b2, uint32_t packet_ms)
 {
-    uint32_t hold_ms = 0;
-    bool active = toggle_active(b0, b2, &hold_ms);
-
-    if (!active) {
-        if (g_tog_held && !g_tog_latched && hold_ms > 0U &&
-            (now_ms - g_tog_press_start_ms) >= hold_ms)
-            g_toggle_os = true;
-        g_tog_held    = false;
-        g_tog_latched = false;
-        return;
-    }
-    if (g_tog_latched)
-        return;
-    if (!g_tog_held) {
-        g_tog_held           = true;
-        g_tog_press_start_ms = now_ms;
-    }
-    if (hold_ms == 0U || (now_ms - g_tog_press_start_ms) >= hold_ms) {
-        g_tog_latched = true;
-        g_toggle_os   = true;
+    uint64_t old = __atomic_load_n(&g_toggle, __ATOMIC_ACQUIRE);
+    for (;;) {
+        bool down = (old & TOG_DOWN) != 0;
+        if (!packet && (!down || (old & TOG_FIRED))) return;
+        uint32_t hold_ms;
+        bool active = toggle_active((uint8_t)old, b0, b2, &hold_ms);
+        if (!packet) active = down;
+        uint64_t next = old;
+        if (active && !down)
+            next = (old & (TOG_MODE | TOG_PENDING)) | TOG_DOWN | ((uint64_t)packet_ms << 32);
+        if ((next & TOG_DOWN) && !(next & TOG_FIRED)) {
+            /* Take the poll clock after loading the snapshot. Otherwise a newer
+             * press could appear almost 2^32 ms old via unsigned subtraction. */
+            uint32_t now = packet ? packet_ms : kern_time_ms();
+            if (now - (uint32_t)(next >> 32) >= hold_ms)
+                next |= TOG_FIRED | TOG_PENDING;
+        }
+        if (!active) next &= TOG_MODE | TOG_PENDING;
+        if (next == old || __atomic_compare_exchange_n(&g_toggle, &old, next, false,
+                                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
     }
 }
 
@@ -166,7 +167,7 @@ static void banks_note(const uint32_t cur[3], uint32_t now_ms)
     g_bank_now[0] = cur[0];
     g_bank_now[1] = cur[1];
     g_bank_now[2] = cur[2];
-    poll_toggle_hotkey(cur[0], cur[2], now_ms);
+    update_toggle(true, cur[0], cur[2], now_ms);
     if (g_learn_state != 0U)
         learn_note(cur);
 }
@@ -176,13 +177,16 @@ static void process_banks(uint32_t now_ms)
     uint32_t b0 = g_bank_now[0], b1 = g_bank_now[1], b2 = g_bank_now[2];
 
     /* Always evaluate the OS toggle (works both VISIBLE and HIDDEN) */
-    poll_toggle_hotkey(b0, b2, now_ms);
+    update_toggle(false, 0, 0, 0);
+    uint8_t mode = (uint8_t)__atomic_load_n(&g_toggle, __ATOMIC_ACQUIRE);
 
     bool rec_now = ((g_rec_bank == 0U ? b0 : g_rec_bank == 1U ? b1 : b2) & g_rec_mask) != 0U;
 
     /* When OS is hidden (Camera Passthrough Mode), do NOT queue camera presses into
      * Lightbulb OS's UI queue; just keep prev masks synced. */
     if (!kern_os_is_visible()) {
+        /* Do not carry a pending Q hold or Home chord into the resumed tool. */
+        g_q_held = g_chord_latched = g_home_chord = false;
         g_prev_banks[0] = b0; g_prev_banks[1] = b1; g_prev_banks[2] = b2;
         g_rec_prev = rec_now;
         return;
@@ -190,9 +194,9 @@ static void process_banks(uint32_t now_ms)
 
     /* Reserved Home chord #1: simultaneous DISP (0x40) + Q (0x2000) */
     bool allow_dispq = (g_chord_mode == LCHORD_BOTH || g_chord_mode == LCHORD_DISPQ_ONLY) &&
-                       (g_toggle_mode != LTOGGLE_DISP_Q);
+                       (mode != LTOGGLE_DISP_Q);
     bool allow_qhold = (g_chord_mode == LCHORD_BOTH || g_chord_mode == LCHORD_QHOLD_ONLY) &&
-                       (g_toggle_mode != LTOGGLE_Q_HOLD);
+                       (mode != LTOGGLE_Q_HOLD);
 
     bool disp_q = allow_dispq && ((b0 & 0x2040U) == 0x2040U);
     if (disp_q && !g_chord_latched) {
@@ -282,6 +286,7 @@ static void input_reset_shared(void)
 {
     for (int i = 0; i < 3; i++) { g_bank_now[i] = 0; g_prev_banks[i] = 0; }
     g_rec_prev = false;
+    g_afon_blocked = false;
     g_learn_state = 0U;
     g_census_on = 0U;
 }
@@ -351,6 +356,20 @@ uint32_t kern_input_census(lantern_input_census_t *out, uint32_t cap)
     return n;
 }
 
+/* Keep AF-ON routed to the same owner through release. Otherwise showing the
+ * menu mid-hold swallows the camera's release, and hiding leaks a held button.
+ * Other keys follow the current suppression policy immediately. */
+static uint32_t note_keys(const uint32_t cur[3], bool suppress, uint32_t now_ms)
+{
+    bool was_down = (g_bank_now[2] & AFON_BIT) != 0;
+    if (!was_down) g_afon_blocked = suppress;
+    uint32_t pass = suppress ? 0U : 0xffffffffU;
+    if (g_afon_blocked) pass &= ~AFON_BIT;
+    else pass |= AFON_BIT;
+    banks_note(cur, now_ms);
+    return pass;
+}
+
 #ifndef LANTERN_HOST_TEST
 
 typedef uint32_t (*tsk4302_prefilter_fn)(const uint32_t *msg);
@@ -370,19 +389,22 @@ static bool              g_btn_boot_armed = false;
 static uint32_t lantern_tsk4302_hook(const uint32_t *msg)
 {
     __atomic_fetch_add(&g_in_hook, 1, __ATOMIC_ACQ_REL);
+    bool suppress = false;
+    bool masked = false;
     bool is_k19 = false;
-    bool zeroed = false;
     volatile uint32_t *p = NULL;
     uint32_t saved[12];
 
     if (g_hook_active && msg) {
-        kern_broker_osal_poll_once();
-
         uint32_t src_tsk  = msg[1];
         uint32_t event_id = msg[2];
         uint64_t param    = *(const uint64_t *)(msg + 4);
         if (src_tsk == 0x0013U && event_id == 0x0011F001U &&
             param >= 0x100000000UL && param < 0x1E0000000UL && (param & 3UL) == 0) {
+            /* Capture before broker work, which can sleep for an SD write or display switch. */
+            is_k19 = true;
+            uint32_t packet_ms = kern_time_ms();
+            suppress = kern_input_get_suppress();
             p = (volatile uint32_t *)(uintptr_t)param;
             uint32_t b0_held = p[0], b0_press = p[1], b0_rel = p[3];
             uint32_t b1_held = p[4], b1_press = p[5], b1_rel = p[7];
@@ -395,52 +417,39 @@ static uint32_t lantern_tsk4302_hook(const uint32_t *msg)
             g_cam_b1_held = cur_b1;
             g_cam_b2_held = cur_b2;
             const uint32_t cur[3] = { cur_b0, cur_b1, cur_b2 };
-            banks_note(cur, kern_time_ms());
+            uint32_t keep2 = note_keys(cur, suppress, packet_ms);
             __asm__ volatile("dmb ishst" ::: "memory");
             __atomic_fetch_add(&g_k19_hits, 1, __ATOMIC_RELAXED);
-            is_k19 = true;
-
-            if (g_suppress_ui) {
-                /* Suppress UI button banks 0 (p[0..3]) & 2 (p[8..11]); bank 1 (p[4..7], dials and
-                 * switches) only loses the REC bit when REC was learned there. */
-                for (int i = 0; i < 4; i++) {
+            if (suppress || keep2 != 0xffffffffU) {
+                uint32_t keep1 = (suppress && g_rec_bank == 1U) ? ~g_rec_mask : 0xffffffffU;
+                for (int i = suppress ? 0 : 8; i < 12; i++) {
                     saved[i] = p[i];
-                    p[i] = 0;
-                }
-                uint32_t keep1 = (g_rec_bank == 1U) ? ~g_rec_mask : 0xFFFFFFFFU;
-                for (int i = 4; i < 8; i++) {
-                    saved[i] = p[i];
-                    p[i] = saved[i] & keep1;
-                }
-                for (int i = 8; i < 12; i++) {
-                    saved[i] = p[i];
-                    p[i] = 0;
+                    uint32_t mask = i < 4 ? 0U : i < 8 ? keep1 : keep2;
+                    if (mask != 0xffffffffU) p[i] = saved[i] & mask;
                 }
                 __asm__ volatile("dmb ishst" ::: "memory");
-                zeroed = true;
+                masked = true;
             }
-        } else if (g_census_on) {
-            census_note(src_tsk, event_id);
+        } else {
+            if (g_census_on) census_note(src_tsk, event_id);
+            kern_broker_osal_poll_once();
         }
     }
 
     tsk4302_prefilter_fn orig = (tsk4302_prefilter_fn)S5II_TSK4302_ORIG_IN_VA;
     uint32_t rc = orig(msg);
 
-    if (g_hook_active) {
-        /* Re-enforce GR1/GR2 suppression immediately after stock event dispatch
-         * so AF/focus-box events cannot flash yellow AF boxes onto the display! */
-        kern_broker_osal_enforce_gr1_fast();
-    }
-
-    if (zeroed) {
-        for (int i = 0; i < 12; i++)
+    if (masked) {
+        for (int i = suppress ? 0 : 8; i < 12; i++)
             p[i] = saved[i];
         __asm__ volatile("dmb ishst" ::: "memory");
         __atomic_fetch_add(&g_suppressed, 1, __ATOMIC_RELAXED);
     }
-    if (is_k19 && g_hook_active && g_suppress_ui)
-        rc = 1;
+    if (suppress) rc = 1;
+    if (g_hook_active) {
+        if (is_k19) kern_broker_osal_poll_once();
+        kern_broker_osal_enforce_gr1_fast();
+    }
 
     __atomic_fetch_sub(&g_in_hook, 1, __ATOMIC_ACQ_REL);
     return rc;
@@ -456,9 +465,7 @@ void kern_input_init(uint64_t param0)
     g_q_held           = false;
     g_chord_latched    = false;
     g_home_chord       = false;
-    g_toggle_os        = false;
-    g_tog_held         = false;
-    g_tog_latched      = false;
+    __atomic_store_n(&g_toggle, LTOGGLE_AFON_HOLD, __ATOMIC_RELEASE);
     g_hooked           = false;
 
     if (param0 & LANTERN_PARAM_NO_NATIVE_KEY) {
@@ -596,10 +603,8 @@ void kern_input_init(uint64_t param0)
     g_held_mask     = 0;
     g_home_chord    = false;
     g_chord_latched = false;
-    g_toggle_os     = false;
-    g_tog_held      = false;
-    g_tog_latched   = false;
-    g_host_hooked   = true;
+    __atomic_store_n(&g_toggle, LTOGGLE_AFON_HOLD, __ATOMIC_RELEASE);
+    g_host_hooked   = (param0 & LANTERN_PARAM_NO_NATIVE_KEY) == 0;
     g_host_btn_boot = false;
     input_reset_shared();
     g_host_suppress = (param0 & LANTERN_PARAM_NO_SUPPRESS) ? false : true;
@@ -608,13 +613,13 @@ void kern_input_init(uint64_t param0)
 void kern_input_shutdown(bool is_bg_task) { (void)is_bg_task; g_host_hooked = false; g_host_btn_boot = false; }
 void kern_input_install_btn_boot_hook(void) { g_host_btn_boot = false; }
 bool kern_input_btn_boot_hook_armed(void) { return g_host_btn_boot; }
-void kern_input_poll_hw(void) { process_banks(kern_time_ms()); }
+void kern_input_poll_hw(void) { if (g_host_hooked) process_banks(kern_time_ms()); }
 
 /* Host tests: what the TSK4302 hook would see in one k19 packet. */
-void kern_input_host_banks(uint32_t b0, uint32_t b1, uint32_t b2)
+uint32_t kern_input_host_banks(uint32_t b0, uint32_t b1, uint32_t b2)
 {
     const uint32_t cur[3] = { b0, b1, b2 };
-    banks_note(cur, kern_time_ms());
+    return g_host_hooked ? note_keys(cur, g_host_suppress, kern_time_ms()) : 0xffffffffU;
 }
 bool kern_input_is_hooked(void) { return g_host_hooked; }
 void kern_input_set_suppress(bool suppress) { g_host_suppress = suppress; }
@@ -648,5 +653,13 @@ void kern_input_flush(void)
 
 bool kern_input_home_chord_triggered(void) { return g_home_chord; }
 void kern_input_clear_home_chord(void)     { g_home_chord = false; }
-bool kern_input_toggle_triggered(void)     { return g_toggle_os; }
-void kern_input_clear_toggle(void)         { g_toggle_os = false; }
+bool kern_input_toggle_triggered(void)
+{
+    return (__atomic_load_n(&g_toggle, __ATOMIC_ACQUIRE) & TOG_PENDING) != 0;
+}
+
+bool kern_input_take_toggle(void)
+{
+    if (!kern_input_toggle_triggered()) return false;
+    return (__atomic_fetch_and(&g_toggle, ~TOG_PENDING, __ATOMIC_ACQ_REL) & TOG_PENDING) != 0;
+}

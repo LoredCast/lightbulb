@@ -53,7 +53,7 @@ static lantern_raw_tap_result_t    g_raw_tap;
 static lantern_raw_fmt_result_t    g_raw_fmt;
 static char         g_last_export_path[64];
 static char         g_msg[96];
-static uint8_t      g_msg_col      = LCOL_CYAN;
+static uint8_t      g_msg_col      = LCOL_OFFWHITE;
 static char         g_summary[64]  = "PWCH-BASELINE ready";
 /* Memory snapshot (ISO probe): the ISO the camera is set to, as an index in s5r2_iso_steps. */
 static uint32_t     g_msnap_iso    = 11U;  /* 640 */
@@ -169,13 +169,13 @@ static void wb_memsnap_progress_cb(size_t done, size_t total, void *ctx)
     if (!g_svc || (last && *last == pct)) return;
     if (last) *last = pct;
     const lantern_theme_t *th = g_svc->get_theme();
-    g_svc->disp_fill_rect(16, 96, 688, 30, th->panel_bg);
-    g_svc->disp_draw_rect(16, 96, 688, 30, th->accent);
-    g_svc->disp_fill_rect(18, 98, (int)((pct * 684U) / 100U), 26, th->sel_bg);
+    g_svc->disp_fill_rect(20, 96, 680, 28, th->panel_bg);
+    g_svc->disp_draw_rect(20, 96, 680, 28, th->border);
+    g_svc->disp_fill_rect(22, 98, (int)((pct * 676U) / 100U), 24, th->sel_bg);
     char line[64];
-    snprintf(line, sizeof(line), "MEMORY SNAPSHOT ISO %u: %u%% (KEEP STILL)",
+    snprintf(line, sizeof(line), "Memory Snapshot ISO %u: %u%% (keep still)",
              (unsigned)s5r2_iso_steps[g_msnap_iso], (unsigned)pct);
-    g_svc->disp_draw_text_ex(26, 103, line, th->fg, LCOL_TRANSP, 1, 2);
+    g_svc->disp_ui_text(30, 100, line, LCOL_WHITE, LUI_FONT_SM);
     g_svc->disp_commit();
 }
 
@@ -340,82 +340,108 @@ static void wb_render(void)
 
     g_svc->disp_clear(th->bg);
 
-    /* Header */
-    g_svc->disp_fill_rect(0, 0, 720, 46, th->header_bg);
-    g_svc->disp_fill_rect(0, 46, 720, 2, th->accent);
-    g_svc->disp_draw_text_ex(16, 8, "WORKBENCH : PWCH & RAW LAB", th->fg, LCOL_TRANSP, 2, 2);
-
-    /* Tab bar (4 tabs across 720 px, bold 16x16) */
-    const char *tabs[4] = { "1:FLOW", "2:DIFF", "3:DATA", "4:RAW" };
-    for (int i = 0; i < 4; i++) {
-        bool act = ((int)g_tab == i);
-        int tx = 16 + i * 174;
-        g_svc->disp_fill_rect(tx, 54, 166, 36, act ? th->sel_bg : th->card_bg);
-        g_svc->disp_draw_rect(tx, 54, 166, 36, act ? th->sel_border : th->border);
-        g_svc->disp_draw_text_ex(tx + 18, 64, tabs[i],
-                                 act ? th->sel_fg : th->fg, LCOL_TRANSP, 2, 2);
+    /* Minimal Pitch-Black Header (y=0..48) */
+    g_svc->disp_fill_rect(0, 0, 720, 48, th->header_bg);
+    g_svc->disp_fill_rect(0, 48, 720, 1, th->border);
+    g_svc->disp_ui_text(24, 12, "WORKBENCH", LCOL_WHITE, LUI_FONT_LG);
+    {
+        char ds[32];
+        snprintf(ds, sizeof(ds), "Snaps: %u",
+                 g_svc->dataset_count ? (unsigned)g_svc->dataset_count() : 0U);
+        g_svc->disp_ui_text_right(696, 15, ds, th->fg_dim, LUI_FONT_SM);
     }
 
-    /* Status message bar */
-    g_svc->disp_fill_rect(16, 96, 688, 30, th->panel_bg);
-    g_svc->disp_draw_rect(16, 96, 688, 30, g_msg_col);
-    g_svc->disp_draw_text_ex(26, 103, g_msg[0] ? g_msg : "Select an action below",
-                             g_msg_col, LCOL_TRANSP, 1, 2);
+    /* Monochrome Underlined Tabs (y=49..90) */
+    g_svc->disp_fill_rect(0, 90, 720, 1, th->border);
+    {
+        static const char *const tabs[4] = { "FLOW", "DIFF", "DATASETS", "RAW LAB" };
+        int tx = 24;
+        for (int i = 0; i < 4; i++) {
+            bool act = ((int)g_tab == i);
+            int tw = g_svc->disp_ui_measure(tabs[i], LUI_FONT_SM);
+            g_svc->disp_ui_text(tx, 60, tabs[i], act ? LCOL_WHITE : th->fg_dim, LUI_FONT_SM);
+            if (act) g_svc->disp_fill_rect(tx, 87, tw, 3, th->accent);
+            tx += tw + 34;
+        }
+    }
+
+    /* Clean Single-Line Status Notice (y=98..120) */
+    if (g_msg[0]) {
+        g_svc->disp_ui_text(24, 98, g_msg, g_msg_col, LUI_FONT_SM);
+    } else {
+        g_svc->disp_ui_text(24, 98, "Select an action below", th->fg_dim, LUI_FONT_SM);
+    }
 
     if (g_tab == WB_TAB_WORKFLOW) {
-        char msnap[48];
-        snprintf(msnap, sizeof(msnap), "5. MEMORY SNAPSHOT @ ISO < %u >",
-                 (unsigned)s5r2_iso_steps[g_msnap_iso]);
-        const char *items[WB_ITEMS] = {
-            "1. BASELINE REGSNAP",
-            "2. FOLLOW-UP REGSNAP",
-            "3. INSPECT DIFF",
-            "4. EXPORT DIFF TO SD",
-            msnap,
-            "6. BACK TO HOME",
+        char msnap_val[24];
+        snprintf(msnap_val, sizeof(msnap_val), "ISO %u", (unsigned)s5r2_iso_steps[g_msnap_iso]);
+        static const char *const items[WB_ITEMS] = {
+            "Baseline Register Snapshot",
+            "Follow-Up Register Snapshot",
+            "Inspect Register Diff",
+            "Export Diff to SD",
+            "Memory Snapshot",
+            "Home Menu",
         };
         for (int i = 0; i < WB_ITEMS; i++) {
             bool sel = (g_menu_sel == i);
-            int y = 134 + i * 40;
-            g_svc->disp_fill_rect(20, y, 680, 36, sel ? th->sel_bg : th->card_bg);
-            g_svc->disp_draw_rect(20, y, 680, 36, sel ? th->sel_border : th->border);
-            g_svc->disp_draw_text_ex(34, y + 10, items[i],
-                                     sel ? th->sel_fg : th->fg, LCOL_TRANSP, 2, 2);
+            int y = 128 + i * 44;
+            int row_h = 40;
+            if (sel) {
+                g_svc->disp_fill_rect(20, y, 680, row_h, th->sel_bg);
+                g_svc->disp_draw_rect(20, y, 680, row_h, th->sel_border);
+                g_svc->disp_ui_icon(32, y + (row_h - 10) / 2, LUI_ICON_PTR, LCOL_WHITE);
+            }
+            uint8_t lcol = sel ? th->sel_fg : th->fg;
+            g_svc->disp_ui_text(52, y + (row_h - 24) / 2, items[i], lcol, LUI_FONT_LG);
+            if (i == 0 && g_base_snap_id) {
+                char b[16];
+                snprintf(b, sizeof(b), "#%u", (unsigned)g_base_snap_id);
+                g_svc->disp_ui_text_right(684, y + (row_h - 19) / 2, b, th->ok, LUI_FONT_SM);
+            } else if (i == 1 && g_foll_snap_id) {
+                char b[16];
+                snprintf(b, sizeof(b), "#%u", (unsigned)g_foll_snap_id);
+                g_svc->disp_ui_text_right(684, y + (row_h - 19) / 2, b, th->ok, LUI_FONT_SM);
+            } else if (i == 2 && g_have_diff) {
+                char b[24];
+                snprintf(b, sizeof(b), "%u changed", (unsigned)g_diff.changed_count);
+                g_svc->disp_ui_text_right(684, y + (row_h - 19) / 2, b, th->ok, LUI_FONT_SM);
+            } else if (i == 4) {
+                g_svc->disp_ui_text_right(684, y + (row_h - 19) / 2, msnap_val, lcol, LUI_FONT_SM);
+            }
         }
 
-        char s1[64];
+        char s1[68];
         if (g_menu_sel == 4)
-            snprintf(s1, sizeof(s1), "L/R: CAMERA ISO  SET: SNAPSHOT (%u)", (unsigned)g_msnap_count);
+            snprintf(s1, sizeof(s1), "Left/Right: ISO label   SET: Save snapshot (%u saved)", (unsigned)g_msnap_count);
         else
-            snprintf(s1, sizeof(s1), "BASE:#%u  FOLL:#%u  DS:%u",
+            snprintf(s1, sizeof(s1), "Baseline: #%u   Follow-up: #%u   Datasets: %u",
                      (unsigned)g_base_snap_id, (unsigned)g_foll_snap_id,
                      g_svc->dataset_count ? (unsigned)g_svc->dataset_count() : 0U);
-        g_svc->disp_fill_rect(20, 380, 680, 44, th->panel_bg);
-        g_svc->disp_draw_rect(20, 380, 680, 44, th->border);
-        g_svc->disp_draw_text_ex(32, 394, s1, th->accent, LCOL_TRANSP, 2, 2);
+        g_svc->disp_ui_text(24, 402, s1, th->fg_dim, LUI_FONT_SM);
 
     } else if (g_tab == WB_TAB_DIFF) {
         size_t nregs = 0;
         const lantern_reg_desc_t *tbl = g_svc->capture_reg_table ? g_svc->capture_reg_table(&nregs) : NULL;
         if (!g_have_diff || !tbl) {
-            g_svc->disp_draw_text_ex(28, 148, "No diff yet. Capture Baseline + Follow-up first.",
-                                     th->warn, LCOL_TRANSP, 1, 2);
+            g_svc->disp_ui_text(24, 146, "No diff yet. Capture Baseline and Follow-up first.",
+                                th->fg_dim, LUI_FONT_SM);
         } else {
-            const char *fnames[3] = { "ALL", "CHANGED", "MISSING" };
+            const char *fnames[3] = { "All", "Changed", "Missing" };
             char hdr[96];
-            snprintf(hdr, sizeof(hdr), "%s | CHG=%u MISS=%u | FILTER [PLAY]: %s",
+            snprintf(hdr, sizeof(hdr), "%s   Changed: %u   Missing: %u   Filter (PLAY): %s",
                      g_diff.quality == LANTERN_CAP_COMPLETE ? "COMPLETE" :
                      (g_diff.quality == LANTERN_CAP_PARTIAL ? "PARTIAL" : "INVALID"),
                      (unsigned)g_diff.changed_count, (unsigned)g_diff.missing_count,
                      fnames[g_filter]);
             uint8_t hcol = g_diff.quality == LANTERN_CAP_COMPLETE ? th->ok :
                            (g_diff.quality == LANTERN_CAP_PARTIAL ? th->warn : th->err);
-            g_svc->disp_draw_text_ex(20, 128, hdr, hcol, LCOL_TRANSP, 1, 2);
-            g_svc->disp_draw_text_ex(20, 152, "GRP    NAME           BASE        FOLLOW      STATE",
-                                     th->accent, LCOL_TRANSP, 1, 2);
+            g_svc->disp_ui_text(24, 126, hdr, hcol, LUI_FONT_SM);
+            g_svc->disp_draw_text_ex(24, 152, "GRP    NAME           BASE        FOLLOW      STATE",
+                                     LCOL_WHITE, LCOL_TRANSP, 1, 2);
 
             int row_h   = (sy_row == 2) ? 20 : 14;
-            int max_vis = (sy_row == 2) ? 12 : 18;
+            int max_vis = (sy_row == 2) ? 12 : 17;
             int shown = 0, skipped = 0;
             for (uint8_t i = 0; i < g_diff.reg_count && i < nregs; i++) {
                 uint8_t k = g_diff.kind[i];
@@ -447,14 +473,14 @@ static void wb_render(void)
 
                 snprintf(line, sizeof(line), "%-6s %-14s %-10s  %-10s  %s",
                          tbl[i].group, tbl[i].name, bstr, fstr, st);
-                g_svc->disp_draw_text_ex(20, 176 + shown * row_h, line, col, LCOL_TRANSP, 1, sy_row);
+                g_svc->disp_draw_text_ex(24, 176 + shown * row_h, line, col, LCOL_TRANSP, 1, sy_row);
                 shown++;
             }
         }
     } else if (g_tab == WB_TAB_DATASETS) {
         uint32_t n = g_svc->dataset_count ? g_svc->dataset_count() : 0;
-        g_svc->disp_draw_text_ex(20, 130, "ID  JOB  LABEL         UPTIME_MS  QUALITY   MISS",
-                                 th->accent, LCOL_TRANSP, 1, 2);
+        g_svc->disp_draw_text_ex(24, 132, "ID  JOB  LABEL         UPTIME_MS  QUALITY   MISS",
+                                 LCOL_WHITE, LCOL_TRANSP, 1, 2);
         int row_h   = (sy_row == 2) ? 22 : 16;
         int max_vis = (sy_row == 2) ? 11 : 16;
         for (uint32_t i = 0; i < n && (int)i < max_vis; i++) {
@@ -467,134 +493,141 @@ static void wb_render(void)
                      (unsigned)s->id, (unsigned)s->job_id, s->label,
                      (unsigned)s->uptime_ms, q, (unsigned)s->missing_count);
             uint8_t col = (s->quality == LANTERN_CAP_COMPLETE) ? th->ok : th->warn;
-            g_svc->disp_draw_text_ex(20, 158 + (int)i * row_h, line, col, LCOL_TRANSP, 1, sy_row);
+            g_svc->disp_draw_text_ex(24, 160 + (int)i * row_h, line, col, LCOL_TRANSP, 1, sy_row);
         }
     } else if (g_show_sd_card) {
-        /* User-friendly SD Card Speed Test Live Progress & Verdict Screen */
+        /* Clean Monochrome SD Card Speed Test Progress & Verdict */
         uint32_t best = g_sd_bench.mbps_x10;
-        const char *grade_title = g_sd_running ? "MEASURING SD CARD WRITE SPEED..." :
-                                  (best >= 1050U) ? "CARD OK: EXCELLENT (PRO V90+)" :
-                                  (best >= 500U)  ? "CARD OK: GREAT (FAST V60+)" :
-                                  (best >= 320U)  ? "CARD OK: GOOD (V30 READY)" :
-                                  (best >= 200U)  ? "CARD FAIR: BASIC SPEED" :
-                                                    "CARD TOO SLOW FOR STREAMING";
-        const char *grade_sub = g_sd_running ? "Writing 4 test passes (64K / 256K / 1M / 4M) - do not eject" :
-                                (best >= 1050U) ? "Ready for continuous 2K & 3K RAW video!" :
-                                (best >= 500U)  ? "Ready for 2K Open Gate Lossless 24p + 3K Burst!" :
-                                (best >= 320U)  ? "Ready for 2K RAW Continuous + 3K Open Gate DDR Burst!" :
-                                (best >= 200U)  ? "OK for 2K 2.39:1 RAW Continuous & DDR Burst mode." :
-                                                  "Use DDR BURST mode or upgrade to a V30/V60 SD card.";
+        const char *grade_title = g_sd_running ? "Measuring SD Card Speed..." :
+                                  (best >= 1050U) ? "Excellent (V90+)" :
+                                  (best >= 500U)  ? "Great (V60+)" :
+                                  (best >= 320U)  ? "Good (V30 Ready)" :
+                                  (best >= 200U)  ? "Fair (Basic Speed)" :
+                                                    "Too Slow for Streaming";
         uint8_t gcol = g_sd_running ? th->warn :
                        (best >= 320U ? th->ok : (best >= 200U ? th->warn : th->err));
 
-        g_svc->disp_fill_rect(20, 126, 680, 62, th->card_bg);
-        g_svc->disp_draw_rect(20, 126, 680, 62, gcol);
-        g_svc->disp_draw_text_ex(32, 134, grade_title, gcol, LCOL_TRANSP, 1, 2);
-        g_svc->disp_draw_text_ex(32, 160, grade_sub, th->fg, LCOL_TRANSP, 1, 2);
-
-        /* Progress / Speed Bars for 64K, 256K, 1M, 4M (scale: 0..100 MB/s -> 0..420 px) */
-        static const char *const k_lbls[4] = { "64K ", "256K", "1M  ", "4M  " };
-        g_svc->disp_fill_rect(20, 194, 680, 108, th->panel_bg);
-        g_svc->disp_draw_rect(20, 194, 680, 108, th->border);
-        for (uint32_t i = 0; i < 4U; i++) {
-            int y = 202 + (int)i * 24;
-            uint32_t m10 = g_sd_bench.sweep_mbps_x10[i];
-            int bar_w = (int)((m10 * 420U) / 1000U);
-            if (bar_w > 420) bar_w = 420;
-            if (m10 > 0U && bar_w < 8) bar_w = 8;
-            uint8_t bcol = (m10 >= 320U) ? th->ok : ((m10 >= 200U) ? th->warn : th->accent);
-
-            g_svc->disp_draw_text_ex(32, y + 2, k_lbls[i], th->fg, LCOL_TRANSP, 1, 2);
-            g_svc->disp_fill_rect(96, y + 2, 420, 16, th->bg);
-            g_svc->disp_draw_rect(96, y + 2, 420, 16, th->border);
-            if (bar_w > 0) g_svc->disp_fill_rect(97, y + 3, bar_w - 2 > 0 ? bar_w - 2 : 1, 14, bcol);
-
-            char vtxt[24];
-            if (g_sd_running && i == g_sd_prog_pass) {
-                snprintf(vtxt, sizeof(vtxt), "testing...");
-            } else if (m10 > 0U) {
-                snprintf(vtxt, sizeof(vtxt), "%3u.%u MB/s", (unsigned)(m10 / 10U), (unsigned)(m10 % 10U));
-            } else {
-                snprintf(vtxt, sizeof(vtxt), "  --.- MB/s");
-            }
-            g_svc->disp_draw_text_ex(530, y + 2, vtxt, m10 > 0U ? bcol : th->fg_dim, LCOL_TRANSP, 1, 2);
+        g_svc->disp_ui_text(24, 126, grade_title, gcol, LUI_FONT_LG);
+        if (!g_sd_running) {
+            char sp[24];
+            snprintf(sp, sizeof(sp), "%u.%u MB/s", (unsigned)(best / 10U), (unsigned)(best % 10U));
+            g_svc->disp_ui_text_right(696, 126, sp, LCOL_WHITE, LUI_FONT_LG);
         }
 
-        /* Plain-English "What Your Card Can Record" Compatibility Checklist */
-        g_svc->disp_fill_rect(20, 308, 680, 118, th->panel_bg);
-        g_svc->disp_draw_rect(20, 308, 680, 118, th->border);
-        g_svc->disp_draw_text_ex(32, 314, "WHAT YOUR CARD CAN RECORD (saved to \\DATA\\SDBENCH.TXT):",
-                                 th->accent, LCOL_TRANSP, 1, 2);
+        static const char *const k_lbls[4] = { "64 KB", "256 KB", "1 MB", "4 MB" };
+        for (uint32_t i = 0; i < 4U; i++) {
+            int y = 164 + (int)i * 32;
+            uint32_t m10 = g_sd_bench.sweep_mbps_x10[i];
+            int bar_w = (int)((m10 * 380U) / 1000U);
+            if (bar_w > 380) bar_w = 380;
+            if (m10 > 0U && bar_w < 6) bar_w = 6;
+            uint8_t bcol = (m10 >= 320U) ? th->ok : ((m10 >= 200U) ? th->warn : LCOL_WHITE);
 
+            g_svc->disp_ui_text(24, y, k_lbls[i], th->fg, LUI_FONT_SM);
+            g_svc->disp_fill_rect(112, y + 4, 380, 12, th->panel_bg);
+            g_svc->disp_draw_rect(112, y + 4, 380, 12, th->border);
+            if (bar_w > 0) g_svc->disp_fill_rect(113, y + 5, bar_w > 2 ? bar_w - 2 : 1, 10, bcol);
+
+            char vtxt[24];
+            if (g_sd_running && i == g_sd_prog_pass) snprintf(vtxt, sizeof(vtxt), "Testing...");
+            else if (m10 > 0U) snprintf(vtxt, sizeof(vtxt), "%u.%u MB/s", (unsigned)(m10 / 10U), (unsigned)(m10 % 10U));
+            else snprintf(vtxt, sizeof(vtxt), "--.- MB/s");
+            g_svc->disp_ui_text_right(696, y, vtxt, m10 > 0U ? bcol : th->fg_dim, LUI_FONT_SM);
+        }
+
+        g_svc->disp_fill_rect(24, 300, 672, 1, th->border);
         const char *m_names[4] = {
-            "3K 2.39:1 S5RAW 2 24p (~28 MB/s)",
-            "3K 2.39:1 12-bit lossless 24p (~33 MB/s)",
-            "3K Open Gate S5RAW 2 24p (~42 MB/s)",
-            "3K Open Gate 12-bit lossless 24p (~53 MB/s)",
+            "3K 2.39:1 S5R2 (~28 MB/s)",
+            "3K 2.39:1 Lossless (~33 MB/s)",
+            "3K Open Gate S5R2 (~42 MB/s)",
+            "3K Open Gate Lossless (~53 MB/s)",
         };
         const uint32_t m_need[4] = { 280U, 330U, 420U, 530U };
         for (int i = 0; i < 4; i++) {
-            int y = 338 + i * 21;
+            int y = 310 + i * 28;
             bool ok = (!g_sd_running && best >= m_need[i]);
-            const char *tag = g_sd_running ? "[ ... ]" : (ok ? "[ OK  ]" : "[BURST]");
-            uint8_t tcol = g_sd_running ? th->fg_dim : (ok ? th->ok : th->warn);
-            char row[88];
-            snprintf(row, sizeof(row), "%s  %s", tag, m_names[i]);
-            g_svc->disp_draw_text_ex(32, y, row, tcol, LCOL_TRANSP, 1, 2);
+            g_svc->disp_ui_text(24, y, m_names[i], ok ? th->fg : th->fg_dim, LUI_FONT_SM);
+            g_svc->disp_ui_text_right(696, y, g_sd_running ? "..." : (ok ? "READY" : "BURST"),
+                                      g_sd_running ? th->fg_dim : (ok ? th->ok : th->warn), LUI_FONT_SM);
         }
     } else {
-        /* Tab 3: RAW research probes (recording is in Direct RAW Video) */
-        const char *ritems[WB_RAW_ITEMS] = {
-            "1. Test SRO0 P2M 12-bit Packed -> \\DATA\\RAWFMT.TXT",
-            "2. 1-Frame Parallel Tap -> \\DATA\\RAWTEST.BIN (Gate G2)",
-            "3. SD Write Bench / HW Probe  [SET=Bench  PLAY=Probe]",
+        /* Tab 3: RAW research probes */
+        static const char *const ritems[WB_RAW_ITEMS] = {
+            "12-Bit Packing Probe",
+            "1-Frame Parallel Tap",
+            "SD Write Benchmark",
+        };
+        static const char *const rvals[WB_RAW_ITEMS] = {
+            "RAWFMT.TXT",
+            "RAWTEST.BIN",
+            "SET Bench / PLAY Probe",
         };
         for (int i = 0; i < WB_RAW_ITEMS; i++) {
             bool sel = (g_raw_sel == i);
-            int y = 126 + i * 32;
-            g_svc->disp_fill_rect(20, y, 680, 29, sel ? th->sel_bg : th->card_bg);
-            g_svc->disp_draw_rect(20, y, 680, 29, sel ? th->sel_border : th->border);
-            g_svc->disp_draw_text_ex(30, y + 6, ritems[i], sel ? th->sel_fg : th->fg, LCOL_TRANSP, 1, 2);
+            int y = 132 + i * 50;
+            int row_h = 44;
+            if (sel) {
+                g_svc->disp_fill_rect(20, y, 680, row_h, th->sel_bg);
+                g_svc->disp_draw_rect(20, y, 680, row_h, th->sel_border);
+                g_svc->disp_ui_icon(32, y + (row_h - 10) / 2, LUI_ICON_PTR, LCOL_WHITE);
+            }
+            uint8_t lcol = sel ? th->sel_fg : th->fg;
+            g_svc->disp_ui_text(52, y + (row_h - 24) / 2, ritems[i], lcol, LUI_FONT_LG);
+            g_svc->disp_ui_text_right(684, y + (row_h - 19) / 2, rvals[i], sel ? th->fg : th->fg_dim, LUI_FONT_SM);
         }
 
-        g_svc->disp_fill_rect(20, 322, 680, 104, th->panel_bg);
-        g_svc->disp_draw_rect(20, 322, 680, 104, th->border);
+        g_svc->disp_fill_rect(24, 298, 672, 1, th->border);
 
         char l1[96], l2[96], l3[96];
-        snprintf(l1, sizeof(l1), "RECORD  : Home > Direct RAW Video (S5RAW 2, 12-bit lossless)");
+        snprintf(l1, sizeof(l1), "Record RAW clips from Home > Direct RAW Video");
         if (g_have_fmt) {
-            snprintf(l2, sizeof(l2), "FMT TEST: %s", g_raw_fmt.detail);
+            snprintf(l2, sizeof(l2), "Pack Probe: %s", g_raw_fmt.detail);
         } else if (g_have_bench) {
-            snprintf(l2, sizeof(l2), "G3 BENCH: Best %u.%uMB/s @%uK (64K:%u.%u 1M:%u.%u 4M:%u.%u)",
+            snprintf(l2, sizeof(l2), "SD Bench: %u.%u MB/s @ %uK (64K:%u.%u 1M:%u.%u 4M:%u.%u)",
                      (unsigned)(g_sd_bench.mbps_x10 / 10U), (unsigned)(g_sd_bench.mbps_x10 % 10U),
                      (unsigned)g_sd_bench.best_chunk_kib,
                      (unsigned)(g_sd_bench.sweep_mbps_x10[0] / 10U), (unsigned)(g_sd_bench.sweep_mbps_x10[0] % 10U),
                      (unsigned)(g_sd_bench.sweep_mbps_x10[2] / 10U), (unsigned)(g_sd_bench.sweep_mbps_x10[2] % 10U),
                      (unsigned)(g_sd_bench.sweep_mbps_x10[3] / 10U), (unsigned)(g_sd_bench.sweep_mbps_x10[3] % 10U));
         } else {
-            snprintf(l2, sizeof(l2), "FMT TEST: Run #1 to verify hw 12-bit packed SRO0_P2MCTL -> RAWFMT.TXT");
+            snprintf(l2, sizeof(l2), "Pack Probe verifies hardware 12-bit packed SRO0_P2MCTL");
         }
         if (g_have_tap) {
-            snprintf(l3, sizeof(l3), "G2 TAP  : %s", g_raw_tap.detail);
+            snprintf(l3, sizeof(l3), "1-Frame Tap: %s", g_raw_tap.detail);
         } else if (g_have_raw) {
-            snprintf(l3, sizeof(l3), "G1 PROBE: SEN=%u SRO=%u B2B=%u first=%s",
+            snprintf(l3, sizeof(l3), "HW Probe: SEN=%u  SRO=%u  B2B=%u  first=%s",
                      (unsigned)g_raw_sum.sen_active_cnt, (unsigned)g_raw_sum.sro_active_cnt,
                      (unsigned)g_raw_sum.b2b_active_cnt,
                      g_raw_sum.first_active_name[0] ? g_raw_sum.first_active_name : "INLINE");
         } else {
-            snprintf(l3, sizeof(l3), "OUTPUTS : \\DATA\\RAWFMT.TXT, RAWTEST.BIN, SDBENCH.TXT, RAWPROBE.TXT");
+            snprintf(l3, sizeof(l3), "Outputs saved under \\DATA\\ on SD card");
         }
-        g_svc->disp_draw_text_ex(30, 332, l1, th->accent, LCOL_TRANSP, 1, 2);
-        g_svc->disp_draw_text_ex(30, 362, l2, g_have_fmt ? th->ok : th->fg_dim, LCOL_TRANSP, 1, 2);
-        g_svc->disp_draw_text_ex(30, 392, l3, (g_have_tap && g_raw_tap.captured) ? th->ok : th->fg_dim, LCOL_TRANSP, 1, 2);
+        g_svc->disp_ui_text(24, 314, l1, LCOL_WHITE, LUI_FONT_SM);
+        g_svc->disp_ui_text(24, 346, l2, g_have_fmt ? th->ok : th->fg_dim, LUI_FONT_SM);
+        g_svc->disp_ui_text(24, 378, l3, (g_have_tap && g_raw_tap.captured) ? th->ok : th->fg_dim, LUI_FONT_SM);
     }
 
-    /* Footer */
-    g_svc->disp_fill_rect(0, 434, 720, 46, th->header_bg);
-    g_svc->disp_fill_rect(0, 434, 720, 2, th->border);
-    g_svc->disp_draw_text_ex(18, 449,
-        "L/R:Tab U/D:Sel SET:Run Q:Home",
-        th->fg_dim, LCOL_TRANSP, 2, 2);
+    /* Minimal Monochrome Footer (y=432..480) */
+    g_svc->disp_fill_rect(0, 432, 720, 48, th->header_bg);
+    g_svc->disp_fill_rect(0, 432, 720, 1, th->border);
+    {
+        int x = 24, ty = 446;
+        g_svc->disp_ui_icon(x, ty + 4, LUI_ICON_LEFT, th->fg); x += 8;
+        g_svc->disp_ui_text(x, ty, "/", th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure("/", LUI_FONT_SM) + 2;
+        g_svc->disp_ui_icon(x, ty + 4, LUI_ICON_RIGHT, th->fg); x += 12;
+        g_svc->disp_ui_text(x, ty, "Tab", th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure("Tab", LUI_FONT_SM) + 20;
+
+        g_svc->disp_ui_icon(x, ty + 6, LUI_ICON_UP, th->fg); x += 11;
+        g_svc->disp_ui_text(x, ty, "/", th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure("/", LUI_FONT_SM) + 2;
+        g_svc->disp_ui_icon(x, ty + 6, LUI_ICON_DOWN, th->fg); x += 15;
+        g_svc->disp_ui_text(x, ty, "Select", th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure("Select", LUI_FONT_SM) + 20;
+
+        g_svc->disp_ui_text(x, ty, "SET", th->fg, LUI_FONT_SM); x += g_svc->disp_ui_measure("SET", LUI_FONT_SM) + 7;
+        g_svc->disp_ui_text(x, ty, "Run", th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure("Run", LUI_FONT_SM) + 20;
+
+        g_svc->disp_ui_text(x, ty, "Q", th->fg, LUI_FONT_SM); x += g_svc->disp_ui_measure("Q", LUI_FONT_SM) + 7;
+        g_svc->disp_ui_text(x, ty, "Home", th->fg_dim, LUI_FONT_SM);
+    }
 
     g_svc->disp_commit();
 }

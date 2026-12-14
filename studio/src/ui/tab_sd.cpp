@@ -37,6 +37,7 @@ void App::draw_card_row(const SdCard& c) {
   bool badge_below = narrow_;
   float h = (badge_below ? 92 : 66) * sc;
   if (ImGui::InvisibleButton("row", {w, h})) {
+    if (!sel) logc3_saved_on_.clear();
     sel_card_ = c.vol.mount.string();
     last_deploy_.reset();
     ejected_label_.clear();
@@ -340,6 +341,36 @@ void App::tab_sd() {
     EndCard();
   }
 #endif
+  if (c && ejected_label_.empty() && !c->vol.folder_only && !c->vol.stale_driver_pid &&
+      !c->vol.read_only && !settings_.demo_mode && !deploying) {
+    const auto root = c->vol.mount;
+    VSpace(8);
+    BeginCard("##logc3");
+    Title("LogC3 in My Photo Style");
+    TextWrappedDim("Save the V-Log to LogC3 / AWG3 conversion at EI 800. The LUT is baked into video. "
+                   "Assign LogC3 / AWG3 manually in post.");
+    VSpace(4);
+    if (SecondaryButton("Save LUT to card", {0, 42 * sc}, !busy(), "Busy")) {
+      logc3_saved_on_.clear();
+      jobs_.submit("Saving VLOGC3.cube", [this, root](JobContext& ctx) -> Status {
+        auto result = save_logc3_lut(root);
+        if (!result) return result;
+        ctx.post([this, root] { logc3_saved_on_ = root.string(); });
+        log_ok("Verified VLOGC3.cube on " + root.string());
+        return {};
+      }, false, true);
+    }
+    if (logc3_saved_on_ == root.string()) {
+      TextColored(col::Ok, "VLOGC3.cube verified");
+      TextWrappedDim("1. Eject the card. In the camera's LUT Library, import VLOGC3.cube.");
+      TextWrappedDim("2. In Photo Style, use a spare My Photo Style slot. Choose V-Log and apply "
+                     "only VLOGC3 at 100%% opacity.");
+      TextWrappedDim("3. Save the slot as LogC3. Check it in Lightbulb Settings > LogC3 Style.");
+      TextWrappedDim("Select the saved slot from the camera's Photo Style menu. "
+                     "The conversion uses the camera's custom LUT feature.");
+    }
+    EndCard();
+  }
   draw_tool_out();
   VSpace(8);
 
@@ -424,6 +455,8 @@ void App::tab_sd() {
                             newest.name.c_str(), newest.width, newest.height,
                             static_cast<unsigned>(newest.frame_count), newest.codec_name.c_str(),
                             newest.fps_measured);
+      } else if (clip_it == card_raw_clips_.end()) {
+        TextDim("Checking for RAW clips...");
       } else {
         TextDim("No Direct RAW clips on this card yet.");
       }

@@ -2,7 +2,7 @@
 
 The program that runs on the camera, the USB tools, and the research reports for the Panasonic DC-S5M2 (`MC8223`, firmware 3.7).
 
-Current stage: B25, Lightbulb OS v1.8. It has 23 patches and 31 extra recording modes, and blocks writes to the settings the camera can save permanently. It records RAW video to the SD card: 12-bit lossless S5RAW 2 ([spec](docs/raw/S5RAW2_SPECS.md)), 3K 2.39:1 at 24p. The menu starts in the Monochrome theme.
+Current stage: B25, Lightbulb OS v1.8. It has 23 patches and 31 extra recording modes, and blocks writes to the settings the camera can save permanently. It records RAW video to the SD card or a USB-C SSD: 12-bit lossless S5RAW 2 ([spec](docs/raw/S5RAW2_SPECS.md)), 3K 2.39:1 at 24p on the card and full 3:2 3K Open Gate at 24p on the SSD. *SSD Recording* also sends the camera's own movies to the SSD ([SSD notes](docs/raw/SLOT2_SSD.md)). The menu starts in the Monochrome theme, with the new proportional UI font.
 
 ![Lightbulb OS home menu](docs/screenshots/home.png)
 
@@ -13,7 +13,7 @@ For the overall status, start with the [main README](../README.md). The research
 | Path | Contents |
 | :--- | :--- |
 | `kernel/` | The core of Lightbulb OS: tasks, display, input, scanner, measuring tools, patches (`kern_patches.c`), recording modes (`kern_modes.c`) |
-| `modules/` | Modules it can load: RAW video, Doom, inspector, settings, workbench, display probe, scanner |
+| `modules/` | Modules it can load: RAW video, SSD recording, Doom, inspector, settings, workbench, display probe, scanner |
 | `include/` | Headers and the service table |
 | `runtime/` | AArch64 start code (`crt0`) and `lantern_libc` |
 | `shell/` | Home screen |
@@ -44,7 +44,7 @@ python3 s5ii_os/tools/fb2png.py s5ii_os/include/s5ii_clut_opaque.h /tmp/fb/*.raw
 python3 s5ii_os/tools/fb2png.py --bg frame.jpg s5ii_os/include/s5ii_clut_opaque.h /tmp/fb/raw_live.raw  # live view picture behind
 ```
 
-The `tour_*` screens (home, tools, patch tabs, settings) are only drawn when `LB_FB_DUMP_DIR` is set.
+The `tour_*` screens (home, tools, extras, patch tabs, settings, SSD Recording) are only drawn when `LB_FB_DUMP_DIR` is set. `raw_live.jpg` has a frame from a RAW clip behind it (`--bg`).
 
 The Makefile expects Doom in `../doom/s5ii_doom`, `../doom/generic/doomgeneric` and `../doom/freedoom1.wad`.
 

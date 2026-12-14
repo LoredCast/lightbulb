@@ -14,7 +14,7 @@
  * ============================================================================ */
 
 #define LANTERN_SVC_ABI_MAJOR   0U
-#define LANTERN_SVC_ABI_MINOR   9U
+#define LANTERN_SVC_ABI_MINOR   14U
 
 #define LANTERN_SVC_DISP        (1U << 0)
 #define LANTERN_SVC_INPUT       (1U << 1)
@@ -184,6 +184,8 @@ typedef struct {
     /* The camera's REC button as a k19 bank bit, learned in Settings > REC Button */
     uint8_t  rec_bank;                /* 0..2 */
     uint32_t rec_mask;                /* one bit; 0x800 in bank 0 until learned */
+    uint8_t  stable_display;          /* 1 = Lightbulb on display plane 0x15 (kern_disp_plane.c) */
+    uint8_t  raw_tap;                 /* s5rv_tap_t: 0=BINNED (SRO0), 1=1x1 FULL (SEN) */
 } lantern_settings_t;
 
 #define LRAW_ISO_CAMERA 0xFFU         /* lantern_raw_rec_cfg_t.iso_model: read the camera's ISO */
@@ -277,6 +279,62 @@ typedef struct {
     uint64_t shadow_addr[4];
     uint64_t committed[4][2]; /* first 16 bytes of the committed descriptor */
 } lantern_disp_probe_t;
+
+/* Stable display: Lightbulb's picture on display plane 0x15 (see kern_disp_plane.c). */
+typedef enum {
+    LPLANE_OFF      = 0,  /* Lightbulb draws in the stock GR0 buffers */
+    LPLANE_STARTING = 1,
+    LPLANE_ON       = 2,  /* plane 0x15 shows Lightbulb's private buffers, GR0 is hidden */
+    LPLANE_LOSING   = 3,  /* giving the screen back to GR0 after the firmware took the plane */
+    LPLANE_LOST     = 4,  /* stopped by itself; stays off until switched off and on again */
+    LPLANE_FAILED   = 5,  /* could not start (stop_reason / last_rc say why) */
+} lantern_plane_state_t;
+
+typedef enum {
+    LPLANE_WHY_NONE      = 0,
+    LPLANE_WHY_FIRMWARE  = 1,  /* a firmware function did not match FW 3.7 */
+    LPLANE_WHY_OUTPUT    = 2,  /* the picture goes to an output other than the LCD */
+    LPLANE_WHY_DESC      = 3,  /* the firmware refused or changed the plane descriptor */
+    LPLANE_WHY_VOTE      = 4,  /* another vote slot keeps plane 0x15 off */
+    LPLANE_WHY_BUSY      = 5,  /* the own GR0 experiment is on */
+    LPLANE_WHY_TIMEOUT   = 6,  /* the firmware context did not answer */
+    LPLANE_WHY_TAKEN     = 7,  /* the firmware put its own image on plane 0x15 */
+    LPLANE_WHY_VOTES_CHG = 8,  /* the layer votes kept changing back */
+    LPLANE_WHY_HOST      = 9,  /* host build: no display */
+    LPLANE_WHY_MODE      = 10, /* the LCD's graphics layer could not be switched to the plane, or was switched back */
+} lantern_plane_why_t;
+
+typedef struct {
+    uint8_t  requested;       /* stable display wanted */
+    uint8_t  state;           /* lantern_plane_state_t */
+    uint8_t  stop_reason;     /* lantern_plane_why_t */
+    int8_t   front;           /* buffer on screen, -1 none */
+    int32_t  last_rc;         /* last firmware return code that was not 0 */
+    uint32_t flips;           /* buffers put on screen */
+    uint32_t recasts;         /* votes put back after the firmware changed them */
+    uint32_t waits;           /* commits that waited for a buffer to leave the screen */
+    uint32_t deferred;        /* commits left for the next tick (no buffer free in time) */
+    uint32_t render_us;       /* last frame conversion */
+    uint32_t hide_patched;    /* stock slot 9 writes patched to keep the plane bit (2 = both) */
+    uint8_t  votes[20];       /* layer votes of the LCD now */
+    uint8_t  and_vote;        /* their AND */
+    uint8_t  saved[4];        /* slots 9, 16, 18, 19 before the start */
+    uint8_t  variant;         /* test variant: bit 0 alpha inverted, bit 1 video off */
+    uint8_t  pad[2];
+    uint32_t layer_mask;      /* requested layer mask of the LCD pipe */
+    uint64_t desc_addr;       /* plane 0x15 descriptor address in the firmware table */
+    uint32_t desc_plane, desc_pitch, desc_w, desc_h;
+    uint64_t buf_addr[3];     /* our buffers as handed to the firmware */
+    /* what the checks found (shown by Display Probe, so a fall-back can be read off the screen) */
+    uint32_t bad_slots;       /* bit per vote slot ever found blocking GR2 (bit 19: slot 19 changed) */
+    uint8_t  bad_vals[20];    /* the value each of those slots had when found */
+    uint32_t desc_shared;     /* checks that found another plane (0xF..0x11) in the shared table entry */
+    uint32_t lost_ms;         /* uptime when the plane let go */
+    uint8_t  lost_votes[20];  /* the LCD's votes at that moment */
+    uint8_t  lost_and;
+    uint32_t lost_plane;      /* the table entry at that moment */
+    uint64_t lost_addr;
+} lantern_disp_plane_status_t;
 
 /* A TSK4302 message kind seen while learning the REC button (not a k19 button packet). */
 typedef struct {
@@ -496,7 +554,9 @@ typedef struct {
                                   * S5R2 up its noise ladder, legacy LOG9/8 -> 7 -> 6) */
     uint8_t  iso_model;          /* ISO as an S5RAW 2 noise model id (s5r2_iso_model_of), 0 = not set,
                                   * LRAW_ISO_CAMERA = read the camera's ISO when recording starts */
-    uint8_t  _pad_cfg[5];
+    uint8_t  usb_ssd; /* Per-session STREAM destination, never persisted. */
+    uint8_t  tap_source; /* s5rv_tap_t: 0=SRO0 binned tap, 1=SEN 1x1 full readout tap */
+    uint8_t  _pad_cfg[3];
 } lantern_raw_rec_cfg_t;
 
 typedef struct {
@@ -637,6 +697,21 @@ typedef struct {
     uint8_t     _pad[3];
 } lantern_health_t;
 
+/* Stock My Photo Style registration in the currently selected settings bank.
+ * A match describes the saved routing only. It cannot certify LUT contents. */
+typedef struct {
+    uint16_t matching, needs_base, stacked;  /* bit 0 = My Photo Style 1 */
+    uint8_t imported, selected;             /* selected = 1..10, or 0 */
+} lantern_logc_style_t;
+
+typedef struct {
+    lantern_logc_style_t saved;
+    uint16_t full, eligible; /* single matching layer at 100%, patchable slot */
+    uint8_t patched, alternate, loaded;
+    uint8_t internal_on, meta_on, vlog_active, isp_loaded;
+    uint32_t isp_hits;       /* number of matching stock LUT cache loads */
+} lantern_logc_menu_t;
+
 typedef struct lantern_svc_table {
     uint16_t abi_major;      /* A1: LANTERN_SVC_ABI_MAJOR (0) */
     uint16_t abi_minor;      /* A1: LANTERN_SVC_ABI_MINOR (4) */
@@ -737,6 +812,40 @@ typedef struct lantern_svc_table {
     int      (*disp_probe)(lantern_disp_probe_t *out);
     int      (*disp_own_set)(bool on);
     void     (*disp_probe_log)(void);
+
+    /* LANTERN_SVC_DISP, ABI 0.10/0.11: stable display on plane 0x15 (variant: 0.11) */
+    int      (*disp_plane_set)(bool on);
+    void     (*disp_plane_status)(lantern_disp_plane_status_t *out);
+    int      (*disp_plane_variant)(int v);   /* v < 0 reads it */
+
+    /* LANTERN_SVC_SETTINGS, ABI 0.12. Read-only stock Photo Style check. */
+    bool     (*logc_style)(lantern_logc_style_t *out);
+    /* ABI 0.13. Slot 1..10 enables a session label. Zero restores it. */
+    bool     (*logc_menu)(lantern_logc_menu_t *out);
+    bool     (*logc_patch)(unsigned slot);
+    /* ABI 0.14. Session-only replacement of stock Sample LUT3. */
+    bool     (*logc_internal)(bool enable);
+    /* ABI 0.14. Sequential SEN pair diagnostic -> SENPAIRS.TXT and SENxx.BIN */
+    int      (*capture_raw_tap_1x1_1frame)(lantern_raw_tap_result_t *out);
+    /* LANTERN_SVC_DISP: Studio proportional bitmap typography & pixel icons */
+    int      (*disp_ui_measure)(const char *s, uint8_t font_id);
+    void     (*disp_ui_text)(int x, int y, const char *s, uint8_t fg, uint8_t font_id);
+    void     (*disp_ui_text_right)(int rx, int y, const char *s, uint8_t fg, uint8_t font_id);
+    void     (*disp_ui_icon)(int x, int y, uint8_t icon_id, uint8_t fg);
 } lantern_svc_table_t;
+
+/* Studio proportional UI font & crisp pixel icon IDs */
+#define LUI_FONT_LG     0U  /* 20px Inter SemiBold: headers & spacious menu rows */
+#define LUI_FONT_SM     1U  /* 16px Inter Medium: compact RAW rows, tabs, sub-bars, footers */
+
+#define LUI_ICON_PTR    0U  /* ► 6x10 active selection pointer */
+#define LUI_ICON_DOT    1U  /* ● 8x8 recording status dot */
+#define LUI_ICON_WARN   2U  /* ⚠ 13x12 amber warning triangle */
+#define LUI_ICON_EXIT   3U  /* ↳ 14x14 door-exit icon */
+#define LUI_ICON_LEFT   4U  /* ◀ 6x9 left arrow */
+#define LUI_ICON_RIGHT  5U  /* ▶ 6x9 right arrow */
+#define LUI_ICON_UP     6U  /* ▲ 9x6 up arrow */
+#define LUI_ICON_DOWN   7U  /* ▼ 9x6 down arrow */
+#define LUI_ICON_BULLET 8U  /* • 4x4 mid-dot separator */
 
 #endif /* LANTERN_SVC_H */

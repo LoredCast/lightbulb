@@ -126,6 +126,7 @@ typedef enum {
     BROK_OP_FILE_CLOSE_ALL = 14,
     BROK_OP_AUDREC_START   = 15,
     BROK_OP_AUDREC_STOP    = 16,
+    BROK_OP_READ_AT        = 17,
 } broker_op_t;
 
 typedef struct {
@@ -262,7 +263,21 @@ static inline bool disp_pipe_shows_hud(uint32_t pipe)
 {
     volatile uint32_t *req_masks = (volatile uint32_t *)S5II_DISP_REQ_MASKS_VA;
     uint32_t m = req_masks[pipe];
-    return (m & 0x0CU) != 0x0CU && (m & S5II_DISP_MASK_HUD_OVERLAY) != 0U;
+    uint32_t hud = kern_disp_plane_owns(pipe) ? S5II_DISP_MASK_GR1 : S5II_DISP_MASK_HUD_OVERLAY;
+    return (m & 0x0CU) != 0x0CU && (m & hud) != 0U;
+}
+
+/* Slot 19 vote while GR1/GR2 are hidden; Lightbulb's stable display turns it into
+ * "GR2 on, GR0 off" on the display it owns. */
+static inline uint8_t gr1_vote_want(uint32_t d)
+{
+    return kern_disp_plane_slot19(d, S5II_DISP_VOTE_HIDE_GR1_GR2);
+}
+
+uint8_t kern_broker_gr1_slot19_base(void)
+{
+    return __atomic_load_n(&g_gr1_by_vote, __ATOMIC_ACQUIRE) ? S5II_DISP_VOTE_HIDE_GR1_GR2
+                                                             : S5II_DISP_VOTE_ALLOW_ALL;
 }
 
 static int osal_do_hide_gr1_impl(bool quiet)
@@ -277,8 +292,9 @@ static int osal_do_hide_gr1_impl(bool quiet)
         disp_layer_vote_fn vote = (disp_layer_vote_fn)S5II_DISP_LAYER_VOTE_VA;
         bool recast = __atomic_load_n(&g_gr1_by_vote, __ATOMIC_ACQUIRE) != 0U;
         for (uint32_t d = 0; d < S5II_DISP_LAYER_DISPLAYS; d++) {
-            if (disp_our_vote(d) == S5II_DISP_VOTE_HIDE_GR1_GR2) continue;
-            uint32_t rc = vote(d, S5II_DISP_LAYER_VOTE_SLOT, S5II_DISP_VOTE_HIDE_GR1_GR2, NULL);
+            uint8_t want = gr1_vote_want(d);
+            if (disp_our_vote(d) == want) continue;
+            uint32_t rc = vote(d, S5II_DISP_LAYER_VOTE_SLOT, want, NULL);
             if (rc != 0U) any_err = -1;
             if (recast && g_vote_recasts++ < 8U)
                 lantern_log_printf("DISP: slot %u vote on disp%u was overwritten, recast rc=%u\n",
@@ -337,7 +353,7 @@ static bool gr1_needs_rehide(void)
 {
     if (__atomic_load_n(&g_gr1_by_vote, __ATOMIC_ACQUIRE)) {
         for (uint32_t d = 0; d < S5II_DISP_LAYER_DISPLAYS; d++)
-            if (disp_our_vote(d) != S5II_DISP_VOTE_HIDE_GR1_GR2) return true;
+            if (disp_our_vote(d) != gr1_vote_want(d)) return true;
     }
     for (uint32_t pipe = 0; pipe < 4U; pipe++)
         if (disp_pipe_shows_hud(pipe)) return true;
@@ -379,7 +395,8 @@ static int osal_do_restore_gr1(void)
              * own state wants now (never a stale saved mask). */
             disp_layer_vote_fn vote = (disp_layer_vote_fn)S5II_DISP_LAYER_VOTE_VA;
             for (uint32_t d = 0; d < S5II_DISP_LAYER_DISPLAYS; d++) {
-                uint32_t rc = vote(d, S5II_DISP_LAYER_VOTE_SLOT, S5II_DISP_VOTE_ALLOW_ALL, NULL);
+                uint32_t rc = vote(d, S5II_DISP_LAYER_VOTE_SLOT,
+                                   kern_disp_plane_slot19(d, S5II_DISP_VOTE_ALLOW_ALL), NULL);
                 if (rc != 0U) any_err = -1;
                 lantern_log_printf("DISP: vote release disp%u rc=%u\n", (unsigned)d, (unsigned)rc);
             }
@@ -388,6 +405,30 @@ static int osal_do_restore_gr1(void)
         }
     }
     return any_err;
+}
+
+/* Reopen each chunk so the camera can finalize or rename a growing
+ * movie between polls. Never fall back to another directory or write
+ * to the card. Only the broker task calls the native file service. */
+static int osal_read_at(const char *path, uint64_t off, void *dst, size_t cap, volatile size_t *out)
+{
+    *out = 0;
+    uint64_t vol = *(volatile uint64_t *)S5II_DFS_VOL_TBL, fh = 0;
+    if (!vol) return -19;
+    uint16_t rc = ((dfs_open_fn)S5II_DFS_OPEN_VA)(vol, &fh, path, 0, 2, NULL);
+    if (rc) return -(int)rc;
+    if (off) rc = ((dfs_seek_fn)S5II_DFS_SEEK_VA)(fh, (int64_t)off, 0, 0, NULL);
+    uint32_t got = 0;
+    if (!rc) {
+        lantern_dc_cvac_range((uintptr_t)dst, cap);
+        rc = ((dfs_read_fn)S5II_DFS_READ_VA)(fh, dst, (uint32_t)cap, &got, 0, NULL);
+        lantern_dc_ivac_range((uintptr_t)dst, cap);
+    }
+    uint16_t close_rc = ((dfs_close_fn)S5II_DFS_CLOSE_VA)(fh, NULL);
+    if (close_rc || got > cap) return -5;
+    if (rc && !got) return -(int)rc;
+    *out = got;
+    return 0;
 }
 
 static int osal_do_file_read(const char *path, void *dst, size_t max_bytes, volatile size_t *out_bytes)
@@ -993,6 +1034,9 @@ void kern_broker_osal_poll_once(void)
                                      __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
         return;
 
+    /* Stable display: start/stop, put a posted frame on screen, check the plane */
+    kern_disp_plane_osal_service();
+
     /* Rate-limited direct AF-box/GR1 enforcement before checking g_brok_req */
     kern_broker_osal_enforce_gr1_fast();
 
@@ -1042,6 +1086,10 @@ void kern_broker_osal_poll_once(void)
             break;
         case BROK_OP_FILE_CLOSE:
             rc = osal_do_file_close(g_brok_req.fd);
+            break;
+        case BROK_OP_READ_AT:
+            rc = osal_read_at(g_brok_req.path, g_brok_req.offset, g_brok_req.buf,
+                              g_brok_req.len, &g_brok_req.out_len);
             break;
         case BROK_OP_FILE_HAS_SIZE:
             rc = osal_do_file_has_size(g_brok_req.path, g_brok_req.offset, &g_brok_req.exists_ok);
@@ -1113,6 +1161,7 @@ static int submit_broker_req_prog(broker_op_t op, lantern_progress_cb_t prog_cb,
             if (kern_os_is_visible() && !kern_disp_is_game_owner()) {
                 kern_disp_anti_clear_tick();
             }
+            kern_disp_plane_tick(kern_disp_get_backbuf());
         }
         if (now >= stall_dl || now >= hard_dl) {
             __atomic_store_n(&g_brok_req.pending, 0U, __ATOMIC_RELEASE);
@@ -1128,6 +1177,13 @@ static int submit_broker_req_prog(broker_op_t op, lantern_progress_cb_t prog_cb,
 static int submit_broker_req(broker_op_t op)
 {
     return submit_broker_req_prog(op, NULL, NULL);
+}
+
+/* Runs the OSAL-side work now when no OSAL loop does it on its own (as submit_broker_req does). */
+void kern_broker_osal_kick(void)
+{
+    if (!__atomic_load_n(&g_osal_loop_active, __ATOMIC_ACQUIRE))
+        kern_broker_osal_poll_once();
 }
 
 void kern_broker_set_osal_loop_active(bool active)
@@ -1179,6 +1235,20 @@ void kern_broker_disp_keep_gr1_hidden(void)
         (void)submit_broker_req(BROK_OP_HIDE_GR1);
 }
 bool kern_broker_is_gr1_hidden(void)   { return __atomic_load_n(&g_gr1_hidden, __ATOMIC_ACQUIRE) != 0; }
+
+int kern_broker_read_at(const char *path, uint64_t off, void *dst, size_t cap, size_t *got)
+{
+    if (!path || !got || !dst || ((uintptr_t)dst & 63) || !cap ||
+        cap > 1048576 || off > INT64_MAX || strlen(path) >= sizeof(g_brok_req.path)) return -22;
+    strcpy(g_brok_req.path, path);
+    g_brok_req.offset = off;
+    g_brok_req.buf = dst;
+    g_brok_req.len = cap;
+    g_brok_req.out_len = 0;
+    int rc = submit_broker_req(BROK_OP_READ_AT);
+    *got = g_brok_req.out_len;
+    return rc;
+}
 
 int kern_broker_file_read_prog(const char *path, void *dst, size_t max_bytes, size_t *out_bytes,
                                lantern_progress_cb_t cb, void *ctx)
@@ -1463,6 +1533,13 @@ int  kern_broker_disp_hide_gr1(void)    { g_host_gr1_hidden = true;  return 0; }
 int  kern_broker_disp_restore_gr1(void) { g_host_gr1_hidden = false; return 0; }
 void kern_broker_disp_keep_gr1_hidden(void) {}
 bool kern_broker_is_gr1_hidden(void)    { return g_host_gr1_hidden; }
+uint8_t kern_broker_gr1_slot19_base(void) { return g_host_gr1_hidden ? S5II_DISP_VOTE_HIDE_GR1_GR2 : S5II_DISP_VOTE_ALLOW_ALL; }
+void kern_broker_osal_kick(void)        { kern_disp_plane_osal_service(); }
+
+int kern_broker_read_at(const char *path, uint64_t off, void *dst, size_t cap, size_t *got)
+{
+    return host_hal_read_at(path, off, dst, cap, got);
+}
 
 int kern_broker_file_read_prog(const char *path, void *dst, size_t max_bytes, size_t *out_bytes,
                                lantern_progress_cb_t cb, void *ctx)

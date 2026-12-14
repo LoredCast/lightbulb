@@ -56,7 +56,7 @@ NOTES = {
     "sensor_xpan_48p": "Only the sensor readout changes, for comparing.",
     "3k_scope_hfr": "Tested at 119.88p: full 2880x1152 picture at about 150 Mbps, and it plays back cleanly on the camera. On a computer it needs hardware decoding: VLC without it falls behind and smears. 100p not tested yet.",
     "3k_ultra_hfr": "Same fix as 3K CinemaScope. Not tested yet.",
-    "3k_scope_hfr_3p": "Tested at 119.88p: full 2880x1152 picture at about 150 Mbps, spread over 3 encoder pipes like stock 4K 60p, so each pipe has more time per frame than in 3K CinemaScope. On a computer it needs hardware decoding: VLC without it falls behind and smears. 100p not tested yet.",
+    "3k_scope_hfr_3p": "Full 2880x1152 picture at 200 Mbps over 3 encoder pipes like stock 4K 60p, with relaxed Gaia rate-control ceilings (50M/70M like stock 100p) and 4K 60p QP recovery steps to prevent whip-pan smearing. 100p not tested yet.",
     "6k_xpan_24p": "24p sensor timing was missing and is added now.",
     "6k_xpan_48p": "The picture is 12% too tall: the camera squeezes a 2.70:1 sensor area into the 2.40:1 file. The 2.40:1 crop and full width 8:3 modes fix that.",
     "6k_xpan240_48p": "Tested at 48p (3840x1600 and 4096x1728): true 2.40:1 proportions from 5536x2304 / 5456x2304 (~93% sensor width). Live view looks stretched; the recording is not.",
@@ -65,7 +65,7 @@ NOTES = {
     "6k_xpan83_60p": "Full sensor width (5952x2232) recorded as 3840x1440 (8:3, 2.67:1). Untested at 50/60p: 59.94p reads as many pixels per second as the old XPan 60p, which stopped after a few seconds; try 50p first.",
     "3k_og_24p": "24p sensor timing was missing and is added now.",
     "alli_fhd_200": "Tested at 23.98p, 29.97p and 59.94p: clean picture. Broken at 50p and 25p (50 Hz): the file plays but the picture is green noise. 48p not tested.",
-    "alli_4k_400": "Tested at 25p: 412 to 417 Mbps, decodes cleanly.",
+    "alli_4k_400": "Tested at 25p: about 400 Mbps video (~415 Mbps with audio), decodes cleanly.",
     "alli_c4k_400": "29.97p was recorded once in an early test, with another method.",
     "alli_fhd_hfr": "Uses the stock Full HD 100/120p sensor mode.",
     "alli_4k_600": "Tested at 59.94p: about 600 Mbps, every frame there, decodes cleanly. About 75 MB/s: recorded 110 s on a V60 card, V90 is safer.",
@@ -128,12 +128,17 @@ def describe(m, dump, recs):
         desc, text = ENTRY[q]
         w, h = (now.get(desc + o, dump.read(desc + o, 4)) for o in (4, 8))
         label = ""
-        for a in range(text, text + 96, 2):
+        for a in range(text, text + 48, 2):
             c = now.get(a, dump.read(a, 2))
             if not c:
                 break
             label += chr(c)
+        else:
+            raise ValueError(f"{q:#x}: missing recording quality terminator")
         r = recs[q]
+        fps = r["fps_label"].split("p")[0] + "p"
+        if not label.startswith(f"{w}x{h}(") or not label.endswith(f"),{fps}"):
+            raise ValueError(f"{q:#x}: {label!r} disagrees with {w}x{h} {fps}")
         # 4:2:0 10-bit MOV is H.265 on this camera, 4:2:2 LongGOP is H.264
         codec = "H.265" if r["chroma_prof_label"] == "420" else "H.264"
         assert r["f1_name"] == "mov" and r["w6_gop"] in ("1", "2") and r["bitdepth_label"] == "10bit"
@@ -248,6 +253,18 @@ def catalog_id(cells, modes):
     return h
 
 
+def output_badges(m):
+    """Output raster and frame rates, independent of sensor and donor QID."""
+    entries = m["entries"]
+    sizes = list(dict.fromkeys(x["size"] for x in entries))
+    fps = sorted({x["fps"].rstrip("p") for x in entries}, key=float)
+    rate = (fps[0] if len(fps) == 1 else f"{fps[0]}-{fps[-1]}") + "p"
+    # A group can expose several different files. Keep each width visible.
+    raster = sizes[0] if len(sizes) == 1 else "/".join(x.split("x")[0] for x in sizes)
+    assert len(raster) <= 14 and len(rate) <= 14, (raster, rate)
+    return raster, rate
+
+
 def one_line(m):
     """What fits in the 63 characters under the camera menu."""
     e = m["entries"]
@@ -302,7 +319,8 @@ def os_header(cells, modes):
         if len(name) > 31:
             name = name.replace(" (12-bit sensor)", ", 12-bit").replace("4K, C4K, 3.3K", "all sizes").replace("Full HD", "FHD")
         assert len(name) <= 31 and len(m["id"]) <= 23, name
-        L.append(f'    {{ "{m["id"]}", "{name}", "{one_line(m)}",')
+        raster, rate = output_badges(m)
+        L.append(f'    {{ "{m["id"]}", "{name}", "{one_line(m)}", "{raster}", "{rate}",')
         L.append(f'      {st}, {len(m["ops"])}, {qn}, {{ {", ".join(map(str, rows))} }}, {int(m["tested"])}, {sn}, {len(m["swaps"])} }},')
         qn += sum(rows)
         sn += len(m["swaps"])

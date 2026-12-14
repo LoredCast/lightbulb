@@ -18,6 +18,7 @@ typedef struct {
     char     id[24];
     char     name[32];
     char     desc[64];
+    char     raster[15], fps[15];
     uint16_t op_start, op_count;
     uint16_t qid_start;
     uint8_t  rows[KMODES_TABLES];

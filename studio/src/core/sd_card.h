@@ -61,6 +61,9 @@ Result<DeployReport> deploy_bulb(const std::filesystem::path& src, const std::fi
 Status write_file_safely(const std::filesystem::path& dst, std::span<const unsigned char> bytes,
                          const std::string& backup_name);
 
+// Save an independent Real Time LUT to the selected card without changing the OS.
+Status save_logc3_lut(const std::filesystem::path& sd_root);
+
 struct LogFile {
   std::filesystem::path path;
   std::string name;

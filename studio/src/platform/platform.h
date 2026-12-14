@@ -46,9 +46,8 @@ std::vector<Volume> list_candidate_volumes();
 // Best-effort auto-mount of newly inserted unmounted removable FAT/exFAT cards (Linux).
 // A card is mounted once per insertion: unmounted by the user (or by Studio's Eject) it stays
 // unmounted until it is taken out and put back, unless user_asked (the Rescan button).
-// Skips `skip_device` (e.g. a card the user just ejected) unless empty, and never mounts a
-// card while a stale driver still has it open (Volume::stale_driver_pid).
-void try_mount_unmounted_cards(const std::string& skip_device = {}, bool user_asked = false);
+// Never mounts a card while a stale driver still has it open (Volume::stale_driver_pid).
+void try_mount_unmounted_cards(bool user_asked = false);
 
 // Linux: the oldest FUSE card driver (mount.exfat, ntfs-3g, ...) still running for `device`
 // beyond the number of its live mounts, i.e. left over from before the card was pulled out.

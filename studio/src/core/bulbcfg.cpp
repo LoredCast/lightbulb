@@ -17,6 +17,30 @@ static std::string trim(const std::string& s) {
   return s.substr(a, b - a + 1);
 }
 
+CardPatchChoices CardPatchChoices::from(const BulbConfig& cfg) {
+  CardPatchChoices out;
+  auto value = [&](const std::string& key) {
+    auto it = cfg.values.find(key);
+    return it == cfg.values.end() ? 0LL : it->second;
+  };
+  for (const auto& p : builtin_catalog().patches) {
+    auto v = value("patch." + p.id);
+    out.patches[p.id] = v >= 0 && size_t(v) < p.choices.size() ? int(v) : 0;
+  }
+  for (const auto& m : builtin_modes().modes)
+    if (value("patch." + m.id)) out.modes.insert(m.id);
+  out.keep_on_exit = value("tdnr_keep_on_exit") != 0;
+  return out;
+}
+
+std::map<std::string, long long> CardPatchChoices::values() const {
+  std::map<std::string, long long> out;
+  for (const auto& [id, v] : patches) out["patch." + id] = v;
+  for (const auto& m : builtin_modes().modes) out["patch." + m.id] = modes.count(m.id);
+  out["tdnr_keep_on_exit"] = keep_on_exit;
+  return out;
+}
+
 BulbConfig parse_bulbcfg(const std::string& text) {
   BulbConfig c;
   c.raw = text;
@@ -69,6 +93,7 @@ Result<BulbConfig> read_bulbcfg(const fs::path& sd_root) {
     return c;
   }
   if (!fs::is_regular_file(p, ec)) {
+    if (ec && ec != std::errc::no_such_file_or_directory) return err("Cannot check " + p.string());
     BulbConfig c;
     c.path = p;
     return c;
@@ -84,12 +109,14 @@ Result<BulbConfig> read_bulbcfg(const fs::path& sd_root) {
 }
 
 Status write_bulbcfg(const fs::path& sd_root, const std::map<std::string, long long>& updates,
-                     const std::vector<std::string>& remove_keys) {
+                     const std::vector<std::string>& remove_keys, const BulbConfig* expected) {
   std::error_code ec;
   auto* b = card_backend(sd_root);
   if (b ? !b->stat(sd_root.generic_string()).dir : !fs::is_directory(sd_root, ec)) return err("SD card folder not found: " + sd_root.string());
   auto cur = read_bulbcfg(sd_root);
   if (!cur) return err(cur.error());
+  if (expected && (expected->exists != cur->exists || CardPatchChoices::from(*cur) != CardPatchChoices::from(*expected)))
+    return err("Patch settings changed on the card. Load from card and review your changes before saving.");
   auto values = cur->values;
   for (auto& k : remove_keys) values.erase(k);
   for (auto& [k, v] : updates) values[k] = v;

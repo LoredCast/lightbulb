@@ -35,7 +35,7 @@ Every fact carries a source tag:
 | Stock card budgets | V30 → 200 Mbps (25 MB/s), V60 → 400 Mbps (50 MB/s), V90 → 600 Mbps (75 MB/s) | [F] SD_THROUGHPUT_VERDICT |
 | Camera SD ceiling | about 90–110 MB/s | [X] third-party tests |
 | USB-C SSD (same chip, S5 IIX) | up to 1.9 Gbps ≈ 238 MB/s; would need our own write path on the S5 II ([USB_SSD_RAW_PIPE.md](USB_SSD_RAW_PIPE.md)) | [X] / [F] |
-| Capture buffer | 76 MiB pool (ring + 2 × 4 MiB write staging) | [F] lantern_mem.h |
+| Capture buffer | 71 MiB pool shared by the capture ring, codec scratch, audio and write staging | [F] lantern_mem.h |
 | Timebase | CNTVCT 24 MHz | [M] S5II_TIMING_AND_PERF |
 
 Bottom line: at 3K open gate 23.976p a V60 card holds noise-matched quality at about 1 σ steps, and a V90 card holds near-lossless. A V30 card holds 3K open gate only at about 3 σ steps, or a 2.39:1 crop at about 1.5 σ. Getting there needs a better entropy coder, and a quantiser built from the measured noise instead of fixed log curves.
@@ -274,7 +274,7 @@ CPU facts:
 
 | Use | Size | Source |
 |---|---|---|
-| Lightbulb frame pool | 76 MiB at `0x1_C8D6_0000` | [F] lantern_mem.h |
+| Lightbulb frame pool | 71 MiB at `0x1_C8D6_0000` | [F] lantern_mem.h |
 | Shared RTOS↔Linux video ring | 180 MiB at `0x4_C27E_0000`; the frame pool sits inside its idle part | [F] |
 | One 3K 16-bit frame | 11.9 MB | – |
 | One 3K frame at 2.8 bpp | 2.1 MB | – |
@@ -382,7 +382,7 @@ As built (format v3, 2026-12-08). Steps are in σ of noise model v3. bpp measure
 | CMP | 1.5 σ | 3.03 | 3.3–3.7 | V60 margin |
 | V30 | 2.0 σ | 2.68 | 3.0–3.4 | V30 needs AUTO up to about 3σ at 3K OG |
 
-AUTO ladder (milli-σ): 500 600 750 850 1000 1100 1250 1400 1500 1700 2000 2250 2500 2800 3200 3600.
+The normal AUTO ladder in milli-σ is 500 600 750 850 1000 1100 1250 1400 1500 1700 2000 2250 2500 2800 3200 3600. Only 24p Auto (Lossy) can use the additional steps 4000 4500 5000 5500 6000.
 
 ### 6.3.1 Format v3 as built
 
@@ -413,19 +413,19 @@ Slices written from 2026-12-09 carry `BRICE` and `BLK16` together (`S5R2_SLICE_F
   A search of k − 1 .. k + 1 per block gained only 0.5%, and a green-diagonal predictor 2%. Neither is used.
 - The recorder starts each STREAM take on LEFT, because the camera's frame loop already peaks at about 38 ms of 41.7 ms with BRICE at 2.39:1 24p. It steps up to AVG and then MED while the frame's work plus a third of its encode time, plus the HUD, stays under 70% of the frame period for 48 frames. A loop over 90% of the period steps down at once, and the take stays there. BURST encodes after the capture and uses MED. RAWnnn.TXT reports `PRED_FRAMES_MED/AVG/LEFT`.
 
-### 6.3.3 12-bit lossless AUTO
+### 6.3.3 12-bit AUTO (LL12 and lossy HQ)
 
-`RAW_CODEC_AUTO | S5R2_LL12` (the RAW module's default since 2026-12-09) records LL12 while the card keeps up. When the card falls behind it records S5R2 HQ, starting at 1.0σ and stepping up the AUTO ladder, then returns to lossless after 64 calm frames. The fallback starts at HQ and not at 0.5σ: in the shadows a noise-matched step is finer than one 12-bit step, so 0.5σ is larger than lossless there. HQ at 1.0σ is only smaller in the bright scenes that overflow a card in the first place (RAW139, dim: LL12 2.73 bpp, HQ 3.36). Each frame carries its codec in the frame flags (LL12 or HQ), and RAWnnn.TXT reports `LOSSLESS_FRAMES` and the k range of the lossy frames.
-
-The RAW module now offers only 12-bit lossless (AUTO or fixed) and S5R2 HQ/STD/CMP/V30 (AUTO from HQ or STD, or fixed). The legacy S5RV codecs still record through the API and still decode in Studio. A legacy choice saved in BULBCFG.TXT becomes 12-bit lossless AUTO.
+The default 12-bit AUTO setting starts in LL12. Fixed 12-bit lossless keeps every frame in LL12. AUTO may switch to lossy S5R2 under sustained storage pressure. Each frame carries its codec in the frame flags. The slice headers carry the actual noise step. RAWnnn.TXT reports `LOSSLESS_FRAMES` and the range of lossy steps.
 
 ### 6.4 Rate control
 
-- **Input:** the card budget (from the card's speed class or a pre-take benchmark), buffer fill and the previous frames' sizes.
-- **Control:** k per frame, changed in small steps (for example ±0.1 σ) so the quality never jumps visibly. This replaces today's LOG8 → LOG7 → LOG6 switches, which change banding from frame to frame.
-- **Ceiling:** k_max set by the user. If the buffer would still overflow at k_max, the recorder warns and stops cleanly. It never drops frames silently.
-- **Per-slice fallback:** if a frame's early slices overshoot, its later slices use a higher k. Each slice records its k.
-- **Logging:** every frame records its k; the clip summary records min/mean/max k.
+The recorder tracks queue occupancy, blocking time and the elapsed time between submitting and retiring full write slots. Every frame uses one noise step. Increasing the step reduces precision. AUTO can recover one step after 64 calm frames when the queue stays low.
+
+The recorder estimates the frame budget from smoothed full-slot time and the measured sensor period. After the first full write it checks for a rising queue with two full slots (one on a two-slot ring). Wide frames drain individually, so they can react without a backlog. Normal AUTO looks for a deficit of about 11% or more. High queue occupancy or sustained blocking can also trigger a change.
+
+When leaving LL12, the recorder compares three captured Bayer row pairs at quarter, half and three-quarter height against candidate noise steps. Packed captures use the same unpacking or averaging as the full encode. The selector reserves 5% of the budget and keeps LL12 if the sampled alternative fails to shrink the stream. Once lossy, normal AUTO adjusts incrementally on smaller rasters. Wide captures can repeat the sample comparison. All normal AUTO choices stop at 3.60σ.
+
+**24p Auto (Lossy)** uses V30 with AUTO in STREAM mode. It holds LEFT prediction, targets 90% of measured throughput and can go up to 6.00σ. The usual starting point is 2.00σ. On a USB 2 SSD with at least 4.9 million output pixels it starts at 6.00σ for wide frames and binned open gate, 5.00σ for shorter binned frames and 4.00σ for oversampling. Large early frames can otherwise fill the queue before the first throughput estimate. The preset reacts when a frame would consume more than 95% of the measured budget. After two full writes it can respond even with an empty queue. Recovery requires more than 25% spare throughput relative to the frame size. Higher steps discard fine tonal differences. This setting neither changes the sensor frame rate nor guarantees cadence. The existing slice headers carry each step. See [the recording measurements](RAW_CADENCE.md).
 
 ### 6.5 Acceptance tests
 

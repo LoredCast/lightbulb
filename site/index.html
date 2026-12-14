@@ -45,7 +45,7 @@
   <div class="hero">
     
     <h1>Lightbulb</h1>
-    <p class="lede">12-bit lossless RAW video, full-sensor recording modes, noise reduction off and higher bitrates for the Lumix S5&nbsp;II, in RAM.</p>
+    <p class="lede">12-bit lossless RAW video to the SD card or a USB-C SSD, full-sensor recording modes, noise reduction off and higher bitrates for the Lumix S5&nbsp;II, in RAM.</p>
     <div class="actions">
       <a class="btn btn-primary" href="#install">Install</a>
       <a class="btn btn-secondary" href="https://github.com/LoredCast/lightbulb/releases/latest">Download <small data-v="studio">Studio</small></a>
@@ -133,13 +133,14 @@ sudo udevadm control --reload</code></pre></div>
     <p>In the <em>Patches</em> tab, pick a setting for each patch, then <em>Apply to camera now</em> (lasts until the battery is out) or <em>Save to SD card</em> (applied at every start). <em>Set all processing to off</em> turns off all noise reduction and sharpening.</p>
 
     <h3>On the camera</h3>
+    <img class="screen" src="img/home.webp" alt="The Lightbulb OS home screen on the camera: Direct RAW Video, Camera Patches, SSD Recording, Settings" width="1080" height="720" loading="lazy">
     <div class="card">
       <dl class="keys">
         <dt><kbd>◀</kbd> <kbd>▶</kbd></dt><dd>Tab, or change a patch</dd>
         <dt><kbd>▲</kbd> <kbd>▼</kbd></dt><dd>Select</dd>
         <dt><kbd>SET</kbd></dt><dd>Open, or change a patch</dd>
         <dt><kbd>DISP</kbd></dt><dd>Next patch category</dd>
-        <dt>hold <kbd>AF ON</kbd></dt><dd>Hide or show the menu</dd>
+        <dt>hold <kbd>AF ON</kbd></dt><dd>Hide or show the menu (half a second). A yellow dot at the left of the live view means Lightbulb is still running</dd>
         <dt><kbd>DISP</kbd> + <kbd>Q</kbd></dt><dd>Home (or hold <kbd>Q</kbd>)</dd>
       </dl>
     </div>
@@ -148,7 +149,7 @@ sudo udevadm control --reload</code></pre></div>
     <dl class="facts">
       <dt>Recording modes</dt><dd>Switch <em>Rec File Format</em> to MP4 and back to MOV. The modes then appear in <em>Rec Quality</em>.</dd>
       <dt>Noise reduction</dt><dd>Change the recording mode or Photo Style once. Saving to the card is the most reliable.</dd>
-      <dt>Back to recording</dt><dd><em>Back to REC, keep patches</em> in Studio, or <em>[REC] Keep Patches &amp; Exit OS</em> on the camera. <kbd>AF ON</kbd> + <kbd>DISP</kbd> brings Lightbulb back.</dd>
+      <dt>Back to recording</dt><dd>Hold <kbd>AF ON</kbd>: the camera works as usual and Lightbulb keeps running; hold it again to come back. To leave Lightbulb: <em>Back to REC, keep patches</em> in Studio, or <em>Keep Patches &amp; Exit OS</em> on the camera.</dd>
       <dt>Back to stock</dt><dd>Battery out for 5 seconds, or <em>Restore camera to stock</em>.</dd>
     </dl>
   </section>
@@ -156,13 +157,14 @@ sudo udevadm control --reload</code></pre></div>
   <!-- ============================================================ -->
   <section id="raw">
     <h2>RAW video</h2>
-    <p class="intro">On the camera: <em>RAW VIDEO</em> on the Home screen. It records the sensor's 12-bit data to the SD card; Studio's <em>RAW</em> tab plays the clips and exports CinemaDNG for DaVinci Resolve.</p>
-    <img class="screen" src="img/raw_menu.webp" alt="The RAW VIDEO menu on the camera, set to 12-bit lossless AUTO" width="1080" height="720" loading="lazy">
+    <p class="intro">On the camera: <em>Direct RAW Video</em> on the Home screen. It records the sensor's 12-bit data to the SD card or a USB-C SSD; Studio's <em>RAW</em> tab plays the clips and exports CinemaDNG for DaVinci Resolve.</p>
+    <img class="screen photo" src="img/raw_live.webp" alt="RAW mode over the live view: status, codec, crop and ISO on top, buttons and data rate below" width="1080" height="720" loading="lazy">
+    <img class="screen" src="img/raw_menu.webp" alt="The RAW VIDEO menu on the camera: mode, USB SSD, codec, ISO, crop, sensor tap and audio" width="1080" height="720" loading="lazy">
     <div class="table">
       <table>
         <thead><tr><th>Codec</th><th>Use</th></tr></thead>
         <tbody>
-          <tr><td>12-bit lossless AUTO<span class="sub">Default. Frames the card can't keep up with are stored as HQ</span></td><td><span class="st ok">Almost always</span></td></tr>
+          <tr><td>12-bit AUTO<span class="sub">Default. Starts lossless and can switch to HQ when the card falls behind; Studio counts the lossless frames</span></td><td>When continuity matters more than exact 12-bit values</td></tr>
           <tr><td>12-bit lossless<span class="sub">Never less; frames are dropped if the card falls behind</span></td><td>Short takes</td></tr>
           <tr><td>AUTO HQ, AUTO STD<span class="sub">Noise-level compression, steps down when needed</span></td><td>Long takes, full Open Gate</td></tr>
           <tr><td>HQ, STD, CMP, V30<span class="sub">Fixed, from finest to smallest</span></td><td>Known file size</td></tr>
@@ -170,10 +172,31 @@ sudo udevadm control --reload</code></pre></div>
       </table>
     </div>
     <dl class="facts">
-      <dt>3K 2.39:1</dt><dd>2984×1248 records steady 23.98p in every codec. Set the camera to 24p.</dd>
-      <dt>Full 3:2</dt><dd>2984×1992 reaches 15 to 22 fps: SD cards write at most about 37&nbsp;MB/s here.</dd>
+      <dt>Sensor tap</dt><dd><em>3K Binned</em> is the default and the fastest. <em>6K → 3K Oversampled</em> is sharper and slower; <em>6K Full Readout</em> is for tests.</dd>
+      <dt>3K 2.39:1</dt><dd>2984×1248 on the SD card can reach 23.98p. Set the camera to 24p and check the report for dropped frames.</dd>
+      <dt>Full 3:2</dt><dd>2984×1992 on the SD card reaches 15 to 22 fps: SD cards write at most about 37&nbsp;MB/s here. On the SSD it holds 24p.</dd>
       <dt>REC button</dt><dd>Starts and stops RAW recording. If it doesn't, <em>Settings → REC Button</em> learns it in one press.</dd>
       <dt>Card</dt><dd>Run <em>SD card speed test</em> once per card.</dd>
+    </dl>
+
+    <h3>USB-C SSD <small>experimental</small></h3>
+    <p>Tested with one drive, a SanDisk Extreme, at USB 3 speed. Connect it, choose <em>USB SSD → Mount</em> in the RAW menu and set <em>Mode</em> to <em>Stream (USB SSD)</em>. Unmount before unplugging. Use an empty or backed-up drive: a crash during a take can leave its file system needing a repair.</p>
+    <div class="table">
+      <table>
+        <thead><tr><th>RAW to the SSD, 24p<span class="sub">Takes of 4 to 10 seconds</span></th><th>Result</th></tr></thead>
+        <tbody>
+          <tr><td>3K Binned, full 3:2<span class="sub">2984×1992 · lossless or V30</span></td><td><span class="st ok">24 fps, no dropped frames</span></td></tr>
+          <tr><td>6K → 3K Oversampled, 2.39:1<span class="sub">2976×1248 · lossless</span></td><td><span class="st ok">24 fps, 0 or 1 dropped frame</span></td></tr>
+          <tr><td>6K → 3K Oversampled, 16:9<span class="sub">2976×1674</span></td><td><span class="st part">13 to 18 fps</span></td></tr>
+          <tr><td>6K Full Readout, 2.39:1<span class="sub">5952×2496</span></td><td><span class="st no">8 to 10 fps</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <img class="screen" src="img/ssd.webp" alt="The SSD Recording menu on the camera: Mount USB SSD, Movie Mirror, Direct Movie, SSD 3-Frame Test" width="1080" height="720" loading="lazy">
+    <dl class="facts">
+      <dt>Direct Movie</dt><dd>Records the camera's own MOV or MP4 straight to the SSD instead of the card. In <em>SSD Recording</em>, arm it, hold <kbd>AF ON</kbd>, record, then come back and wait for the saved message. Four short 6K Open Gate takes worked; earlier failed tries left unfinished <code>.mvd</code>/<code>.mdt</code> files on the card.</dd>
+      <dt>Movie Mirror</dt><dd>Meant to copy a take from the card to the SSD. <span class="st no">Doesn't work yet</span>: every copy so far was cancelled.</dd>
+      <dt>Longer takes</dt><dd>Not measured yet. A short take can lean on the camera's memory.</dd>
     </dl>
   </section>
 
@@ -196,8 +219,8 @@ sudo udevadm control --reload</code></pre></div>
           <tr><td>6K XPan full width 8:3<span class="sub">3840×1440 · 50/60p</span></td><td><span class="st part">Not tested; try 50p</span></td></tr>
           <tr><td>6K XPan<span class="sub">5952×2304 · 24p</span></td><td><span class="st no">Not tested</span></td></tr>
           <tr><td>3K Open Gate<span class="sub">2880×1920 · 24p</span></td><td><span class="st no">Not tested</span></td></tr>
-          <tr><td>3K CinemaScope<span class="sub">2880×1152 · 100/120p</span></td><td><span class="st ok">Tested at 120p</span></td></tr>
-          <tr><td>3K CinemaScope, 3 pipes<span class="sub">2880×1152 · 100/120p · against the smearing</span></td><td><span class="st ok">Tested at 120p</span></td></tr>
+          <tr><td>3K CinemaScope<span class="sub">2880×1152 · 100/120p</span></td><td><span class="st part">Records; smears on fast motion</span></td></tr>
+          <tr><td>3K CinemaScope, 3 pipes<span class="sub">2880×1152 · 100/120p · looser rate control</span></td><td><span class="st part">Records; still smears</span></td></tr>
           <tr><td>3K UltraScope<span class="sub">2880×960 · 100/120p</span></td><td><span class="st no">Not tested</span></td></tr>
           <tr><td>2K Open Gate<span class="sub">1920×1280 · 50/60p</span></td><td><span class="st no">Not tested</span></td></tr>
         </tbody>
@@ -282,6 +305,8 @@ sudo udevadm control --reload</code></pre></div>
       <dt>Exclusive pairs</dt><dd>Some modes and patches can't be on together. Switching one on switches the other off.</dd>
       <dt>Live view</dt><dd>Custom non-16:9 modes (Open Gate, 4:3, XPan, CinemaScope) now remap live view aspect automatically in Studio 2.4.1 / OS 1.7.1.</dd>
       <dt>Full height 4:3</dt><dd>An 8-pixel column in the middle is repeated.</dd>
+      <dt>3K 120p smearing</dt><dd>3K CinemaScope at 100/120p smears on fast motion such as quick pans, until the next keyframe. It is in the file, in both the normal and the 3-pipe mode, and isn't fixed yet. Separately, play 120p clips with hardware decoding: a player that falls behind smears too.</dd>
+      <dt>SSD</dt><dd>The drive's exFAT can be left marked dirty. Mounting still works; check it on a computer now and then and keep backups.</dd>
       <dt>USB</dt><dd>Slow and can time out. Reconnect the cable. Changing patches on the camera is faster.</dd>
       <dt>Cards</dt><dd>600 Mbps and up needs V90.</dd>
     </dl>

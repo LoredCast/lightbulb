@@ -6,6 +6,209 @@
 
 ---
 
+## Status on 2026-12-13
+
+The camera mounted a SanDisk Extreme 55AE with the RTOS driver in BULB.TXT.
+The SD report `DATA/USBSSD.TXT` showed MOUNTED, RC=0, USB_SPEED=HS (3),
+512-byte sectors and a GPT exFAT partition starting at LBA 2048 with
+1 MiB clusters. No RAW clip appeared on the drive. The log stops after
+settings saves and cannot identify the crash site. The Linux helper is
+optional and was not involved in this mount.
+
+USB high speed has a 60 MB/s line-rate ceiling before overhead. The
+recorder warns about low fps and paces wide captures on this link.
+A 5952×3968 packed 12-bit frame requires 35.43 MB before row padding.
+A SuperSpeed link and measured encoder throughput are both important.
+
+The next run with build `410d27dc` detected the same SanDisk five times at
+high speed, but exFAT returned −22 each time. Linux reports GPT partition
+start 2048 and length 1,953,455,521 sectors. The previous failure report
+printed SUPERFLOPPY from an uninitialized result. The revised `USBSSD.TXT`
+keeps the discovered partition, flags, filesystem geometry and last check.
+Busy or unclean media must be safely ejected from the computer. If the
+dirty flag persists, leave recording off and check the backed-up volume.
+The specific condition that caused the five rejections remains unknown.
+
+### Returned capture from build `690a2997`
+
+LBLOG7 records a dirty-volume rejection followed by a successful mount
+with flags zero. The recorder encoded three 2984×1992 LL12 frames. Its
+first 4 MiB buffer submission failed with −5. The old SSDTEST.BYTES field
+counted submissions. RAW145.TXT reported zero bytes written and the SSD
+contained a zero-length RAW145.BIN. The available evidence does not
+identify which USB transaction failed.
+
+The writer now splits staging buffers into SCSI commands of at most
+64 KiB on USB 2 and 512 KiB on faster links. On failure SSDTEST records
+the stage, command, status, residue and available sense data. SUBMITTED
+counts attempts, BYTES counts accepted buffers, and SCSI_WRITTEN includes
+filesystem metadata. Only VERIFIED establishes successful file readback.
+A failed three-frame diagnostic unmounts automatically. Wait for the
+result before unplugging. No automatic formatting or repair is performed.
+
+The last logged action before the reported Exit to Stock crash was the
+SSDTEST report. Startup, unmount and exit checkpoints in LBLOG now
+separate storage teardown, settings restoration, display and input release.
+After the final access to the controller, the driver hands the port back
+to the camera. The crash site is still unknown.
+
+### Camera test
+
+Use Studio to install the new OS. The SD capture works without an SSD.
+The current USB 2 cable is suitable for testing storage at reduced speed.
+Use a spare or backed-up exFAT test drive and safely eject it from the
+computer first. The RTOS writes filesystem metadata directly. A crash or
+unplug can leak allocations or corrupt the volume. Keep the drive attached
+until unmount completes.
+
+1. With the camera in 6K open gate, aim at a well-lit detailed scene with
+   texture across the middle. In **Direct RAW Video → SET → DIAG**, choose
+   **SEN DUAL 6K** and press SET. This saves `DATA/SENDUAL.TXT` and, on
+   capture completion, a 36,569,088-byte `DATA/SENDUAL.BIN` on SD. The two
+   consecutive HW12P regions each contain 3072×3968 samples at 4608 bytes
+   per row. The second region starts at byte 18,284,544.
+2. Connect the SSD and select **USB SSD MOUNT**. If it fails, keep
+   `DATA/USBSSD.TXT` and skip the write tests. If successful, choose
+   **SSD WRITE 3 FRAMES**. This records fixed LL12 from SRO0 with audio
+   off. It leaves a new `RAWnnn.BIN` on the SSD, reads the directory
+   and payload back through SCSI, and reports the result in
+   `DATA/SSDTEST.TXT` on SD. Look for **SSD READBACK OK**.
+3. Only after **SEN DUAL MATCH** and successful readback, try a short
+   recording with **SEN DUAL (6K TEST)**, FULL, fixed 12-bit lossless
+   and STREAM (USB SSD). Expect low fps. Stop the take and select
+   **USB SSD UNMOUNT** before disconnecting. Retain the SD reports
+   and SSD clip.
+
+A separate wide recording attempt writes the latest startup stage to
+`DATA/SSDREC.TXT`. The recorder checks both channel pairs for blank
+rows, constant values, completion and a unique textured horizontal overlap
+before creating a file. It checks the full overlap on every recorded frame.
+A mismatch stops the take. The test assumes a horizontal split, an even
+pixel offset and at least 16 shared columns. An unrecognized layout can
+still supply useful data in SENDUAL.BIN. For a valid
+wide input the writer checkpoints the first complete frame and then at
+roughly two-second intervals on contiguous allocations. Closing an unfinished
+frame trims it from the visible length. These measures cannot guarantee
+recovery after a reset.
+
+Host tests use a virtual disk with synthetic frames or a packed replay.
+Replay the earlier single-pair camera buffer with `LB_RAW1X1=/path/to/RAW1X1.BIN make test` in s5ii_os.
+The earlier RAW1X1 buffer fails the layout check before allocation.
+For a read-only check from s5ii_os, run
+`python3 tools/check_sen_pairs.py /path/to/DATA/SENDUAL.TXT`.
+It also accepts the earlier `SENPAIRS.TXT` and `RAW1X1.TXT` reports. A passing layout cannot
+establish full scene coverage, correct Bayer order or synchronization.
+
+## Earlier Linux path research
+
+### Evidence from the card
+
+`tools/lxdump_check.py` validated all four regions of the Dec 8 dump against
+the manifest CRCs. The kernel is Linux 4.19.124. CONFIG_USB_STORAGE,
+CONFIG_USB_UAS, CONFIG_BLK_DEV_SD, CONFIG_SCSI, CONFIG_USB_XHCI_HCD
+and CONFIG_EXFAT_FS are built in. The platform and dual-role glue are
+modules. The root filesystem has static sda and sda1 nodes even with no drive.
+
+The recovered uhadev.ko registers a USB notifier. Its functions at offsets
+0x23C, 0x390 and 0x664 submit control, bulk and clear-halt operations. At
+0x9A0 it collects device and configuration descriptors for the 0x81 attach
+event. These USB transfers supply no file or directory operations.
+Stock dfs still references sdd0 and sdd1 only. Normal MOV recording needs
+an independent volume binding with open, seek, rewrite, close and media
+status handling. The RAW writer is sequential. It never redirects DFS.
+[Movie Mirror](SLOT2_SSD.md) follows a camera movie on SD and writes
+the second copy through the RTOS exFAT backend. That note also covers
+the separate Linux endpoint and read-only Slot 2 diagnostic.
+
+### On-camera diagnostic
+
+In RAW Video settings choose DIAG → USB HOST TRACE. Press SET with the
+drive disconnected, then connect it during the countdown. SET ends the
+trace early. The probe samples the stock host task's DRAM and writes
+`DATA/USBHOST.TXT` to SD. It leaves power and controller registers alone.
+The host task at 0x11CF63D00 loads its pointers at 0x11CF643C8 and after.
+The December 13 card returned a 95-byte trace with two rows, at 0 and
+13,882 ms. Both had event/state 0, role/previous 3 and zero for the setting
+and writer. The first format captured changes only. It cannot establish
+whether Linux enumerated the SSD.
+
+The second December 13 run used usbhost-v2. It ended by key at 12,405 ms
+after 241 samples. Only link_a changed, from 2 to 3 at 1,400 ms and to 0
+at 1,705 ms. The host role remained 3, link_b remained 2, and the request,
+setting and writer fields stayed zero. The Linux reader validated the ring
+and found no new matching messages. This places the next investigation at
+host role selection and the link transition. The trace cannot establish
+cable status, VBUS voltage or the state of a device attached before the run.
+
+#### Reading usbhost-v2
+
+Let the countdown expire after 15 seconds. The trace samples at most once
+per 50 ms, plus a final sample. It saves the first sample, changes and
+the last sample. END distinguishes timer, key and a full buffer.
+
+- `setting` replaces the old `power_flag` name. The setter at 0x11D01C020
+  stores the same byte at 0x10F820DC1 in the settings shadow (`saved`) and
+  0x1160937D5 in the UI state. Initialization at 0x11D013E6C can suppress
+  the live value. Neither field measures VBUS.
+- The policy at 0x11D0881E0 writes a role through its pointer argument.
+  Other users have priority for roles 0 and 1. In their absence, setting
+  1 requests role 2. Otherwise the role is 3. The inhibit byte `block`
+  from 0x11D034120 forces 3. The function returns an enable flag.
+  `policy`, `flags_a` and `flags_b` are hex byte pairs, high then low, at
+  offsets 6A23/6A08, 6A25/6A0A and 6BFB/6BFA from 0x11608CBE0.
+- `latch` is byte +BA. `request` is the command word at 0x1160B8890
+  used by USB_StartHost. It can retain a previous value. `link_a`,
+  `link_b` and `link_mask` are inputs to 0x11D0878B0. `gate` is the
+  word at 0x115D70D84. These inputs alone cannot prove a mount.
+- `LINUX=OK` reports counts of kernel messages during the interval. Read
+  them in order from bus registration through device detection, storage
+  transport, SCSI disk and sda1 partition. Root hub IDs are excluded from
+  the device count. A single attachment can emit multiple messages.
+  Zero means no matching messages were observed in the interval.
+  `writer` is a separate helper readiness indicator. A normal Studio
+  install leaves it at zero.
+- `LINUX=UNAVAILABLE` gives the failed mapping, build, layout or cursor
+  check. STALE, BAD_INDEX and BAD_RECORD discard an inconsistent sample.
+  The probe never exports Linux message text or device identifiers.
+
+The boot command decompresses Image at PA 0x403700000. The alignment code
+at LXKERN.BIN +0x1CE0 and the image offset of 0x80000 predict a start at
+PA 0x403880000, RTOS VA 0x103880000. The reader checks normal memory
+translations, the exact banner, ring length and fixed pointer before
+reading the 128 KiB log. It never dereferences a pointer read from Linux.
+The mapping and cache visibility still need a camera test.
+
+Run `python3 tools/verify_recording_paths.py /path/to/rtdump.elf --image /path/to/Image`
+in s5ii_os with the decompressed Image from lxdump_check.py. The optional
+Linux checks verify the seven symbol offsets, buffer relocation, build and
+USB message formats.
+
+### Developer build
+
+From s5ii_os run `make ssd-helper audit test`. The two Linux files in
+build are lb-ssd (a static AArch64 executable) and ssd-session.sh. The
+session script is for a camera Linux development shell with the device
+already enumerated. It checks the sysfs bus and partition, creates a
+private mount point under the camera's tmpfs, mounts sda1 as exFAT, runs
+the helper, and unmounts after it exits. No formatting or raw disk writes
+are implemented. Keep the drive connected until unmount completes.
+
+The helper locks the directory and uses /dev/exmem for the mailbox at
+PA 0x4C8C10000 and a read-only 32 MiB staging window at 0x4C8D60000.
+The dumped kernel's mmap_exmem at Image +0x3D670C passes the file page
+offset to remap_pfn_range at +0x3D67F0. The address units match the
+page-aligned byte offsets used by the helper. The RTOS submits one bounded offset and length at a time after a cache
+clean. The Linux process uses a 256 KiB bounce buffer. A response releases
+the slot. Each clip is exclusively created as RAWnnn.BIN at the SSD root.
+Close calls fsync. The TXT and LOG remain on SD. The USB selection is
+session-only, appears only after the handshake, and never falls back to SD
+during a take. The test checks decoded LL12 frames, CRCs, file splitting,
+name collisions, offset bounds and disconnect. It simulates the mailbox
+and uses a temporary filesystem. Mapping attributes, device role transitions,
+power, throughput and safe physical unplug remain untested.
+
+The rest of this document records the original design options.
+
 ## 1. Answer
 
 - **The hardware can do it.** The S5 II has a Synopsys DWC_usb31 dual-role controller with xHCI [F], on a USB 3.2 Gen 2 Type-C port [X]. The S5 IIX uses the same body and sensor [X] and almost certainly the same SoC [A]; 48 of the 58 firmware partitions are identical [F]. It writes up to **1.9 Gbps (≈ 238 MB/s)** to an SSD [X]. That is 2.2–2.6× the S5 II's SD ceiling (about 90–110 MB/s [X]).
@@ -13,7 +216,7 @@
 - **So Lightbulb has to bring its own write path.** There are two options (§5):
   - **R:** a small polling xHCI + USB mass-storage driver on the RTOS cores, writing straight from our frame buffers.
   - **L:** a helper on the Linux core that uses Panasonic's own host stack.
-- **Recommendation: path R.** We already run code on the RTOS. Path L needs Linux code execution, which we don't have yet. Path R costs almost no CPU per byte, and U-Boot's polling xHCI and mass-storage code is GPL-2.0+, so it can be reused in this GPL-2.0 project.
+- **Original proposal, path R.** We already run code on the RTOS. Path L needs Linux code execution, which we don't have yet. Path R costs almost no CPU per byte, and U-Boot's polling xHCI and mass-storage code is GPL-2.0+, so it can be reused in this GPL-2.0 project.
 - **What an SSD changes for the format:**
   - **3K open gate 23.976/25p as plain 12-bit packed RAW:** 214–223 MB/s, inside the rate the IIX already sustains.
   - **No CPU work per pixel.** The tap's hardware 12-bit packing is already proven [F], so there's no encoder, no quantiser and no banding.
@@ -35,7 +238,7 @@
 | Speed cap | no `maximum-speed` property, so the IP maximum applies; port sold as USB 3.2 Gen 2 (10 Gbps) | [F] DTB / [X] Panasonic |
 | DMA addressing | the `soc` bus `dma-ranges` maps `0x4_0000_0000` to itself, so the controller DMAs to CPU physical addresses directly, 64-bit | [F] DTB |
 | DMA coherency | no `dma-coherent` property: caches must be cleaned before the controller reads, and invalidated after it writes | [F] DTB |
-| Our buffers | frame pool VA `0x1_C8D6_0000` = PA `0x4_C8D6_0000`, 76 MiB, inside the shared video ring | [F] lantern_mem.h |
+| Our buffers | frame pool VA `0x1_C8D6_0000` = PA `0x4_C8D6_0000`, 71 MiB, inside the shared video ring | [F] lantern_mem.h |
 | Tap packing | hardware 12-bit packed output proven (P2MCTL `0x200`, PBSFT 4, PWDW 0) | [F] |
 | Same body as the IIX | same body and sensor [X]; same SoC assumed [A]; 48 of 58 firmware partitions identical, all USB-related ones included [F] | [X] TechRadar / [F] SSD_RECORDING_FINAL_REPORT §6 |
 
@@ -51,7 +254,7 @@
 | Device nodes | `/dev/sda` exists as `b 8,0` | [F] |
 | Host start | RTOS `USB_StartHost` / `M_SET_USB_HOST` → ICC `0xC003` → `uha` → `/etc/init.d/usbhoststart` | [F] |
 | Why the host stack is there | USB tethering to a phone (`ipheth`, `rndis_host`, `libusbmuxd`), used for Frame.io upload since FW 3.0 | [F] / [X] |
-| RTOS media type "USB-SSD" | the media selector `0x1_1D08_81E0` returns mode 3 when `+0x6BF5 == 1`; the recorder's >799 Mbps gate checks the same flag | [F] |
+| RTOS USB host request | `0x1_1D08_81E0` selects role 2 for `+0x6BF5 == 1` when other requests and inhibition are absent | [F] |
 | RTOS strings | `(USB-SSD)`, `USB HOST`, `USB_PD`, `mov play … [slot0/slot1/ssd]` | [F] rtdump strings |
 | **File service with a USB volume** | **absent:** `dfs` opens only `/dev/sdd0` and `/dev/sdd1` (`sdd.ko` = "V11 SD device driver") | [F] proven |
 | Menu | no USB-SSD item, with an SSD plugged in | [M] user test 2026-11-28 |
@@ -112,7 +315,7 @@ Formula: buffered time = buffer ÷ data rate.
 
 | Buffer | 75 MB/s | 101 MB/s | 214 MB/s | 267 MB/s |
 |---|---:|---:|---:|---:|
-| 76 MiB (today's frame pool) | 1.06 s | 0.79 s | **0.37 s** | **0.30 s** |
+| 76 MiB (the frame pool before the stable display took 5 MiB) | 1.06 s | 0.79 s | **0.37 s** | **0.30 s** |
 | 180 MiB (whole video ring, if the stock recorder is idle) [?] | 2.5 s | 1.9 s | 0.88 s | 0.71 s |
 
 SSDs pause for garbage collection, cache flushes and heat. At uncompressed rates the pool holds well under half a second, so:
@@ -149,20 +352,20 @@ Risks:
 
 ### Path L: a helper on the Linux core
 
-The RTOS asks `uha` to run `usbhoststart`. Linux enumerates the SSD as `/dev/sda`. A helper process maps our frame pool through `/dev/exmem` and writes it to `/dev/sda`. `ptpip` and `nwa` use this kind of mapping already [F].
+The stock host agent can run usbhoststart. Once Linux enumerates a USB
+disk, a separate helper can use /dev/exmem and a mounted filesystem.
+The camera's ptpip and nwa processes use shared mappings [F].
 
 Why this path:
 - It reuses Panasonic's tested host stack: PHY, xHCI, UAS, SCSI.
 - Little low-level code.
 
-Why it comes second:
-- **No way to run our code on Linux yet.** The candidates are all unproven:
-  - write a payload into Linux memory from the RTOS (the kernel is `nokaslr`, and its image is in RAM);
-  - patch the RAM-backed squashfs (this only works for files whose blocks are not in the page cache yet);
-  - the `/dev/exmem` request path (it maps memory but runs nothing).
+Open issues
+
+- A supported way to start the helper on the Linux core remains unknown.
 - **CPU cost on the Linux core.** `/dev/exmem` mappings can't be used for `O_DIRECT`, so the helper must copy about 214 MB/s on a core that also runs `dfs` and networking.
 - **Two operating systems in the data path.** A crash on the Linux core can take the whole take with it.
-- **VBUS still has to come from the RTOS side.** `usbhoststart` doesn't switch power [F].
+- **Power sequencing remains open.** The image contains usbvbus_on and usbvbus_off. usbhoststart itself only handles the storage quirk and module loading.
 
 ### Compared
 
@@ -201,7 +404,7 @@ Why it comes second:
 
 ### 6.4 Power, heat, safety
 - VBUS is switched only through the stock firmware path, never by direct writes to the power controller.
-- Before allowing SSD recording, check the battery: the IIX refuses some drives for lack of power [X]. The S5 II's `+0x6BF5` flag is already qualified by the battery [F].
+- Before allowing SSD recording, check the battery: the IIX refuses some drives for lack of power [X]. The `+0x6BF5` setting alone cannot confirm adequate power.
 - No hubs or extension cables. Start with Panasonic's tested drives.
 - The HUD shows SSD temperature (SCSI log page or the bridge, if it reports it) and buffer fill. Stop cleanly before the buffer overflows.
 - Everything stays in RAM: no flash, EEPROM or settings writes. Taking out the battery restores stock.

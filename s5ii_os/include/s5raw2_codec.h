@@ -73,7 +73,8 @@ extern "C" {
 #define S5R2_ISO_STEPS       37U
 #define S5R2_SLICE_EXT_BYTES 4U           /* [0] model id, [1..3] zero */
 
-#define S5R2_K_STEPS         16U
+#define S5R2_NORMAL_STEPS    16U  /* through 3.60 sigma */
+#define S5R2_K_STEPS         21U  /* extra steps only for the 24p AUTO preset */
 
 typedef struct {
     uint32_t magic;         /* +0x00: S5R2_SLICE_MAGIC ("S5S2") */
@@ -114,8 +115,15 @@ void     s5r2_set_encode_noise_model(uint8_t model);
 void     s5r2_set_encode_pred(uint8_t pred);
 uint8_t  s5r2_encode_pred(void);
 uint8_t  s5r2_encode_noise_model(void);
+/* Optional branchless BLK16 slice mode for CPU-tight oversampled 6K->3K capture. */
+void     s5r2_set_encode_fast_blk16(bool on);
+bool     s5r2_encode_fast_blk16(void);
+/* Prepare and return an 8 KiB 12-bit quantiser LUT for the active noise model and k step.
+ * Call once per frame on the coordinator thread before multi-core slice encoding. */
+const uint16_t *s5r2_prepare_enc12(s5rv_codec_t codec, uint16_t k_override_x1000);
+const uint16_t *s5r2_active_enc12(const uint16_t *lut14);
 
-/* k ladder in milli-sigma (0.50 .. 3.60) for S5R2 AUTO rate control */
+/* k ladder in milli-sigma (0.50 .. 6.00) for S5R2 AUTO rate control */
 extern const uint16_t s5r2_k_ladder[S5R2_K_STEPS];
 
 /* Initialize precomputed noise-matched LUTs (idempotent, ~0.4 ms, 0 heap allocs). */
@@ -183,6 +191,27 @@ size_t s5r2_encode_rows(s5rv_codec_t codec,
                         uint8_t *out, size_t out_cap,
                         s5rv_exposure_stats_t *stats_out,
                         bool keepalive);
+
+/* Right-justified 12-bit DMA spans. LEFT prediction continues across
+ * the split, which must be on the 32-pixel histogram grid. */
+size_t s5r2_encode_split12(s5rv_codec_t codec, uint16_t k, const uint16_t *left, const uint16_t *right,
+                            uint32_t split, uint32_t width, uint32_t y0, uint32_t y1, uint32_t stride,
+                            uint8_t *out, size_t cap, s5rv_exposure_stats_t *stats, bool keepalive);
+
+/* Stream aligned Bayer pairs into the LEFT predictor. The caller supplies
+ * a 2*width sample workspace and fills two rows at a time starting at y.
+ * Slice layout, histogram sampling and bitstream match s5r2_encode_rows. */
+/* When a table is supplied the producer may return true and write
+ * quantized codes directly. S5R2_LUT_RAW12 requests unshifted 12-bit
+ * codes (0..4095) for LL12 so the encoder skips <<4 / >>4 round-trips.
+ * Otherwise supply ordinary linear 16-bit samples. */
+#define S5R2_LUT_RAW12 ((const uint16_t *)(uintptr_t)1U)
+typedef bool (*s5r2_fill_pair_fn)(const void *context, uint32_t y, uint32_t width,
+                                  uint16_t *pair, const uint16_t *lut);
+size_t s5r2_encode_pairs(s5rv_codec_t codec, uint16_t k_override_x1000,
+                         uint16_t *pair, uint32_t width, uint32_t y0, uint32_t y1,
+                         s5r2_fill_pair_fn fill, const void *context,
+                         uint8_t *out, size_t out_cap, s5rv_exposure_stats_t *stats, bool keepalive);
 
 /* Parse the slice table of an encoded S5R2 frame payload without decoding pixels.
  * Returns slice count (>0) on success, or <0 on malformed/truncated headers. */

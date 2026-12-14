@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+**USB-C SSD** (experimental, tested with a SanDisk Extreme)
+- Lightbulb mounts an exFAT USB-C SSD with its own driver, now at USB 3 speed, from *Direct RAW Video* or the new *SSD Recording* screen.
+- RAW to the SSD: 3K Binned full 3:2 Open Gate (2984×1992) held 24 fps with no dropped frames, lossless and V30. 6K → 3K Oversampled 2.39:1 reached 24 fps lossless with 0 or 1 dropped frame; 16:9 oversampled 13 to 18 fps; 6K Full Readout 8 to 10 fps. Takes of 4 to 10 seconds; longer ones not measured yet.
+- *Direct Movie* records the camera's own MOV/MP4 straight to the SSD. Four short 6K Open Gate takes worked; earlier failed tries left unfinished `.mvd`/`.mdt` files on the card.
+- *Movie Mirror* (copy a take from the card to the SSD) doesn't work yet: the copies were cancelled.
+- *SSD 3-Frame Test*, *USB Host Trace* and *Slot 2 Probe* write their reports to `DATA/` on the card.
+
+**Menu**
+- New look: a proportional UI font, bigger rows and tabs under the title.
+- Hold AF-ON for half a second to switch to the camera with Lightbulb still running; a yellow dot at the left of the live view shows it. On the first return, *Stable Display* keeps camera redraws from erasing the menu for the session.
+- *LogC3 Style* in Settings, and a V-Log to LogC3 LUT that Studio can save to the card.
+- Camera Patches rows show the recorded size and frame rates; the camera's recording quality texts show the real output size.
+
+**RAW**
+- *Sensor Tap*: 3K Binned, 6K → 3K Oversampled and 6K Full Readout.
+- 12-bit AUTO starts lossless and can step down to HQ; Studio shows how many frames stayed lossless.
+
+**3K CinemaScope 100/120p**
+- Fast motion still smears in the recorded file. The 3-pipe mode now also loosens the rate control and raises the HEVC level, but the smearing isn't fixed yet.
+
 **Bitrates** (issue #3)
 - The encoder caps each mode at 96 Mbps per pipe (slice), so 2-pipe modes top out at 192 Mbps and 1-pipe modes at 96. Asking for more doesn't raise the bitrate, and 6K Open Gate at "300M" recorded about 140, below stock.
 - 6K Open Gate 300M now spreads the picture over 3 encoder pipes, laid out like the S5 IIX's 5888×3312 300M mode: 3 tile columns of 1920, 2016 and 2016 px, 3-column rate control and larger stream buffers. Column edges sit on multiples of 96 px: the first layout (1984-px columns) left thin seams at x=1984 (4 px) and x=3968 (8 px), because the encoder reads its input in groups of 12 pixels. Tested at 23.98p: the 1920/2016/2016 columns record without seams. The bitrate still stays at about 200 Mbps; the 200 comes from somewhere not found yet.

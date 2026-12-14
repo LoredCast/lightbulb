@@ -275,7 +275,7 @@ bool kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes
         if (addr >= 0x11D001AE0UL && end <= 0x11D001D60UL) return true; /* Whitelist pointers */
         if (addr >= 0x11DC20700UL && end <= 0x11DC22600UL) return true; /* Encoder stream buffer sizes */
         if (addr >= 0x11DC22600UL && end <= 0x11DC40800UL) return true; /* Bitrate and encoder settings */
-        if (addr >= 0x11DCA7200UL && end <= 0x11DCAA540UL) return true; /* Gaia HEVC RC pipe tables (FHD HFR) */
+        if (addr >= 0x11DCA6ADCUL && end <= 0x11DCAA540UL) return true; /* Gaia HEVC RC tables (FHD HFR) */
         if (addr >= 0x11DCB2EF4UL && end <= 0x11DCB2FD8UL) return true; /* 6K Open Gate RC pipe fields */
         if (addr >= 0x11DCB6954UL && end <= 0x11DCB6A38UL) return true;
         if (addr >= 0x11DCBF3F8UL && end <= 0x11DCBF4DCUL) return true;
@@ -813,36 +813,36 @@ static void register_builtin_patches(void)
     /* 1) Temporal 3DNR Manual Alpha 100% Bypass (IM_3DNR_Set_Alpha @0x11DA61544/70/74)
      *    Forces ALPHASEL=1, ALPHAVAL=0x00FFFFFF (Y=255,Cb=255,Cr=255 = 100% current frame!) */
     p = reg_patch(
-        "tdnr_alpha", "3DNR Alpha 100% Live (SW)",
-        "IM_3DNR_Set_Alpha -> ALPHASEL=1, VAL=0xFFFFFF (TRUE 0% lag!)",
-        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (AUTO)");
-    c = add_choice(p, "TRUE 0% NR (0xFFFFFF)");
+        "tdnr_alpha", "3DNR Alpha",
+        "Forces 100% live frame in 3DNR (zero temporal lag)",
+        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "Stock");
+    c = add_choice(p, "True (100% Live)");
     add_code32(c, S5II_SW_TDNR_ALPHA_SEL_VA, S5II_SW_TDNR_ALPHA_SEL_STOCK, 0x52800023U); /* mov w3, #1 */
     add_code32(c, S5II_SW_TDNR_ALPHA_LO_VA,  S5II_SW_TDNR_ALPHA_LO_STOCK,  0x529FFFE2U); /* mov w2, #0xFFFF */
     add_code32(c, S5II_SW_TDNR_ALPHA_HI_VA,  S5II_SW_TDNR_ALPHA_HI_STOCK,  0x72A01FE2U); /* movk w2, #0xFF, lsl #16 */
 
     /* 4) R2Y Luma NR Software Bypass (IM_R2Y_Ctrl_Ynr @0x11DABEEC8) */
     p = reg_patch(
-        "r2y_ynr", "R2Y Luma NR (SW Bypass)",
-        "SW bypass: IM_R2Y_Ctrl_Ynr -> YNREN=0 (PCLK-safe, 0 MMIO bangs)",
-        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (ACTIVE)");
-    c = add_choice(p, "DISABLED (SW OFF)");
+        "r2y_ynr", "Luma NR",
+        "Disables R2Y luminance noise reduction",
+        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "Stock");
+    c = add_choice(p, "Disabled");
     add_code32(c, S5II_SW_R2Y_YNR_VA, S5II_SW_R2Y_YNR_STOCK, 0xD503201FU);
 
     /* 5) R2Y Edge NR Software Bypass (IM_R2Y_Ctrl_Edge_NoiseReduction @0x11DABF048) */
     p = reg_patch(
-        "r2y_edgenr_cnr", "R2Y EdgeNR (SW Bypass)",
-        "SW bypass: IM_R2Y_Ctrl_EdgeNR -> EDGENREN=0 (PCLK-safe in REC)",
-        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (ACTIVE)");
-    c = add_choice(p, "DISABLED (SW OFF)");
+        "r2y_edgenr_cnr", "Edge NR",
+        "Disables R2Y edge noise reduction",
+        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "Stock");
+    c = add_choice(p, "Disabled");
     add_code32(c, S5II_SW_R2Y_EDGENR_VA, S5II_SW_R2Y_EDGENR_STOCK, 0x121F7842U);
 
     /* 6) Chroma NR: live IM_CNR_OTF_Ctrl_C @0x11DA69C78..CA4 and offline IM_CNR_OFL_Ctrl_C @0x11DA698E4..918 */
     p = reg_patch(
-        "cnr_otf_c", "Chroma NR (live + offline)",
-        "IM_CNR_OTF_Ctrl_C and IM_CNR_OFL_Ctrl_C: chroma NR off",
-        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (ACTIVE)");
-    c = add_choice(p, "DISABLED (SW OFF)");
+        "cnr_otf_c", "Chroma NR",
+        "Disables live and offline chroma noise reduction",
+        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "Stock");
+    c = add_choice(p, "Disabled");
     add_code32(c, S5II_SW_CNR_OTFC_0_VA,  S5II_SW_CNR_OTFC_0_STOCK,  0xD503201FU);
     add_code32(c, S5II_SW_CNR_OTFC_1_VA,  S5II_SW_CNR_OTFC_1_STOCK,  0xD503201FU);
     add_code32(c, S5II_SW_CNR_OTFC_2_VA,  S5II_SW_CNR_OTFC_2_STOCK,  0xD503201FU);
@@ -853,37 +853,37 @@ static void register_builtin_patches(void)
     /* Spatial NR units 0 and 1 in the 3DNR block (SPNR0EN, SPNR1EN) */
     p = reg_patch(
         "tdnr_spnr", "Spatial NR",
-        "Second noise filter inside the 3DNR block (both units off)",
-        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (ACTIVE)");
-    c = add_choice(p, "DISABLED (SW OFF)");
+        "Disables both spatial noise filters in 3DNR",
+        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "Stock");
+    c = add_choice(p, "Disabled");
     add_code32(c, 0x11DA61254UL, 0x39400022U, 0x52800002U); /* mov w2, #0 */
     add_code32(c, 0x11DA6126CUL, 0x39400422U, 0x52800002U);
 
     /* Color suppression (CSYCTL bit 0), tuning path and setup path (B25) */
     p = reg_patch(
         "r2y_csy", "Color Suppression",
-        "Fades color in shadows and highlights. Off = color kept",
-        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (ACTIVE)");
-    c = add_choice(p, "DISABLED (SW OFF)");
+        "Keeps shadow and highlight color saturation intact",
+        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "Stock");
+    c = add_choice(p, "Disabled");
     add_code32(c, S5II_SW_R2Y_CSY_VA,     S5II_SW_R2Y_CSY_STOCK,     0xD503201FU); /* nop */
     add_code32(c, S5II_SW_R2Y_CSY_CFG_VA, S5II_SW_R2Y_CSY_CFG_STOCK, 0x121F78E7U); /* and w7, w7, #~1 */
 
     /* Skin smoothing (IM_R2Y_Fr2y_IQ_Ctrl_SkinLpf, +0x3300) and R2Y color NR (IM_R2Y_Ctrl_Color_NR, +0x3400) */
     p = reg_patch(
-        "r2y_lpf", "Skin Smoothing + Color NR",
-        "Skin smoothing filter and R2Y color NR off in every setting",
-        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (AUTO)");
-    c = add_choice(p, "DISABLED (SW OFF)");
+        "r2y_lpf", "Skin Smoothing & Color NR",
+        "Disables skin smoothing filter and R2Y color NR",
+        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "Stock");
+    c = add_choice(p, "Disabled");
     add_code32(c, 0x11DAC4F44UL, 0xB9330002U, 0xB933001FU); /* str wzr */
     add_code32(c, 0x11DAC11D4UL, 0xB9340002U, 0xB934001FU);
 
     /* 3DNR weights at maximum in every movie NR setting (pq_3dnr.c, B25). Code only:
      * the old table patch (tdnr_wght) wrote eep_fix and was removed in B24. */
     p = reg_patch(
-        "tdnr_wght_max", "3DNR Weight Max (code)",
-        "Least temporal blending at any NR setting (code, not eep_fix)",
-        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "STOCK (BY NR)");
-    c = add_choice(p, "MAX WEIGHT (0x7FF)");
+        "tdnr_wght_max", "3DNR Weight Max",
+        "Minimum temporal blending at any movie NR setting",
+        LPATCH_GRP_ISP_NR, LPATCH_FLAG_NONE, "Stock");
+    c = add_choice(p, "Max Weight");
     add_code32(c, S5II_SW_TDNR_WGHT_VA, S5II_SW_TDNR_WGHT_STOCK, 0x52800000U); /* mov w0, #0 */
 
     /* ========================================================================
@@ -893,10 +893,10 @@ static void register_builtin_patches(void)
     /* 7) R2Y Sharpening H/M/L: tuning path (IM_R2Y_Fr2y_IQ_Ctrl_*Edge), its .bss shadow,
      *    and the setup path (IM_R2Y_Ctrl_*Edge from ce_imgpipe_r2y_set_config, B25) */
     p = reg_patch(
-        "r2y_edge", "R2Y Sharpening H/M/L (SW)",
-        "SW bypass: High/Med/Low Edge en=0 inside IM_R2Y (0 MMIO bangs)",
-        LPATCH_GRP_SHARPEN, LPATCH_FLAG_NONE, "STOCK (ACTIVE)");
-    c = add_choice(p, "ALL 3 OFF (SW)");
+        "r2y_edge", "Sharpening (H / M / L)",
+        "Disables High, Med, and Low edge sharpening",
+        LPATCH_GRP_SHARPEN, LPATCH_FLAG_NONE, "Stock");
+    c = add_choice(p, "Disabled");
     add_code32(c, S5II_SW_R2Y_HIGHEDGE_VA, S5II_SW_R2Y_HIGHEDGE_STOCK, 0x121F7842U);
     add_code32(c, S5II_SW_R2Y_MEDEDGE_VA,  S5II_SW_R2Y_MEDEDGE_STOCK,  0x121F7842U);
     add_code32(c, S5II_SW_R2Y_LOWEDGE_VA,  S5II_SW_R2Y_LOWEDGE_STOCK,  0x121F7842U);
@@ -910,10 +910,10 @@ static void register_builtin_patches(void)
     /* 8) Edge dot-noise (IM_R2Y_Ctrl_EdgeDotNoise, +0x3100) and color-reference
      *    edge adjust (IM_R2Y_Ctrl_CRefEdgeAdj, +0x3214) */
     p = reg_patch(
-        "r2y_edge_detail", "Edge Dot-Noise + CRef Adj",
-        "Edge dot-noise filter and color-reference edge adjust off",
-        LPATCH_GRP_SHARPEN, LPATCH_FLAG_NONE, "STOCK (ACTIVE)");
-    c = add_choice(p, "DISABLED (SW OFF)");
+        "r2y_edge_detail", "Edge Dot-Noise & CRef",
+        "Disables edge dot-noise and color-reference edge adjust",
+        LPATCH_GRP_SHARPEN, LPATCH_FLAG_NONE, "Stock");
+    c = add_choice(p, "Disabled");
     add_code32(c, 0x11DAC09B8UL, 0xB9310003U, 0xB931001FU);
     add_code32(c, 0x11DAC0ECCUL, 0xB9321402U, 0xB932141FU);
 
@@ -1190,7 +1190,7 @@ static void register_modes(void)
         const kmode_t *m = kern_modes_get(i);
         lantern_patch_t *p = reg_patch(m->id, m->name, m->desc,
                                        m->tested ? LPATCH_GRP_REC_MODE : LPATCH_GRP_EXPERIMENTAL,
-                                       LPATCH_FLAG_MODE, "OFF");
+                                       LPATCH_FLAG_MODE, "Off");
         (void)add_choice(p, "ON");
     }
 }

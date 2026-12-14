@@ -734,7 +734,9 @@ std::string App::footer_quick_action() {
     if (patch_target_ == 0 && cam_connected_ && cam_.pre.ok) {
       size_t n = pending_changes().size() + size_t(pending_modes());
       if (n) quick = compact_ ? "Apply " + std::to_string(n) : "Apply " + std::to_string(n) + (n == 1 ? " change" : " changes");
-    } else if (patch_target_ == 1 && selected_card()) {
+    } else if (patch_target_ == 1 && selected_card() && !selected_card()->vol.read_only &&
+               draft_card_ == sel_card_ && card_cfg_.count(sel_card_) &&
+               sd_base_ == CardPatchChoices::from(card_cfg_.at(sel_card_))) {
       quick = compact_ ? "Save" : "Save to SD card";
     }
   }
@@ -1375,7 +1377,6 @@ void App::scan_cards(bool quiet) {
   if (!quiet) user_scan_ = true;
   last_scan_ = Clock::now();
   if (!quiet) {
-    ejected_device_.clear();
     ejected_label_.clear();
   }
   std::vector<fs::path> manual;
@@ -1387,10 +1388,9 @@ void App::scan_cards(bool quiet) {
   }
   fs::path bulb = bulb_path();
   bool demo = settings_.demo_mode;
-  std::string skip_dev = quiet ? ejected_device_ : std::string{};
   jobs_.submit(
       "Looking for SD cards",
-      [this, manual, bulb, demo, quiet, skip_dev](JobContext& ctx) -> Status {
+      [this, manual, bulb, demo, quiet](JobContext& ctx) -> Status {
         // Whatever happens below, the UI must hear that this scan ended: a lost reply would
         // leave scanning_ set and stop every later background scan (clips stuck until restart).
         struct Done {
@@ -1402,9 +1402,8 @@ void App::scan_cards(bool quiet) {
             if (!posted) c.post([a = app, qq = q] { a->scanning_ = false; if (!qq) a->user_scan_ = false; });
           }
         } done{ctx, this, quiet};
-        // On Linux, auto-mount any newly inserted unmounted FAT/exFAT SD card
-        // (skips the device just ejected by the user during background polls).
-        if (!demo) platform::try_mount_unmounted_cards(skip_dev, !quiet);
+        // The Linux mount tracker distinguishes insertions by disk sequence number.
+        if (!demo) platform::try_mount_unmounted_cards(!quiet);
         // The Rescan button (not quiet) always reads the files again.
         if (!quiet) forget_raw_clip_cache();
         auto cards = ::lb::scan_cards(manual, quiet);
@@ -1415,24 +1414,23 @@ void App::scan_cards(bool quiet) {
         auto build = inspect_local_build(bulb, quiet);
         std::map<std::string, BulbConfig> cfgs;
         std::map<std::string, SdBenchReport> benches;
-        std::map<std::string, std::vector<RawClipInfo>> clips;
         for (auto& c : cards) {
           std::string key = c.vol.mount.string();
           if (auto r = read_bulbcfg(c.vol.mount)) cfgs[key] = *r;
           if (auto b = read_sd_bench(c.vol.mount)) benches[key] = *b;
-          auto rc = scan_sd_raw_clips(c.vol.mount);
-          if (!rc.empty()) clips[key] = std::move(rc);
         }
         done.posted = true;
-        ctx.post([this, cards, build, cfgs, benches, clips, quiet] {
+        ctx.post([this, cards, build, cfgs, benches, quiet] {
           std::set<std::string> prev_mounts;
           for (const auto& oc : cards_) prev_mounts.insert(oc.vol.mount.string());
 
           bool changed = cards.size() != cards_.size();
           if (!changed) {
             for (size_t i = 0; i < cards.size(); ++i)
-              if (cards[i].vol.mount != cards_[i].vol.mount) { changed = true; break; }
+              if (cards[i].vol.mount != cards_[i].vol.mount ||
+                  cards[i].vol.mount_id != cards_[i].vol.mount_id) { changed = true; break; }
           }
+          if (changed) logc3_saved_on_.clear();
           std::string newly_inserted_cam;
           for (const auto& nc : cards) {
             std::string m = nc.vol.mount.string();
@@ -1458,7 +1456,8 @@ void App::scan_cards(bool quiet) {
           build_ = build;
           card_cfg_ = cfgs;
           card_sdbench_ = benches;
-          card_raw_clips_ = clips;
+          // Never show clips from a card that previously occupied the same slot.
+          if (!quiet || changed) card_raw_clips_.clear();
           cards_scanned_ = true;
           scanning_ = false;
           if (!quiet) user_scan_ = false;
@@ -1473,6 +1472,19 @@ void App::scan_cards(bool quiet) {
             if (sel_card_.empty() && !cards_.empty() &&
                 (cards_[0].looks_like_camera_card || cards_[0].manual || cards_.size() == 1))
               sel_card_ = cards_[0].vol.mount.string();
+          }
+          // Publish the card before walking every frame on it. Use the same serial
+          // worker as Eject and yield promptly when another operation is queued.
+          if (selected_card() && (tab_ == TabSd || tab_ == TabRaw) && !jobs_.view().user_work) {
+            jobs_.submit("Indexing RAW clips", [this, key = sel_card_](JobContext& job) -> Status {
+              auto interrupted = [&] { return job.cancelled() || jobs_.view().queued != 0; };
+              if (interrupted()) return {};
+              auto clips = scan_sd_raw_clips(key, interrupted);
+              if (!interrupted()) job.post([this, key, clips = std::move(clips)]() mutable {
+                if (key == sel_card_) card_raw_clips_[key] = std::move(clips);
+              });
+              return {};
+            }, true);
           }
         });
         return {};
@@ -1623,9 +1635,9 @@ void App::eject() {
   jobs_.submit("Ejecting " + vol.label, [this, vol, demo](JobContext& ctx) -> Status {
     if (!demo) LB_TRY(platform::eject_volume(vol));
     forget_hashes();
-    ctx.post([this, label = vol.label, dev = vol.device] {
+    ctx.post([this, label = vol.label] {
+      logc3_saved_on_.clear();
       ejected_label_ = label;
-      ejected_device_ = dev;
       last_deploy_.reset();
       scan_cards(true);
     });
@@ -1737,9 +1749,9 @@ void App::boot(bool dry) {
     if (!pre->ok) return err(pre->explain());
     auto st = w->cam->status();
     if (!st) return err(st.error());
+    ctx.progress("Checking active camera patches", 0.08f);
     if (st->modes_active)
-      return err("Recording modes are on. Switch them off first (Patches, Restore camera to stock). "
-                 "Lightbulb can switch them on itself: on the camera in Camera Patches, or save them to the SD card here.");
+      return err("Recording modes are still active in camera memory. Turn off the camera, remove the battery for 5 seconds, then reconnect and start Lightbulb before applying USB patches. This keeps your SD settings.");
     if (!st->op66_stock)
       return err("USB patches are armed on this session. Switch the camera off and on (or pull battery for 5 s), "
                  "then start Lightbulb first.");
@@ -1765,7 +1777,7 @@ void App::unload_rec() {
     auto r = w->cam->unload_to_rec();
     if (!r) return err(r.error());
     ctx.post([this, seq = *r] {
-      tool_out_ = ToolView{"Back to REC", "Patches kept. AF-ON + DISP reboots Lightbulb from the SD card. (seq " +
+      tool_out_ = ToolView{"Back to REC", "Patches kept for recording. Active recording modes can prevent a new start until power is fully disconnected. (seq " +
                                               std::to_string(seq) + ")", true};
       last_poll_ = {};
     });
@@ -1910,9 +1922,17 @@ void App::restore_stock() {
       ctx.progress(stage, 0.45f + 0.53f * std::clamp(frac, 0.f, 1.f));
     });
     if (!r) return err(r.error());
+    ctx.progress("Checking camera after restore", 0.99f);
+    auto after = w->cam->status();
+    if (!after) return err("Restore completed but camera status could not be verified. " + after.error());
+    bool remaining = after->modes_active || std::any_of(after->patch_states.begin(), after->patch_states.end(),
+                                                        [](const auto& p) { return p.second != 0; });
+    ctx.post([this, st = *after] { cam_ = st; last_poll_ = {}; });
+    if (remaining)
+      return err("Studio restored its backups, but the camera still reports active patches. Quit Lightbulb with On Exit OS set to STOCK or fully power off. Check saved SD choices before restarting.");
     ctx.progress("Restored", 1.0f);
     ctx.post([this, n = *r + *m] {
-      tool_out_ = ToolView{"Camera back to stock", std::to_string(n) + " memory cells restored.", true, TabPatches};
+      tool_out_ = ToolView{"USB patches restored", std::to_string(n) + " memory cells restored. SD startup choices are unchanged.", true, TabPatches};
       for (auto& [k, v] : sel_) v = 0;
       sel_modes_.clear();
       save_settings();
@@ -1924,21 +1944,28 @@ void App::restore_stock() {
 
 void App::save_patches_to_sd() {
   const SdCard* c = selected_card();
-  if (!c) return;
-  if (auto e = selection_conflict_error(builtin_catalog(), builtin_modes(), Selections(sel_.begin(), sel_.end()), sel_modes_); !e.empty()) {
+  auto it = card_cfg_.find(sel_card_);
+  if (!c || c->vol.read_only || it == card_cfg_.end() || draft_card_ != sel_card_) return;
+  if (sd_base_ != CardPatchChoices::from(it->second)) {
+    tool_out_ = ToolView{"Card changed", "Load from card before saving.", false, TabPatches};
+    return;
+  }
+  auto& patches = sd_choices_.patches;
+  if (auto e = selection_conflict_error(builtin_catalog(), builtin_modes(), Selections(patches.begin(), patches.end()), sd_choices_.modes); !e.empty()) {
     tool_out_ = ToolView{"Not saved", e, false, TabPatches};
     return;
   }
-  std::map<std::string, long long> vals;
-  for (auto& [k, v] : sel_) vals["patch." + k] = v;
-  for (auto& m : builtin_modes().modes) vals["patch." + m.id] = sel_modes_.count(m.id);
-  fs::path root = c->vol.mount;
-  std::string label = c->vol.label;
-  save_settings();
-  jobs_.submit("Saving patches to " + label, [this, root, vals](JobContext& ctx) -> Status {
-    LB_TRY(write_bulbcfg(root, vals));
-    ctx.post([this] {
-      tool_out_ = ToolView{"Saved to SD card", "BULBCFG.TXT updated and verified. Lightbulb applies it on the next boot.", true, TabPatches};
+  jobs_.submit("Saving patches to " + c->vol.label,
+      [this, root = c->vol.mount, choices = sd_choices_, expected = it->second](JobContext& ctx) -> Status {
+    LB_TRY(write_bulbcfg(root, choices.values(), {}, &expected));
+    ctx.post([this, root, choices] {
+      auto it = card_cfg_.find(root.string());
+      if (it != card_cfg_.end() && draft_card_ == root.string()) {
+        for (auto& [k, v] : choices.values()) it->second.values[k] = v;
+        it->second.exists = true;
+        sd_base_ = choices;
+      }
+      tool_out_ = ToolView{"Saved to SD card", "Lightbulb will apply these choices at startup. Active camera settings are unchanged.", true, TabPatches};
       scan_cards(true);
     });
     return {};
@@ -1948,20 +1975,8 @@ void App::save_patches_to_sd() {
 void App::load_patches_from_sd() {
   auto it = card_cfg_.find(sel_card_);
   if (it == card_cfg_.end()) return;
-  int n = 0;
-  for (auto& [k, v] : it->second.values) {
-    if (k.rfind("patch.", 0) != 0) continue;
-    std::string id = k.substr(6);
-    if (auto* p = builtin_catalog().find(id); p && v >= 0 && v < (long long)p->choices.size()) {
-      sel_[id] = int(v);
-      ++n;
-    } else if (builtin_modes().find(id)) {
-      if (v) sel_modes_.insert(id);
-      else sel_modes_.erase(id);
-      ++n;
-    }
-  }
-  log_info("Loaded " + std::to_string(n) + " patch choices from the SD card");
+  draft_card_ = sel_card_;
+  sd_choices_ = sd_base_ = CardPatchChoices::from(it->second);
 }
 
 void App::read_ram_log() {

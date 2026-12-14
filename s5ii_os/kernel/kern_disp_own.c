@@ -113,6 +113,10 @@ static uint64_t lantern_disp_hook(uint64_t pipe, uint64_t plane, uint64_t arg)
 
     uint64_t rc;
     uint64_t own;
+    /* Finish the incoming LCD buffer before the firmware submits it. The
+     * address-only path inherits the last committed geometry. */
+    if (p == 0U && pl == 4U && !g_own_on && (dw || !desc))
+        kern_disp_ready_frame(addr, dw ? dw : (const volatile uint32_t *)S5II_DISP_COMMITTED_VA);
     if (g_own_on && p < 4U && pl == 4U && (dw || !desc) && kern_disp_own_map(addr, &own)) {
         g_fw_addr[p] = addr;
         g_redirected_pipes |= (uint8_t)(1U << p);
@@ -203,10 +207,16 @@ void kern_disp_own_refresh(void)
     g_pr.own_effective = eff ? 1U : 0U;
 }
 
-int kern_disp_own_probe(lantern_disp_probe_t *out)
+int kern_disp_watch_commits(void)
 {
     if (!g_pr.hooked && g_pr.hook_rc == 0)
         g_pr.hook_rc = hook_install();
+    return g_pr.hook_rc;
+}
+
+int kern_disp_own_probe(lantern_disp_probe_t *out)
+{
+    (void)kern_disp_watch_commits();
     kern_disp_own_refresh();
     for (uint32_t p = 0; p < 4U; p++) {
         const uint8_t *sh = (const uint8_t *)(uintptr_t)(S5II_DISP_SHADOW_VA + p * 0x30U);
@@ -246,6 +256,7 @@ int kern_disp_own_set(bool on)
 {
     if (on == (g_own_on != 0U)) return 0;
     if (on) {
+        if (kern_disp_plane_requested()) return -16;   /* shares the scanout memory */
         if (!g_pr.hooked) {
             g_pr.hook_rc = hook_install();
             if (g_pr.hook_rc != 0) return g_pr.hook_rc;
@@ -298,11 +309,14 @@ void kern_disp_own_log(void)
                            (unsigned long long)s.shadow_addr[p],
                            (unsigned long long)s.committed[p][0], (unsigned long long)s.committed[p][1]);
     }
+    kern_disp_plane_log();
 }
 
 #else /* LANTERN_HOST_TEST: no firmware to hook; the own buffer and the mapping are simulated */
 
 static uint8_t g_host_own[S5II_PORT2_PITCH * S5II_PORT2_WIN_H];
+
+int kern_disp_watch_commits(void) { return -1; }
 
 int kern_disp_own_probe(lantern_disp_probe_t *out)
 {

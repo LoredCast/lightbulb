@@ -4,7 +4,8 @@
  * Shows what goes through the firmware's GR plane commit (calls per pipe and plane, the buffer
  * addresses, the GR0 address registers and the shadow table) and switches the "own GR0"
  * experiment: Lightbulb's picture in a private buffer the firmware cannot clear or draw on.
- * SET turns it on and off; PLAY writes everything to the log on the SD card.
+ * SET turns it on and off. DISP turns the stable display (plane 0x15, kern_disp_plane.c) on and
+ * off without saving it; PLAY writes everything to the log on the SD card.
  */
 
 #include <stdint.h>
@@ -23,6 +24,20 @@ static uint32_t     g_prev_hits[4][2];
 static uint32_t     g_prev_ms = 0;
 static uint32_t     g_rate[4][2];
 static lantern_disp_probe_t g_pr;
+static lantern_disp_plane_status_t g_ps;
+
+static const char *plane_text(const lantern_disp_plane_status_t *p)
+{
+    switch (p->state) {
+        case LPLANE_OFF:      return "OFF";
+        case LPLANE_STARTING: return "STARTING";
+        case LPLANE_ON:       return "ON";
+        case LPLANE_LOSING:   return "LETTING GO";
+        case LPLANE_LOST:     return "FELL BACK TO GR0";
+        case LPLANE_FAILED:   return "FAILED";
+        default:              return "?";
+    }
+}
 
 static const char *hook_text(int rc)
 {
@@ -53,26 +68,52 @@ static void dp_render(void)
 
     g_svc->disp_clear(th->bg);
     g_svc->disp_fill_rect(0, 0, 720, 48, th->header_bg);
-    g_svc->disp_fill_rect(0, 48, 720, 2, th->accent);
-    g_svc->disp_draw_text_ex(18, 15, "DISPLAY PROBE", th->fg, LCOL_TRANSP, 2, 2);
-    g_svc->disp_draw_text_ex(430, 15, hook_text(rc), rc == 0 ? th->ok : th->err, LCOL_TRANSP, 1, 2);
+    g_svc->disp_fill_rect(0, 48, 720, 1, th->border);
+    g_svc->disp_ui_text(24, 12, "DISPLAY PROBE", LCOL_WHITE, LUI_FONT_LG);
+    g_svc->disp_ui_text_right(696, 15, hook_text(rc), rc == 0 ? th->ok : th->err, LUI_FONT_SM);
 
     char line[96];
-    const char *own = !g_pr.own_on ? "OFF (stock buffers)"
-                    : g_pr.own_effective ? "ON - PRIVATE BUFFER ON SCREEN"
-                    : "ON - waiting for a GR0 commit";
-    snprintf(line, sizeof(line), "OWN GR0: %s", own);
-    g_svc->disp_draw_text_ex(18, 62, line, g_pr.own_on ? (g_pr.own_effective ? th->ok : th->warn) : th->fg,
-                             LCOL_TRANSP, 1, 2);
+    const char *own = !g_pr.own_on ? "Off (stock buffers)"
+                    : g_pr.own_effective ? "ON (private buffer active)"
+                    : "ON (waiting for GR0 commit)";
+    snprintf(line, sizeof(line), "Own GR0:  %s", own);
+    g_svc->disp_ui_text(24, 58, line, g_pr.own_on ? (g_pr.own_effective ? th->ok : th->warn) : th->fg,
+                        LUI_FONT_SM);
 
-    snprintf(line, sizeof(line), "CALLS desc 3B7D0:%u 4E950:%u  addr 3B7B4:%u 4E964:%u",
+    memset(&g_ps, 0, sizeof(g_ps));
+    if (g_svc->disp_plane_status) g_svc->disp_plane_status(&g_ps);
+    snprintf(line, sizeof(line), "Stable Plane:  %s  v%u  flips=%u  fix=%u  AND=%02x  %uus",
+             plane_text(&g_ps), (unsigned)g_ps.variant, (unsigned)g_ps.flips, (unsigned)g_ps.recasts,
+             (unsigned)g_ps.and_vote, (unsigned)g_ps.render_us);
+    g_svc->disp_ui_text(24, 84, line,
+                        g_ps.state == LPLANE_ON ? th->ok : (g_ps.state >= LPLANE_LOSING ? th->warn : th->fg),
+                        LUI_FONT_SM);
+
+    /* why it fell back, or which vote slots it had to repair: readable without the log */
+    if (g_ps.lost_ms) {
+        snprintf(line, sizeof(line), "Fallback: %s  AND=%02x  9:%02x 16:%02x 18:%02x 19:%02x  bad=%05x",
+                 g_ps.stop_reason == LPLANE_WHY_TAKEN ? "FW Image" :
+                 g_ps.stop_reason == LPLANE_WHY_VOTES_CHG ? "Votes" :
+                 g_ps.stop_reason == LPLANE_WHY_MODE ? "Layer Mode" : "Other",
+                 (unsigned)g_ps.lost_and, (unsigned)g_ps.lost_votes[9], (unsigned)g_ps.lost_votes[16],
+                 (unsigned)g_ps.lost_votes[18], (unsigned)g_ps.lost_votes[19], (unsigned)g_ps.bad_slots);
+        g_svc->disp_ui_text(24, 110, line, th->warn, LUI_FONT_SM);
+    } else if (g_ps.bad_slots || g_ps.desc_shared) {
+        snprintf(line, sizeof(line), "Repaired slots %05x (9:%02x 16:%02x 18:%02x 19:%02x) shared=%u",
+                 (unsigned)g_ps.bad_slots, (unsigned)g_ps.bad_vals[9], (unsigned)g_ps.bad_vals[16],
+                 (unsigned)g_ps.bad_vals[18], (unsigned)g_ps.bad_vals[19], (unsigned)g_ps.desc_shared);
+        g_svc->disp_ui_text(24, 110, line, th->fg_dim, LUI_FONT_SM);
+    }
+
+    snprintf(line, sizeof(line), "Calls  desc 3B7D0:%u 4E950:%u   addr 3B7B4:%u 4E964:%u",
              (unsigned)g_pr.site_hits[0], (unsigned)g_pr.site_hits[1],
              (unsigned)g_pr.site_hits[2], (unsigned)g_pr.site_hits[3]);
-    g_svc->disp_draw_text_ex(18, 90, line, th->fg_dim, LCOL_TRANSP, 1, 2);
+    g_svc->disp_ui_text(24, 134, line, th->fg_dim, LUI_FONT_SM);
+    g_svc->disp_fill_rect(24, 158, 672, 1, th->border);
 
-    g_svc->disp_draw_text_ex(18, 118, "PIPE PLANE   HITS   /S  ADDRESS       STRIDE  W x H     AGE",
-                             th->accent, LCOL_TRANSP, 1, 2);
-    int y = 140, rows = 0;
+    g_svc->disp_draw_text_ex(24, 166, "PIPE PLANE   HITS   /S  ADDRESS       STRIDE  W x H     AGE",
+                             LCOL_WHITE, LCOL_TRANSP, 1, 2);
+    int y = 188, rows = 0;
     for (int p = 0; p < 4; p++) {
         for (int k = 0; k < 2; k++) {
             const lantern_disp_plane_t *e = &g_pr.plane[p][k];
@@ -82,46 +123,54 @@ static void dp_render(void)
                      p, k ? "GR1" : "GR0", (unsigned)e->hits, (unsigned)g_rate[p][k],
                      (unsigned long long)e->addr, (unsigned)e->stride,
                      (unsigned)e->w, (unsigned)e->h, (unsigned)(age / 1000U));
-            g_svc->disp_draw_text_ex(18, y, line, th->fg, LCOL_TRANSP, 1, 2);
-            y += 20;
+            g_svc->disp_draw_text_ex(24, y, line, th->fg, LCOL_TRANSP, 1, 2);
+            y += 19;
             rows++;
         }
     }
     if (rows == 0) {
-        g_svc->disp_draw_text_ex(18, y, " no GR commits yet - change a camera setting or wait",
-                                 th->fg_dim, LCOL_TRANSP, 1, 2);
-        y += 20;
+        g_svc->disp_ui_text(24, y, "No GR commits yet - change a camera setting or wait.",
+                            th->fg_dim, LUI_FONT_SM);
+        y += 24;
     }
 
-    y = (y < 300) ? 300 : y + 6;
+    y = (y < 322) ? 322 : y + 6;
+    g_svc->disp_fill_rect(24, y - 6, 672, 1, th->border);
     snprintf(line, sizeof(line), "GR0 REG  p0 %08x  p1 %08x  p2 %08x  p3 %08x",
              (unsigned)g_pr.gr0_reg[0], (unsigned)g_pr.gr0_reg[1],
              (unsigned)g_pr.gr0_reg[2], (unsigned)g_pr.gr0_reg[3]);
-    g_svc->disp_draw_text_ex(18, y, line, th->fg, LCOL_TRANSP, 1, 2);
-    y += 20;
+    g_svc->disp_draw_text_ex(24, y, line, th->fg, LCOL_TRANSP, 1, 2);
+    y += 19;
     snprintf(line, sizeof(line), "SHADOW   p0 %u:%09llx  p1 %u:%09llx",
              (unsigned)g_pr.shadow_plane[0], (unsigned long long)g_pr.shadow_addr[0],
              (unsigned)g_pr.shadow_plane[1], (unsigned long long)g_pr.shadow_addr[1]);
-    g_svc->disp_draw_text_ex(18, y, line, th->fg_dim, LCOL_TRANSP, 1, 2);
-    y += 20;
+    g_svc->disp_draw_text_ex(24, y, line, th->fg_dim, LCOL_TRANSP, 1, 2);
+    y += 19;
     snprintf(line, sizeof(line), "         p2 %u:%09llx  p3 %u:%09llx",
              (unsigned)g_pr.shadow_plane[2], (unsigned long long)g_pr.shadow_addr[2],
              (unsigned)g_pr.shadow_plane[3], (unsigned long long)g_pr.shadow_addr[3]);
-    g_svc->disp_draw_text_ex(18, y, line, th->fg_dim, LCOL_TRANSP, 1, 2);
-    y += 20;
-    snprintf(line, sizeof(line), "REDIRECTED %u  OTHER %u  FORCED %u  PRIVATE 0x%llx",
+    g_svc->disp_draw_text_ex(24, y, line, th->fg_dim, LCOL_TRANSP, 1, 2);
+    y += 19;
+    snprintf(line, sizeof(line), "REDIR %u  OTHER %u  FORCED %u  PRIVATE 0x%llx",
              (unsigned)g_pr.redirected, (unsigned)g_pr.unmapped, (unsigned)g_pr.forced,
              (unsigned long long)g_pr.own_addr);
-    g_svc->disp_draw_text_ex(18, y, line, th->fg_dim, LCOL_TRANSP, 1, 2);
+    g_svc->disp_draw_text_ex(24, y, line, th->fg_dim, LCOL_TRANSP, 1, 2);
     if (g_msg[0])
-        g_svc->disp_draw_text_ex(18, 410, g_msg, th->accent, LCOL_TRANSP, 1, 2);
+        g_svc->disp_ui_text(24, 404, g_msg, LCOL_WHITE, LUI_FONT_SM);
 
-    g_svc->disp_fill_rect(0, 434, 720, 46, th->header_bg);
-    g_svc->disp_fill_rect(0, 434, 720, 2, th->border);
-    g_svc->disp_draw_text_ex(18, 440, "SET:Own GR0 on/off  PLAY:Write to log  Q:Home",
-                             th->fg_dim, LCOL_TRANSP, 1, 2);
-    g_svc->disp_draw_text_ex(18, 460, "Screen wrong? Press SET again or hold AF-ON.",
-                             th->fg_dim, LCOL_TRANSP, 1, 2);
+    g_svc->disp_fill_rect(0, 432, 720, 48, th->header_bg);
+    g_svc->disp_fill_rect(0, 432, 720, 1, th->border);
+    {
+        int x = 24, ty = 446;
+        g_svc->disp_ui_text(x, ty, "SET", th->fg, LUI_FONT_SM); x += g_svc->disp_ui_measure("SET", LUI_FONT_SM) + 7;
+        g_svc->disp_ui_text(x, ty, "Own GR0", th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure("Own GR0", LUI_FONT_SM) + 18;
+        g_svc->disp_ui_text(x, ty, "DISP", th->fg, LUI_FONT_SM); x += g_svc->disp_ui_measure("DISP", LUI_FONT_SM) + 7;
+        g_svc->disp_ui_text(x, ty, "Stable", th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure("Stable", LUI_FONT_SM) + 18;
+        g_svc->disp_ui_text(x, ty, "PLAY", th->fg, LUI_FONT_SM); x += g_svc->disp_ui_measure("PLAY", LUI_FONT_SM) + 7;
+        g_svc->disp_ui_text(x, ty, "Log", th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure("Log", LUI_FONT_SM) + 18;
+        g_svc->disp_ui_text(x, ty, "Q", th->fg, LUI_FONT_SM); x += g_svc->disp_ui_measure("Q", LUI_FONT_SM) + 7;
+        g_svc->disp_ui_text(x, ty, "Home", th->fg_dim, LUI_FONT_SM);
+    }
     g_svc->disp_commit();
     g_last_draw_ms = g_svc->time_ms();
 }
@@ -159,6 +208,27 @@ static bool dp_tick(void)
                 int rc = g_svc->disp_own_set(on);
                 if (rc == 0) snprintf(g_msg, sizeof(g_msg), "Own GR0 switched %s", on ? "on" : "off");
                 else         snprintf(g_msg, sizeof(g_msg), "Own GR0 refused (%d)", rc);
+                dirty = true;
+                break;
+            }
+            case LBTN_DISP: {
+                if (!g_svc->disp_plane_set) break;
+                /* The plane may have resumed just after dp_start drew its first frame. */
+                if (g_svc->disp_plane_status) g_svc->disp_plane_status(&g_ps);
+                bool on = !g_ps.requested;
+                int rc = g_svc->disp_plane_set(on);
+                if (rc == 0) snprintf(g_msg, sizeof(g_msg), "Stable display switched %s", on ? "on" : "off");
+                else         snprintf(g_msg, sizeof(g_msg), "Stable display refused (%d)", rc);
+                dirty = true;
+                break;
+            }
+            case LBTN_LEFT:
+            case LBTN_RIGHT: {
+                if (!g_svc->disp_plane_variant) break;
+                int cur = g_svc->disp_plane_variant(-1);
+                int v = g_svc->disp_plane_variant((cur + ((lantern_btn_t)ev.btn == LBTN_RIGHT ? 1 : 3)) % 4);
+                snprintf(g_msg, sizeof(g_msg), "Stable display test variant %d: alpha %s, live view %s", v,
+                         (v & 1) ? "inverted" : "normal", (v & 2) ? "off" : "on");
                 dirty = true;
                 break;
             }
@@ -202,7 +272,7 @@ const lantern_module_t g_mod_dprobe = {
     .name          = "Display Probe",
     .category      = LANTERN_MOD_CAT_RESEARCH,
     .min_abi_major = 0,
-    .min_abi_minor = 9,
+    .min_abi_minor = 11,
     .svc_mask      = LANTERN_SVC_DISP | LANTERN_SVC_INPUT,
     .start         = dp_start,
     .tick          = dp_tick,

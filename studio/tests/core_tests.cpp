@@ -18,6 +18,7 @@
 #include "core/guardrails.h"
 #include "core/jobs.h"
 #include "core/log.h"
+#include "core/logc3.h"
 #include "core/modes.h"
 #include "core/mock_transport.h"
 #include "core/native_boot.h"
@@ -370,6 +371,24 @@ static void test_bulbcfg() {
   CHECK(!fs::exists(t.p / "DATA" / "BULBCFG.NEW"));
   auto parsed = parse_bulbcfg("version=9\nfoo = 3\nbar=abc\n# comment\n");
   CHECK(parsed.values.size() == 1 && parsed.values["foo"] == 3 && parsed.ignored_lines.size() == 2);
+
+  // OS edits the card while Studio has its own USB choices. An SD save must
+  // detect newer patch choices and retain unrelated OS settings.
+  CHECK(write_bulbcfg(t.p, {{"patch.3k_scope_hfr_3p", 1}, {"tdnr_keep_on_exit", 1}, {"raw_iso", 640}}).ok());
+  auto os = read_bulbcfg(t.p);
+  CHECK(os.ok());
+  auto draft = CardPatchChoices::from(*os);
+  CHECK(draft.keep_on_exit && draft.modes.count("3k_scope_hfr_3p") && draft.patches.at("tdnr_alpha") == 1);
+  CHECK(!write_bulbcfg(t.p, CardPatchChoices::from({}).values(), {}, &*c).ok());
+  CHECK(read_bulbcfg(t.p)->raw == os->raw);
+  draft.keep_on_exit = false;
+  draft.modes.clear();
+  CHECK(write_bulbcfg(t.p, {{"raw_iso", 800}}).ok());
+  CHECK(write_bulbcfg(t.p, draft.values(), {}, &*os).ok());
+  auto updated = read_bulbcfg(t.p);
+  CHECK(updated->values.at("raw_iso") == 800 && updated->values.at("tdnr_keep_on_exit") == 0 &&
+        updated->values.at("patch.3k_scope_hfr_3p") == 0 && CardPatchChoices::from(*updated) == draft);
+  CHECK(CardPatchChoices::from({}).modes.empty() && !CardPatchChoices::from({}).keep_on_exit);
 }
 
 static void test_deploy() {
@@ -381,10 +400,16 @@ static void test_deploy() {
   fs::path sd = t.p / "sd";
   fs::create_directories(sd / "DCIM");
 
+  fs::create_directories(sd / "DATA");
+  fs::create_directories(sd / "DCIM/160_PANA");
+  write_file(sd / "DCIM/160_PANA/PS529188.MOV", "movie");
+  write_file(sd / "DCIM/160_PANA/PS529189.JPG.xmp", "metadata");
   std::vector<float> fractions;
   auto rep = deploy_bulb(src, sd, [&](const std::string&, float f) { fractions.push_back(f); return true; });
   CHECK(rep.ok());
   CHECK(read_file(sd / "BULB.TXT") == payload);
+  CHECK(read_file(sd / "DATA/MOVNEXT.TXT") == "160_PANA/PS529189.MOV\nLB-MOVIE-1\n");
+  write_file(sd / "DATA/MOVNEXT.TXT", "manual");
   CHECK(!rep->replaced_existing);
   CHECK(!fs::exists(sd / "BULB.NEW"));
   CHECK(!fractions.empty() && fractions.back() == 1.0f);
@@ -395,6 +420,7 @@ static void test_deploy() {
   rep = deploy_bulb(src, sd, nullptr);
   CHECK(rep.ok() && rep->replaced_existing);
   CHECK(read_file(sd / "BULB.TXT") == v2);
+  CHECK(read_file(sd / "DATA/MOVNEXT.TXT") == "manual");
   CHECK(read_file(sd / "BULB.BAK") == payload);
 
   // Cancel mid-write: the card keeps the previous working file, no temp left behind.
@@ -409,6 +435,34 @@ static void test_deploy() {
   CHECK(!deploy_bulb(src, t.p / "nope", nullptr).ok());
   CHECK(!deploy_bulb(t.p / "missing.txt", sd, nullptr).ok());
 
+  CHECK(!save_logc3_lut(t.p / "removed").ok());
+  CHECK(!fs::exists(t.p / "removed"));
+  const auto cube = sd / "VLOGC3.cube";
+  write_file(cube, "own LUT");
+  CHECK(!save_logc3_lut(sd).ok() && fs::file_size(cube) == 7);
+  fs::remove(cube);
+  write_file(sd / "VLOGC3.NEW", "user file");
+  CHECK(!save_logc3_lut(sd).ok() && fs::file_size(sd / "VLOGC3.NEW") == 9);
+  fs::remove(sd / "VLOGC3.NEW");
+  CHECK(save_logc3_lut(sd).ok() && save_logc3_lut(sd).ok());
+  CHECK(fs::file_size(cube) == 970336 && !fs::exists(sd / "VLOGC3.NEW"));
+  // Byte-for-byte match with tools/vlog_to_logc3.py, including grid order and rounding.
+  auto lut_sha = sha256_file(cube);
+  CHECK(lut_sha && *lut_sha == "93566760fd9823b0faa840c230065e6965ba0b33b77809dd8dd918dc6664cd50");
+  std::ifstream input(cube);
+  std::string line;
+  std::getline(input, line);
+  CHECK(line == "#LUMIXPHOTOSTYLE VLOG");
+  std::getline(input, line);
+  CHECK(line == "LUT_3D_SIZE 33");
+  int count = 0;
+  while (std::getline(input, line)) {
+    if (count == 4 * (33*33 + 33 + 1)) CHECK(line == "0.092809 0.092809 0.092809");
+    ++count;
+  }
+  CHECK(count == 33 * 33 * 33);
+  for (double channel : logc3::from_vlog({.423311, .423311, .423311}))
+    CHECK(std::abs(channel - .391007) < .0001);
   auto card = inspect_card({sd, "sd", "", "", true, false});
   CHECK(card.has_bulb && card.has_dcim && card.bulb_sha256.size() == 64);
 }
@@ -739,6 +793,9 @@ static void test_document_card() {
     auto r = lb::deploy_bulb(td.p / "BULB.TXT", "/saf/1", nullptr);
     CHECK(r.ok() && r->replaced_existing && text("BULB.TXT") == "new build" && text("BULB.BAK") == "old build");
     CHECK(!b.stat("/saf/1/BULB.NEW").exists);
+    CHECK(lb::save_logc3_lut("/saf/1").ok() && lb::save_logc3_lut("/saf/1").ok());
+    CHECK(text("VLOGC3.cube").size() == 970336 && text("BULB.TXT") == "new build");
+    CHECK(!b.stat("/saf/1/VLOGC3.NEW").exists);
   }
   b.rename_works = true;
   put("old build");
@@ -875,7 +932,7 @@ static void test_updates() {
 // The numbers below come from running mode_lab.py (see the conflict table in its data).
 static void test_modes() {
   auto& c = builtin_modes();
-  CHECK(c.modes.size() == 31 && c.cells.size() == 904 && c.stub.size() == 496);
+  CHECK(c.modes.size() == 31 && c.cells.size() == 950 && c.stub.size() == 496);
   // The display aspect code (get_movie_aspect and its caller) stays stock: changing it to 3:2
   // made 3K Open Gate 50/60p crash the camera in live view.
   bool display_code = false;
@@ -888,6 +945,10 @@ static void test_modes() {
     std::set<uint16_t> ids;
     for (auto& r : m.rows) ids.insert(r.begin(), r.end());
     CHECK(m.entries.size() == ids.size() && !ids.empty() && !m.sensor.empty());
+    for (auto& e : m.entries) if (!e.label.empty()) {
+      CHECK(e.label.size() < 24 && e.label.starts_with(e.size + "("));
+      CHECK(e.label.ends_with(")," + e.fps));
+    }
     for (int t : {kRowsListNtsc, kRowsListPal, kRowsList24})  // every listed entry is allowed too
       for (auto q : m.rows[t]) CHECK(std::count(m.rows[t + 1].begin(), m.rows[t + 1].end(), q) == 1);
     groups.insert(m.group);
@@ -1600,6 +1661,9 @@ static void test_raw_dng() {
     f.write(reinterpret_cast<const char*>(clip.data()), static_cast<std::streamsize>(clip.size()));
   }
 
+  int checks = 0;
+  auto partial = scan_sd_raw_clips(sd.p, [&] { return ++checks >= 4; });
+  CHECK(partial.empty() && checks >= 4);
   auto clips = scan_sd_raw_clips(sd.p);
   CHECK(clips.size() == 2);
   if (clips.size() < 2) return;
@@ -1684,6 +1748,11 @@ static void test_raw_dng() {
       CHECK(hsum == prev.width * prev.height);
 
       // Verify V-Log view mode lifts shadows to Panasonic V-Log 0.125 floor (>= 31/255) and differs from LUT
+      for (bool full_res : {false, true}) {
+        std::vector<uint16_t> gray(W * H, 512 + 2048);
+        auto lc = demosaic_bayer_preview(gray.data(), W, H, 512, 0, 0, 2, 2, 65535, full_res);
+        CHECK(!lc.rgba.empty() && lc.rgba[0] == 100 && lc.rgba[1] == 100 && lc.rgba[2] == 100);
+      }
       auto prev_vlog = demosaic_bayer_preview(f1->data(), W, H, 512, 0, 0.5f, 2, 1);
       CHECK(prev_vlog.width == prev.width && prev_vlog.height == prev.height);
       CHECK(prev_vlog.rgba[0] >= 31 && prev_vlog.rgba[1] >= 31 && prev_vlog.rgba[2] >= 31);
@@ -1990,6 +2059,24 @@ static void test_raw_calibration() {
   if (!det.ok() || det->frames.size() != 2) return;
   CHECK(s5rv_frame_codec(det->info, det->frames[0].flags) == 3);
   CHECK(s5rv_frame_codec(det->info, det->frames[1].flags) == 7);
+  // The quick scanner must follow per-frame tags even when it skips payloads.
+  {
+    auto mixed = clip;
+    auto put32 = [&](size_t at, uint32_t v) {
+      for (unsigned j = 0; j < 4; ++j) mixed[at + j] = uint8_t(v >> (j * 8));
+    };
+    mixed[21] = S5RV_CODEC_S5R2_LL12;
+    put32(60, test_crc32(mixed.data(), 60));
+    for (size_t j = 0; j < 2; ++j) {
+      const auto at = det->frames[j].payload_offset - 32;
+      mixed[at + 27] = 1 + (j ? S5RV_CODEC_S5R2_HQ : S5RV_CODEC_S5R2_LL12);
+      put32(at + 28, test_crc32(mixed.data() + at, 28));
+    }
+    const auto p = td.p / "RAW041.BIN";
+    std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(mixed.data()), mixed.size());
+    const auto summary = inspect_s5rv_clip(p);
+    CHECK(summary.ok() && summary->ll12_frames == 1 && summary->codec_name == "AUTO 1/2 LL12");
+  }
   auto f0 = decode_s5rv_frame_at(*det, 0);
   auto f1 = decode_s5rv_frame_at(*det, 1);
   CHECK(f0.ok() && f1.ok());
@@ -2260,6 +2347,18 @@ static void test_harness_suite() {
 // predictor, and slices written before (BRICE, left prediction) still decode as they did.
 void test_s5raw2_brice2() {
   s5r2_codec_init();
+  // Full open gate tests the actual frame and slice limits, independent of DMA.
+  {
+    constexpr uint32_t w = 5952, h = 3968;
+    constexpr auto ll = S5RV_CODEC_S5R2_LL12;
+    std::vector<uint16_t> src(size_t(w) * h);
+    for (size_t i = 0; i < src.size(); ++i)
+      src[i] = uint16_t(((i * 13 + (i / w) * 17 + (i & 1) * 137) & 4095) << 4);
+    std::vector<uint8_t> data(s5r2_codec_bound(ll, w, h));
+    size_t n = s5r2_encode_rows(ll, 0, src.data(), w, 0, h, w * 2, data.data(), data.size(), nullptr, false);
+    auto decoded = decode_s5rv_payload(ll, data.data(), n, w, h, 0);
+    CHECK(n > 0 && decoded.ok() && *decoded == src);
+  }
   const uint32_t W = 200, H = 70;  // a tail block of 8 and a second slice of 6 rows
   const size_t N = static_cast<size_t>(W) * H;
   std::vector<uint16_t> raw16(N);
@@ -2498,7 +2597,7 @@ void test_s5raw2_lj92_vdng() {
     // Noise model v3: a frame at its own k (AUTO) reports it, decodes to its bins' middles,
     // de-bands inside its bins, and gives every frame the same uncompressed DNG size.
     std::vector<uint16_t> enc3(S5R2_V3_LUT_SIZE), rec3(S5R2_V3_MAX_CODES), lo3(S5R2_V3_MAX_CODES);
-    for (uint16_t k : {uint16_t(1250), uint16_t(2800)}) {
+    for (uint16_t k : {uint16_t(1250), uint16_t(2800), uint16_t(4000), uint16_t(5000), uint16_t(6000)}) {
       size_t nl = s5r2_encode_rows(S5RV_CODEC_S5R2_STD, k, raw16.data(), W, 0, H, W * 2, enc_buf.data(), enc_buf.size(), nullptr, false);
       uint32_t curve = 0;
       auto dl = decode_s5rv_payload(12, enc_buf.data(), nl, W, H, 0, &curve);
@@ -2916,6 +3015,49 @@ void test_antialias() {
   }
 }
 
+void test_pdaf_row_correction() {
+  const uint32_t W = 256, H = 192;
+  const uint16_t blk = 512;
+  std::vector<uint16_t> clean(W * H);
+  for (uint32_t y = 0; y < H; ++y) {
+    for (uint32_t x = 0; x < W; ++x) {
+      // Smooth RGGB gradient (R=high, G=mid, B=lower)
+      uint32_t base = blk + 2000 + y * 20 + x * 10;
+      if ((y & 1U) == 0U && (x & 1U) == 0U) clean[y * W + x] = static_cast<uint16_t>(base + 1200);
+      else if ((y & 1U) == 1U && (x & 1U) == 1U) clean[y * W + x] = static_cast<uint16_t>(base);
+      else clean[y * W + x] = static_cast<uint16_t>(base + 600);
+    }
+  }
+  // 1. Clean frame (like hardware-corrected SRO0): detector returns -1 and leaves every pixel identical.
+  auto untouched = clean;
+  CHECK(lb::s5rv_correct_pdaf_rows(untouched.data(), W, H, blk, 0) == -1);
+  CHECK(untouched == clean);
+
+  // 2. Synthetic IMX410 1x1 SEN frame with 2.4x Blue PDAF pixels on y % 12 == 5.
+  auto pdaf = clean;
+  for (uint32_t y = 5; y < H; y += 12) {
+    for (uint32_t x = 1; x < W; x += 2) {
+      uint32_t sig = pdaf[y * W + x] - blk;
+      pdaf[y * W + x] = static_cast<uint16_t>(blk + (sig * 24U) / 10U);
+    }
+  }
+  int phase = lb::s5rv_correct_pdaf_rows(pdaf.data(), W, H, blk, 0);
+  CHECK(phase == 5);
+  int max_err_b = 0;
+  bool non_b_exact = true;
+  for (uint32_t y = 0; y < H; ++y) {
+    for (uint32_t x = 0; x < W; ++x) {
+      if ((y % 12U) == 5U && (x & 1U) == 1U) {
+        int e = std::abs(static_cast<int>(pdaf[y * W + x]) - static_cast<int>(clean[y * W + x]));
+        if (e > max_err_b) max_err_b = e;
+      } else if (pdaf[y * W + x] != clean[y * W + x]) {
+        non_b_exact = false;
+      }
+    }
+  }
+  CHECK(non_b_exact && max_err_b <= 1);
+}
+
 void test_display_file_name() {
   CHECK(lb::display_file_name("82DF-5E33%3ADATA%2FRAW006.BIN") == "RAW006.BIN");
   CHECK(lb::display_file_name("primary%3ADownload%2FRAW001.BIN") == "RAW001.BIN");
@@ -2961,6 +3103,7 @@ int main() {
       {"S5RAW2 10b/12b/lossy codecs, LJ92 CinemaDNG & VirtualDngFs", test_s5raw2_lj92_vdng},
       {"S5RAW2 BRICE2 predictors and BRICE clips from before", test_s5raw2_brice2},
       {"anti-alias (false colour, flat noise, clipped highlights, CFA phases)", test_antialias},
+      {"IMX410 1x1 SEN PDAF row auto-detection and Blue interpolation", test_pdaf_row_correction},
       {"leftover card driver after a pulled card", test_stale_card_driver},
       {"bench test harness (plan, faults, recovery, resume, evidence)", test_harness_suite},
   };

@@ -14,6 +14,7 @@
  *   - RAW Diagnostics (1-Frame Tap, HW 12-Bit Packing Probe, Sensor Probe)
  */
 
+#include "lb_ssd.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -24,20 +25,25 @@
 #include "s5raw2_codec.h"
 extern void kern_disp_set_force_full(bool full);
 extern uint32_t kern_inst_camera_iso(void);
+extern int kern_raw_sen_dual(char *detail, size_t cap);
 
 static const lantern_svc_table_t *g_svc = NULL;
 static mod_status_t g_status = MOD_IDLE;
 static char g_summary[96] = "Direct Bayer RAW: 12-bit lossless & S5RAW 2, Live HUD & SD Test";
 
-enum { ROW_REC, ROW_MODE, ROW_CODEC, ROW_ISO, ROW_CROP, ROW_AUDIO, ROW_SPLIT, ROW_HUD, ROW_BENCH, ROW_DIAG,
+enum { ROW_REC, ROW_MODE, ROW_SSD, ROW_CODEC, ROW_ISO, ROW_CROP, ROW_TAP, ROW_AUDIO, ROW_SPLIT, ROW_HUD, ROW_BENCH, ROW_DIAG,
        ROW_HOME, ROW_COUNT };
+#define RAW_VIS_ROWS 8
 static int     g_sel         = ROW_CODEC;
+static int     g_scroll      = 0;
 /* What the screen shows: the live view with the RAW HUD (ready to record) or the settings. */
 enum { VIEW_LIVE, VIEW_SETTINGS };
 static uint8_t  g_view       = VIEW_LIVE;
 static uint32_t g_live_drawn_ms = 0;   /* last standby HUD refresh */
 /* Loaded from / saved to BULBCFG.TXT through the kernel settings (raw_*). */
+static bool g_rec_ssd;
 static uint8_t g_rec_mode    = S5RV_REC_STREAM;
+static uint8_t g_rec_tap     = S5RV_TAP_SRO0_BIN;    /* 0=Binned SRO0, 1=6K Full SEN, 2=6K->3K Oversampled */
 /* Codec choice: an s5rv_codec_t, or RAW_CODEC_AUTO | top codec for AUTO quality (the recorder
  * steps down per frame when the card falls behind, then climbs back: 12-bit lossless to S5R2
  * HQ and up its noise ladder, S5R2 up its ladder). */
@@ -53,21 +59,23 @@ static uint8_t g_rec_iso_cam = 1U;                   /* follow the camera */
 static uint8_t g_rec_iso     = 12U;                  /* manual: ISO 640 */
 static uint8_t g_hud_item    = 0U;                   /* HUD row: which item L/R points at */
 static bool    g_cfg_dirty   = false;
-static uint8_t g_diag_sel    = 0; /* 0=1-Frame Tap, 1=HW Packing Probe, 2=Sensor, 3=Audio-In, 4=Linux dump */
-#define RAW_DIAG_COUNT 5U
+static uint8_t g_diag_sel    = 0; /* Index in k_diag_lbl. */
+#define RAW_DIAG_COUNT 8U
 
 static const char *const k_hud_item_lbl[LRAW_HUD_COUNT] = {
-    "TIMECODE", "CLIP NAME", "AUDIO L/R", "HISTOGRAM", "TECH STATS", "FRAME LINES",
+    "Timecode", "Clip Name", "Audio L/R", "Histogram", "Tech Stats", "Frame Lines",
 };
 
 static bool codec_offered(uint8_t c);
 
 static void raw_load_settings(void)
 {
+    g_rec_ssd = kern_ssd_present();
     const lantern_settings_t *s = (g_svc && g_svc->get_settings) ? g_svc->get_settings() : NULL;
     if (!s) return;
     if (codec_offered(s->raw_codec)) g_rec_codec = s->raw_codec;
     if (s->raw_crop < S5RV_CROP_COUNT)   g_rec_crop  = s->raw_crop;
+    if (s->raw_tap  < S5RV_TAP_COUNT)    g_rec_tap   = s->raw_tap;
     if (s->raw_mode < S5RV_REC_COUNT)    g_rec_mode  = s->raw_mode;
     g_rec_audio = s->raw_audio ? 1U : 0U;
     g_rec_split = s->raw_split ? 1U : 0U;
@@ -84,6 +92,7 @@ static void raw_save_settings(void)
     lantern_settings_t s = *g_svc->get_settings();
     s.raw_codec = g_rec_codec;
     s.raw_crop  = g_rec_crop;
+    s.raw_tap   = g_rec_tap;
     s.raw_mode  = g_rec_mode;
     s.raw_audio = g_rec_audio;
     s.raw_split = g_rec_split;
@@ -107,9 +116,9 @@ static char g_diag_msg[96];
 /* The codecs offered, best first. The legacy S5RV codecs (LOG6..9, LOSSLESS12/10, packed and
  * uncompressed) still record and decode, but are no longer offered: S5RAW 2 is smaller at the
  * same quality. A saved legacy choice falls back to the first entry. */
-#define K_CODEC_CHOICES 8U
+#define K_CODEC_CHOICES 9U
 static const uint8_t k_codec_order[K_CODEC_CHOICES] = {
-    RAW_CODEC_AUTO | S5RV_CODEC_S5R2_LL12, /* 12-bit lossless; S5R2 HQ while the card is behind */
+    RAW_CODEC_AUTO | S5RV_CODEC_S5R2_LL12, /* 12-bit lossless, adaptive noise step when behind */
     S5RV_CODEC_S5R2_LL12,                  /* 12-bit lossless, never less */
     RAW_CODEC_AUTO | S5RV_CODEC_S5R2_HQ,   /* S5RAW 2 AUTO from 1.0 sigma */
     RAW_CODEC_AUTO | S5RV_CODEC_S5R2_STD,  /* S5RAW 2 AUTO from 1.25 sigma */
@@ -117,6 +126,7 @@ static const uint8_t k_codec_order[K_CODEC_CHOICES] = {
     S5RV_CODEC_S5R2_STD,                   /* S5RAW 2 1.25 sigma */
     S5RV_CODEC_S5R2_CMP,                   /* S5RAW 2 1.5 sigma */
     S5RV_CODEC_S5R2_V30,                   /* S5RAW 2 2.0 sigma */
+    RAW_CODEC_AUTO | S5RV_CODEC_S5R2_V30,  /* throughput priority, lossy 2.0..6.0 */
 };
 
 static bool codec_offered(uint8_t c)
@@ -137,15 +147,16 @@ static uint32_t codec_order_idx(uint8_t c)
 
 static const char *codec_friendly_label(uint8_t c)
 {
-    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_LL12)) return "12-BIT LOSSLESS AUTO";
-    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_STD))  return "S5R2 AUTO 1.25s (SMOOTH)";
-    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_HQ))   return "S5R2 AUTO 1.0s (HQ)";
+    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_V30)) return "24p Auto (Lossy)";
+    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_LL12)) return "12-Bit Lossless Auto";
+    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_STD))  return "S5R2 Auto 1.25s";
+    if (c == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_HQ))   return "S5R2 Auto 1.0s";
     switch ((s5rv_codec_t)c) {
-        case S5RV_CODEC_S5R2_LL12:  return "12-BIT LOSSLESS";
-        case S5RV_CODEC_S5R2_HQ:    return "S5R2 1.0s HQ";
-        case S5RV_CODEC_S5R2_STD:   return "S5R2 1.25s STD";
-        case S5RV_CODEC_S5R2_CMP:   return "S5R2 1.5s CMP";
-        case S5RV_CODEC_S5R2_V30:   return "S5R2 2.0s V30";
+        case S5RV_CODEC_S5R2_LL12:  return "12-Bit Lossless";
+        case S5RV_CODEC_S5R2_HQ:    return "S5R2 HQ (1.0s)";
+        case S5RV_CODEC_S5R2_STD:   return "S5R2 Standard (1.25s)";
+        case S5RV_CODEC_S5R2_CMP:   return "S5R2 Compact (1.5s)";
+        case S5RV_CODEC_S5R2_V30:   return "S5R2 V30 (2.0s)";
         default:                    return s5rv_codec_name((s5rv_codec_t)(c & 0x7FU));
     }
 }
@@ -153,22 +164,22 @@ static const char *codec_friendly_label(uint8_t c)
 static const char *crop_friendly_label(uint8_t crop)
 {
     switch ((s5rv_crop_t)crop) {
-        case S5RV_CROP_FULL:  return "FULL 3:2 OPEN GATE";
-        case S5RV_CROP_16_9:  return "16:9 FULL WIDTH";
-        case S5RV_CROP_239:   return "2.39:1 FULL WIDTH";
-        case S5RV_CROP_1080P: return "1080P (APS-C CROP)";
-        default:              return "FULL 3:2 OPEN GATE";
+        case S5RV_CROP_FULL:  return "Full 3:2 Open Gate";
+        case S5RV_CROP_16_9:  return "16:9 Full Width";
+        case S5RV_CROP_239:   return "2.39:1 Scope";
+        case S5RV_CROP_1080P: return "1080p Center Crop";
+        default:              return "Full 3:2 Open Gate";
     }
 }
 
 /* Rough 24p bitrate estimate in MB/s for live on-screen guidance */
 static uint32_t est_mbps_24p(uint8_t codec, uint8_t crop)
 {
-    /* Approximate megapixels on 3K live-view sensor */
-    uint32_t mp_x10 = 59U; /* FULL 2984x1992 = 5.9 MP */
+    /* Approximate megapixels on 3K (binned SRO0 or 6K->3K oversampled) vs 6K 1x1 full readout */
+    uint32_t mp_x10 = (g_rec_tap == S5RV_TAP_SEN_1X1) ? 236U : 59U;
     if (crop == S5RV_CROP_1080P)      mp_x10 = 21U; /* 1920x1080 = 2.07 MP */
-    else if (crop == S5RV_CROP_239)   mp_x10 = 37U; /* 2984x1248 = 3.72 MP */
-    else if (crop == S5RV_CROP_16_9)  mp_x10 = 50U; /* 2984x1678 = 5.01 MP */
+    else if (crop == S5RV_CROP_239)   mp_x10 = (g_rec_tap == S5RV_TAP_SEN_1X1) ? 148U : 37U;
+    else if (crop == S5RV_CROP_16_9)  mp_x10 = (g_rec_tap == S5RV_TAP_SEN_1X1) ? 199U : 50U;
 
     /* Approximate bits/pixel * 10 */
     uint32_t bpp_x10 = 41U;
@@ -198,12 +209,12 @@ static void raw_refresh_summary(void)
         snprintf(g_summary, sizeof(g_summary), "SD Sustained: %u.%u MB/s (64M:%u.%u) | %s %s",
                  (unsigned)(g_bench.mbps_x10 / 10U), (unsigned)(g_bench.mbps_x10 % 10U),
                  (unsigned)(g_bench.sustained_64m_mbps_x10 / 10U), (unsigned)(g_bench.sustained_64m_mbps_x10 % 10U),
-                 s5rv_codec_name((s5rv_codec_t)(g_rec_codec & 0x7FU)),
+                 codec_friendly_label(g_rec_codec),
                  s5rv_crop_name((s5rv_crop_t)g_rec_crop));
     } else {
         snprintf(g_summary, sizeof(g_summary), "Ready: %s | %s | %s (est ~%u MB/s)",
-                 s5rv_rec_mode_name((s5rv_rec_mode_t)g_rec_mode),
-                 s5rv_codec_name((s5rv_codec_t)(g_rec_codec & 0x7FU)),
+                 g_rec_ssd ? "USB SSD" : s5rv_rec_mode_name((s5rv_rec_mode_t)g_rec_mode),
+                 codec_friendly_label(g_rec_codec),
                  s5rv_crop_name((s5rv_crop_t)g_rec_crop),
                  (unsigned)est_mbps_24p(g_rec_codec & 0x7FU, g_rec_crop));
     }
@@ -258,20 +269,20 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
 
     /* --- Top strip (y=0..34): REC, time, clip, levels, highlight clipping --- */
     g_svc->disp_fill_rect(0, 0, 720, 34, LCOL_SHADE50);
-    g_svc->disp_fill_rect(0, 34, 720, 1, flush ? LCOL_YELLOW : LCOL_RED);
+    g_svc->disp_fill_rect(0, 34, 720, 1, flush ? LCOL_YELLOW : LCOL_CRIMSON);
 
     bool blink = ((ms / 400U) & 1U) == 0U;
     if (flush) {
-        g_svc->disp_fill_rect(12, 10, 14, 14, LCOL_YELLOW);
-        g_svc->disp_draw_text_ex(34, 9, "FLS", LCOL_YELLOW, LCOL_TRANSP, 2, 2);
+        g_svc->disp_ui_icon(14, 13, LUI_ICON_DOT, LCOL_YELLOW);
+        g_svc->disp_ui_text(28, 7, "FLUSH", LCOL_YELLOW, LUI_FONT_SM);
     } else {
-        g_svc->disp_fill_rect(12, 10, 14, 14, blink ? LCOL_RED : LCOL_WINE);
-        g_svc->disp_draw_text_ex(34, 9, "REC", LCOL_RED, LCOL_TRANSP, 2, 2);
+        g_svc->disp_ui_icon(14, 13, LUI_ICON_DOT, blink ? LCOL_RED : LCOL_WINE);
+        g_svc->disp_ui_text(28, 7, "REC", LCOL_RED, LUI_FONT_SM);
     }
 
     /* Record-run timecode, non-drop, frame base = nominal rate (23.976 -> 24). */
     char tbuf[16];
-    int x = 94;
+    int x = 84;
     if (hud & LRAW_HUD_TIMECODE) {
         uint32_t hz100 = sen_hz ? sen_hz : 2400U;
         uint32_t base  = (hz100 + 50U) / 100U;
@@ -286,69 +297,65 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
         uint32_t sec = ms / 1000U;
         snprintf(tbuf, sizeof(tbuf), "%02u:%02u", (unsigned)((sec / 60U) % 100U), (unsigned)(sec % 60U));
     }
-    g_svc->disp_draw_text_ex(x, 9, tbuf, LCOL_WHITE, LCOL_TRANSP, 2, 2);
-    x += (int)strlen(tbuf) * 16 + 14;
+    g_svc->disp_ui_text(x, 7, tbuf, LCOL_WHITE, LUI_FONT_SM);
+    x += g_svc->disp_ui_measure(tbuf, LUI_FONT_SM) + 18;
 
     if ((hud & LRAW_HUD_CLIPNAME) && prog) {
         char cbuf[12];
         snprintf(cbuf, sizeof(cbuf), "RAW%03u", (unsigned)(prog->clip_idx % 1000U));
-        g_svc->disp_draw_text_ex(x, 9, cbuf, LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
+        g_svc->disp_ui_text(x, 7, cbuf, LCOL_OFFWHITE, LUI_FONT_SM);
     }
 
-    /* L/R levels (x=400..534), log-dBFS -54..0 dB. */
+    /* L/R levels (x=420..560), log-dBFS -54..0 dB. */
     if (hud & LRAW_HUD_AUDIO) {
         if (prog && prog->audio_active && prog->audio_full) {
-            /* The card stalled long enough that some audio was lost (gaps are marked in the clip). */
-            g_svc->disp_draw_text_ex(400, 9, "A:LOST", LCOL_RED, LCOL_TRANSP, 2, 2);
+            g_svc->disp_ui_text(420, 7, "Audio Lost", LCOL_RED, LUI_FONT_SM);
         } else if ((prog && prog->audio_active) || (!prog && g_rec_audio)) {
-            raw_draw_level_bar(400, 9, 134, 7, prog ? prog->audio_peak_pct : 0U);
-            raw_draw_level_bar(400, 19, 134, 7, prog ? prog->audio_peak_r_pct : 0U);
+            raw_draw_level_bar(420, 9, 140, 7, prog ? prog->audio_peak_pct : 0U);
+            raw_draw_level_bar(420, 19, 140, 7, prog ? prog->audio_peak_r_pct : 0U);
         } else if (g_rec_audio) {
-            g_svc->disp_draw_text_ex(400, 9, "A:---", LCOL_DIM_GRAY, LCOL_TRANSP, 2, 2);
+            g_svc->disp_ui_text(420, 7, "Audio ---", LCOL_DIM_GRAY, LUI_FONT_SM);
         }
     }
 
     /* True-RAW highlight clipping (always shown: it is the exposure warning). */
     char clip_s[16];
-    snprintf(clip_s, sizeof(clip_s), "CLP:%u.%u%%", (unsigned)(clip10 / 10U), (unsigned)(clip10 % 10U));
+    snprintf(clip_s, sizeof(clip_s), "Clip %u.%u%%", (unsigned)(clip10 / 10U), (unsigned)(clip10 % 10U));
     uint8_t clip_col = (clip10 >= 20U) ? LCOL_RED : (clip10 >= 5U) ? LCOL_YELLOW : LCOL_OFFWHITE;
-    g_svc->disp_draw_text_ex(548, 9, clip_s, clip_col, LCOL_TRANSP, 2, 2);
+    g_svc->disp_ui_text_right(706, 7, clip_s, clip_col, LUI_FONT_SM);
 
     /* --- Bottom strip (y=446..480): stop hint, stats, storage, drops, histogram --- */
     g_svc->disp_fill_rect(0, 446, 720, 34, LCOL_SHADE50);
-    g_svc->disp_fill_rect(0, 445, 720, 1, LCOL_DIM_GRAY);
-    g_svc->disp_draw_text_ex(12, 455, "REC:STOP", LCOL_WHITE, LCOL_TRANSP, 2, 2);
+    g_svc->disp_fill_rect(0, 445, 720, 1, LCOL_SUBTLE);
+    g_svc->disp_ui_text(14, 453, "REC Stop", LCOL_WHITE, LUI_FONT_SM);
 
-    char bot[40];
+    char bot[48];
     size_t n = 0;
     bot[0] = '\0';
     if (hud & LRAW_HUD_TECH) {
-        n += (size_t)snprintf(bot + n, sizeof(bot) - n, "%u.%ufps %u.%uM/s ",
+        n += (size_t)snprintf(bot + n, sizeof(bot) - n, "%u.%u fps   %u.%u MB/s   ",
                               (unsigned)(fps10 / 10U), (unsigned)(fps10 % 10U),
                               (unsigned)(mbps10 / 10U), (unsigned)(mbps10 % 10U));
     }
     if (g_rec_codec == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_LL12) && prog && n < sizeof(bot)) {
-        /* Lossless AUTO: lossless, or HQ while the card is behind */
-        n += (size_t)snprintf(bot + n, sizeof(bot) - n, "%s ",
-                              prog->codec_now == S5RV_CODEC_S5R2_LL12 ? "LOSSLESS" : "HQ");
+        n += (size_t)snprintf(bot + n, sizeof(bot) - n, "%s   ",
+                              prog->codec_now == S5RV_CODEC_S5R2_LL12 ? "Lossless" : "Lossy");
     }
     if (n < sizeof(bot)) {
         if (prog && prog->split_on) {
-            /* Time to the next file split. */
             if (rem_s == 0xFFFFU)  n += (size_t)snprintf(bot + n, sizeof(bot) - n, "--:--");
             else if (rem_s >= 6000U) n += (size_t)snprintf(bot + n, sizeof(bot) - n, ">99m");
             else n += (size_t)snprintf(bot + n, sizeof(bot) - n, "-%02u:%02u",
                                        (unsigned)(rem_s / 60U), (unsigned)(rem_s % 60U));
         } else {
-            /* Size of this take so far. */
             uint64_t mb = prog ? (prog->bytes_written >> 20) : 0ULL;
-            n += (size_t)snprintf(bot + n, sizeof(bot) - n, "%u.%uGB",
+            n += (size_t)snprintf(bot + n, sizeof(bot) - n, "%u.%u GB",
                                   (unsigned)(mb / 1024U), (unsigned)(((mb % 1024U) * 10U) / 1024U));
         }
     }
     if (dropped > 0U && n < sizeof(bot))
-        (void)snprintf(bot + n, sizeof(bot) - n, " D%u", (unsigned)dropped);
-    g_svc->disp_draw_text_ex(152, 455, bot, dropped ? LCOL_ORANGE : LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
+        (void)snprintf(bot + n, sizeof(bot) - n, "   Drop %u", (unsigned)dropped);
+    g_svc->disp_ui_text(118, 453, bot, dropped ? LCOL_YELLOW : LCOL_OFFWHITE, LUI_FONT_SM);
 
     /* 16-bin live monochrome true-RAW histogram (x=594..708, y=450..474) */
     if (hud & LRAW_HUD_HISTOGRAM) {
@@ -406,44 +413,49 @@ static void raw_draw_live_hud(bool init_clear)
 
     /* Top strip: STBY, then codec, crop and ISO of the next take. */
     g_svc->disp_fill_rect(0, 0, 720, 34, LCOL_SHADE50);
-    g_svc->disp_fill_rect(0, 34, 720, 1, LCOL_DIM_GRAY);
-    g_svc->disp_fill_rect(12, 10, 14, 14, LCOL_DIM_GRAY);
-    g_svc->disp_draw_text_ex(34, 9, "STBY", LCOL_OFFWHITE, LCOL_TRANSP, 2, 2);
+    g_svc->disp_fill_rect(0, 34, 720, 1, LCOL_SUBTLE);
+    g_svc->disp_ui_icon(14, 13, LUI_ICON_DOT, LCOL_DIM_GRAY);
+    g_svc->disp_ui_text(28, 7, "STBY", LCOL_OFFWHITE, LUI_FONT_SM);
     char iso[16];
     if (g_rec_iso_cam) {
         uint32_t ci = kern_inst_camera_iso();
         if (ci) snprintf(iso, sizeof(iso), "ISO %u", (unsigned)ci);
-        else snprintf(iso, sizeof(iso), "ISO ?");
+        else snprintf(iso, sizeof(iso), "ISO Auto");
     } else if (g_rec_iso) {
         snprintf(iso, sizeof(iso), "ISO %u", (unsigned)s5r2_iso_of_model(g_rec_iso));
     } else {
         snprintf(iso, sizeof(iso), "ISO --");
     }
-    char top[48];
-    snprintf(top, sizeof(top), "%s%s  %s  %s", (g_rec_codec & RAW_CODEC_AUTO) ? "AUTO " : "",
-             codec_friendly_label(g_rec_codec & 0x7FU), crop_short_label(g_rec_crop), iso);
-    g_svc->disp_draw_text_ex(110, 9, top, LCOL_WHITE, LCOL_TRANSP, 2, 2);
+    char top[72];
+    const char *tap_tag = (g_rec_tap == S5RV_TAP_SEN_1X1) ? "6K  " :
+                          (g_rec_tap == S5RV_TAP_SEN_3K)  ? "6K->3K  " : "";
+    snprintf(top, sizeof(top), "%s%s%s  %s  %s",
+             g_rec_ssd ? "SSD  " : "",
+             tap_tag,
+             codec_friendly_label(g_rec_codec), crop_short_label(g_rec_crop), iso);
+    g_svc->disp_ui_text_right(706, 7, top, LCOL_WHITE, LUI_FONT_SM);
 
     /* Bottom strip: the buttons, then the last take (or the card speed the settings need). */
     g_svc->disp_fill_rect(0, 446, 720, 34, LCOL_SHADE50);
-    g_svc->disp_fill_rect(0, 445, 720, 1, LCOL_DIM_GRAY);
-    g_svc->disp_draw_text_ex(12, 455, "REC:RECORD SET:MENU Q:HOME", LCOL_WHITE, LCOL_TRANSP, 2, 2);
-    char right[20];
+    g_svc->disp_fill_rect(0, 445, 720, 1, LCOL_SUBTLE);
+    g_svc->disp_ui_text(14, 453, "REC Record   SET Menu   Q Home", LCOL_OFFWHITE, LUI_FONT_SM);
+    char right[28];
     uint8_t rcol = LCOL_OFFWHITE;
-    if (g_have_rec && g_rec.stop_reason == 3U) {
-        snprintf(right, sizeof(right), "LAST TAKE FAILED");
-        rcol = LCOL_RED;
+    if (g_have_rec && g_rec.stop_reason != 0U) {
+        snprintf(right, sizeof(right), "%s", g_rec.stop_reason == 4U ? "Check Tap (SET)" : "Error (SET)");
+        rcol = LCOL_CRIMSON;
     } else if (g_have_rec) {
-        const char *bn = strrchr(g_rec.clip_path, '\\');
+        const char *bn = strrchr(g_rec.clip_path, g_rec.clip_path[0] == 'S' ? '/' : '\\');
+        if (!bn) bn = strrchr(g_rec.clip_path, '/');
         bn = bn ? (bn + 1) : g_rec.clip_path;
         snprintf(right, sizeof(right), "%.6s %uF", bn[0] ? bn : "CLIP", (unsigned)g_rec.frames_recorded);
-        if (g_rec.frames_dropped) rcol = LCOL_ORANGE;
+        if (g_rec.frames_dropped) rcol = LCOL_YELLOW;
     } else if (g_rec_mode == S5RV_REC_BURST) {
-        snprintf(right, sizeof(right), "BURST DDR");
+        snprintf(right, sizeof(right), "Burst DDR");
     } else {
-        snprintf(right, sizeof(right), "~%uMB/s", (unsigned)est_mbps_24p(g_rec_codec & 0x7FU, g_rec_crop));
+        snprintf(right, sizeof(right), "~%u MB/s", (unsigned)est_mbps_24p(g_rec_codec & 0x7FU, g_rec_crop));
     }
-    g_svc->disp_draw_text_ex(708 - (int)strlen(right) * 16, 455, right, rcol, LCOL_TRANSP, 2, 2);
+    g_svc->disp_ui_text_right(706, 453, right, rcol, LUI_FONT_SM);
 
     g_svc->disp_commit();
     if (init_clear) kern_disp_set_force_full(false);
@@ -480,58 +492,65 @@ static void raw_sd_progress_cb(uint32_t pass_idx, uint32_t pass_total,
     uint8_t bg  = th ? th->bg : LCOL_BLACK;
     uint8_t fg  = th ? th->fg : LCOL_WHITE;
     uint8_t dim = th ? th->fg_dim : LCOL_DIM_GRAY;
-    uint8_t acc = th ? th->accent : LCOL_CYAN;
     uint8_t ok  = th ? th->ok : LCOL_GREEN;
+    uint8_t wrn = th ? th->warn : LCOL_YELLOW;
+    uint8_t err = th ? th->err : LCOL_RED;
     uint8_t brd = th ? th->border : LCOL_DIM_GRAY;
     uint8_t pnl = th ? th->panel_bg : LCOL_BLACK;
 
     g_svc->disp_clear(bg);
     g_svc->disp_fill_rect(0, 0, 720, 48, th ? th->header_bg : LCOL_BLACK);
-    g_svc->disp_fill_rect(0, 48, 720, 2, acc);
-    g_svc->disp_draw_text_ex(18, 15, "SD SPEED TEST (64M)", fg, LCOL_TRANSP, 2, 2);
+    g_svc->disp_fill_rect(0, 48, 720, 1, brd);
+    g_svc->disp_ui_text(24, 12, "SD SPEED TEST", LCOL_WHITE, LUI_FONT_LG);
 
     char hdr[40];
-    snprintf(hdr, sizeof(hdr), "PASS %u/%u: %s WRITE...",
+    snprintf(hdr, sizeof(hdr), "Pass %u / %u  %s",
              (unsigned)(pass_idx + 1U), (unsigned)pass_total,
              chunk_label ? chunk_label : "");
-    g_svc->disp_draw_text_ex(24, 64, hdr, acc, LCOL_TRANSP, 2, 2);
+    g_svc->disp_ui_text_right(696, 15, hdr, dim, LUI_FONT_SM);
 
-    /* Overall progress bar */
+    /* Overall monochrome progress bar */
     uint32_t done_cnt = 0;
     for (uint32_t i = 0; i < 5U; i++) if (st->done_flag[i]) done_cnt++;
     int fill_w = (int)((done_cnt * 668U) / 5U);
     if (!finished_pass && fill_w < 600) fill_w += 54;
-    g_svc->disp_fill_rect(24, 96, 672, 22, pnl);
-    g_svc->disp_draw_rect(24, 96, 672, 22, brd);
-    if (fill_w > 0) g_svc->disp_fill_rect(26, 98, fill_w, 18, acc);
+    g_svc->disp_fill_rect(24, 66, 672, 16, pnl);
+    g_svc->disp_draw_rect(24, 66, 672, 16, brd);
+    if (fill_w > 0) g_svc->disp_fill_rect(26, 68, fill_w, 12, LCOL_WHITE);
 
     static const char *const k_lbls[5] = {
-        "64K", "256K", "1M", "4M", "64M"
+        "64 KB", "256 KB", "1 MB", "4 MB", "64 MB"
     };
     for (uint32_t i = 0; i < 5U; i++) {
-        int y = 132 + (int)i * 56;
-        g_svc->disp_fill_rect(24, y, 672, 48, pnl);
-        g_svc->disp_draw_rect(24, y, 672, 48, (i == pass_idx && !finished_pass) ? acc : brd);
-        g_svc->disp_draw_text_ex(36, y + 16, k_lbls[i], fg, LCOL_TRANSP, 2, 2);
+        int y = 102 + (int)i * 60;
+        bool active = (i == pass_idx && !finished_pass);
+        if (active) {
+            g_svc->disp_fill_rect(20, y, 680, 50, th ? th->sel_bg : pnl);
+            g_svc->disp_draw_rect(20, y, 680, 50, th ? th->sel_border : LCOL_WHITE);
+        }
+        g_svc->disp_ui_text(34, y + 13, k_lbls[i], fg, LUI_FONT_LG);
         if (st->done_flag[i]) {
             char sp[24];
             snprintf(sp, sizeof(sp), "%u.%u MB/s",
                      (unsigned)(st->done_mbps10[i] / 10U), (unsigned)(st->done_mbps10[i] % 10U));
-            uint32_t bar_w = (st->done_mbps10[i] * 320U) / 1000U;
-            if (bar_w > 320U) bar_w = 320U;
+            uint32_t bar_w = (st->done_mbps10[i] * 360U) / 1000U;
+            if (bar_w > 360U) bar_w = 360U;
             uint8_t bc = (st->done_mbps10[i] >= 320U) ? ok :
-                         (st->done_mbps10[i] >= 200U) ? LCOL_YELLOW : LCOL_RED;
-            g_svc->disp_fill_rect(140, y + 14, (int)bar_w, 20, bc);
-            g_svc->disp_draw_text_ex(492, y + 16, sp, bc, LCOL_TRANSP, 2, 2);
+                         (st->done_mbps10[i] >= 200U) ? wrn : err;
+            g_svc->disp_fill_rect(144, y + 19, 360, 12, pnl);
+            g_svc->disp_draw_rect(144, y + 19, 360, 12, brd);
+            if (bar_w > 0U) g_svc->disp_fill_rect(145, y + 20, (int)bar_w, 10, bc);
+            g_svc->disp_ui_text_right(686, y + 15, sp, bc, LUI_FONT_SM);
         } else if (i == pass_idx) {
-            g_svc->disp_draw_text_ex(140, y + 16, "WRITING...", acc, LCOL_TRANSP, 2, 2);
+            g_svc->disp_ui_text(144, y + 15, "Writing...", LCOL_WHITE, LUI_FONT_SM);
         } else {
-            g_svc->disp_draw_text_ex(140, y + 16, "WAITING", dim, LCOL_TRANSP, 2, 2);
+            g_svc->disp_ui_text(144, y + 15, "Waiting", dim, LUI_FONT_SM);
         }
     }
 
-    g_svc->disp_fill_rect(0, 434, 720, 46, th ? th->header_bg : LCOL_BLACK);
-    g_svc->disp_draw_text_ex(24, 449, "64M PASS CHECKS SUSTAINED SPEED", dim, LCOL_TRANSP, 2, 2);
+    g_svc->disp_fill_rect(0, 432, 720, 48, th ? th->header_bg : LCOL_BLACK);
+    g_svc->disp_fill_rect(0, 432, 720, 1, brd);
+    g_svc->disp_ui_text(24, 446, "64 MB pass measures sustained write speed", dim, LUI_FONT_SM);
     g_svc->disp_commit();
 }
 
@@ -539,61 +558,66 @@ static void raw_render_sd_verdict(void)
 {
     const lantern_theme_t *th = g_svc->get_theme();
     uint32_t mbps10 = g_bench.mbps_x10;
-    uint8_t grade_col = (mbps10 >= 500U) ? th->ok :
-                        (mbps10 >= 320U) ? LCOL_GREEN :
-                        (mbps10 >= 200U) ? LCOL_YELLOW : th->err;
-    const char *grade_lbl = (mbps10 >= 1050U) ? "EXCELLENT (V90)" :
-                            (mbps10 >= 500U)  ? "GREAT (V60)" :
-                            (mbps10 >= 320U)  ? "GOOD (V30)" :
-                            (mbps10 >= 200U)  ? "FAIR (BASIC)" : "TOO SLOW";
+    uint8_t grade_col = (mbps10 >= 320U) ? th->ok :
+                        (mbps10 >= 200U) ? th->warn : th->err;
+    const char *grade_lbl = (mbps10 >= 1050U) ? "Excellent (V90)" :
+                            (mbps10 >= 500U)  ? "Great (V60)" :
+                            (mbps10 >= 320U)  ? "Good (V30)" :
+                            (mbps10 >= 200U)  ? "Fair (Basic)" : "Too Slow";
 
     g_svc->disp_clear(th->bg);
     g_svc->disp_fill_rect(0, 0, 720, 48, th->header_bg);
-    g_svc->disp_fill_rect(0, 48, 720, 2, grade_col);
-    g_svc->disp_draw_text_ex(18, 15, "SD CARD VERDICT", th->fg, LCOL_TRANSP, 2, 2);
-
-    /* Big Rating Banner (y=58..136) */
-    g_svc->disp_fill_rect(18, 58, 684, 76, th->panel_bg);
-    g_svc->disp_draw_rect(18, 58, 684, 76, grade_col);
-    g_svc->disp_draw_rect(19, 59, 682, 74, grade_col);
-    g_svc->disp_draw_text_ex(32, 70, grade_lbl, grade_col, LCOL_TRANSP, 2, 2);
+    g_svc->disp_fill_rect(0, 48, 720, 1, th->border);
+    g_svc->disp_ui_text(24, 12, "SD CARD VERDICT", LCOL_WHITE, LUI_FONT_LG);
 
     char sp_big[24];
     snprintf(sp_big, sizeof(sp_big), "%u.%u MB/s", (unsigned)(mbps10 / 10U), (unsigned)(mbps10 % 10U));
-    g_svc->disp_draw_text_ex(480, 70, sp_big, th->fg, LCOL_TRANSP, 2, 2);
+    g_svc->disp_ui_text_right(696, 12, sp_big, LCOL_WHITE, LUI_FONT_LG);
 
-    char sub[48];
-    snprintf(sub, sizeof(sub), "64M:%u.%u TAIL:%u.%u MIN:%u.%u (%ums)",
+    /* Clean Monochrome Rating Summary (y=60..130) */
+    g_svc->disp_fill_rect(20, 60, 680, 68, th->panel_bg);
+    g_svc->disp_draw_rect(20, 60, 680, 68, th->border);
+    g_svc->disp_ui_text(34, 68, grade_lbl, grade_col, LUI_FONT_LG);
+
+    char sub[64];
+    snprintf(sub, sizeof(sub), "64M: %u.%u   Tail: %u.%u   Min: %u.%u   Max stall: %u ms",
              (unsigned)(g_bench.sustained_64m_mbps_x10 / 10U), (unsigned)(g_bench.sustained_64m_mbps_x10 % 10U),
              (unsigned)(g_bench.sustained_tail_mbps_x10 / 10U), (unsigned)(g_bench.sustained_tail_mbps_x10 % 10U),
              (unsigned)(g_bench.sustained_min_chunk_mbps_x10 / 10U), (unsigned)(g_bench.sustained_min_chunk_mbps_x10 % 10U),
              (unsigned)(g_bench.sustained_max_ms ? g_bench.sustained_max_ms : g_bench.max_chunk_ms));
-    g_svc->disp_draw_text_ex(32, 106, sub, th->fg_dim, LCOL_TRANSP, 2, 2);
+    g_svc->disp_ui_text(34, 98, sub, th->fg_dim, LUI_FONT_SM);
 
-    /* Bold 16x16 Mode Readiness Checklist (6 clean 44px rows, y=144..408), 24p at the
-     * rates est_mbps_24p() assumes (lossless needs less in dim scenes, more in bright ones). */
+    /* Mode Readiness Checklist (6 clean rows, y=144..408) */
     struct { const char *name; uint32_t need10; } modes[6] = {
-        { "1080P LOSSLESS  (23 MB/s)", 230U },
-        { "3K 2.39 S5R2 V30 (30 MB/s)", 300U },
-        { "3K 2.39 S5R2 STD (36 MB/s)", 360U },
-        { "3K 2.39 LOSSLESS (40 MB/s)", 400U },
-        { "3K OG S5R2 V30  (48 MB/s)", 480U },
-        { "3K OG LOSSLESS  (64 MB/s)", 640U },
+        { "1080p Lossless (23 MB/s)", 230U },
+        { "3K 2.39:1 S5R2 V30 (30 MB/s)", 300U },
+        { "3K 2.39:1 S5R2 Std (36 MB/s)", 360U },
+        { "3K 2.39:1 Lossless (40 MB/s)", 400U },
+        { "3K Open Gate S5R2 V30 (48 MB/s)", 480U },
+        { "3K Open Gate Lossless (64 MB/s)", 640U },
     };
     for (int i = 0; i < 6; i++) {
-        int y = 144 + i * 46;
+        int y = 144 + i * 44;
         bool ok = (mbps10 >= modes[i].need10);
-        g_svc->disp_fill_rect(18, y, 684, 40, th->panel_bg);
-        g_svc->disp_draw_rect(18, y, 684, 40, ok ? th->ok : th->border);
-        g_svc->disp_draw_text_ex(30, y + 12, ok ? "[ OK ]" : "[BRST]",
-                                 ok ? th->ok : LCOL_YELLOW, LCOL_TRANSP, 2, 2);
-        g_svc->disp_draw_text_ex(152, y + 12, modes[i].name, ok ? th->fg : th->fg_dim, LCOL_TRANSP, 2, 2);
+        g_svc->disp_ui_text(34, y + 10, modes[i].name, ok ? th->fg : th->fg_dim, LUI_FONT_SM);
+        g_svc->disp_ui_text_right(686, y + 10, ok ? "READY" : "BURST",
+                                  ok ? th->ok : th->warn, LUI_FONT_SM);
+        if (i < 5) g_svc->disp_fill_rect(24, y + 40, 672, 1, th->border);
     }
 
-    g_svc->disp_fill_rect(0, 434, 720, 46, th->header_bg);
-    g_svc->disp_fill_rect(0, 434, 720, 2, th->border);
-    g_svc->disp_draw_text_ex(18, 449, "SAVED SDBENCH.TXT | Q/SET:BACK", th->fg, LCOL_TRANSP, 2, 2);
+    g_svc->disp_fill_rect(0, 432, 720, 48, th->header_bg);
+    g_svc->disp_fill_rect(0, 432, 720, 1, th->border);
+    g_svc->disp_ui_text(24, 446, "Saved SDBENCH.TXT", th->fg_dim, LUI_FONT_SM);
+    g_svc->disp_ui_text_right(696, 446, "SET / Q  Back", th->fg, LUI_FONT_SM);
     g_svc->disp_commit();
+}
+
+static void raw_sync_scroll(void)
+{
+    if (g_sel < g_scroll) g_scroll = g_sel;
+    if (g_sel >= g_scroll + RAW_VIS_ROWS) g_scroll = g_sel - RAW_VIS_ROWS + 1;
+    if (g_scroll < 0) g_scroll = 0;
+    if (g_scroll > ROW_COUNT - RAW_VIS_ROWS) g_scroll = ROW_COUNT - RAW_VIS_ROWS;
 }
 
 static void raw_render(void)
@@ -604,119 +628,281 @@ static void raw_render(void)
         return;
     }
 
-    const lantern_theme_t *th = g_svc->get_theme();
+    const lantern_theme_t    *th = g_svc->get_theme();
+    const lantern_settings_t *cfg = g_svc->get_settings ? g_svc->get_settings() : NULL;
+    uint8_t row_font = (!cfg || cfg->ui_large_font) ? LUI_FONT_LG : LUI_FONT_SM;
+    int     row_fh   = (row_font == LUI_FONT_LG) ? 24 : 19;
+    raw_sync_scroll();
+
     g_svc->disp_clear(th->bg);
 
-    /* Header (y=0..50) */
-    g_svc->disp_fill_rect(0, 0, 720, 50, th->header_bg);
-    g_svc->disp_fill_rect(0, 50, 720, 2, th->accent);
-    g_svc->disp_draw_text_ex(18, 16, "RAW VIDEO", th->fg, LCOL_TRANSP, 2, 2);
+    /* Minimal Pitch-Black Header (y=0..48) */
+    g_svc->disp_fill_rect(0, 0, 720, 48, th->header_bg);
+    g_svc->disp_fill_rect(0, 48, 720, 1, th->border);
+    g_svc->disp_ui_text(24, 12, "RAW VIDEO", LCOL_WHITE, LUI_FONT_LG);
 
     uint32_t est = est_mbps_24p(g_rec_codec & 0x7FU, g_rec_crop);
-    char badge[24];
-    if (g_rec_mode == S5RV_REC_BURST) {
-        snprintf(badge, sizeof(badge), "BURST DDR");
-    } else if (est <= 36U) {
-        snprintf(badge, sizeof(badge), "~%uMB/s V30", (unsigned)est);
-    } else if (est <= 60U) {
-        snprintf(badge, sizeof(badge), "~%uMB/s V60", (unsigned)est);
+    char badge_l[24], badge_r[16];
+    badge_l[0] = badge_r[0] = '\0';
+    uint8_t bcol = th->fg_dim;
+    if (g_rec_ssd) {
+        snprintf(badge_l, sizeof(badge_l), "USB SSD");
+        snprintf(badge_r, sizeof(badge_r), "%s", kern_ssd_slow_link() ? "USB 2" : (kern_ssd_present() ? "READY" : "OFF"));
+        bcol = kern_ssd_slow_link() ? th->warn : (kern_ssd_present() ? th->ok : th->fg_dim);
+    } else if (g_rec_mode == S5RV_REC_BURST) {
+        snprintf(badge_l, sizeof(badge_l), "Burst");
+        snprintf(badge_r, sizeof(badge_r), "DDR");
+        bcol = th->fg_dim;
     } else {
-        snprintf(badge, sizeof(badge), "~%uMB/s V90", (unsigned)est);
+        snprintf(badge_l, sizeof(badge_l), "%u MB/s", (unsigned)est);
+        snprintf(badge_r, sizeof(badge_r), "%s", est <= 36U ? "V30" : (est <= 60U ? "V60" : "V90"));
+        bcol = th->fg_dim;
     }
-    uint8_t bcol = (g_rec_mode == S5RV_REC_BURST || est <= 36U) ? th->ok :
-                   (est <= 60U) ? LCOL_YELLOW : LCOL_ORANGE;
-    g_svc->disp_draw_text_ex(484, 16, badge, bcol, LCOL_TRANSP, 2, 2);
+    int rw = g_svc->disp_ui_measure(badge_r, LUI_FONT_SM);
+    g_svc->disp_ui_text_right(696, 15, badge_r, bcol, LUI_FONT_SM);
+    g_svc->disp_ui_icon(696 - rw - 11, 22, LUI_ICON_BULLET, th->fg_dim);
+    g_svc->disp_ui_text_right(696 - rw - 18, 15, badge_l, th->fg_dim, LUI_FONT_SM);
 
     static const char *const k_diag_lbl[RAW_DIAG_COUNT] = {
-        "1-FRAME TAP",
-        "HW 12B PROBE",
-        "SENSOR PROBE",
-        "AUDIO-IN PROBE",
-        "LINUX DUMP",
+        "1-Frame Tap",
+        "SEN Pairs",
+        "Mount USB SSD",
+        "12-Bit Pack Probe",
+        "Sensor Probe",
+        "Audio-In Probe",
+        "Linux Dump",
+        "6K Dual Tap Test",
     };
 
-    char rows[ROW_COUNT][44];
-    snprintf(rows[ROW_REC], sizeof(rows[0]), "LIVE VIEW (REC READY)");
-    snprintf(rows[ROW_MODE], sizeof(rows[0]), "MODE : < %s >",
-             g_rec_mode == S5RV_REC_STREAM ? "STREAM (SD)" : "BURST (DDR)");
-    snprintf(rows[ROW_CODEC], sizeof(rows[0]), "CODEC: < %s >", codec_friendly_label(g_rec_codec));
-    if (g_rec_iso_cam) {
-        uint32_t ci = kern_inst_camera_iso();
-        if (ci)
-            snprintf(rows[ROW_ISO], sizeof(rows[0]), "ISO  : < CAMERA (%u) >", (unsigned)ci);
-        else
-            snprintf(rows[ROW_ISO], sizeof(rows[0]), "ISO  : < CAMERA (UNREADABLE) >");
-    } else if (g_rec_iso)
-        snprintf(rows[ROW_ISO], sizeof(rows[0]), "ISO  : < %u > SAME AS CAMERA",
-                 (unsigned)s5r2_iso_of_model(g_rec_iso));
-    else
-        snprintf(rows[ROW_ISO], sizeof(rows[0]), "ISO  : < NOT SET >");
-    snprintf(rows[ROW_CROP], sizeof(rows[0]), "CROP : < %s >", crop_friendly_label(g_rec_crop));
-    snprintf(rows[ROW_AUDIO], sizeof(rows[0]), "AUDIO: < %s >",
-             g_rec_audio ? "ON (48K IN CLIP)" : "OFF");
-    snprintf(rows[ROW_SPLIT], sizeof(rows[0]), "SPLIT: < %s >",
-             g_rec_split ? "3.5 GB (~4 MIN)" : "OFF (ONE FILE)");
-    snprintf(rows[ROW_HUD], sizeof(rows[0]), "HUD  : < %s: %s >", k_hud_item_lbl[g_hud_item],
-             (g_rec_hud & (1U << g_hud_item)) ? "ON" : "OFF");
-    if (g_have_bench) {
-        snprintf(rows[ROW_BENCH], sizeof(rows[0]), "SD SPEED: %u.%u MB/s (SET)",
-                 (unsigned)(g_bench.mbps_x10 / 10U), (unsigned)(g_bench.mbps_x10 % 10U));
-    } else {
-        snprintf(rows[ROW_BENCH], sizeof(rows[0]), "SD CARD SPEED TEST (64M)");
-    }
-    snprintf(rows[ROW_DIAG], sizeof(rows[0]), "DIAG : < %s >", k_diag_lbl[g_diag_sel]);
-    snprintf(rows[ROW_HOME], sizeof(rows[0]), "LIGHTBULB HOME MENU");
+    /* Uniform Spacious Rows (8 visible, y=58..394, 42px pitch, 38px tall, 22pt labels!)
+     * Row 0 (● REC READY / Back to Live View) uses the exact same height & font as every row. */
+    static const char *const k_labels[ROW_COUNT] = {
+        "REC READY",
+        "Mode",
+        "USB SSD",
+        "Codec",
+        "ISO",
+        "Crop",
+        "Sensor Tap",
+        "Audio",
+        "Split",
+        "HUD",
+        "SD Speed Test",
+        "Diagnostics",
+        "Home Menu",
+    };
 
-    /* 11 bold 16x16 rows (y=54..383, 29px tall each, 1px gap) */
-    for (int i = 0; i < ROW_COUNT; i++) {
-        int y = 54 + i * 30;
+    for (int vis = 0; vis < RAW_VIS_ROWS; vis++) {
+        int i = g_scroll + vis;
+        if (i >= ROW_COUNT) break;
+        int y = 58 + vis * 42;
+        int row_h = 38;
         bool sel = (i == g_sel);
-        uint8_t rbg = sel ? ((i == 0) ? LCOL_CRIMSON : th->sel_bg) :
-                            ((i == 0) ? LCOL_WINE : th->card_bg);
-        uint8_t rfg = sel ? ((i == 0) ? LCOL_WHITE : th->sel_fg) :
-                            ((i == 0) ? LCOL_WHITE : th->fg);
-        uint8_t rbr = sel ? th->sel_border : ((i == 0) ? LCOL_RED : th->border);
-        g_svc->disp_fill_rect(18, y, 684, 29, rbg);
-        g_svc->disp_draw_rect(18, y, 684, 29, rbr);
-        if (sel) g_svc->disp_draw_rect(19, y + 1, 682, 27, rbr);
-        g_svc->disp_draw_text_ex(32, y + 7, rows[i], rfg, LCOL_TRANSP, 2, 2);
+        if (sel) {
+            g_svc->disp_fill_rect(20, y, 676, row_h, th->sel_bg);
+            g_svc->disp_draw_rect(20, y, 676, row_h, th->sel_border);
+            if (i != ROW_REC)
+                g_svc->disp_ui_icon(32, y + (row_h - 10) / 2, LUI_ICON_PTR, LCOL_WHITE);
+        }
+        int ly = y + (row_h - row_fh) / 2;
+        int vy = y + (row_h - 19) / 2;
+        uint8_t lcol = (i == ROW_REC) ? th->err : (sel ? th->sel_fg : th->fg);
+        if (i == ROW_REC) {
+            g_svc->disp_ui_icon(32, y + (row_h - 8) / 2, LUI_ICON_DOT, th->err);
+            g_svc->disp_ui_text(52, ly,
+                                (g_rec_ssd && kern_ssd_slow_link()) ? "REC READY (USB 2)" : "REC READY",
+                                th->err, row_font);
+        } else {
+            g_svc->disp_ui_text(52, ly, k_labels[i], lcol, row_font);
+        }
+
+        char val[44];
+        val[0] = '\0';
+        uint8_t vcol = sel ? th->sel_fg : th->fg;
+        bool show_warn = false;
+
+        switch (i) {
+            case ROW_REC:
+                snprintf(val, sizeof(val), "Back to Live View");
+                if (!sel) vcol = th->fg_dim;
+                break;
+            case ROW_MODE:
+                if (g_rec_ssd) {
+                    snprintf(val, sizeof(val), "%s", kern_ssd_present() ? "Stream (USB SSD)" : "USB SSD (Offline)");
+                    vcol = kern_ssd_present() ? th->ok : th->warn;
+                } else {
+                    snprintf(val, sizeof(val), "%s", g_rec_mode == S5RV_REC_STREAM ? "Stream (SD)" : "Burst (DDR)");
+                }
+                break;
+            case ROW_SSD:
+                if (kern_ssd_present()) {
+                    char st_s[40];
+                    kern_ssd_status_str(st_s, sizeof(st_s));
+                    if (kern_ssd_slow_link()) {
+                        snprintf(val, sizeof(val), "USB 2 (SET Unmount)");
+                        vcol = th->warn;
+                    } else {
+                        snprintf(val, sizeof(val), "Ready (SET Unmount)");
+                        vcol = th->ok;
+                    }
+                    (void)st_s;
+                } else {
+                    snprintf(val, sizeof(val), "Mount SSD (SET)");
+                    if (!sel) vcol = th->fg_dim;
+                }
+                break;
+            case ROW_CODEC:
+                snprintf(val, sizeof(val), "%s", codec_friendly_label(g_rec_codec));
+                break;
+            case ROW_ISO:
+                if (g_rec_iso_cam) {
+                    uint32_t ci = kern_inst_camera_iso();
+                    if (ci) {
+                        snprintf(val, sizeof(val), "Camera (%u)", (unsigned)ci);
+                    } else {
+                        snprintf(val, sizeof(val), "Camera (Auto)");
+                        show_warn = true;
+                    }
+                } else if (g_rec_iso) {
+                    snprintf(val, sizeof(val), "ISO %u", (unsigned)s5r2_iso_of_model(g_rec_iso));
+                } else {
+                    snprintf(val, sizeof(val), "Not Set");
+                    vcol = th->fg_dim;
+                }
+                break;
+            case ROW_CROP:
+                snprintf(val, sizeof(val), "%s", crop_friendly_label(g_rec_crop));
+                break;
+            case ROW_TAP:
+                snprintf(val, sizeof(val), "%s",
+                         g_rec_tap == S5RV_TAP_SEN_1X1 ? "6K Full Readout" :
+                         (g_rec_tap == S5RV_TAP_SEN_3K ? "6K -> 3K Oversampled" : "3K Binned"));
+                if (g_rec_tap == S5RV_TAP_SEN_3K) vcol = th->ok;
+                break;
+            case ROW_AUDIO:
+                snprintf(val, sizeof(val), "%s", g_rec_audio ? "48kHz (In-Clip)" : "Off");
+                if (!g_rec_audio && !sel) vcol = th->fg_dim;
+                break;
+            case ROW_SPLIT:
+                snprintf(val, sizeof(val), "%s", g_rec_split ? "3.5 GB (~4 min)" : "Single File");
+                break;
+            case ROW_HUD: {
+                bool on = (g_rec_hud & (1U << g_hud_item)) != 0U;
+                const char *st_txt = on ? "ON" : "OFF";
+                int sw = g_svc->disp_ui_measure(st_txt, LUI_FONT_SM);
+                g_svc->disp_ui_text_right(680, vy, st_txt, on ? th->ok : th->fg_dim, LUI_FONT_SM);
+                g_svc->disp_ui_text_right(680 - sw - 8, vy, k_hud_item_lbl[g_hud_item], lcol, LUI_FONT_SM);
+                break;
+            }
+            case ROW_BENCH:
+                if (g_have_bench) {
+                    snprintf(val, sizeof(val), "%u.%u MB/s",
+                             (unsigned)(g_bench.mbps_x10 / 10U), (unsigned)(g_bench.mbps_x10 % 10U));
+                } else {
+                    snprintf(val, sizeof(val), "Run 64 MB Test");
+                    if (!sel) vcol = th->fg_dim;
+                }
+                break;
+            case ROW_DIAG:
+                snprintf(val, sizeof(val), "%s",
+                         (g_diag_sel == 2U && kern_ssd_rtos_mounted()) ? "Unmount USB SSD" : k_diag_lbl[g_diag_sel]);
+                break;
+            case ROW_HOME:
+                break;
+            default:
+                break;
+        }
+
+        if (i != ROW_HUD && val[0]) {
+            int rx = show_warn ? (680 - 18) : 680;
+            g_svc->disp_ui_text_right(rx, vy, val, vcol, LUI_FONT_SM);
+            if (show_warn) {
+                g_svc->disp_ui_icon(680 - 13, y + (row_h - 12) / 2, LUI_ICON_WARN, th->warn);
+            }
+        }
     }
 
-    /* Single Clean Status Strip (y=384..428) — ALWAYS shows most recent action! */
-    g_svc->disp_fill_rect(18, 384, 684, 44, th->panel_bg);
-    g_svc->disp_draw_rect(18, 384, 684, 44, th->border);
-    char stat[44];
-    uint8_t scol = th->accent;
+    /* Subtle 2px Monochrome Scrollbar (x=706) */
+    {
+        int track_y = 58, track_h = RAW_VIS_ROWS * 42 - 4;
+        g_svc->disp_fill_rect(706, track_y, 2, track_h, th->border);
+        int thumb_h = (track_h * RAW_VIS_ROWS) / ROW_COUNT;
+        if (thumb_h < 28) thumb_h = 28;
+        int max_scr = ROW_COUNT - RAW_VIS_ROWS;
+        int thumb_y = track_y + (max_scr > 0 ? ((track_h - thumb_h) * g_scroll) / max_scr : 0);
+        g_svc->disp_fill_rect(705, thumb_y, 4, thumb_h, LCOL_LTGRAY);
+    }
+
+    /* Subtle Sub-Bar (y=400..424): latest clip/diag status or helpful tip */
+    char stat[76];
+    uint8_t scol = th->fg_dim;
     if (g_last_status_kind == 2U && g_have_diag) {
-        snprintf(stat, sizeof(stat), "%.41s", g_diag_msg);
-        scol = (strstr(g_diag_msg, "ERR") || strstr(g_diag_msg, "FAIL")) ? th->err : th->ok;
-    } else if (g_last_status_kind == 1U && g_have_rec && g_rec.stop_reason == 3U) {
-        snprintf(stat, sizeof(stat), "%.41s", g_rec.detail);
+        snprintf(stat, sizeof(stat), "%.72s", g_diag_msg);
+        scol = (strstr(g_diag_msg, "ERR") || strstr(g_diag_msg, "FAIL")) ? th->err :
+               (strstr(g_diag_msg, "NO EXACT") || strstr(g_diag_msg, "LOW FPS")) ? th->warn : th->ok;
+    } else if (g_last_status_kind == 1U && g_have_rec && g_rec.stop_reason != 0U) {
+        snprintf(stat, sizeof(stat), "%.72s", g_rec.detail);
         scol = th->err;
     } else if (g_last_status_kind == 1U && g_have_rec) {
-        const char *bn = strrchr(g_rec.clip_path, '\\');
+        const char *bn = strrchr(g_rec.clip_path, g_rec.clip_path[0] == 'S' ? '/' : '\\');
+        if (!bn) bn = strrchr(g_rec.clip_path, '/');
         bn = bn ? (bn + 1) : g_rec.clip_path;
-        snprintf(stat, sizeof(stat), "%.6s %uF %u.%ufps %ums %u.%uM",
-                 bn[0] ? bn : "CLIP",
-                 (unsigned)g_rec.frames_recorded,
-                 (unsigned)(g_rec.fps_x10 / 10U), (unsigned)(g_rec.fps_x10 % 10U),
-                 (unsigned)((g_rec.avg_enc_us + 500U) / 1000U),
-                 (unsigned)(g_rec.sd_mbps_x10 / 10U), (unsigned)(g_rec.sd_mbps_x10 % 10U));
-        scol = th->ok;
+        uint32_t shz = g_rec.sensor_hz_x100;
+        if (g_rec.frames_dropped && shz > 2600U) {
+            snprintf(stat, sizeof(stat), "%.10s  %u.%u fps  Drop %u  (Camera %uHz - set 24p!)",
+                     bn[0] ? bn : "CLIP",
+                     (unsigned)(g_rec.fps_x10 / 10U), (unsigned)(g_rec.fps_x10 % 10U),
+                     (unsigned)g_rec.frames_dropped, (unsigned)((shz + 50U) / 100U));
+        } else {
+            snprintf(stat, sizeof(stat), "%.10s  %u frames  %u.%u fps  %u.%u MB/s  Drop %u",
+                     bn[0] ? bn : "CLIP",
+                     (unsigned)g_rec.frames_recorded,
+                     (unsigned)(g_rec.fps_x10 / 10U), (unsigned)(g_rec.fps_x10 % 10U),
+                     (unsigned)(g_rec.sd_mbps_x10 / 10U), (unsigned)(g_rec.sd_mbps_x10 % 10U),
+                     (unsigned)g_rec.frames_dropped);
+        }
+        scol = g_rec.frames_dropped ? th->warn : th->ok;
     } else if (g_have_diag) {
-        snprintf(stat, sizeof(stat), "%.41s", g_diag_msg);
+        snprintf(stat, sizeof(stat), "%.72s", g_diag_msg);
         scol = th->ok;
+    } else if (g_rec_ssd && kern_ssd_slow_link() && g_rec_tap == S5RV_TAP_SEN_1X1 &&
+               g_rec_crop != S5RV_CROP_1080P) {
+        snprintf(stat, sizeof(stat), "USB 2 is too slow for 6K 24p. Check cable and link.");
+        scol = th->warn;
+    } else if (g_rec_tap == S5RV_TAP_SEN_3K) {
+        snprintf(stat, sizeof(stat), "Set camera to 24p (23.98p) for 6K->3K 24p. Best: 2.39:1.");
+        scol = th->warn;
+    } else if (g_rec_tap == S5RV_TAP_SEN_1X1) {
+        snprintf(stat, sizeof(stat), "Set camera to 24p (23.98p). 6K full readout needs fast SSD.");
+        scol = th->warn;
+    } else if (g_rec_codec == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_V30)) {
+        snprintf(stat, sizeof(stat), "Set camera to 24p (23.98p). 24p Auto lossy (2.0-6.0s).");
     } else {
-        snprintf(stat, sizeof(stat), "TIP: S5R2 AUTO 1.25s + FULL OG = 24p");
+        snprintf(stat, sizeof(stat), "Set camera to 24p (23.98p) for 24p RAW capture.");
     }
-    g_svc->disp_draw_text_ex(30, 398, stat, scol, LCOL_TRANSP, 2, 2);
+    g_svc->disp_ui_text(24, 402, stat, scol, LUI_FONT_SM);
 
-    /* Footer (y=434..480) */
-    g_svc->disp_fill_rect(0, 434, 720, 46, th->header_bg);
-    g_svc->disp_fill_rect(0, 434, 720, 2, th->border);
-    g_svc->disp_draw_text_ex(18, 449, g_sel == ROW_HUD ? "L/R:Item SET:On/Off DISP:View Q:Home"
-                                                       : "L/R:Opt SET:Go DISP:Live view Q:Home",
-                             th->fg_dim, LCOL_TRANSP, 2, 2);
+    /* Minimal Monochrome Footer (y=432..480) */
+    g_svc->disp_fill_rect(0, 432, 720, 48, th->header_bg);
+    g_svc->disp_fill_rect(0, 432, 720, 1, th->border);
+    {
+        int x = 24, ty = 446;
+        g_svc->disp_ui_icon(x, ty + 4, LUI_ICON_LEFT, th->fg); x += 8;
+        g_svc->disp_ui_text(x, ty, "/", th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure("/", LUI_FONT_SM) + 2;
+        g_svc->disp_ui_icon(x, ty + 4, LUI_ICON_RIGHT, th->fg); x += 12;
+        const char *lr_lbl = (g_sel == ROW_HUD) ? "Item" : "Adjust";
+        g_svc->disp_ui_text(x, ty, lr_lbl, th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure(lr_lbl, LUI_FONT_SM) + 20;
+
+        g_svc->disp_ui_text(x, ty, "SET", th->fg, LUI_FONT_SM); x += g_svc->disp_ui_measure("SET", LUI_FONT_SM) + 7;
+        const char *set_lbl = (g_sel == ROW_HUD) ? "On/Off" : "Select";
+        g_svc->disp_ui_text(x, ty, set_lbl, th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure(set_lbl, LUI_FONT_SM) + 20;
+
+        g_svc->disp_ui_text(x, ty, "DISP", th->fg, LUI_FONT_SM); x += g_svc->disp_ui_measure("DISP", LUI_FONT_SM) + 7;
+        g_svc->disp_ui_text(x, ty, "Live", th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure("Live", LUI_FONT_SM) + 20;
+
+        g_svc->disp_ui_text(x, ty, "Q", th->fg, LUI_FONT_SM); x += g_svc->disp_ui_measure("Q", LUI_FONT_SM) + 7;
+        g_svc->disp_ui_text(x, ty, "Home", th->fg_dim, LUI_FONT_SM);
+    }
     g_svc->disp_commit();
 }
 
@@ -733,6 +919,8 @@ static void raw_do_record(void)
     cfg.auto_quality       = (g_rec_codec & RAW_CODEC_AUTO) ? 1U : 0U;
     cfg.iso_model          = g_rec_iso_cam ? LRAW_ISO_CAMERA : g_rec_iso;
     cfg.crop_id            = g_rec_crop;
+    cfg.tap_source         = g_rec_tap;
+    cfg.usb_ssd            = g_rec_ssd;
     cfg.rec_mode           = g_rec_mode;
     cfg.enable_payload_crc = (g_rec_mode == S5RV_REC_BURST) ? 1U : 0U;
     cfg.enable_audio       = g_rec_audio;
@@ -774,21 +962,21 @@ static void raw_lxdump_progress_cb(size_t done, size_t total, void *ctx)
     *last_pct = pct;
 
     const lantern_theme_t *th = g_svc->get_theme ? g_svc->get_theme() : NULL;
-    uint8_t acc = th ? th->accent : LCOL_CYAN;
+    uint8_t brd = th ? th->border : LCOL_DIM_GRAY;
+    uint8_t dim = th ? th->fg_dim : LCOL_DIM_GRAY;
     g_svc->disp_clear(th ? th->bg : LCOL_BLACK);
     g_svc->disp_fill_rect(0, 0, 720, 48, th ? th->header_bg : LCOL_BLACK);
-    g_svc->disp_fill_rect(0, 48, 720, 2, acc);
-    g_svc->disp_draw_text_ex(18, 15, "LINUX DUMP TO SD", th ? th->fg : LCOL_WHITE, LCOL_TRANSP, 2, 2);
+    g_svc->disp_fill_rect(0, 48, 720, 1, brd);
+    g_svc->disp_ui_text(24, 12, "LINUX DUMP TO SD", LCOL_WHITE, LUI_FONT_LG);
     char line[48];
-    snprintf(line, sizeof(line), "COPYING %u / %u MB", (unsigned)(done >> 20), (unsigned)(total >> 20));
-    g_svc->disp_draw_text_ex(24, 80, line, acc, LCOL_TRANSP, 2, 2);
-    g_svc->disp_fill_rect(24, 120, 672, 22, th ? th->panel_bg : LCOL_BLACK);
-    g_svc->disp_draw_rect(24, 120, 672, 22, th ? th->border : LCOL_DIM_GRAY);
-    g_svc->disp_fill_rect(26, 122, (int)((pct * 668U) / 100U), 18, acc);
-    g_svc->disp_draw_text_ex(24, 170, "KERNEL, DTB, ROOTFS1, ROOTFS2", th ? th->fg_dim : LCOL_DIM_GRAY,
-                             LCOL_TRANSP, 2, 2);
-    g_svc->disp_draw_text_ex(24, 200, "READ-ONLY. KEEP THE CARD IN.", th ? th->fg_dim : LCOL_DIM_GRAY,
-                             LCOL_TRANSP, 2, 2);
+    snprintf(line, sizeof(line), "Copying %u / %u MB (%u%%)",
+             (unsigned)(done >> 20), (unsigned)(total >> 20), (unsigned)pct);
+    g_svc->disp_ui_text(24, 80, line, LCOL_WHITE, LUI_FONT_LG);
+    g_svc->disp_fill_rect(24, 124, 672, 18, th ? th->panel_bg : LCOL_BLACK);
+    g_svc->disp_draw_rect(24, 124, 672, 18, brd);
+    g_svc->disp_fill_rect(26, 126, (int)((pct * 668U) / 100U), 14, LCOL_WHITE);
+    g_svc->disp_ui_text(24, 168, "Kernel, DTB, RootFS1, RootFS2", dim, LUI_FONT_SM);
+    g_svc->disp_ui_text(24, 198, "Read-only copy. Keep the SD card inserted.", dim, LUI_FONT_SM);
     g_svc->disp_commit();
 }
 
@@ -802,24 +990,47 @@ static void raw_do_diag(void)
     raw_render();
 
     g_diag_msg[0] = '\0';
-    if (g_diag_sel == 0 && g_svc->capture_raw_tap_1frame) {
+    if (g_diag_sel == 7) {
+        (void)kern_raw_sen_dual(g_diag_msg, sizeof(g_diag_msg));
+        kern_disp_set_force_full(true);
+    } else if (g_diag_sel == 0 && g_svc->capture_raw_tap_1frame) {
         lantern_raw_tap_result_t r;
         memset(&r, 0, sizeof(r));
         (void)g_svc->capture_raw_tap_1frame(&r);
         strncpy(g_diag_msg, r.detail, sizeof(g_diag_msg) - 1);
-    } else if (g_diag_sel == 1 && g_svc->capture_raw_fmt_probe) {
+    } else if (g_diag_sel == 1 && g_svc->abi_minor >= 14U && g_svc->capture_raw_tap_1x1_1frame) {
+        lantern_raw_tap_result_t r;
+        memset(&r, 0, sizeof(r));
+        (void)g_svc->capture_raw_tap_1x1_1frame(&r);
+        strncpy(g_diag_msg, r.detail, sizeof(g_diag_msg) - 1);
+    } else if (g_diag_sel == 2) {
+        if (kern_ssd_rtos_mounted()) {
+            int rc = kern_ssd_rtos_unmount();
+            g_rec_ssd = false;
+            snprintf(g_diag_msg, sizeof(g_diag_msg), rc ? "SSD CLOSE FAILED" : "USB SSD UNMOUNTED");
+        } else {
+            int mrc = kern_ssd_rtos_mount(g_diag_msg, sizeof(g_diag_msg));
+            if (mrc == 0) {
+                g_rec_ssd  = true;
+                g_rec_mode = S5RV_REC_STREAM;
+                if (kern_ssd_slow_link())
+                    snprintf(g_diag_msg, sizeof(g_diag_msg), "SSD OK  USB 2  LOW FPS");
+                raw_refresh_summary();
+            }
+        }
+    } else if (g_diag_sel == 3 && g_svc->capture_raw_fmt_probe) {
         lantern_raw_fmt_result_t r;
         memset(&r, 0, sizeof(r));
         (void)g_svc->capture_raw_fmt_probe(&r);
         strncpy(g_diag_msg, r.detail, sizeof(g_diag_msg) - 1);
-    } else if (g_diag_sel == 2 && g_svc->capture_raw_probe_export) {
+    } else if (g_diag_sel == 4 && g_svc->capture_raw_probe_export) {
         lantern_raw_probe_summary_t r;
         memset(&r, 0, sizeof(r));
         (void)g_svc->capture_raw_probe_export(&r);
         strncpy(g_diag_msg, r.detail, sizeof(g_diag_msg) - 1);
-    } else if (g_diag_sel == 3 && g_svc->capture_audio_in_probe) {
+    } else if (g_diag_sel == 5 && g_svc->capture_audio_in_probe) {
         (void)g_svc->capture_audio_in_probe(g_diag_msg, sizeof(g_diag_msg));
-    } else if (g_diag_sel == 4 && g_svc->abi_minor >= 7U && g_svc->capture_linux_dump) {
+    } else if (g_diag_sel == 6 && g_svc->abi_minor >= 7U && g_svc->capture_linux_dump) {
         lantern_linux_dump_result_t r;
         uint32_t last_pct = 0xFFFFFFFFU;
         memset(&r, 0, sizeof(r));
@@ -849,10 +1060,63 @@ static int raw_start(const lantern_svc_table_t *svc)
     return 0;
 }
 
+static void raw_toggle_ssd_mount(bool auto_mode)
+{
+    if (!g_svc) return;
+    if (kern_ssd_rtos_mounted()) {
+        int rc = kern_ssd_rtos_unmount();
+        g_rec_ssd = false;
+        snprintf(g_diag_msg, sizeof(g_diag_msg), rc ? "SSD close failed" : "USB SSD unmounted safely");
+        g_have_diag = true;
+        g_last_status_kind = 2U;
+        raw_refresh_summary();
+        return;
+    }
+    snprintf(g_diag_msg, sizeof(g_diag_msg), "Mounting USB-C SSD...");
+    g_have_diag = true;
+    g_last_status_kind = 2U;
+    raw_render();
+
+    g_diag_msg[0] = '\0';
+    int mrc = kern_ssd_rtos_mount(g_diag_msg, sizeof(g_diag_msg));
+    if (mrc == 0) {
+        g_rec_ssd  = true;
+        g_rec_mode = S5RV_REC_STREAM;
+        g_cfg_dirty = true;
+        if (kern_ssd_slow_link())
+            snprintf(g_diag_msg, sizeof(g_diag_msg), "SSD mounted at USB 2 speed. Try 3K Binned 2.39:1");
+    } else if (auto_mode) {
+        g_rec_ssd = false;
+        if (!g_diag_msg[0]) snprintf(g_diag_msg, sizeof(g_diag_msg), "No USB-C SSD detected");
+    }
+    g_have_diag = true;
+    g_last_status_kind = 2U;
+    raw_refresh_summary();
+}
+
 static void cycle_option(int dir)
 {
     if (g_sel == ROW_MODE) {
-        g_rec_mode = (uint8_t)((g_rec_mode + S5RV_REC_COUNT + (uint32_t)dir) % S5RV_REC_COUNT);
+        int count = S5RV_REC_COUNT + 1; /* Stream (SD), Burst (DDR), Stream (USB SSD) */
+        int selected = g_rec_ssd ? S5RV_REC_COUNT : g_rec_mode;
+        selected = (selected + count + dir) % count;
+        if (selected == S5RV_REC_COUNT) {
+            if (!kern_ssd_present()) {
+                raw_toggle_ssd_mount(true);
+            } else {
+                g_rec_ssd  = true;
+                g_rec_mode = S5RV_REC_STREAM;
+                g_cfg_dirty = true;
+            }
+        } else {
+            g_rec_ssd  = false;
+            g_rec_mode = (uint8_t)selected;
+            g_cfg_dirty = true;
+        }
+    } else if (g_sel == ROW_SSD) {
+        raw_toggle_ssd_mount(false);
+    } else if (g_sel == ROW_TAP) {
+        g_rec_tap = (uint8_t)((g_rec_tap + S5RV_TAP_COUNT + (uint32_t)dir) % S5RV_TAP_COUNT);
         g_cfg_dirty = true;
     } else if (g_sel == ROW_CODEC) {
         uint32_t idx = codec_order_idx(g_rec_codec);
@@ -957,6 +1221,7 @@ static bool raw_tick(void)
             case LBTN_SET:
             case LBTN_JOY_PRESS:
                 if (g_sel == ROW_REC) { raw_save_settings(); raw_show(VIEW_LIVE); dirty = false; }
+                else if (g_sel == ROW_SSD) raw_toggle_ssd_mount(false);
                 else if (g_sel == ROW_HOME) { raw_go_home(); return false; }
                 else if (g_sel == ROW_BENCH) raw_do_sd_bench();
                 else if (g_sel == ROW_DIAG) raw_do_diag();
@@ -1003,7 +1268,7 @@ const lantern_module_t g_mod_raw = {
     .name          = "Direct RAW Video",
     .category      = LANTERN_MOD_CAT_RAW,
     .min_abi_major = 0,
-    .min_abi_minor = 2,
+    .min_abi_minor = 14,
     .svc_mask      = LANTERN_SVC_DISP | LANTERN_SVC_INPUT | LANTERN_SVC_FILE_WRITE |
                      LANTERN_SVC_CAPTURE | LANTERN_SVC_JOBS | LANTERN_SVC_SETTINGS,
     .start         = raw_start,

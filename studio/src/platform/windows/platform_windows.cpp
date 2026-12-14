@@ -360,7 +360,7 @@ void clean_old_update() {
 }
 
 std::string default_python() { return "py"; }
-void try_mount_unmounted_cards(const std::string&, bool) {}
+void try_mount_unmounted_cards(bool) {}
 int stale_card_driver(const std::string&, double) { return 0; }
 
 }  // namespace lb::platform

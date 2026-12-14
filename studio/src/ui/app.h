@@ -126,7 +126,7 @@ class App {
   Clock::time_point raw_last_step_{};
   float raw_exposure_ev_ = 0.0f;
   int raw_wb_preset_ = 0;      // 0=Daylight, 1=Tungsten, 2=Auto
-  int raw_view_mode_ = 0;      // 0=LUT (Rec.709), 1=V-Log
+  int raw_view_mode_ = 0;      // 0=LUT (Rec.709), 1=V-Log, 2=LogC3
   bool raw_look_dirty_ = false;
   std::string raw_last_seen_newest_;  // auto-select newly recorded clip on card rescan
   bool raw_export_audio_ = true;      // write <STEM>.wav next to the DNGs
@@ -142,7 +142,10 @@ class App {
   int64_t vdng_proc_handle_ = -1;     // pid on POSIX, HANDLE cast on Windows
   bool winfsp_busy_ = false;
   std::filesystem::path raw_dir_clips_for_;    // folder of a clip opened from outside the card
-  std::vector<std::filesystem::path> raw_dir_clips_;  // its .BIN files, newest first          // Windows: downloading the WinFsp installer
+  std::vector<std::filesystem::path> raw_dir_clips_;  // its .BIN files, newest first
+  std::filesystem::path raw_folder_path_;             // user-opened folder (e.g. mounted USB-C SSD)
+  std::vector<RawClipInfo> raw_folder_clips_;         // scanned S5RV clips in raw_folder_path_
+  bool raw_folder_scanning_ = false;                  // background scan of raw_folder_path_ in progress
   int raw_export_fps_idx_ = 0; // 0=Auto, 1=23.976, 2=24, 3=25, 4=29.97, 5=30
   int raw_trim_in_ = 0;
   int raw_trim_out_ = 0;       // inclusive in UI (0..N-1)
@@ -166,8 +169,8 @@ class App {
   bool user_scan_ = false;  // a scan the user asked for (Rescan) is running; background scans don't count
   Clock::time_point last_scan_{};
   std::optional<DeployReport> last_deploy_;
+  std::string logc3_saved_on_;
   std::string ejected_label_;
-  std::string ejected_device_;
 
   // Camera
   bool cam_checked_ = false, cam_connected_ = false, polling_ = false;
@@ -184,6 +187,8 @@ class App {
 
   // Patches
   std::map<std::string, int> sel_;
+  std::string draft_card_;
+  CardPatchChoices sd_choices_, sd_base_;
   ModeSet sel_modes_;     // picked recording modes
   int patch_page_ = 0;    // 0 tested, 1 experimental
   int patch_target_ = 0;  // 0 camera, 1 SD card
@@ -309,6 +314,8 @@ class App {
                          std::function<Status(Camera&, TestSession&)> fn);
   void open_raw_clip(const std::filesystem::path& clip_path);
   void pick_raw_clip();
+  void pick_raw_folder();
+  void open_raw_folder(const std::filesystem::path& folder_path, bool auto_open_first = true);
   void vdng_mount(const std::filesystem::path& source_dir, const std::filesystem::path& mount_dir);
   void vdng_unmount();
   std::filesystem::path vdng_binary() const;

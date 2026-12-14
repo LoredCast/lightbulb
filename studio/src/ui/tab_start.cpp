@@ -76,7 +76,10 @@ void App::tab_start() {
       Hero("Lightbulb is running", col::Ok);
       TextDim("Up %s   heartbeat %u", uptime(cam_.uptime_ms).c_str(), cam_.heartbeat);
     } else {
-      Hero("Ready to start");
+      if (cam_.modes_active) {
+        Hero("Recording modes are active", col::Warn);
+        TextWrappedDim("Turn the camera off, remove the battery for 5 seconds, then reconnect and start Lightbulb before applying patches over USB. Your SD settings stay saved.");
+      } else Hero("Ready to start");
       TextWrappedDim("Lumix S5 II, firmware 3.7. Lightbulb OS v1.8 boots from the SD card.");
       if (cam_.os_state == CameraStatus::OsState::Error)
         TextColored(col::Bad, "The last Lightbulb session stopped with an error (%u errors logged). See Diagnostics, Camera log.",
@@ -87,7 +90,7 @@ void App::tab_start() {
     VSpace(8);
 
     if (!cam_.os_running) {
-      if (PrimaryButton("Start Lightbulb", {std::min(260 * sc, ImGui::GetContentRegionAvail().x), 56 * sc}, !b, "Busy")) boot(false);
+      if (PrimaryButton("Start Lightbulb", {std::min(260 * sc, ImGui::GetContentRegionAvail().x), 56 * sc}, !b && !cam_.modes_active, cam_.modes_active ? "Clear active recording modes first" : "Busy")) boot(false);
       Flow(200 * sc);
       ImGui::BeginGroup();
       ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 4 * sc);
@@ -128,7 +131,7 @@ void App::tab_start() {
       VSpace(6);
       const char* rec = compact_ ? "Back to REC" : "Back to REC, keep patches";
       if (PrimaryButton(rec, {compact_ ? ImGui::GetContentRegionAvail().x : 0, 48 * sc}, !b, "Busy")) unload_rec();
-      if (ImGui::IsItemHovered()) Tooltip("Returns to recording with patches active and arms AF-ON + DISP to reboot Lightbulb from the card.");
+      if (ImGui::IsItemHovered()) Tooltip("Keeps patches active for recording. Starting again may require a full power cycle.");
       // On a phone: the main action full width, the two others in equal halves below it.
       float half = compact_ ? (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f : 0.f;
       if (!compact_) Flow(ButtonWidth("Stop module"));

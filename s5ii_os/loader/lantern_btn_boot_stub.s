@@ -17,6 +17,7 @@
 
 .section .text
 .global btn_boot_stub
+.L_btn_base:
 btn_boot_stub:
     cbz  x0, .L_orig
     ldp  w1, w2, [x0, #4]
@@ -33,7 +34,7 @@ btn_boot_stub:
     b.ne .L_orig
 
     /* Increment k19_hits diagnostic counter @ 0x1_1FCF_0288 */
-    adr  x9, btn_boot_stub      /* x9 = 0x1_1FCF_0000 */
+    adr  x9, .L_btn_base        /* x9 = 0x1_1FCF_0000 */
     ldr  w2, [x9, #0x288]
     add  w2, w2, #1
     str  w2, [x9, #0x288]

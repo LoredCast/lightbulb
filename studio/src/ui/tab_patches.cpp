@@ -60,16 +60,6 @@ void App::tab_patches() {
     auto it = pexcl.find({id, c});
     return it == pexcl.end() ? no_excl : it->second;
   };
-  auto picked = [&](const std::string& id) { auto it = sel_.find(id); return it == sel_.end() ? 0 : it->second; };
-  // What switching this patch choice on would switch off: modes and other patches now picked.
-  auto switched_off = [&](const Patch& p, int c) {
-    std::vector<std::string> names;
-    for (auto& id : excl_of(p.id, c).first)
-      if (sel_modes_.count(id)) names.push_back(builtin_modes().find(id)->name);
-    for (auto& [q, d] : excl_of(p.id, c).second)
-      if (picked(q) == d) names.push_back(clean_name(cat.find(q)->name));
-    return names;
-  };
   bool b = busy();
   bool live = cam_connected_ && cam_.pre.ok;
   const SdCard* card = selected_card();
@@ -87,12 +77,42 @@ void App::tab_patches() {
   if (patch_target_ != prev_target && patch_target_ == 1) last_scan_ = {};
   VSpace(4);
 
+  const bool sd = patch_target_ == 1;
+  auto config = card_cfg_.find(sel_card_);
+  if (sd && (!card || config == card_cfg_.end())) {
+    TextWrappedDim(card ? "Could not read the card settings. Rescan the card." : "Select a card in the SD card tab first.");
+    EndCard();
+    draw_busy_card();
+    return;
+  }
+  CardPatchChoices stored_sd;
+  if (sd) {
+    stored_sd = CardPatchChoices::from(config->second);
+    if (draft_card_ != sel_card_ || sd_choices_ == sd_base_ || sd_choices_ == stored_sd)
+      sd_choices_ = sd_base_ = stored_sd;
+    draft_card_ = sel_card_;
+  }
+  auto& choices = sd ? sd_choices_.patches : sel_;
+  auto& modes = sd ? sd_choices_.modes : sel_modes_;
+  auto mode_on = [&](const std::string& id) {
+    return sd ? stored_sd.modes.count(id) : (live ? cam_.modes.count(id) : 0);
+  };
+  auto picked = [&](const std::string& id) { auto it = choices.find(id); return it == choices.end() ? 0 : it->second; };
+  // What switching this patch choice on would switch off: modes and other patches now picked.
+  auto switched_off = [&](const Patch& p, int c) {
+    std::vector<std::string> names;
+    for (auto& id : excl_of(p.id, c).first)
+      if (modes.count(id)) names.push_back(builtin_modes().find(id)->name);
+    for (auto& [q, d] : excl_of(p.id, c).second)
+      if (picked(q) == d) names.push_back(clean_name(cat.find(q)->name));
+    return names;
+  };
   auto changes = pending_changes();
   bool action_visible = true;
   // Without the camera its values are unknown: count the choices set away from stock.
   int n_changes = live ? int(changes.size()) + pending_modes()
                        : int(std::count_if(cat.patches.begin(), cat.patches.end(), [&](const Patch& p) { return picked(p.id) != 0; })) +
-                             int(sel_modes_.size());
+                             int(modes.size());
   if (patch_target_ == 0) {
     const char* why = nullptr;
     if (b) why = "Busy";
@@ -112,11 +132,27 @@ void App::tab_patches() {
     if (SecondaryButton("Preview", {0, 48 * sc}, !why, why)) apply_patches(true);
     Flow(ButtonWidth("Copy from camera"));
     if (SecondaryButton("Copy from camera", {0, 48 * sc}, live && !b, "Connect the camera first")) {
-      for (auto& [id, v] : cam_.patch_states) sel_[id] = v;
-      if (cam_.modes_known) sel_modes_ = cam_.modes;
+      for (auto& [id, v] : cam_.patch_states) choices[id] = v;
+      if (cam_.modes_known) modes = cam_.modes;
       save_settings();
     }
     if (live && !b && ImGui::IsItemHovered()) Tooltip("Set every choice below to what the camera has now");
+    if (config != card_cfg_.end() && config->second.exists) {
+      Flow(ButtonWidth("Copy from card"));
+      if (SecondaryButton("Copy from card", {0, 48 * sc}, !b, "Busy")) {
+        auto saved = CardPatchChoices::from(config->second);
+        choices = std::move(saved.patches);
+        modes = std::move(saved.modes);
+        save_settings();
+      }
+    }
+    if (live && cam_.modes_active) {
+      std::string names;
+      for (const auto& m : builtin_modes().modes)
+        if (cam_.modes.count(m.id)) names += (names.empty() ? "" : ", ") + m.name;
+      TextColored(col::Warn, "Active in camera memory: %s", names.empty() ? "Unidentified recording modes" : names.c_str());
+    }
+    TextSmallWrappedDim("The switches below are your USB choices. Apply changes camera memory and leaves the SD card alone.");
     if (why && !b) {
       if (!cam_connected_ && n_changes > 0)
         TextSmallWrappedDim("Connect the camera to apply the %d choice%s set away from stock below.",
@@ -132,16 +168,25 @@ void App::tab_patches() {
   } else {
     const char* why = nullptr;
     if (b) why = "Busy";
-    else if (!card) why = "Pick an SD card in the SD card tab first";
     else if (card->vol.read_only) why = "The card is read-only";
+    else if (stored_sd != sd_base_) why = "Card changed. Load from card before saving.";
+    if (why && !b) TextColored(col::Warn, "%s", why);
     float avail = ImGui::GetContentRegionAvail().x;
     if (PrimaryButton("Save to SD card", {compact_ ? avail : std::min(220 * sc, avail), 48 * sc}, !why, why)) save_patches_to_sd();
     action_visible = ImGui::IsItemVisible();
     Flow(ButtonWidth("Load from card"));
-    bool has_cfg = card && card_cfg_.count(card->vol.mount.string()) && card_cfg_[card->vol.mount.string()].exists;
-    if (SecondaryButton("Load from card", {0, 48 * sc}, has_cfg && !b, "No BULBCFG.TXT on the card")) load_patches_from_sd();
-    if (card) TextSmallWrappedDim("Writes DATA/BULBCFG.TXT on %s (verified, old file kept as BULBCFG.BAK).", card->vol.label.c_str());
-    else if (why) TextSmallWrappedDim("%s", why);
+    if (SecondaryButton("Load from card", {0, 48 * sc}, !b, "Busy")) load_patches_from_sd();
+    Flow(ButtonWidth("Copy USB choices"));
+    if (SecondaryButton("Copy USB choices", {0, 48 * sc}, !b, "Busy")) {
+      for (auto& [id, v] : choices) v = sel_.at(id);
+      modes = sel_modes_;
+    }
+    Check("Keep patches active after quitting Lightbulb", &sd_choices_.keep_on_exit);
+    TextSmallWrappedDim("On Exit OS saved on card: %s. Keep & Exit keeps patches for one session.", stored_sd.keep_on_exit ? "KEEP ON" : "STOCK");
+    if (sd_choices_ != stored_sd) TextColored(col::Warn, "Unsaved card changes");
+    TextSmallWrappedDim("Saving changes the next startup. It does not clear patches in camera memory.");
+    TextSmallWrappedDim("%s has %zu saved recording modes. Studio verifies the write and keeps BULBCFG.BAK.",
+                        card->vol.label.c_str(), stored_sd.modes.size());
   }
   EndCard();
   top_action_visible_ = action_visible;
@@ -151,13 +196,12 @@ void App::tab_patches() {
 
   // ---------------------------------------------------------------- filter
   // What each patch is compared with: the camera, or the config stored on the card.
-  auto card_cfg = card_cfg_.find(sel_card_);
-  bool on_card = patch_target_ == 1 && card && card_cfg != card_cfg_.end() && card_cfg->second.exists;
+  bool on_card = sd && config->second.exists;
   auto stored = [&](const Patch& p) -> int {  // -1: unknown
     if (patch_target_ == 1) {
       if (!on_card) return -1;
-      auto it = card_cfg->second.values.find("patch." + p.id);
-      long long v = it == card_cfg->second.values.end() ? 0 : it->second;
+      auto it = config->second.values.find("patch." + p.id);
+      long long v = it == config->second.values.end() ? 0 : it->second;
       return v >= 0 && v < (long long)p.choices.size() ? int(v) : -1;
     }
     if (!live) return -1;
@@ -166,13 +210,13 @@ void App::tab_patches() {
   };
   auto is_changed = [&](const Patch& p) {
     int s = stored(p);
-    return sel_[p.id] != (s >= 0 ? s : 0);
+    return choices[p.id] != (s >= 0 ? s : 0);
   };
   {
     auto& mc = builtin_modes();
     int n[2] = {};
-    for (auto& p : cat.patches) n[!tested(p)] += sel_[p.id] != 0;
-    for (auto& id : sel_modes_) n[!mc.find(id)->tested]++;
+    for (auto& p : cat.patches) n[!tested(p)] += choices[p.id] != 0;
+    for (auto& id : modes) n[!mc.find(id)->tested]++;
     std::string a = "Tested", e = "Experimental";
     if (n[0]) a += " (" + std::to_string(n[0]) + " on)";
     if (n[1]) e += " (" + std::to_string(n[1]) + " on)";
@@ -183,7 +227,7 @@ void App::tab_patches() {
   }
   // The count matches what the filter shows: choices that differ from the camera (or the card).
   int n_diff = int(std::count_if(cat.patches.begin(), cat.patches.end(), is_changed));
-  for (auto& m : builtin_modes().modes) n_diff += sel_modes_.count(m.id) != (live ? cam_.modes.count(m.id) : 0);
+  for (auto& m : builtin_modes().modes) n_diff += modes.count(m.id) != mode_on(m.id);
   char changed_buf[40];
   if (n_diff > 0) std::snprintf(changed_buf, sizeof changed_buf, "Only changed (%d)", n_diff);
   else std::snprintf(changed_buf, sizeof changed_buf, "Only changed");
@@ -208,7 +252,7 @@ void App::tab_patches() {
     if (m.tested != (patch_page_ == 0)) return false;
     if (!f.empty() && !contains(m.name, f) && !contains(m.desc, f) && !contains(m.id, f) && !contains(m.sensor, f) &&
         std::none_of(m.entries.begin(), m.entries.end(), [&](auto& e) { return contains(e.size, f) || contains(e.fps, f) || contains(e.codec, f) || contains(e.label, f); }) && !contains(m.group, f)) return false;
-    return !changed_only_ || sel_modes_.count(m.id) != (live ? cam_.modes.count(m.id) : 0);
+    return !changed_only_ || modes.count(m.id) != mode_on(m.id);
   };
   bool any_mode = false;
   for (auto& m : builtin_modes().modes) any_mode |= mode_shown(m);
@@ -228,9 +272,9 @@ void App::tab_patches() {
     TextSmallWrappedDim("%s", prores ? "ProRes takes the place of MP4 Lite in Rec File Format, with every mode you switch on. Go back to MOV before you switch ProRes off."
                                      : "Modes add up: each one you switch on is added to the MOV list.");
     TextSmallWrappedDim("%s", patch_target_ ? "Lightbulb switches them on when it starts." : "Set them before starting Lightbulb; they clear when the battery is out.");
-    if (live && cam_.modes_active && !cam_.modes_known)
+    if (!sd && live && cam_.modes_active && !cam_.modes_known)
       TextColored(col::Warn, "Another tool set recording modes on this camera. Applying replaces them.");
-    auto merged = merge_modes(mc, sel_modes_);
+    auto merged = merge_modes(mc, modes);
     // Modes that can't be on together (the catalog never changes, so worked out once).
     static const auto excl = [&] {
       std::map<std::string, std::vector<std::string>> e;
@@ -252,24 +296,24 @@ void App::tab_patches() {
       ImVec2 a = ImGui::GetCursorScreenPos();
       ImGui::GetWindowDrawList()->AddLine(a, {a.x + ImGui::GetContentRegionAvail().x, a.y}, col::Line);
       VSpace(8);
-      bool on = sel_modes_.count(m.id) != 0;
+      bool on = modes.count(m.id) != 0;
       if (SwitchRow(m.name.c_str(), &on)) {
         if (on) {
           for (auto& id : excl.at(m.id))
-            if (sel_modes_.erase(id)) log_info("Switched off " + mc.find(id)->name + ": it can't be on together with " + m.name + ".");
+            if (modes.erase(id)) log_info("Switched off " + mc.find(id)->name + ": it can't be on together with " + m.name + ".");
           for (auto& p : cat.patches)
             if (int c = picked(p.id); c > 0)
               for (auto& id : excl_of(p.id, c).first)
                 if (id == m.id) {
-                  sel_[p.id] = 0;
+                  choices[p.id] = 0;
                   log_info("Set " + clean_name(p.name) + " to " + p.choices[0].label + ": it can't be on together with " + m.name + ".");
                   break;
                 }
-          sel_modes_.insert(m.id);
+          modes.insert(m.id);
         } else {
-          sel_modes_.erase(m.id);
+          modes.erase(m.id);
         }
-        save_settings();
+        if (!sd) save_settings();
       }
       // What each entry records: one line, in columns when there is room.
       std::vector<ModeEntry> lines;  // entries that differ only in speed share a line
@@ -307,7 +351,9 @@ void App::tab_patches() {
       small(col::TextDim, meta);
       if (!m.desc.empty()) small(col::TextDim, m.desc);
       if (!m.stock_impact.empty()) small(col::Warn, m.stock_impact);
-      if (live && cam_.modes_known && cam_.modes.count(m.id) != sel_modes_.count(m.id))
+      if (sd && mode_on(m.id) != modes.count(m.id))
+        small(col::Accent, mode_on(m.id) ? "Saved on card. Save to turn off." : "Off on card. Save to turn on.");
+      else if (!sd && live && cam_.modes_known && cam_.modes.count(m.id) != modes.count(m.id))
         small(col::Accent, cam_.modes.count(m.id) ? "On the camera now. Apply to switch it off." : "Not on the camera yet. Apply to switch it on.");
       for (auto& c : merged.conflicts) {
         if (c.loser != m.id) continue;
@@ -324,7 +370,7 @@ void App::tab_patches() {
             }
       if (!on)
         for (auto& id : excl.at(m.id))
-          if (sel_modes_.count(id))
+          if (modes.count(id))
             small(col::TextDim, "Switching this on switches off \"" + mc.find(id)->name + "\": they need the same camera settings.");
       ImGui::PopID();
     }
@@ -342,8 +388,8 @@ void App::tab_patches() {
     bool on = all_off;
     if (SwitchRow("All processing off", &on)) {
       for (auto& p : cat.patches)
-        if (is_processing(p)) sel_[p.id] = on ? off_choice(p) : 0;
-      save_settings();
+        if (is_processing(p)) choices[p.id] = on ? off_choice(p) : 0;
+      if (!sd) save_settings();
     }
     TextSmallWrappedDim("Noise reduction and sharpening off on the Tested and Experimental pages: closest to RAW. "
                         "Switching it back sets them all to stock.");
@@ -391,7 +437,7 @@ void App::tab_patches() {
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (ImGui::GetContentRegionAvail().x - combo_w));
       }
       ImGui::BeginGroup();
-      int& cur = sel_[p.id];
+      int& cur = choices[p.id];
       if (cur < 0 || cur >= int(p.choices.size())) cur = 0;
       ImGui::SetNextItemWidth(combo_w);
       bool not_stock = cur != 0;
@@ -405,15 +451,15 @@ void App::tab_patches() {
           if (ImGui::Selectable(item.c_str(), cur == i)) {
             if (i > 0) {
               for (auto& id : excl_of(p.id, i).first)
-                if (sel_modes_.erase(id)) log_info("Switched off " + builtin_modes().find(id)->name + ": it can't be on together with " + clean_name(p.name) + ".");
+                if (modes.erase(id)) log_info("Switched off " + builtin_modes().find(id)->name + ": it can't be on together with " + clean_name(p.name) + ".");
               for (auto& [q, d] : excl_of(p.id, i).second)
                 if (picked(q) == d) {
-                  sel_[q] = 0;
+                  choices[q] = 0;
                   log_info("Set " + clean_name(cat.find(q)->name) + " to " + cat.find(q)->choices[0].label + ": it can't be on together with " + clean_name(p.name) + ".");
                 }
             }
             cur = i;
-            save_settings();
+            if (!sd) save_settings();
           }
         }
         ImGui::EndCombo();
@@ -443,10 +489,14 @@ void App::tab_patches() {
   if (SecondaryButton("Set all choices to stock", {0, 0}, !b, "Busy"))
     confirm_ = Confirm{"Set all choices to stock?", "Clears every choice on this page. Nothing is written until you apply or save.",
                        "Set to stock", [this] {
-                         for (auto& [k, v] : sel_) v = 0;
-                         sel_modes_.clear();
-                         save_settings();
+                         if (patch_target_ == 1) sd_choices_ = CardPatchChoices::from({});
+                         else {
+                           for (auto& [k, v] : sel_) v = 0;
+                           sel_modes_.clear();
+                           save_settings();
+                         }
                        }};
+  if (sd) { EndCard(); return; }
   Flow(ButtonWidth("Restore camera to stock"));
   if (DangerButton("Restore camera to stock", {0, 0}, live && !b, "Connect the camera first"))
     confirm_ = Confirm{"Restore camera to stock?", "Writes the original values back to the camera and sets all choices on this page to stock.",

@@ -147,7 +147,7 @@ int stale_card_driver(const std::string& dev, double min_age_s) {
   return drivers.front().first >= min_age_s ? drivers.front().second : 0;
 }
 
-void try_mount_unmounted_cards(const std::string& skip_device, bool user_asked) {
+void try_mount_unmounted_cards(bool user_asked) {
   // Cards already mounted once in this insertion (disk -> diskseq): never mounted again by
   // the background scan, so a card the user unmounts stays unmounted until it is reinserted.
   static std::mutex mu;
@@ -190,7 +190,6 @@ void try_mount_unmounted_cards(const std::string& skip_device, bool user_asked) 
       mounted_once[name] = seq;
       continue;
     }
-    if (!skip_device.empty() && name == skip_device) continue;
     if (once != mounted_once.end() && !user_asked) continue;  // unmounted on purpose
     if (int pid = stale_card_driver(name)) {
       static std::set<std::pair<std::string, int>> warned;

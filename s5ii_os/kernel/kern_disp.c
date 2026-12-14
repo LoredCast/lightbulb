@@ -20,6 +20,7 @@
 #include <string.h>
 #include "lantern_internal.h"
 #include "lantern_font8x8.h"
+#include "lantern_ui_font.h"
 
 #define FB_BYTES ((size_t)S5II_PORT2_WIN_W * S5II_PORT2_WIN_H)
 #define PREV_FB_OFFSET 0x00060000UL /* 384 KiB offset inside 1 MiB region */
@@ -27,6 +28,7 @@
 static uint8_t *g_backbuf        = NULL;
 static uint8_t *g_prev_fb        = NULL;
 static bool     g_prev_valid     = false;
+static bool     g_staging        = false;
 static bool     g_acquired       = false;
 static bool     g_force_full     = false; /* module/game owner: full-frame commit */
 static bool     g_game_owner     = false; /* A7: block cross-context UI writes while game owns screen */
@@ -40,6 +42,7 @@ void kern_disp_init(uint8_t *backbuf)
     g_backbuf        = backbuf;
     g_prev_fb        = backbuf ? (backbuf + PREV_FB_OFFSET) : NULL;
     g_prev_valid     = false;
+    g_staging        = false;
     g_acquired       = false;
     g_force_full     = false;
     g_game_owner     = false;
@@ -163,17 +166,140 @@ void kern_disp_draw_text(int x, int y, const char *s, uint8_t fg, uint8_t bg, in
     kern_disp_draw_text_ex(x, y, s, fg, bg, scale, scale);
 }
 
+int kern_disp_ui_measure(const char *s, uint8_t font_id)
+{
+    if (!s) return 0;
+    const lui_glyph_meta_t *meta = (font_id == LUI_FONT_SM) ? g_lui_meta_sm : g_lui_meta_lg;
+    int w = 0;
+    while (*s) {
+        unsigned char ch = (unsigned char)*s++;
+        if (ch == '\n') break;
+        if (ch < 0x20U || ch > 0x7EU) ch = '?';
+        w += (int)meta[ch - 0x20U].advance;
+    }
+    return w;
+}
+
+void kern_disp_ui_text(int x, int y, const char *s, uint8_t fg, uint8_t font_id)
+{
+    if (!g_backbuf || !s) return;
+    bool sm = (font_id == LUI_FONT_SM);
+    const lui_glyph_meta_t *meta = sm ? g_lui_meta_sm : g_lui_meta_lg;
+    int gh = sm ? (int)LUI_FONT_SM_H : (int)LUI_FONT_LG_H;
+    int cx = x;
+    while (*s) {
+        unsigned char ch = (unsigned char)*s++;
+        if (ch == '\n') {
+            cx = x;
+            y += gh + 4;
+            continue;
+        }
+        if (ch < 0x20U || ch > 0x7EU) ch = '?';
+        uint32_t idx = (uint32_t)(ch - 0x20U);
+        const lui_glyph_meta_t m = meta[idx];
+        const uint32_t *rows = sm ? g_lui_bits_sm[idx] : g_lui_bits_lg[idx];
+        int gx0 = cx + (int)m.xoff;
+        for (int r = 0; r < gh; r++) {
+            int py = y + r;
+            if (py < 0 || py >= S5II_PORT2_WIN_H) continue;
+            uint32_t bits = rows[r];
+            if (!bits) continue;
+            uint8_t *dst = g_backbuf + (size_t)py * S5II_PORT2_WIN_W;
+            for (int c = 0; c < (int)m.width; c++) {
+                if (bits & (0x80000000U >> c)) {
+                    int px = gx0 + c;
+                    if (px >= 0 && px < S5II_PORT2_WIN_W) dst[px] = fg;
+                }
+            }
+        }
+        cx += (int)m.advance;
+    }
+}
+
+void kern_disp_ui_text_right(int rx, int y, const char *s, uint8_t fg, uint8_t font_id)
+{
+    int w = kern_disp_ui_measure(s, font_id);
+    kern_disp_ui_text(rx - w, y, s, fg, font_id);
+}
+
+static void draw_icon_bits(int x, int y, int w, int h, const uint16_t *rows, uint8_t fg)
+{
+    if (!g_backbuf) return;
+    for (int r = 0; r < h; r++) {
+        int py = y + r;
+        if (py < 0 || py >= S5II_PORT2_WIN_H) continue;
+        uint16_t bits = rows[r];
+        uint8_t *dst = g_backbuf + (size_t)py * S5II_PORT2_WIN_W;
+        for (int c = 0; c < w; c++) {
+            if (bits & (uint16_t)(0x8000U >> c)) {
+                int px = x + c;
+                if (px >= 0 && px < S5II_PORT2_WIN_W) dst[px] = fg;
+            }
+        }
+    }
+}
+
+void kern_disp_ui_icon(int x, int y, uint8_t icon_id, uint8_t fg)
+{
+    static const uint16_t k_ptr[10] = {
+        0x8000, 0xC000, 0xE000, 0xF000, 0xF800,
+        0xF800, 0xF000, 0xE000, 0xC000, 0x8000,
+    };
+    static const uint16_t k_dot[8] = {
+        0x3C00, 0x7E00, 0xFF00, 0xFF00, 0xFF00, 0xFF00, 0x7E00, 0x3C00,
+    };
+    /* 13x12 filled warning triangle with dark '!' cutout */
+    static const uint16_t k_warn[12] = {
+        0x0200, 0x0700, 0x0700, 0x0F80, 0x1DC0, 0x1DC0,
+        0x3DE0, 0x3DE0, 0x7FF0, 0x7DF0, 0xFFF8, 0xFFF8,
+    };
+    /* 14x14 crisp door-with-arrow exit icon */
+    static const uint16_t k_exit[14] = {
+        0xFC00, 0x8400, 0x8000, 0x8000, 0x8100, 0x8080, 0x9FC0,
+        0x9FC0, 0x8080, 0x8100, 0x8000, 0x8000, 0x8400, 0xFC00,
+    };
+    static const uint16_t k_left[9] = {
+        0x0400, 0x0C00, 0x1C00, 0x3C00, 0x7C00, 0x3C00, 0x1C00, 0x0C00, 0x0400,
+    };
+    static const uint16_t k_right[9] = {
+        0x8000, 0xC000, 0xE000, 0xF000, 0xF800, 0xF000, 0xE000, 0xC000, 0x8000,
+    };
+    static const uint16_t k_up[6] = {
+        0x0800, 0x1C00, 0x3E00, 0x7F00, 0xFF80, 0xFF80,
+    };
+    static const uint16_t k_down[6] = {
+        0xFF80, 0xFF80, 0x7F00, 0x3E00, 0x1C00, 0x0800,
+    };
+    static const uint16_t k_bullet[4] = {
+        0x6000, 0xF000, 0xF000, 0x6000,
+    };
+    switch (icon_id) {
+        case LUI_ICON_PTR:    draw_icon_bits(x, y,  6, 10, k_ptr,    fg); break;
+        case LUI_ICON_DOT:    draw_icon_bits(x, y,  8,  8, k_dot,    fg); break;
+        case LUI_ICON_WARN:   draw_icon_bits(x, y, 13, 12, k_warn,   fg); break;
+        case LUI_ICON_EXIT:   draw_icon_bits(x, y, 14, 14, k_exit,   fg); break;
+        case LUI_ICON_LEFT:   draw_icon_bits(x, y,  6,  9, k_left,   fg); break;
+        case LUI_ICON_RIGHT:  draw_icon_bits(x, y,  6,  9, k_right,  fg); break;
+        case LUI_ICON_UP:     draw_icon_bits(x, y,  9,  6, k_up,     fg); break;
+        case LUI_ICON_DOWN:   draw_icon_bits(x, y,  9,  6, k_down,   fg); break;
+        case LUI_ICON_BULLET: draw_icon_bits(x, y,  4,  4, k_bullet, fg); break;
+        default: break;
+    }
+}
+
 #ifndef LANTERN_HOST_TEST
 static inline void copy_row_720(uint8_t *dst_row, const uint8_t *src_row)
 {
     uint64_t *d = (uint64_t *)dst_row;
     const uint64_t *s = (const uint64_t *)src_row;
-    for (int q = 0; q < (S5II_PORT2_WIN_W / 8); q += 4) {
+    int q = 0;
+    for (; q + 3 < (S5II_PORT2_WIN_W / 8); q += 4) {
         d[q + 0] = s[q + 0];
         d[q + 1] = s[q + 1];
         d[q + 2] = s[q + 2];
         d[q + 3] = s[q + 3];
     }
+    for (; q < S5II_PORT2_WIN_W / 8; q++) d[q] = s[q];
     uintptr_t p = (uintptr_t)dst_row;
     uintptr_t end = p + S5II_PORT2_WIN_W;
     while (p < end) {
@@ -200,16 +326,25 @@ static int get_active_port2_buf(void)
 }
 #endif
 
+void kern_disp_stage_frame(bool staging)
+{
+    g_staging = staging;
+    if (staging) g_prev_valid = false;
+}
+
 void kern_disp_commit(void)
 {
-    if (!g_backbuf) return;
+    if (!g_backbuf || g_staging) return;
     uint64_t t0 = lantern_cntvct();
 
 #ifndef LANTERN_HOST_TEST
     /* Build dirty-row bitmap (only blit rows that actually changed!) */
     uint8_t dirty[S5II_PORT2_WIN_H];
     int dirty_cnt = 0;
-    if (g_force_full) {
+    /* Nothing else writes the plane buffers, so the stable display needs only the changed rows
+     * even for a game (full mode exists because the stock clearer wipes GR0). */
+    bool plane_on = kern_disp_plane_requested() && kern_disp_plane_active();
+    if (g_force_full && !(plane_on && g_prev_valid && g_prev_fb)) {
         /* Doom/owners redraw continuously; never skip unchanged rows because
          * the stock ~2 Hz clearer may wipe them while anti-clear is skipped. */
         memset(dirty, 1, sizeof(dirty));
@@ -228,6 +363,13 @@ void kern_disp_commit(void)
                 dirty[y] = 0;
             }
         }
+    }
+
+    /* Stable display: plane 0x15 shows Lightbulb's own buffers and GR0 is hidden, so the stock
+     * buffers are left alone until the plane lets go (kern_disp_plane_tick repaints them then).
+     * Pass the per-row dirty map so split top+bottom REC HUD updates skip the middle 410 rows! */
+    if (kern_disp_plane_requested()) {
+        kern_disp_plane_commit_rows(g_backbuf, dirty);
     }
 
     /* Own-GR0 experiment: the private buffer is the one on screen; the stock buffers are only
@@ -249,7 +391,7 @@ void kern_disp_commit(void)
     if (dirty_cnt > 0) {
         int active = get_active_port2_buf();
         int order[3] = { (active + 1) % 3, (active + 2) % 3, active };
-        for (int i = 0; i < (own_eff ? 0 : 3); i++) {
+        for (int i = 0; i < ((own_eff || plane_on) ? 0 : 3); i++) {
             uint8_t *base = (uint8_t *)(S5II_PORT2_BASE_A + (uintptr_t)order[i] * S5II_PORT2_BUF_STRIDE);
             for (int y = 0; y < S5II_PORT2_WIN_H; y++) {
                 if (dirty[y]) {
@@ -415,7 +557,9 @@ static void scrub_hist_band_batched(uint8_t *base, int y0, int y1)
 
 void kern_disp_anti_clear_tick(void)
 {
+    if (g_staging) return;
     if (g_game_owner) return; /* A7: never touch Port-2 while a game owns the display */
+    if (kern_disp_plane_active()) return; /* GR0 is hidden; nothing to repair on screen */
     if (kern_disp_own_effective()) return; /* nothing else writes the private buffer */
 #ifndef LANTERN_HOST_TEST
     if (!g_backbuf || !g_prev_valid) return;
@@ -508,6 +652,7 @@ static void fast_rec_hud_sentinel_repair_all3(void)
 void kern_disp_anti_clear_rec_hud(void)
 {
     if (g_game_owner) return;
+    if (kern_disp_plane_active()) return;
     if (kern_disp_own_effective()) return; /* nothing else writes the private buffer */
 #ifndef LANTERN_HOST_TEST
     if (!g_backbuf || !g_prev_valid) return;
@@ -521,6 +666,7 @@ void kern_disp_anti_clear_rec_hud(void)
 void kern_disp_anti_clear_rec_idle(void)
 {
     if (g_game_owner) return;
+    if (kern_disp_plane_active()) return;
     if (kern_disp_own_effective()) return; /* nothing else writes the private buffer */
 #ifndef LANTERN_HOST_TEST
     if (!g_backbuf || !g_prev_valid) return;
@@ -545,6 +691,23 @@ void kern_disp_anti_clear_rec_idle(void)
 
 void kern_disp_invalidate(void) { g_prev_valid = false; }
 
+/* All three Port-2 buffers = the back buffer (inactive ones first), before GR0 is shown again. */
+void kern_disp_repaint_port2_all(void)
+{
+    if (!g_backbuf) return;
+#ifndef LANTERN_HOST_TEST
+    int active = get_active_port2_buf();
+    int order[3] = { (active + 1) % 3, (active + 2) % 3, active };
+    for (int i = 0; i < 3; i++)
+        blit_one_port2_buf_full((uint8_t *)(S5II_PORT2_BASE_A + (uintptr_t)order[i] * S5II_PORT2_BUF_STRIDE),
+                                g_backbuf);
+#endif
+    if (g_prev_fb) {
+        memcpy(g_prev_fb, g_backbuf, FB_BYTES);
+        g_prev_valid = true;
+    }
+}
+
 /* Fill the private GR0 buffer with what Lightbulb shows now, before it goes on screen. */
 void kern_disp_own_prime(void)
 {
@@ -566,4 +729,179 @@ void kern_disp_clear_port2_transparent(void)
         blit_one_port2_buf_full(base, g_backbuf);
     }
 #endif
+}
+
+/* Draw the badge below the ready dot while the ISP cache matches the
+ * session LUT at full strength. Draw only over
+ * LCOL_TRANSP pixels so stock Panasonic menus and icons are never obscured. */
+static void ready_logc3_badge(volatile uint8_t *base, size_t pitch)
+{
+    static const char k_tag[] = "LogC3 LUT";
+    const int x0 = 8, y0 = 252, bw = 88, bh = 14;
+    volatile uint8_t *origin = base + (size_t)y0 * pitch + (size_t)x0;
+#ifndef LANTERN_HOST_TEST
+    for (int y = 0; y < bh; y++) {
+        volatile uint8_t *r = origin + (size_t)y * pitch;
+        __asm__ volatile("dc civac, %0" :: "r"(r) : "memory");
+        __asm__ volatile("dc civac, %0" :: "r"(r + 64) : "memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
+    for (int y = 0; y < bh; y++) {
+        volatile uint8_t *row = origin + (size_t)y * pitch;
+        bool changed = false;
+        for (int x = 0; x < bw; x++) {
+            if (row[x] != LCOL_TRANSP) continue;
+            uint8_t col;
+            if (y == 0 || y == bh - 1 || x == 0 || x == bw - 1) {
+                col = LCOL_YELLOW;
+            } else {
+                col = LCOL_SHADE70;
+                int tx = x - 4, ty = y - 3;
+                if (tx >= 0 && tx < 80 && ty >= 0 && ty < 8) {
+                    int ci = tx >> 3;
+                    int bx = 7 - (tx & 7);
+                    uint8_t ch = (uint8_t)k_tag[ci];
+                    if (ch >= 0x20U && ch <= 0x7EU) {
+                        uint8_t bits = g_lantern_font8x8[ch - 0x20U][ty];
+                        if ((bits >> bx) & 1U)
+                            col = (ci < 5) ? LCOL_YELLOW : LCOL_WHITE;
+                    }
+                }
+            }
+            row[x] = col;
+            changed = true;
+        }
+#ifndef LANTERN_HOST_TEST
+        if (changed) {
+            __asm__ volatile("dc cvac, %0" :: "r"(row) : "memory");
+            __asm__ volatile("dc cvac, %0" :: "r"(row + 64) : "memory");
+        }
+#else
+        (void)changed;
+#endif
+    }
+#ifndef LANTERN_HOST_TEST
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
+}
+
+/* Stock 720x480 CLUT8 surface. These squared half-pixel thresholds
+ * reproduce coverage of a radius 7.75 circle centered between samples,
+ * rounded to transparent, half gold or solid yellow. Each span fits one
+ * cache line. Leave any nontransparent stock graphics untouched. */
+static void ready_dot(volatile uint8_t *base, size_t pitch)
+{
+    volatile uint8_t *top = base + 232U * pitch + 18U;
+#ifndef LANTERN_HOST_TEST
+    for (int i = 0; i < 16; i++)
+        __asm__ volatile("dc civac, %0" :: "r"(top + i * pitch) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
+    for (int y = -8; y <= 7; y++) {
+        volatile uint8_t *row = top + (y + 8) * pitch;
+        bool changed = false;
+        for (int x = -8; x <= 7; x++) {
+            int dx = 2*x + 1, dy = 2*y + 1;
+            int r2 = dx*dx + dy*dy;
+            if (r2 > 258 || row[x] != LCOL_TRANSP) continue;
+            row[x] = r2 <= 218 ? 0x05U : 0xF8U;
+            changed = true;
+        }
+#ifndef LANTERN_HOST_TEST
+        if (changed) __asm__ volatile("dc cvac, %0" :: "r"(row) : "memory");
+#else
+        (void)changed;
+#endif
+    }
+#ifndef LANTERN_HOST_TEST
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
+    if (kern_inst_logc_lut_loaded()) {
+        ready_logc3_badge(base, pitch);
+    }
+}
+
+#define DOT_ON   1U
+#define DOT_BUSY 2U
+static uint32_t g_dot_state, g_dot_commits, g_dot_seen;
+
+static bool dot_acquire(void)
+{
+    uint32_t enabled = DOT_ON;
+    return __atomic_compare_exchange_n(&g_dot_state, &enabled, DOT_ON | DOT_BUSY,
+                                       false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+static void dot_release(void)
+{
+    __atomic_fetch_and(&g_dot_state, ~DOT_BUSY, __ATOMIC_RELEASE);
+}
+
+static bool dot_layout(uint64_t addr, const volatile uint32_t *layout)
+{
+    uint64_t offset = addr - (S5II_PORT2_BASE_A + LANTERN_UNCACHED_DELTA);
+    if (offset >= S5II_PORT2_NUM_BUFS * S5II_PORT2_BUF_STRIDE || offset % S5II_PORT2_BUF_STRIDE)
+        return false;
+#ifndef LANTERN_HOST_TEST
+    uint32_t mask = *(volatile uint32_t *)S5II_DISP_REQ_MASKS_VA;
+    if (!(mask & 3U) || !(mask & 4U) || *(volatile uint32_t *)S5II_DISP_GR_MODE_TBL_VA != 0U)
+        return false;
+#endif
+    return layout && layout[2] == S5II_PORT2_PITCH &&
+           layout[3] == S5II_PORT2_WIN_W && layout[4] == S5II_PORT2_WIN_H;
+}
+
+/* Display task, before the address or descriptor commit. Never wait here. */
+void kern_disp_ready_frame(uint64_t addr, const volatile uint32_t *layout)
+{
+    if (!dot_acquire()) return;
+    if (dot_layout(addr, layout)) {
+#ifndef LANTERN_HOST_TEST
+        ready_dot((volatile uint8_t *)(uintptr_t)(addr - LANTERN_UNCACHED_DELTA), S5II_PORT2_PITCH);
+#else
+        if (g_backbuf) ready_dot(g_backbuf, S5II_PORT2_WIN_W);
+#endif
+        __atomic_fetch_add(&g_dot_commits, 1U, __ATOMIC_RELAXED);
+    }
+    dot_release();
+}
+
+/* Shell fallback for static screens and firmware without a commit hook. */
+void kern_disp_ready_dot(void)
+{
+    uint32_t n = __atomic_load_n(&g_dot_commits, __ATOMIC_ACQUIRE);
+    if (n != g_dot_seen) { g_dot_seen = n; return; }
+    if (!dot_acquire()) return;
+#ifndef LANTERN_HOST_TEST
+    const volatile uint32_t *gr = (const volatile uint32_t *)S5II_DISP_COMMITTED_VA;
+    if (dot_layout(*(const volatile uint64_t *)gr, gr)) {
+        for (int b = 0; b < S5II_PORT2_NUM_BUFS; b++)
+            ready_dot((volatile uint8_t *)(S5II_PORT2_BASE_A + (uintptr_t)b * S5II_PORT2_BUF_STRIDE),
+                      S5II_PORT2_PITCH);
+    }
+#else
+    if (g_backbuf) ready_dot(g_backbuf, S5II_PORT2_WIN_W);
+#endif
+    dot_release();
+}
+
+void kern_disp_ready_start(void)
+{
+    if (kern_os_is_visible() || !kern_input_is_hooked() || kern_disp_plane_owns(0)) return;
+    int rc = kern_disp_watch_commits();
+    g_dot_seen = 0;
+    __atomic_store_n(&g_dot_commits, 0U, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_dot_state, DOT_ON, __ATOMIC_RELEASE);
+    kern_disp_ready_dot();
+    if (rc) lantern_log_printf("DISP: dot using shell fallback rc=%d\n", rc);
+}
+
+void kern_disp_ready_stop(void)
+{
+    if (!(__atomic_fetch_and(&g_dot_state, ~DOT_ON, __ATOMIC_ACQ_REL) & DOT_ON)) return;
+    for (int i = 0; i < 10 && (__atomic_load_n(&g_dot_state, __ATOMIC_ACQUIRE) & DOT_BUSY); i++)
+        kern_sleep_ms(1);
+    lantern_log_printf("DISP: dot on %u LCD commits\n",
+                       (unsigned)__atomic_load_n(&g_dot_commits, __ATOMIC_ACQUIRE));
 }

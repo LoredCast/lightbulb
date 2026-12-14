@@ -14,6 +14,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "lantern_internal.h"
+#include "lb_ssd.h"
 
 #define HOME_TAB_HOME   0U
 #define HOME_TAB_TOOLS  1U
@@ -68,7 +69,7 @@ static const char *cat_label(uint8_t cat)
 }
 
 /* Collect registry indices belonging to the active tab:
- *   Tab 0 [HOME]   : Direct RAW Video, Camera Patches, Settings
+ *   Tab 0 [HOME]   : Direct RAW Video, Camera Patches, SSD Recording, Settings
  *   Tab 1 [TOOLS]  : Research Workbench, Timing Inspector
  *   Tab 2 [EXTRAS] : Doom */
 static uint32_t collect_tab_modules(uint32_t tab, uint32_t *out_idxs, uint32_t cap)
@@ -76,12 +77,13 @@ static uint32_t collect_tab_modules(uint32_t tab, uint32_t *out_idxs, uint32_t c
     uint32_t nmods = kern_module_count();
     uint32_t cnt   = 0;
     if (tab == HOME_TAB_HOME) {
-        static const uint8_t k_order[3] = {
+        static const uint8_t k_order[4] = {
             LANTERN_MOD_CAT_RAW,
             LANTERN_MOD_CAT_CAMERA,
+            LANTERN_MOD_CAT_STORAGE,
             LANTERN_MOD_CAT_SYSTEM,
         };
-        for (uint32_t p = 0; p < 3U; p++) {
+        for (uint32_t p = 0; p < 4U; p++) {
             for (uint32_t i = 0; i < nmods && cnt < cap; i++) {
                 const lantern_module_t *m = kern_module_get(i);
                 if (m && m->category == k_order[p])
@@ -130,6 +132,32 @@ void home_ui_set_banner(const char *msg, uint8_t color)
     g_banner_until_ms = kern_time_ms() + 8000U;
 }
 
+static void draw_home_footer(const lantern_theme_t *th, const lantern_settings_t *cfg)
+{
+    int fy = 432;
+    kern_disp_fill_rect(0, fy, 720, 48, th->header_bg);
+    kern_disp_fill_rect(0, fy, 720, 1, th->border);
+
+    int x = 24;
+    int ty = 448;
+    kern_disp_ui_icon(x, ty + 3, LUI_ICON_LEFT, th->fg); x += 8;
+    kern_disp_ui_text(x, ty, "/", th->fg_dim, LUI_FONT_SM); x += kern_disp_ui_measure("/", LUI_FONT_SM) + 2;
+    kern_disp_ui_icon(x, ty + 3, LUI_ICON_RIGHT, th->fg); x += 12;
+    kern_disp_ui_text(x, ty, "Tab", th->fg_dim, LUI_FONT_SM); x += kern_disp_ui_measure("Tab", LUI_FONT_SM) + 24;
+
+    kern_disp_ui_icon(x, ty + 5, LUI_ICON_UP, th->fg); x += 11;
+    kern_disp_ui_text(x, ty, "/", th->fg_dim, LUI_FONT_SM); x += kern_disp_ui_measure("/", LUI_FONT_SM) + 2;
+    kern_disp_ui_icon(x, ty + 5, LUI_ICON_DOWN, th->fg); x += 15;
+    kern_disp_ui_text(x, ty, "Select", th->fg_dim, LUI_FONT_SM); x += kern_disp_ui_measure("Select", LUI_FONT_SM) + 24;
+
+    kern_disp_ui_text(x, ty, "SET", th->fg, LUI_FONT_SM); x += kern_disp_ui_measure("SET", LUI_FONT_SM) + 7;
+    kern_disp_ui_text(x, ty, "Go", th->fg_dim, LUI_FONT_SM);
+
+    char hide_s[32];
+    snprintf(hide_s, sizeof(hide_s), "%s Hide", kern_toggle_hotkey_short_label(cfg->toggle_hotkey));
+    kern_disp_ui_text_right(696, ty, hide_s, th->fg_dim, LUI_FONT_SM);
+}
+
 void home_ui_render(void)
 {
     const lantern_theme_t    *th  = kern_get_theme();
@@ -139,79 +167,50 @@ void home_ui_render(void)
 
     uint32_t tab_mods[HOME_MAX_TAB_MODS];
     uint32_t ntab        = collect_tab_modules(g_tab, tab_mods, HOME_MAX_TAB_MODS);
-    uint32_t total_items = ntab + 1U; /* tab modules + Shutdown */
+    uint32_t total_items = ntab + 1U; /* tab modules + Exit to Stock OS */
     if (g_selected >= total_items) g_selected = 0;
 
-    int sx_ui  = cfg->ui_large_font ? 2 : 1;
-    int sy_ui  = 2;
+    uint8_t row_font = cfg->ui_large_font ? LUI_FONT_LG : LUI_FONT_SM;
+    int     row_fh   = cfg->ui_large_font ? 24 : 19;
 
     kern_disp_clear(th->bg);
 
-    /* --- Top Header Bar (720x52) --- */
-    kern_disp_fill_rect(0, 0, 720, 52, th->header_bg);
-    kern_disp_fill_rect(0, 52, 720, 2, th->accent);
-
-    kern_disp_draw_text_ex(18, 16, LANTERN_VERSION_STR, th->fg, LCOL_TRANSP, 2, 2);
+    /* --- Minimal Pitch-Black Header (y=0..50) --- */
+    kern_disp_fill_rect(0, 0, 720, 50, th->header_bg);
+    kern_disp_fill_rect(0, 50, 720, 1, th->border);
+    kern_disp_ui_text(24, 13, LANTERN_VERSION_STR, LCOL_WHITE, LUI_FONT_LG);
 
     uint32_t sec = h.uptime_ms / 1000U;
     uint32_t mm  = (sec / 60U) % 100U;
     uint32_t ss  = sec % 60U;
+    uint32_t act_patches = kern_active_patch_count();
     char top_right[32];
-    snprintf(top_right, sizeof(top_right), "%02u:%02u P:%u",
-             (unsigned)mm, (unsigned)ss, (unsigned)kern_active_patch_count());
-    kern_disp_draw_text_ex(516, 16, top_right, th->fg_dim, LCOL_TRANSP, 2, 2);
+    snprintf(top_right, sizeof(top_right), "%02u:%02u   P:%u",
+             (unsigned)mm, (unsigned)ss, (unsigned)act_patches);
+    kern_disp_ui_text_right(696, 15, top_right, th->fg_dim, LUI_FONT_SM);
 
-    /* Heartbeat LED */
-    uint8_t hb_col = (g_hb_phase & 1U) ? th->ok : th->panel_bg;
-    kern_disp_fill_rect(688, 17, 16, 16, hb_col);
-    kern_disp_draw_rect(688, 17, 16, 16, th->border);
-
-    /* --- Large Bold Tab Selector Bar (y=60..102): [ HOME ]  [ TOOLS ]  [ EXTRAS ] --- */
+    /* --- Strictly Monochrome Underlined Tabs (y=51..96): HOME | TOOLS | EXTRAS --- */
     static const char *const k_tab_lbls[HOME_TAB_COUNT] = {
         "HOME", "TOOLS", "EXTRAS"
     };
-    static const int k_tab_x[HOME_TAB_COUNT]   = { 18, 248, 478 };
-    static const int k_tab_tx[HOME_TAB_COUNT]  = { 98, 320, 542 };
+    kern_disp_fill_rect(0, 96, 720, 1, th->border);
+    int tx = 24;
     for (uint32_t t = 0; t < HOME_TAB_COUNT; t++) {
         bool act = (g_tab == t);
-        kern_disp_fill_rect(k_tab_x[t], 60, 224, 42, act ? th->sel_bg : th->panel_bg);
-        kern_disp_draw_rect(k_tab_x[t], 60, 224, 42, act ? th->sel_border : th->border);
-        if (act) kern_disp_draw_rect(k_tab_x[t] + 1, 61, 222, 40, th->sel_border);
-        kern_disp_draw_text_ex(k_tab_tx[t], 73, k_tab_lbls[t],
-                               act ? th->sel_fg : th->fg_dim, LCOL_TRANSP, 2, 2);
+        int tw = kern_disp_ui_measure(k_tab_lbls[t], LUI_FONT_SM);
+        kern_disp_ui_text(tx, 64, k_tab_lbls[t], act ? LCOL_WHITE : th->fg_dim, LUI_FONT_SM);
+        if (act) {
+            kern_disp_fill_rect(tx - 4, 93, tw + 8, 3, th->accent);
+        }
+        tx += tw + 34;
     }
 
-    /* --- Concise Live ISP / Alert Strip (y=108..138) --- */
-    if (g_banner[0] && kern_time_ms() < g_banner_until_ms) {
-        char bshort[42];
-        strncpy(bshort, g_banner, sizeof(bshort) - 1);
-        bshort[sizeof(bshort) - 1] = '\0';
-        kern_disp_fill_rect(18, 108, 684, 30, th->panel_bg);
-        kern_disp_draw_rect(18, 108, 684, 30, g_banner_color);
-        kern_disp_draw_text_ex(28, 115, bshort, g_banner_color, LCOL_TRANSP, sx_ui, sy_ui);
-    } else if (cfg->show_isp_bar) {
-        lantern_isp_status_t isp;
-        kern_get_isp_status(&isp);
-        char info[44];
-        snprintf(info, sizeof(info), "ISP:%u ON  3DNR:%s  R2Y:%c%c%c",
-                 (unsigned)isp.active_patches,
-                 (isp.tdnr_alphasel & 1U) ? "OFF" : "ON",
-                 (isp.r2y_ynr_ctl & 3U) ? 'Y' : '-',
-                 ((isp.r2y_high_edge | isp.r2y_med_edge | isp.r2y_low_edge) & 1U) ? 'E' : '-',
-                 (isp.cnr_otf_c_en & 1U) ? 'C' : '-');
-        kern_disp_fill_rect(18, 108, 684, 30, th->panel_bg);
-        kern_disp_draw_rect(18, 108, 684, 30, th->border);
-        kern_disp_draw_text_ex(28, 115, info,
-                               isp.active_patches > 0 ? th->ok : th->accent,
-                               LCOL_TRANSP, sx_ui, sy_ui);
-    }
-
-    /* --- Spacious Full-Width Module Cards (y=146..364) --- */
-    int card_x = 18;
-    int card_w = 684;
-    int card_h = (ntab <= 2U) ? 98 : 66;
-    int gap_y  = (ntab <= 2U) ? 14 : 8;
-    int cur_y  = 146;
+    /* --- Clean Spacious Menu Rows (y=114..384): zero borders on unselected items --- */
+    int row_x = 20;
+    int row_w = 680;
+    int row_h = ntab >= 4 ? 48 : 54;
+    int pitch = ntab >= 4 ? 54 : 62;
+    int cur_y = 116;
 
     for (uint32_t v = 0; v < ntab; v++) {
         uint32_t reg_idx = tab_mods[v];
@@ -219,55 +218,74 @@ void home_ui_render(void)
         mod_status_t st = kern_module_status(reg_idx);
         bool sel = (g_selected == v);
 
-        uint8_t bg  = sel ? th->sel_bg     : th->card_bg;
-        uint8_t fg  = sel ? th->sel_fg     : th->fg;
-        uint8_t dim = sel ? th->sel_fg     : th->fg_dim;
-        uint8_t brd = sel ? th->sel_border : th->border;
-
-        kern_disp_fill_rect(card_x, cur_y, card_w, card_h, bg);
-        kern_disp_draw_rect(card_x, cur_y, card_w, card_h, brd);
         if (sel) {
-            kern_disp_draw_rect(card_x + 1, cur_y + 1, card_w - 2, card_h - 2, brd);
+            kern_disp_fill_rect(row_x, cur_y, row_w, row_h, th->sel_bg);
+            kern_disp_draw_rect(row_x, cur_y, row_w, row_h, th->sel_border);
+            kern_disp_ui_icon(row_x + 14, cur_y + (row_h - 10) / 2, LUI_ICON_PTR, LCOL_WHITE);
         }
 
-        /* Bold 16x16 Module Title + Clean Right Status */
-        kern_disp_draw_text_ex(card_x + 18, cur_y + (card_h >= 90 ? 16 : 12), m->name, fg, LCOL_TRANSP, 2, 2);
+        int text_y = cur_y + (row_h - row_fh) / 2;
+        uint8_t fg = sel ? th->sel_fg : th->fg;
+        kern_disp_ui_text(row_x + 34, text_y, m->name, fg, row_font);
 
-        const char *st_s = status_name(st);
-        uint8_t st_c = sel ? th->sel_fg : status_color(th, st);
-        kern_disp_draw_text_ex(card_x + 544, cur_y + (card_h >= 90 ? 16 : 12), st_s, st_c, LCOL_TRANSP, 2, 2);
-
-        /* Clean concise summary line */
-        const char *sum = kern_module_summary(reg_idx);
-        const char *err = kern_module_last_error(reg_idx);
-        const char *line = (st == MOD_FAILED && err && err[0]) ? err : (sum ? sum : "");
-        char trunc[64];
-        strncpy(trunc, line, sizeof(trunc) - 1);
-        trunc[sizeof(trunc) - 1] = '\0';
-        kern_disp_draw_text_ex(card_x + 18, cur_y + (card_h >= 90 ? 56 : 40), trunc,
-                               (st == MOD_FAILED && !sel) ? th->err : dim,
-                               LCOL_TRANSP, 1, 2);
-        cur_y += card_h + gap_y;
+        /* Right-aligned concise status (Studio-aligned, tasteful green only for positive states) */
+        char st_buf[24];
+        uint8_t st_c = th->fg_dim;
+        if (st == MOD_FAILED || st == MOD_DEGRADED) {
+            snprintf(st_buf, sizeof(st_buf), "%s", status_name(st));
+            st_c = th->err;
+        } else if (m->category == LANTERN_MOD_CAT_CAMERA) {
+            if (act_patches > 0U) {
+                snprintf(st_buf, sizeof(st_buf), "%u Active", (unsigned)act_patches);
+                st_c = th->ok;
+            } else {
+                snprintf(st_buf, sizeof(st_buf), "Stock");
+                st_c = th->fg_dim;
+            }
+        } else if (m->category == LANTERN_MOD_CAT_STORAGE) {
+            snprintf(st_buf, sizeof(st_buf), "%s", kern_ssd_rtos_mounted() ? "Mounted" : "USB-C");
+            st_c = kern_ssd_rtos_mounted() ? th->ok : th->fg_dim;
+        } else if (m->category == LANTERN_MOD_CAT_SYSTEM) {
+            snprintf(st_buf, sizeof(st_buf), "20 Items");
+            st_c = th->fg_dim;
+        } else if (st == MOD_RUNNING) {
+            snprintf(st_buf, sizeof(st_buf), "ACTIVE");
+            st_c = th->ok;
+        } else {
+            snprintf(st_buf, sizeof(st_buf), "%s", status_name(st));
+            st_c = (st == MOD_IDLE || st == MOD_RESULT_READY) ? th->ok : th->fg_dim;
+        }
+        kern_disp_ui_text_right(row_x + row_w - 18, cur_y + (row_h - 19) / 2, st_buf, st_c, LUI_FONT_SM);
+        cur_y += pitch;
     }
 
-    /* --- Clean Exit Action Bar (y=372..424) --- */
+    /* --- Exit to Stock OS (critical action in tasteful red, flat monochrome outline when selected) --- */
     bool shut_sel = (g_selected == ntab);
-    int sx = 18, sy = 372, sw = 684, sh = 52;
-    kern_disp_fill_rect(sx, sy, sw, sh, shut_sel ? LCOL_CRIMSON : LCOL_WINE);
-    kern_disp_draw_rect(sx, sy, sw, sh, shut_sel ? th->sel_border : th->border);
-    if (shut_sel)
-        kern_disp_draw_rect(sx + 1, sy + 1, sw - 2, sh - 2, th->sel_border);
-    kern_disp_draw_text_ex(sx + 18, sy + 18, "EXIT LIGHTBULB OS (TO STOCK)",
-                           LCOL_WHITE, LCOL_TRANSP, 2, 2);
+    int exit_y = cur_y + 6;
+    if (exit_y > 338) exit_y = 338;
+    if (shut_sel) {
+        kern_disp_fill_rect(row_x, exit_y, row_w, row_h, th->sel_bg);
+        kern_disp_draw_rect(row_x, exit_y, row_w, row_h, th->sel_border);
+    }
+    kern_disp_ui_icon(row_x + 34, exit_y + (row_h - 14) / 2, LUI_ICON_EXIT, th->err);
+    kern_disp_ui_text(row_x + 56, exit_y + (row_h - row_fh) / 2, "Exit to Stock OS", th->err, row_font);
 
-    /* --- Bottom Help Bar (y=432..480) --- */
-    kern_disp_fill_rect(0, 432, 720, 48, th->header_bg);
-    kern_disp_fill_rect(0, 432, 720, 2, th->border);
-    char foot[44];
-    snprintf(foot, sizeof(foot), "L/R:Tab U/D:Sel SET:Go %s:Hide",
-             kern_toggle_hotkey_short_label(cfg->toggle_hotkey));
-    kern_disp_draw_text_ex(18, 448, foot, th->fg_dim, LCOL_TRANSP, sx_ui, sy_ui);
+    /* --- Subtle Sub-Bar (y=402..426): alert banner only if active, else concise ISP status if enabled --- */
+    if (g_banner[0] && kern_time_ms() < g_banner_until_ms) {
+        kern_disp_ui_text(24, 404, g_banner, g_banner_color, LUI_FONT_SM);
+    } else if (cfg->show_isp_bar && g_tab == HOME_TAB_HOME) {
+        lantern_isp_status_t isp;
+        kern_get_isp_status(&isp);
+        if (isp.active_patches > 0U) {
+            char info[64];
+            snprintf(info, sizeof(info), "ISP: %u active   3DNR: %s",
+                     (unsigned)isp.active_patches,
+                     (isp.tdnr_alphasel & 1U) ? "Off" : "Stock");
+            kern_disp_ui_text(24, 404, info, th->fg_dim, LUI_FONT_SM);
+        }
+    }
 
+    draw_home_footer(th, cfg);
     kern_disp_commit();
     g_last_sec_drawn = sec;
 }

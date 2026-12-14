@@ -102,112 +102,122 @@ static void insp_render(void)
     const lantern_theme_t *th = g_svc->get_theme();
     g_svc->disp_clear(th->bg);
 
-    /* Header */
-    g_svc->disp_fill_rect(0, 0, 720, 46, th->header_bg);
-    g_svc->disp_fill_rect(0, 46, 720, 2, th->accent);
-    g_svc->disp_draw_text_ex(16, 8, "TIMING & CAPTURE INSPECTOR", th->fg, LCOL_TRANSP, 2, 2);
+    /* Minimal Pitch-Black Header (y=0..48) */
+    g_svc->disp_fill_rect(0, 0, 720, 48, th->header_bg);
+    g_svc->disp_fill_rect(0, 48, 720, 1, th->border);
+    g_svc->disp_ui_text(24, 12, "INSPECTOR", LCOL_WHITE, LUI_FONT_LG);
+    {
+        char rt[32];
+        snprintf(rt, sizeof(rt), "5ms avg: %u us", (unsigned)g_jitter_avg_us);
+        g_svc->disp_ui_text_right(696, 15, rt, th->fg_dim, LUI_FONT_SM);
+    }
 
-    /* Tabs (bold 16x16) */
-    const char *tabs[3] = { "1:TIMING", "2:CAPTURES", "3:HEALTH" };
-    for (int i = 0; i < 3; i++) {
-        bool act = ((int)g_tab == i);
-        int tx = 16 + i * 232;
-        g_svc->disp_fill_rect(tx, 54, 220, 36, act ? th->sel_bg : th->card_bg);
-        g_svc->disp_draw_rect(tx, 54, 220, 36, act ? th->sel_border : th->border);
-        g_svc->disp_draw_text_ex(tx + 18, 64, tabs[i],
-                                 act ? th->sel_fg : th->fg, LCOL_TRANSP, 2, 2);
+    /* Monochrome Underlined Tabs (y=49..90) */
+    g_svc->disp_fill_rect(0, 90, 720, 1, th->border);
+    {
+        static const char *const tabs[3] = { "TIMING", "CAPTURES", "HEALTH" };
+        int tx = 24;
+        for (int i = 0; i < 3; i++) {
+            bool act = ((int)g_tab == i);
+            int tw = g_svc->disp_ui_measure(tabs[i], LUI_FONT_SM);
+            g_svc->disp_ui_text(tx, 60, tabs[i], act ? LCOL_WHITE : th->fg_dim, LUI_FONT_SM);
+            if (act) g_svc->disp_fill_rect(tx, 87, tw, 3, th->accent);
+            tx += tw + 34;
+        }
     }
 
     if (g_tab == INSP_TAB_TIMING) {
         char l1[96], l2[96], l3[96];
-        snprintf(l1, sizeof(l1), "5ms Sleep Jitter (24MHz): min=%uus avg=%uus max=%uus",
+        snprintf(l1, sizeof(l1), "5ms Sleep Jitter:  min %u us   avg %u us   max %u us",
                  (unsigned)g_jitter_min_us, (unsigned)g_jitter_avg_us, (unsigned)g_jitter_max_us);
-        snprintf(l2, sizeof(l2), "Port-2 Blit: %uus (%u commits) | GR0: 0x%08x",
+        snprintf(l2, sizeof(l2), "Display Blit:  %u us (%u commits)   GR0: 0x%08x",
                  (unsigned)g_last_ts.disp_commit_us, (unsigned)g_last_ts.disp_commits,
                  (unsigned)g_last_ts.disp_gr0_addr);
-        snprintf(l3, sizeof(l3), "PWCH0 TRG=%u FLG=0x%x PWSA0=0x%08x LSIZE=0x%x (chg=%u)",
+        snprintf(l3, sizeof(l3), "PWCH0:  TRG=%u  FLG=0x%x  PWSA0=0x%08x  (chg %u)",
                  (unsigned)g_last_ts.pwch0_trg, (unsigned)g_last_ts.pwch0_intflg,
-                 (unsigned)g_last_ts.pwch0_pwsa0_l, (unsigned)g_last_ts.pwch0_lsize,
-                 (unsigned)g_pwch_changes);
+                 (unsigned)g_last_ts.pwch0_pwsa0_l, (unsigned)g_pwch_changes);
 
-        g_svc->disp_fill_rect(18, 96, 684, 96, th->panel_bg);
-        g_svc->disp_draw_rect(18, 96, 684, 96, th->border);
-        g_svc->disp_draw_text_ex(28, 106, l1, th->ok, LCOL_TRANSP, 1, 2);
-        g_svc->disp_draw_text_ex(28, 134, l2, th->accent, LCOL_TRANSP, 1, 2);
-        g_svc->disp_draw_text_ex(28, 162, l3, th->warn, LCOL_TRANSP, 1, 2);
+        g_svc->disp_ui_text(24, 102, l1, th->ok, LUI_FONT_SM);
+        g_svc->disp_ui_text(24, 130, l2, LCOL_WHITE, LUI_FONT_SM);
+        g_svc->disp_ui_text(24, 158, l3, th->fg_dim, LUI_FONT_SM);
 
         /* Visual Bar Graph of last 28 5ms sleep samples (scale 0..10000 us) */
-        int gx = 20, gy = 206, gw = 680, gh = 206;
+        int gx = 24, gy = 194, gw = 672, gh = 222;
         g_svc->disp_fill_rect(gx, gy, gw, gh, th->panel_bg);
         g_svc->disp_draw_rect(gx, gy, gw, gh, th->border);
-        g_svc->disp_draw_text_ex(gx + 10, gy + 8, "5ms SLEEP JITTER HISTORY (0..10ms scale, green=5ms target)",
-                                 th->fg_dim, LCOL_TRANSP, 1, 2);
+        g_svc->disp_ui_text(gx + 12, gy + 10, "5ms Sleep Jitter History (0..10ms, green = 5ms target)",
+                            th->fg_dim, LUI_FONT_SM);
 
         /* 5000 us target reference line */
-        int ref_y = gy + gh - 20 - (int)((5000UL * (gh - 52)) / 10000UL);
+        int ref_y = gy + gh - 18 - (int)((5000UL * (gh - 56)) / 10000UL);
         g_svc->disp_fill_rect(gx + 8, ref_y, gw - 16, 1, th->ok);
 
         for (uint32_t i = 0; i < g_hist_count; i++) {
             uint32_t idx = (g_hist_pos + TIMING_HIST_LEN - g_hist_count + i) % TIMING_HIST_LEN;
             uint32_t v = g_hist_us[idx];
             if (v > 10000U) v = 10000U;
-            int bh = (int)((v * (uint32_t)(gh - 52)) / 10000U);
+            int bh = (int)((v * (uint32_t)(gh - 56)) / 10000U);
             if (bh < 2) bh = 2;
             int bx = gx + 14 + (int)i * 23;
-            int by = gy + gh - 20 - bh;
-            uint8_t bc = (v > 7500U) ? th->err : ((v > 6000U) ? th->warn : th->accent);
-            g_svc->disp_fill_rect(bx, by, 18, bh, bc);
+            int by = gy + gh - 18 - bh;
+            uint8_t bc = (v > 7500U) ? th->err : ((v > 6000U) ? th->warn : LCOL_LTGRAY);
+            g_svc->disp_fill_rect(bx, by, 17, bh, bc);
         }
 
     } else if (g_tab == INSP_TAB_CAPTURE) {
         uint32_t n = g_svc->dataset_count ? g_svc->dataset_count() : 0;
         if (n == 0) {
-            g_svc->disp_draw_text_ex(28, 128, "No stored datasets yet. Capture in Workbench first!",
-                                     th->warn, LCOL_TRANSP, 1, 2);
+            g_svc->disp_ui_text(24, 128, "No stored datasets yet. Capture in Workbench first.",
+                                th->fg_dim, LUI_FONT_SM);
         } else {
             if (g_cap_sel >= (int)n) g_cap_sel = (int)n - 1;
             if (g_cap_sel < 0) g_cap_sel = 0;
 
-            g_svc->disp_draw_text_ex(20, 96, "SET: Pick A/B to compare   PLAY: Clear A/B",
-                                     th->fg_dim, LCOL_TRANSP, 1, 2);
-            for (uint32_t i = 0; i < n && i < 8U; i++) {
+            g_svc->disp_ui_text(24, 100, "SET: Pick A/B to compare   PLAY: Clear A/B",
+                                th->fg_dim, LUI_FONT_SM);
+            for (uint32_t i = 0; i < n && i < 6U; i++) {
                 const lantern_regsnap_t *s = g_svc->dataset_get(i);
                 if (!s) continue;
                 bool sel = ((int)i == g_cap_sel);
-                int y = 124 + (int)i * 26;
-                if (sel) g_svc->disp_fill_rect(18, y - 2, 684, 24, th->sel_bg);
-                const char *tag = (s->id == g_pick_a_id) ? "[A]" :
-                                  ((s->id == g_pick_b_id) ? "[B]" : "   ");
-                char line[96];
-                snprintf(line, sizeof(line), "%s #%-2u %-12s %6ums %-8s miss=%u",
-                         tag, (unsigned)s->id, s->label, (unsigned)s->uptime_ms,
-                         s->quality == LANTERN_CAP_COMPLETE ? "COMPLETE" : "PARTIAL",
-                         (unsigned)s->missing_count);
-                g_svc->disp_draw_text_ex(24, y + 2, line,
-                                         sel ? th->sel_fg : th->fg, LCOL_TRANSP, 1, 2);
+                int y = 130 + (int)i * 34;
+                if (sel) {
+                    g_svc->disp_fill_rect(20, y, 680, 30, th->sel_bg);
+                    g_svc->disp_draw_rect(20, y, 680, 30, th->sel_border);
+                    g_svc->disp_ui_icon(30, y + 10, LUI_ICON_PTR, LCOL_WHITE);
+                }
+                const char *tag = (s->id == g_pick_a_id) ? "[A] " :
+                                  ((s->id == g_pick_b_id) ? "[B] " : "");
+                char line[72], right[36];
+                snprintf(line, sizeof(line), "%s#%u  %s", tag, (unsigned)s->id, s->label);
+                snprintf(right, sizeof(right), "%u ms   %s",
+                         (unsigned)s->uptime_ms,
+                         s->quality == LANTERN_CAP_COMPLETE ? "OK" : "PARTIAL");
+                g_svc->disp_ui_text(48, y + 5, line, sel ? th->sel_fg : th->fg, LUI_FONT_SM);
+                g_svc->disp_ui_text_right(684, y + 5, right,
+                                          s->quality == LANTERN_CAP_COMPLETE ? th->ok : th->warn, LUI_FONT_SM);
             }
 
             /* A <-> B comparison summary box */
-            g_svc->disp_fill_rect(18, 340, 684, 82, th->panel_bg);
-            g_svc->disp_draw_rect(18, 340, 684, 82, g_have_ab_diff ? th->ok : th->border);
+            g_svc->disp_fill_rect(20, 344, 680, 74, th->panel_bg);
+            g_svc->disp_draw_rect(20, 344, 680, 74, th->border);
             if (g_have_ab_diff) {
                 const lantern_regsnap_t *sa = g_svc->dataset_find_by_id(g_pick_a_id);
                 const lantern_regsnap_t *sb = g_svc->dataset_find_by_id(g_pick_b_id);
                 int64_t dt_ms = (sa && sb) ? ((int64_t)sb->cntvct_ticks - (int64_t)sa->cntvct_ticks) / 24000LL : 0;
                 char d1[96], d2[96];
-                snprintf(d1, sizeof(d1), "COMPARE A=#%u -> B=#%u | dt=%ldms (24MHz) | %s",
+                snprintf(d1, sizeof(d1), "Compare A=#%u -> B=#%u   dt=%ld ms   %s",
                          (unsigned)g_pick_a_id, (unsigned)g_pick_b_id, (long)dt_ms,
                          g_ab_diff.quality == LANTERN_CAP_COMPLETE ? "COMPLETE" : "PARTIAL");
-                snprintf(d2, sizeof(d2), "Changed regs: %u / %u | Missing regs: %u",
+                snprintf(d2, sizeof(d2), "Changed: %u / %u registers   Missing: %u",
                          (unsigned)g_ab_diff.changed_count, (unsigned)g_ab_diff.reg_count,
                          (unsigned)g_ab_diff.missing_count);
-                g_svc->disp_draw_text_ex(28, 352, d1, th->ok, LCOL_TRANSP, 1, 2);
-                g_svc->disp_draw_text_ex(28, 384, d2, th->warn, LCOL_TRANSP, 1, 2);
+                g_svc->disp_ui_text(32, 356, d1, th->ok, LUI_FONT_SM);
+                g_svc->disp_ui_text(32, 386, d2, th->fg, LUI_FONT_SM);
             } else {
                 char hint[96];
-                snprintf(hint, sizeof(hint), "Picked A=#%u  B=#%u  (press SET on two captures to diff)",
+                snprintf(hint, sizeof(hint), "Picked A=#%u   B=#%u   (press SET on two captures to diff)",
                          (unsigned)g_pick_a_id, (unsigned)g_pick_b_id);
-                g_svc->disp_draw_text_ex(28, 370, hint, th->fg_dim, LCOL_TRANSP, 1, 2);
+                g_svc->disp_ui_text(32, 370, hint, th->fg_dim, LUI_FONT_SM);
             }
         }
 
@@ -215,19 +225,18 @@ static void insp_render(void)
         lantern_health_t h;
         g_svc->get_health(&h);
         char hl[96];
-        snprintf(hl, sizeof(hl), "KHeap:%u/%uK  DoomPeak:%uK  Anchor:%s  GR1:%s  Audio:%s",
+        snprintf(hl, sizeof(hl), "KHeap %u/%uK   DoomPeak %uK   Anchor %s   GR1 %s   Audio %s",
                  (unsigned)(h.kheap_used / 1024U), (unsigned)(h.kheap_total / 1024U),
                  (unsigned)(h.doom_arena_peak / 1024U),
                  h.anchor_ok ? "OK" : "WARN",
                  h.gr1_hidden ? "OFF" : "ON",
                  h.audio_active ? "ON" : "OFF");
-        g_svc->disp_fill_rect(18, 96, 684, 34, th->panel_bg);
-        g_svc->disp_draw_rect(18, 96, 684, 34, th->border);
-        g_svc->disp_draw_text_ex(26, 104, hl, th->accent, LCOL_TRANSP, 1, 2);
+        g_svc->disp_ui_text(24, 102, hl, LCOL_WHITE, LUI_FONT_SM);
+        g_svc->disp_fill_rect(24, 128, 672, 1, th->border);
 
         uint32_t nj = g_svc->job_count ? g_svc->job_count() : 0;
-        uint32_t start = nj > 11 ? (nj - 11) : 0;
-        g_svc->disp_draw_text_ex(20, 140, "JOB  STATE    RC   DETAIL", th->warn, LCOL_TRANSP, 1, 2);
+        uint32_t start = nj > 10 ? (nj - 10) : 0;
+        g_svc->disp_draw_text_ex(24, 138, "JOB  STATE    RC   DETAIL", th->fg_dim, LCOL_TRANSP, 1, 2);
         for (uint32_t i = start; i < nj; i++) {
             lantern_job_t j;
             if (!g_svc->job_get(i, &j)) continue;
@@ -239,16 +248,31 @@ static void insp_render(void)
             char line[96];
             snprintf(line, sizeof(line), "#%-3u %-8s %-4d %.46s",
                      (unsigned)j.id, st, (int)j.result_code, j.detail);
-            g_svc->disp_draw_text_ex(20, 166 + (int)(i - start) * 23, line, col, LCOL_TRANSP, 1, 2);
+            g_svc->disp_draw_text_ex(24, 164 + (int)(i - start) * 24, line, col, LCOL_TRANSP, 1, 2);
         }
     }
 
-    /* Footer */
-    g_svc->disp_fill_rect(0, 434, 720, 46, th->header_bg);
-    g_svc->disp_fill_rect(0, 434, 720, 2, th->border);
-    g_svc->disp_draw_text_ex(18, 449,
-        "L/R:Tab U/D:Sel SET:Go Q:Home",
-        th->fg_dim, LCOL_TRANSP, 2, 2);
+    /* Minimal Monochrome Footer (y=432..480) */
+    g_svc->disp_fill_rect(0, 432, 720, 48, th->header_bg);
+    g_svc->disp_fill_rect(0, 432, 720, 1, th->border);
+    {
+        int x = 24, ty = 446;
+        g_svc->disp_ui_icon(x, ty + 4, LUI_ICON_LEFT, th->fg); x += 8;
+        g_svc->disp_ui_text(x, ty, "/", th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure("/", LUI_FONT_SM) + 2;
+        g_svc->disp_ui_icon(x, ty + 4, LUI_ICON_RIGHT, th->fg); x += 12;
+        g_svc->disp_ui_text(x, ty, "Tab", th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure("Tab", LUI_FONT_SM) + 20;
+
+        g_svc->disp_ui_icon(x, ty + 6, LUI_ICON_UP, th->fg); x += 11;
+        g_svc->disp_ui_text(x, ty, "/", th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure("/", LUI_FONT_SM) + 2;
+        g_svc->disp_ui_icon(x, ty + 6, LUI_ICON_DOWN, th->fg); x += 15;
+        g_svc->disp_ui_text(x, ty, "Select", th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure("Select", LUI_FONT_SM) + 20;
+
+        g_svc->disp_ui_text(x, ty, "SET", th->fg, LUI_FONT_SM); x += g_svc->disp_ui_measure("SET", LUI_FONT_SM) + 7;
+        g_svc->disp_ui_text(x, ty, "Action", th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure("Action", LUI_FONT_SM) + 20;
+
+        g_svc->disp_ui_text(x, ty, "Q", th->fg, LUI_FONT_SM); x += g_svc->disp_ui_measure("Q", LUI_FONT_SM) + 7;
+        g_svc->disp_ui_text(x, ty, "Home", th->fg_dim, LUI_FONT_SM);
+    }
 
     g_svc->disp_commit();
 }

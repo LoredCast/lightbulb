@@ -17,6 +17,7 @@
 #include "lantern_internal.h"
 #include "lantern_mod.h"
 #include "lantern_patch.h"
+#include "lantern_modes.h"
 
 #define PATCH_VIS_ROWS   5
 #define PATCH_MAX_ROWS   (LANTERN_MAX_PATCHES + 6U)
@@ -239,7 +240,7 @@ static void update_banner_for_selection(void)
             break;
         case RK_EXIT_TO_REC:
             snprintf(g_banner, sizeof(g_banner),
-                     "Unloads OS (0 crashes!) + arms AF-ON+DISP SD reboot hook");
+                     "Keep patches for this exit only. Saves choices to SD.");
             g_banner_col = LCOL_GREEN;
             break;
         case RK_SAVE_SD:
@@ -279,61 +280,67 @@ static void render_patches(void)
     if (g_sel >= g_scroll + PATCH_VIS_ROWS) g_scroll = g_sel - PATCH_VIS_ROWS + 1;
     if (g_scroll < 0) g_scroll = 0;
 
-    int sx_font = s->ui_large_font ? 2 : 1;
-    int sy_font = 2;
+    uint8_t row_font = s->ui_large_font ? LUI_FONT_LG : LUI_FONT_SM;
+    int     row_fh   = s->ui_large_font ? 24 : 19;
 
     kern_disp_clear(th->bg);
 
-    /* Top Header (y=0..46) */
-    kern_disp_fill_rect(0, 0, 720, 46, th->header_bg);
-    kern_disp_fill_rect(0, 46, 720, 2, th->accent);
-    kern_disp_draw_text_ex(18, 14, "CAMERA PATCHES", th->fg, LCOL_TRANSP, 2, 2);
+    /* Minimal Pitch-Black Header (y=0..48) */
+    kern_disp_fill_rect(0, 0, 720, 48, th->header_bg);
+    kern_disp_fill_rect(0, 48, 720, 1, th->border);
+    kern_disp_ui_text(24, 12, "CAMERA PATCHES", LCOL_WHITE, LUI_FONT_LG);
 
-    char badge[24];
     if (!isp.preconditions_ok) {
-        snprintf(badge, sizeof(badge), "GUARD ERR");
-        kern_disp_draw_text_ex(536, 14, badge, th->err, LCOL_TRANSP, 2, 2);
+        kern_disp_ui_text_right(696, 16, "Guard Error", th->err, LUI_FONT_SM);
     } else {
-        snprintf(badge, sizeof(badge), "%u/%u ON", (unsigned)isp.active_patches, (unsigned)kern_patches_count());
-        kern_disp_draw_text_ex(564, 14, badge, isp.active_patches ? th->warn : th->ok, LCOL_TRANSP, 2, 2);
+        const char *st_word = isp.active_patches ? "ON" : "OFF";
+        uint8_t st_col = isp.active_patches ? th->ok : th->fg_dim;
+        int sw = kern_disp_ui_measure(st_word, LUI_FONT_SM);
+        kern_disp_ui_text_right(696, 16, st_word, st_col, LUI_FONT_SM);
+        char cnt_s[24];
+        snprintf(cnt_s, sizeof(cnt_s), "%u / %u",
+                 (unsigned)isp.active_patches, (unsigned)kern_patches_count());
+        kern_disp_ui_text_right(696 - sw - 10, 16, cnt_s, th->fg, LUI_FONT_SM);
     }
 
-    /* Clean Single-Line Category Tabs (y=54..90; EXP hidden unless unlocked in Settings!) */
+    /* Strictly Monochrome Underlined Category Tabs (y=49..92) */
     static const char *const k_grp_short[LPATCH_GRP_COUNT] = { "ALL", "NR", "SHARP", "MODES", "EXP" };
-    static const int k_tab_w[LPATCH_GRP_COUNT] = { 96, 92, 134, 134, 108 };
     uint8_t vis_grps = s->show_experimental ? LPATCH_GRP_COUNT : (LPATCH_GRP_COUNT - 1U);
-    int tx = 18;
+    kern_disp_fill_rect(0, 92, 720, 1, th->border);
+    int tx = 24;
     for (uint8_t g = 0; g < vis_grps; g++) {
         bool act = (g == g_group);
-        uint8_t tbg = act ? th->sel_bg : th->panel_bg;
-        uint8_t tfg = act ? th->sel_fg : th->fg_dim;
-        kern_disp_fill_rect(tx, 54, k_tab_w[g], 36, tbg);
-        kern_disp_draw_rect(tx, 54, k_tab_w[g], 36, act ? th->sel_border : th->border);
-        kern_disp_draw_text_ex(tx + 14, 64, k_grp_short[g], tfg, LCOL_TRANSP, 2, 2);
-        tx += k_tab_w[g] + 10;
+        int tw = kern_disp_ui_measure(k_grp_short[g], LUI_FONT_SM);
+        kern_disp_ui_text(tx, 63, k_grp_short[g], act ? LCOL_WHITE : th->fg_dim, LUI_FONT_SM);
+        if (act) {
+            kern_disp_fill_rect(tx - 4, 89, tw + 8, 3, LCOL_WHITE);
+        }
+        tx += tw + 30;
     }
 
     static const char *const k_mp_names[5] = {
-        "STOCK",
-        "3DNR OFF",
-        "ALL OFF",
-        "MAX SMOOTH",
-        "CUSTOM",
+        "Stock",
+        "3DNR Off",
+        "All Off",
+        "Max Smooth",
+        "Custom",
     };
 
-    /* Spacious Scrollable Patch List (5 tall 52px rows, y=98..388, bold 16x16!) */
+    /* Spacious Scrollable Patch List (5 rows, y=104..384, 56px pitch, zero box clutter) */
     for (int v = 0; v < PATCH_VIS_ROWS; v++) {
         int i = g_scroll + v;
         if (i >= g_row_count) break;
         const patch_row_t *r = &g_rows[i];
-        int y = 98 + v * 58;
+        int y = 104 + v * 56;
+        int row_h = 48;
         bool sel = (i == g_sel);
-        uint8_t rbg = sel ? th->sel_bg : th->card_bg;
         uint8_t rfg = sel ? th->sel_fg : th->fg;
-        uint8_t vfg = sel ? th->sel_fg : th->accent;
+        uint8_t vfg = sel ? th->sel_fg : th->fg;
 
-        char label[28];
-        char val[18];
+        const kmode_t *mode = NULL;
+        char label[40];
+        char val[28];
+        bool val_is_active = false;
         label[0] = '\0';
         val[0] = '\0';
 
@@ -342,79 +349,128 @@ static void render_patches(void)
                 int mp = detect_master_preset();
                 snprintf(label, sizeof(label), "Master Preset");
                 snprintf(val, sizeof(val), "%s", k_mp_names[mp]);
-                if (!sel && mp != MPRESET_STOCK) vfg = th->warn;
+                vfg = (mp == MPRESET_STOCK) ? th->fg_dim : (sel ? LCOL_WHITE : th->fg);
                 break;
             }
             case RK_PATCH: {
                 const lantern_patch_t *p = kern_patches_get(r->patch_idx);
                 if (p) {
-                    snprintf(label, sizeof(label), "%.22s", p->name);
-                    snprintf(val, sizeof(val), "%.14s", p->choices[p->cur_choice].label);
-                    if (!sel) vfg = (p->cur_choice != 0U) ? th->warn : th->accent;
+                    if (p->flags & LPATCH_FLAG_MODE) {
+                        for (uint32_t j = 0; j < kern_modes_count(); ++j) {
+                            const kmode_t *m = kern_modes_get(j);
+                            if (!strcmp(p->id, m->id)) { mode = m; break; }
+                        }
+                    }
+                    snprintf(label, sizeof(label), "%.34s", p->name);
+                    snprintf(val, sizeof(val), "%.22s", p->choices[p->cur_choice].label);
+                    val_is_active = (p->cur_choice != 0U);
+                    if (val_is_active) {
+                        vfg = th->ok;
+                    } else {
+                        vfg = sel ? th->fg : th->fg_dim;
+                    }
                 }
                 break;
             }
             case RK_EMPTY_HINT:
                 snprintf(label, sizeof(label), "Nothing here yet");
                 snprintf(val, sizeof(val), "-");
-                if (!sel) vfg = th->fg_dim;
+                vfg = th->fg_dim;
                 break;
             case RK_TDNR_SCOPE:
                 snprintf(label, sizeof(label), "3DNR Scope");
-                snprintf(val, sizeof(val), "%s", s->tdnr_all_floor ? "NR -5..+2" : "NR -5 ONLY");
+                snprintf(val, sizeof(val), "%s", s->tdnr_all_floor ? "NR -5..+2" : "NR -5 Only");
                 break;
             case RK_KEEP_ON_EXIT:
                 snprintf(label, sizeof(label), "On Exit OS");
-                snprintf(val, sizeof(val), "%s", s->tdnr_keep_on_exit ? "KEEP ON" : "STOCK");
+                snprintf(val, sizeof(val), "%s", s->tdnr_keep_on_exit ? "Keep Active" : "Restore Stock");
+                if (s->tdnr_keep_on_exit) vfg = th->ok;
                 break;
             case RK_EXIT_TO_REC:
-                snprintf(label, sizeof(label), "Keep & Exit OS");
-                snprintf(val, sizeof(val), "PRESS SET");
-                if (!sel) vfg = th->ok;
+                snprintf(label, sizeof(label), "Keep & Exit to Stock OS");
+                snprintf(val, sizeof(val), "SET");
+                vfg = th->ok;
                 break;
             case RK_SAVE_SD:
-                snprintf(label, sizeof(label), "Save to SD");
-                snprintf(val, sizeof(val), "PRESS SET");
-                if (!sel) vfg = th->ok;
+                snprintf(label, sizeof(label), "Save Patches to SD");
+                snprintf(val, sizeof(val), "SET");
+                vfg = th->ok;
                 break;
             case RK_RESTORE_ALL:
-                snprintf(label, sizeof(label), "Restore Stock");
-                snprintf(val, sizeof(val), "PRESS SET");
-                if (!sel) vfg = th->ok;
+                snprintf(label, sizeof(label), "Restore All Stock");
+                snprintf(val, sizeof(val), "SET");
+                vfg = th->fg_dim;
                 break;
             default:
                 break;
         }
 
-        kern_disp_fill_rect(18, y, 676, 52, rbg);
-        kern_disp_draw_rect(18, y, 676, 52, sel ? th->sel_border : th->border);
-        if (sel) kern_disp_draw_rect(19, y + 1, 674, 50, th->sel_border);
-        kern_disp_draw_text_ex(30, y + 18, label, rfg, LCOL_TRANSP, sx_font, sy_font);
-        kern_disp_draw_text_ex(432, y + 18, val, vfg, LCOL_TRANSP, sx_font, sy_font);
+        if (sel) {
+            kern_disp_fill_rect(20, y, 676, row_h, th->sel_bg);
+            kern_disp_draw_rect(20, y, 676, row_h, th->sel_border);
+            kern_disp_ui_icon(32, y + (row_h - 10) / 2, LUI_ICON_PTR, LCOL_WHITE);
+        }
+
+        int ty = y + (row_h - row_fh) / 2;
+        int vy = y + (row_h - 19) / 2;
+        kern_disp_ui_text(52, ty, label, rfg, row_font);
+
+        if (mode) {
+            /* Clean monochrome metadata + status (no colored pill badges!) */
+            char meta_s[32];
+            snprintf(meta_s, sizeof(meta_s), "%s  %s", mode->raster, mode->fps);
+            int vw = kern_disp_ui_measure(val, LUI_FONT_SM);
+            kern_disp_ui_text_right(680, vy, val, vfg, LUI_FONT_SM);
+            kern_disp_ui_text_right(680 - vw - 16, vy, meta_s, th->fg_dim, LUI_FONT_SM);
+        } else {
+            kern_disp_ui_text_right(680, vy, val, vfg, LUI_FONT_SM);
+        }
     }
 
-    /* Scrollbar */
+    /* Subtle 2px Monochrome Scrollbar */
     if (g_row_count > PATCH_VIS_ROWS) {
-        int sb_y = 98, sb_h = PATCH_VIS_ROWS * 58 - 6;
-        kern_disp_fill_rect(702, sb_y, 6, sb_h, th->border);
+        int sb_y = 104, sb_h = PATCH_VIS_ROWS * 56 - 8;
+        kern_disp_fill_rect(706, sb_y, 2, sb_h, th->border);
         int th_h = (sb_h * PATCH_VIS_ROWS) / g_row_count;
         if (th_h < 22) th_h = 22;
-        int th_y = sb_y + (sb_h * g_scroll) / g_row_count;
-        if (th_y + th_h > sb_y + sb_h) th_y = sb_y + sb_h - th_h;
-        kern_disp_fill_rect(702, th_y, 6, th_h, th->accent);
+        int max_scr = g_row_count - PATCH_VIS_ROWS;
+        int th_y = sb_y + (max_scr > 0 ? ((sb_h - th_h) * g_scroll) / max_scr : 0);
+        kern_disp_fill_rect(705, th_y, 4, th_h, LCOL_LTGRAY);
     }
 
-    /* Clean Status Banner (y=390..426) */
-    kern_disp_fill_rect(18, 390, 684, 36, th->panel_bg);
-    kern_disp_draw_rect(18, 390, 684, 36, th->border);
-    kern_disp_draw_text_ex(28, 400, g_banner, g_banner_col, LCOL_TRANSP, 1, 2);
+    /* Subtle Sub-Bar (y=396..424) */
+    {
+        uint8_t bcol = (g_banner_col == LCOL_RED) ? th->err : th->fg_dim;
+        if (g_banner[0]) {
+            kern_disp_ui_text(24, 404, g_banner, bcol, LUI_FONT_SM);
+        } else {
+            char sub[48];
+            snprintf(sub, sizeof(sub), "Tab: %s (%d items)", k_grp_short[g_group], g_row_count);
+            kern_disp_ui_text(24, 404, sub, th->fg_dim, LUI_FONT_SM);
+        }
+    }
 
-    /* Footer (y=434..480) */
-    kern_disp_fill_rect(0, 434, 720, 46, th->header_bg);
-    kern_disp_fill_rect(0, 434, 720, 2, th->border);
-    kern_disp_draw_text_ex(18, 449,
-        "U/D:Sel L/R:Chg DISP:Tab Q:Home",
-        th->fg_dim, LCOL_TRANSP, 2, 2);
+    /* Minimal Monochrome Footer (y=432..480) */
+    kern_disp_fill_rect(0, 432, 720, 48, th->header_bg);
+    kern_disp_fill_rect(0, 432, 720, 1, th->border);
+    {
+        int x = 24, ty = 448;
+        kern_disp_ui_icon(x, ty + 5, LUI_ICON_UP, th->fg); x += 11;
+        kern_disp_ui_text(x, ty, "/", th->fg_dim, LUI_FONT_SM); x += kern_disp_ui_measure("/", LUI_FONT_SM) + 2;
+        kern_disp_ui_icon(x, ty + 5, LUI_ICON_DOWN, th->fg); x += 15;
+        kern_disp_ui_text(x, ty, "Select", th->fg_dim, LUI_FONT_SM); x += kern_disp_ui_measure("Select", LUI_FONT_SM) + 22;
+
+        kern_disp_ui_icon(x, ty + 3, LUI_ICON_LEFT, th->fg); x += 8;
+        kern_disp_ui_text(x, ty, "/", th->fg_dim, LUI_FONT_SM); x += kern_disp_ui_measure("/", LUI_FONT_SM) + 2;
+        kern_disp_ui_icon(x, ty + 3, LUI_ICON_RIGHT, th->fg); x += 12;
+        kern_disp_ui_text(x, ty, "Change", th->fg_dim, LUI_FONT_SM); x += kern_disp_ui_measure("Change", LUI_FONT_SM) + 22;
+
+        kern_disp_ui_text(x, ty, "DISP", th->fg, LUI_FONT_SM); x += kern_disp_ui_measure("DISP", LUI_FONT_SM) + 7;
+        kern_disp_ui_text(x, ty, "Tab", th->fg_dim, LUI_FONT_SM); x += kern_disp_ui_measure("Tab", LUI_FONT_SM) + 22;
+
+        kern_disp_ui_text(x, ty, "Q", th->fg, LUI_FONT_SM); x += kern_disp_ui_measure("Q", LUI_FONT_SM) + 7;
+        kern_disp_ui_text(x, ty, "Home", th->fg_dim, LUI_FONT_SM);
+    }
     kern_disp_commit();
 }
 
@@ -515,11 +571,14 @@ static void adjust_selected_row(int dir)
              * with ALL hooks removed (zero boot-hook persistence) for safe video recording! */
             lantern_settings_t s = *kern_get_settings();
             sync_settings_from_patches(&s);
-            s.tdnr_keep_on_exit = 1U;
-            s.keep_boot_hook    = 0U;
             kern_apply_settings(&s);
-            (void)kern_settings_save_sd();
-            kern_request_shutdown();
+            int rc = kern_settings_save_sd();
+            if (rc != 0) {
+                snprintf(g_banner, sizeof(g_banner), "Save failed (rc=%d), still in Lightbulb", rc);
+                g_banner_col = LCOL_RED;
+                break;
+            }
+            kern_request_rec_exit();
             g_status = MOD_IDLE;
             return;
         }
@@ -567,15 +626,21 @@ static bool changed_since_saved(void)
     return memcmp(&now, &g_saved_settings, sizeof(now)) != 0;
 }
 
-static void save_if_changed(void)
+static bool save_if_changed(void)
 {
-    if (!changed_since_saved()) return;
+    if (!changed_since_saved()) return true;
     lantern_settings_t s = *kern_get_settings();
     sync_settings_from_patches(&s);
     kern_apply_settings(&s);
     int rc = kern_settings_save_sd();
     lantern_log_printf("PATCHES: changed choices saved on exit (rc=%d)\n", rc);
     if (rc == 0) remember_saved_state();
+    else {
+        snprintf(g_banner, sizeof(g_banner), "Save failed (rc=%d). Press Q to retry.", rc);
+        g_banner_col = LCOL_RED;
+        g_dirty = true;
+    }
+    return rc == 0;
 }
 
 static int patches_start(const lantern_svc_table_t *svc)
@@ -633,7 +698,7 @@ static bool patches_tick(void)
                 break;
             }
             case LBTN_Q:
-                save_if_changed();
+                if (!save_if_changed()) break;
                 g_status = MOD_IDLE;
                 return false;
             default:
@@ -649,6 +714,9 @@ static bool patches_tick(void)
 
 static int patches_request_stop(void)
 {
+    /* AF-ON and the Home chord bypass the Q handler. */
+    if (g_status == MOD_RUNNING && !save_if_changed())
+        home_ui_set_banner("Camera Patches save failed", LCOL_RED);
     g_status = MOD_IDLE;
     return 0;
 }

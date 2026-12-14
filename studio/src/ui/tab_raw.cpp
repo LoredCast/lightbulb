@@ -917,6 +917,47 @@ void App::pick_raw_clip() {
   });
 }
 
+void App::pick_raw_folder() {
+  folder_picked([](App& a, std::string path) {
+    if (!path.empty()) a.open_raw_folder(fs::path(path), true);
+  });
+}
+
+void App::open_raw_folder(const fs::path& folder_path, bool auto_open_first) {
+  if (folder_path.empty()) return;
+  raw_folder_path_ = folder_path;
+  raw_folder_scanning_ = true;
+  raw_clip_error_.clear();
+  raw_io_.submit(
+      "Scanning folder for RAW clips",
+      [this, folder_path, auto_open_first](JobContext& ctx) -> Status {
+        auto clips = scan_raw_clips_in_folder(folder_path, [&] { return ctx.cancelled(); });
+        if (ctx.cancelled()) {
+          ctx.post([this] { raw_folder_scanning_ = false; });
+          return {};
+        }
+        auto shared = std::make_shared<std::vector<RawClipInfo>>(std::move(clips));
+        ctx.post([this, folder_path, shared, auto_open_first] {
+          if (raw_folder_path_ != folder_path) return;
+          raw_folder_scanning_ = false;
+          raw_folder_clips_ = std::move(*shared);
+          if (raw_folder_clips_.empty()) {
+            raw_clip_error_ = "No S5RV .BIN RAW clips found in " + folder_path.filename().string();
+          } else {
+            raw_clip_error_.clear();
+            bool cur_in_folder = raw_clip_ && std::any_of(
+                raw_folder_clips_.begin(), raw_folder_clips_.end(),
+                [&](const RawClipInfo& c) { return c.path == raw_clip_->info.path; });
+            if (auto_open_first && !cur_in_folder) {
+              open_raw_clip(raw_folder_clips_.front().path);
+            }
+          }
+        });
+        return {};
+      },
+      true);
+}
+
 #ifdef _WIN32
 namespace {
 // WinFsp (winfsp.dev) provides the file system driver behind the virtual drive on Windows.
@@ -1346,7 +1387,7 @@ void App::draw_raw_fullscreen() {
         std::snprintf(zoom_s, sizeof zoom_s, "   %d%%%s", zoom_pct,
                       raw_gl_w_ < info.width ? (raw_playing_ ? " (half res while playing)" : " (loading full res)") : "");
       std::snprintf(meta, sizeof meta, "%ux%u   %s   %s   %.2f fps%s", info.width, info.height, info.codec_name.c_str(),
-                    raw_view_mode_ == 1 ? "V-Log" : "LUT", info.fps_measured, zoom_s);
+                    raw_view_mode_ == 2 ? "LogC3" : raw_view_mode_ == 1 ? "V-Log" : "LUT", info.fps_measured, zoom_s);
       ImGui::PushFont(fonts().mono, size::Small);
       float mx = tx + nw + 14 * sc;
       if (text_right - mx > 60 * sc) {
@@ -1447,19 +1488,23 @@ void App::tab_raw() {
   const SdCard* card = selected_card();
   const std::vector<RawClipInfo>* sd_clips = nullptr;
   const SdBenchReport* sd_bench = nullptr;
+  const bool using_folder = !raw_folder_path_.empty();
   if (card) {
     auto ci = card_raw_clips_.find(card->vol.mount.string());
     if (ci != card_raw_clips_.end()) sd_clips = &ci->second;
     auto bi = card_sdbench_.find(card->vol.mount.string());
     if (bi != card_sdbench_.end() && bi->second.exists) sd_bench = &bi->second;
   }
+  const std::vector<RawClipInfo>* active_clips = using_folder ? &raw_folder_clips_ : sd_clips;
 
-  // Previous / next clip: the card's list (newest first), or for a clip opened from elsewhere the
-  // .BIN files in its folder, newest first like the card.
+  // Previous / next clip: the active library (opened folder or SD card, newest first), or for a
+  // single clip opened from elsewhere the .BIN files in its folder, newest first.
   std::vector<fs::path> nav_clips;
   if (raw_clip_) {
     const fs::path& cur = raw_clip_->info.path;
-    if (sd_clips && std::any_of(sd_clips->begin(), sd_clips->end(), [&](const RawClipInfo& c) { return c.path == cur; })) {
+    if (active_clips && std::any_of(active_clips->begin(), active_clips->end(), [&](const RawClipInfo& c) { return c.path == cur; })) {
+      for (const auto& c : *active_clips) nav_clips.push_back(c.path);
+    } else if (sd_clips && std::any_of(sd_clips->begin(), sd_clips->end(), [&](const RawClipInfo& c) { return c.path == cur; })) {
       for (const auto& c : *sd_clips) nav_clips.push_back(c.path);
     } else {
       if (raw_dir_clips_for_ != cur.parent_path()) {
@@ -1480,9 +1525,8 @@ void App::tab_raw() {
     }
   }
 
-  // Auto-open newest clip on SD card (list is sorted newest-first), and auto-switch when
-  // a rescan discovers a newer recording on the card (async, never re-triggered while loading!).
-  if (sd_clips && !sd_clips->empty() && !raw_loading_) {
+  // Auto-open newest clip on SD card (when not browsing an explicitly opened folder).
+  if (!using_folder && sd_clips && !sd_clips->empty() && !raw_loading_) {
     const std::string newest_path = sd_clips->front().path.string();
     if ((!raw_clip_ && raw_clip_error_.empty()) ||
         (!raw_last_seen_newest_.empty() && newest_path != raw_last_seen_newest_)) {
@@ -1538,7 +1582,7 @@ void App::tab_raw() {
     } else if (ImGui::IsKeyPressed(ImGuiKey_F, false)) {
       raw_fullscreen_ = !raw_fullscreen_;
     } else if (ImGui::IsKeyPressed(ImGuiKey_L, false)) {
-      raw_view_mode_ = (raw_view_mode_ == 0) ? 1 : 0;
+      raw_view_mode_ = (raw_view_mode_ + 1) % 3;
       raw_look_dirty_ = true;
     } else if (ImGui::IsKeyPressed(ImGuiKey_M, false)) {
       raw_audio_muted_ = !raw_audio_muted_;
@@ -1686,6 +1730,14 @@ void App::tab_raw() {
       Pill(crc_lbl, crc_ok ? col::Ok : col::Warn);
       if (ImGui::IsItemHovered())
         Tooltip("%s", crc_ok ? "The clip ends with its footer and every checksum matched." : "The clip was cut short: no footer, or a truncated last frame.");
+      if (!info.tap_short.empty()) {
+        ImGui::SameLine(0, 6 * sc);
+        ImGui::SetCursorPosY(y0 + (name_h - pill_h) * 0.5f);
+        ImU32 tap_col = (info.tap_id == 3) ? col::Ok : (info.tap_id == 2 ? col::Accent : col::TextDim);
+        Pill(info.tap_short.c_str(), tap_col);
+        if (ImGui::IsItemHovered())
+          Tooltip("Sensor readout tap: %s", info.tap_name.c_str());
+      }
       if (clip_nav) {
         // Right end of the name line; the metadata below never runs under them.
         ImVec2 back = ImGui::GetCursorPos();
@@ -1970,14 +2022,17 @@ void App::tab_raw() {
       if (std::fabs(raw_exposure_ev_) <= 0.01f) return;
       if (LinkButton("Reset", Icon::Refresh)) { raw_exposure_ev_ = 0.0f; raw_look_dirty_ = true; }
     };
-    const float view_w = step_w * 4.4f;
+    const float available_w = ImGui::GetContentRegionAvail().x;
+    const float view_w = std::clamp(compact_ ? available_w - 54 * sc : available_w * .49f,
+                                    132 * sc, 212 * sc);
     auto view_ctl = [&] {
-      StripCell view_cells[2] = {
-          {"LUT",   step_w * 2.0f, raw_view_mode_ == 0, false, "Rec.709 filmic preview LUT (L)"},
-          {"V-Log", step_w * 2.4f, raw_view_mode_ == 1, false, "Flat Panasonic V-Log view (L)"},
+      StripCell view_cells[3] = {
+          {"LUT",   view_w * .26f, raw_view_mode_ == 0, false, "Rec.709 filmic preview LUT (L)"},
+          {"V-Log", view_w * .34f, raw_view_mode_ == 1, false, "Flat Panasonic V-Log view (L)"},
+          {"LogC3", view_w * .40f, raw_view_mode_ == 2, false, "LogC3 / AWG3 EI 800 preview only (L)"},
       };
-      int vm = draw_control_strip("##view_mode", view_cells, 2, ctrl_h, sc);
-      if ((vm == 0 || vm == 1) && raw_view_mode_ != vm) {
+      int vm = draw_control_strip("##view_mode", view_cells, 3, ctrl_h, sc);
+      if (vm >= 0 && vm < 3 && raw_view_mode_ != vm) {
         raw_view_mode_ = vm;
         raw_look_dirty_ = true;
       }
@@ -2080,12 +2135,36 @@ void App::tab_raw() {
       ImGui::SetCursorPosY(y0 + (ib - ImGui::GetFrameHeight()) * 0.5f);
       if (SecondaryButton(compact_ ? "Open file" : "Open .BIN...", {0, 0}, !busy())) pick_raw_clip();
       ImGui::SameLine(0, 6 * sc);
-      ImGui::SetCursorPosY(y0);
       ImGui::SetCursorPosY(y0 + (ib - ImGui::GetFrameHeight()) * 0.5f);
-      if (IconTextButton(user_scan_ ? "Looking" : "Rescan", Icon::Refresh, 0, !user_scan_)) scan_cards(false);
-      if (ImGui::IsItemHovered()) Tooltip("Look for clips again");
-      if (card) {
-        std::string lbl = "Card: " + card->vol.label;
+      if (SecondaryButton(compact_ ? "Folder" : "Open Folder...", {0, 0}, !busy())) pick_raw_folder();
+      if (ImGui::IsItemHovered()) Tooltip("Open a folder (such as a mounted USB-C SSD) and browse all .BIN clips inside it");
+      ImGui::SameLine(0, 6 * sc);
+      ImGui::SetCursorPosY(y0 + (ib - ImGui::GetFrameHeight()) * 0.5f);
+      if (using_folder) {
+        if (IconTextButton(raw_folder_scanning_ ? "Scanning" : "Rescan", Icon::Refresh, 0, !raw_folder_scanning_))
+          open_raw_folder(raw_folder_path_, false);
+        if (ImGui::IsItemHovered()) Tooltip("Rescan %s for clips", raw_folder_path_.string().c_str());
+        ImGui::SameLine(0, 8 * sc);
+        ImGui::SetCursorPosY(y0 + (ib - ImGui::GetFrameHeight()) * 0.5f);
+        if (LinkButton(card ? "Back to Card" : "Close Folder", Icon::Close)) {
+          raw_folder_path_.clear();
+          raw_folder_clips_.clear();
+          raw_folder_scanning_ = false;
+          raw_clip_error_.clear();
+        }
+      } else {
+        if (IconTextButton(user_scan_ ? "Looking" : "Rescan", Icon::Refresh, 0, !user_scan_)) scan_cards(false);
+        if (ImGui::IsItemHovered()) Tooltip("Look for clips again");
+      }
+      std::string lbl;
+      if (using_folder) {
+        std::string fn = raw_folder_path_.filename().string();
+        if (fn.empty()) fn = raw_folder_path_.string();
+        lbl = "Folder: " + fn;
+      } else if (card) {
+        lbl = "Card: " + card->vol.label;
+      }
+      if (!lbl.empty()) {
         ImGui::PushFont(fonts().body, size::Small);
         float w = ImGui::CalcTextSize(lbl.c_str()).x;
         ImGui::PopFont();
@@ -2101,36 +2180,37 @@ void App::tab_raw() {
       TextColored(col::Bad, "%s", raw_clip_error_.c_str());
     }
     VSpace(6);
-    if (sd_clips && !sd_clips->empty()) {
+    if (active_clips && !active_clips->empty()) {
       // Deterministic table height — ZERO ScrollY feedback loop, ZERO sliced header row!
-      bool need_scroll = sd_clips->size() > 6;
+      bool need_scroll = active_clips->size() > 6;
       ImGuiTableFlags kTbl = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
                              ImGuiTableFlags_SizingStretchProp |
                              (need_scroll ? ImGuiTableFlags_ScrollY : ImGuiTableFlags_None);
       float tbl_h = need_scroll ? 180.0f * sc : 0.0f;
-      // A phone shows clip, codec and size; raster and frame rate are in Details.
+      // A phone shows clip, codec and size; raster, tap and frame rate are in Details.
       const bool slim = compact_;
       // Rows fit the tick box; cells are centred on them.
       float row_h = TouchUi() ? 40 * sc : ImGui::GetFrameHeight() + 2 * sc;
       if (need_scroll) tbl_h = (row_h > 0 ? row_h + 2 * sc : 26 * sc) * 6.5f;
       // Ticked clips are what "Export selected" writes; a row click still opens the clip.
       std::erase_if(raw_export_sel_, [&](const std::string& p) {
-        return std::none_of(sd_clips->begin(), sd_clips->end(), [&](const RawClipInfo& c) { return c.path.string() == p; });
+        return std::none_of(active_clips->begin(), active_clips->end(), [&](const RawClipInfo& c) { return c.path.string() == p; });
       });
       // The first column has no outer padding: keep the box off the table's clipped edge.
       const float sel_w = ImGui::GetFrameHeight() + 16 * sc;
-      if (ImGui::BeginTable("##clips_tbl", slim ? 4 : 6, kTbl, {0, tbl_h})) {
+      if (ImGui::BeginTable("##clips_tbl", slim ? 4 : 7, kTbl, {0, tbl_h})) {
         if (need_scroll) ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("##sel",  ImGuiTableColumnFlags_WidthFixed, sel_w);
-        ImGui::TableSetupColumn("Clip",   ImGuiTableColumnFlags_WidthStretch, 1.25f);
-        if (!slim) ImGui::TableSetupColumn("Raster", ImGuiTableColumnFlags_WidthStretch, 1.35f);
-        ImGui::TableSetupColumn("Codec",  ImGuiTableColumnFlags_WidthStretch, 1.15f);
-        if (!slim) ImGui::TableSetupColumn("FPS",    ImGuiTableColumnFlags_WidthFixed, 56 * sc);
-        ImGui::TableSetupColumn("Size",   ImGuiTableColumnFlags_WidthFixed, 82 * sc);
+        ImGui::TableSetupColumn("Clip",   ImGuiTableColumnFlags_WidthStretch, 1.15f);
+        if (!slim) ImGui::TableSetupColumn("Raster", ImGuiTableColumnFlags_WidthStretch, 1.30f);
+        if (!slim) ImGui::TableSetupColumn("Tap",    ImGuiTableColumnFlags_WidthFixed, 72 * sc);
+        ImGui::TableSetupColumn("Codec",  ImGuiTableColumnFlags_WidthStretch, 1.10f);
+        if (!slim) ImGui::TableSetupColumn("FPS",    ImGuiTableColumnFlags_WidthFixed, 54 * sc);
+        ImGui::TableSetupColumn("Size",   ImGuiTableColumnFlags_WidthFixed, 80 * sc);
         ImGui::TableHeadersRow();
 
-        for (size_t i = 0; i < sd_clips->size(); ++i) {
-          const auto& cl = (*sd_clips)[i];
+        for (size_t i = 0; i < active_clips->size(); ++i) {
+          const auto& cl = (*active_clips)[i];
           bool is_open = (raw_clip_ && raw_clip_->info.path == cl.path);
           ImGui::TableNextRow();
           if (is_open) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, accent_alpha(28));
@@ -2158,6 +2238,13 @@ void App::tab_raw() {
             cell(ci++);
             ImGui::PushFont(fonts().mono, size::Small);
             ImGui::Text("%ux%u (%uf)", cl.width, cl.height, static_cast<unsigned>(cl.frame_count));
+            ImGui::PopFont();
+            cell(ci++);
+            ImGui::PushFont(fonts().mono, size::Small);
+            ImU32 tcol = (cl.tap_id == 3) ? col::Ok : (cl.tap_id == 2 ? col::Accent : col::TextDim);
+            ImGui::PushStyleColor(ImGuiCol_Text, tcol);
+            ImGui::TextUnformatted(cl.tap_short.empty() ? "-" : cl.tap_short.c_str());
+            ImGui::PopStyleColor();
             ImGui::PopFont();
           }
           cell(ci++);
@@ -2190,7 +2277,7 @@ void App::tab_raw() {
         }
         ImGui::EndTable();
       }
-      // Batch: every clip on the card, whole, in the format chosen under Export.
+      // Batch: every clip in the active list, whole, in the format chosen under Export.
       VSpace(6);
       auto jv = jobs_.view();
       const bool batch_running = jv.busy && jv.title.rfind("Exporting CinemaDNG (", 0) == 0 &&
@@ -2205,7 +2292,7 @@ void App::tab_raw() {
       } else {
         // The ticked clips in list order, or all of them when none is ticked.
         std::vector<RawClipInfo> batch;
-        for (const auto& c : *sd_clips)
+        for (const auto& c : *active_clips)
           if (raw_export_sel_.empty() || raw_export_sel_.count(c.path.string())) batch.push_back(c);
         const bool some = !raw_export_sel_.empty();
         char lbl[64];
@@ -2246,7 +2333,9 @@ void App::tab_raw() {
         }
       }
     } else {
-      TextSmallWrappedDim("No RAW*.BIN clips on SD card yet. Record on camera in Lightbulb OS -> RAW VIDEO, or click Open .BIN...");
+      TextSmallWrappedDim(using_folder
+          ? "No S5RV .BIN clips found in this folder yet. Pick another folder or click Rescan."
+          : "No RAW*.BIN clips on SD card yet. Record on camera in Lightbulb OS -> RAW VIDEO, or click Open Folder... / Open .BIN...");
     }
     EndCard();
   }
@@ -2620,16 +2709,19 @@ void App::tab_raw() {
 
         ImGui::TableNextRow();
         kv("Geometry / CFA", b1);
+        kv("Sensor Tap",     info.tap_name.empty() ? "3K Binned" : info.tap_name.c_str());
+        ImGui::TableNextRow();
         kv("Codec / Ratio",  b2);
-        ImGui::TableNextRow();
         kv("Frame Rate",     b3);
+        ImGui::TableNextRow();
         kv("Bitrate / Size", b4);
-        ImGui::TableNextRow();
         kv("Encode avg/max", b5);
-        kv("Frames",         b6);
         ImGui::TableNextRow();
+        kv("Frames",         b6);
         kv("Black Level",    b7);
+        ImGui::TableNextRow();
         kv("Capture / CRC",  b8);
+        kv("Source",         info.path.parent_path().filename().string().c_str());
         ImGui::EndTable();
       }
 

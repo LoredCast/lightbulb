@@ -9,6 +9,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "lantern_internal.h"
+#include "lb_ssd.h"
 #include "s5raw2_codec.h"
 
 #define DATASET_STORE_MAGIC 0x4C445332U  /* "LDS2" */
@@ -735,6 +736,50 @@ static uint64_t read_mmio64_pair(uintptr_t addr)
     return ((uint64_t)hi << 32) | (uint64_t)lo;
 }
 
+static int sensor_raster(uint32_t *width, uint32_t *height, uint32_t *binning)
+{
+    uint64_t ptr = read_mmio64_pair(S5II_IMX410_MODE_PTR_VA);
+    uint64_t rel = ptr - S5II_IMX410_MODES_BASE_VA;
+    int mode = -1;
+    uint32_t active_w = 0, active_h = 0, bin = 0;
+    if (rel < S5II_IMX410_MODE_COUNT * S5II_IMX410_MODE_STRIDE &&
+        rel % S5II_IMX410_MODE_STRIDE == 0) {
+        mode = (int)(rel / S5II_IMX410_MODE_STRIDE);
+        active_w = lantern_mmio_read32(ptr + 0x3cU) >> 16;
+        active_h = lantern_mmio_read32(ptr + 0x40U) & 0xffffU;
+        bin = lantern_mmio_read32(ptr + 0x24U);
+    }
+    *width = active_w;
+    *height = active_h;
+    *binning = bin;
+    return mode;
+}
+
+int kern_raw_sensor_info(uint32_t *width, uint32_t *height, uint32_t *binning)
+{
+    return sensor_raster(width, height, binning);
+}
+
+bool kern_raw_sensor_covers(unsigned w, unsigned h)
+{
+    uint32_t sw, sh, bin;
+    return sensor_raster(&sw, &sh, &bin) >= 0 && bin == 0x10001U && sw >= w && sh >= h;
+}
+
+/* Record the three distinct rasters at capture time. The sensor descriptor
+ * and ISP crop do not tell us how many samples reached the Bayer tap. */
+size_t kern_raw_readout(char *buf, size_t cap)
+{
+    uint32_t active_w, active_h, bin;
+    int mode = sensor_raster(&active_w, &active_h, &bin);
+    return (size_t)snprintf(buf, cap,
+        "SENSOR_MODE=%d\nSENSOR_ACTIVE=%ux%u\nSENSOR_BIN=%ux%u\nISP_CROP=%ux%u\nB2B_WINDOW=%ux%u\n",
+        mode, active_w, active_h, bin & 0xffffU, bin >> 16,
+        lantern_mmio_read32(0x1172C1FF8UL), lantern_mmio_read32(0x1172C1FFCUL),
+        lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x5cU) & 0xffffU,
+        (lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x58U) & 0xffffU) * 2U);
+}
+
 static size_t append_p2m_row(char *buf, size_t pos, size_t cap, const char *name, uintptr_t base)
 {
     if (pos + 160U >= cap) return pos;
@@ -826,6 +871,8 @@ int kern_inst_raw_probe_export(lantern_raw_probe_summary_t *out)
         (unsigned long)sensor_ptr,
         (unsigned long)b2r0_mmio, (unsigned long)b2r0_bss,
         (unsigned long)b2r1_mmio, (unsigned long)b2r1_bss);
+
+    pos += kern_raw_readout(g_export_buf + pos, cap - pos);
 
     /* SENTOP (0x16000000) */
     pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
@@ -1612,6 +1659,702 @@ static bool cam_read_u32(uint64_t va, uint32_t *out)
     return true;
 }
 
+/* Firmware 3.7, stock Photo Style routing. Use only fixed, mapped normal
+ * memory and copy individual bytes, including names spanning two pages.
+ * No firmware setters, writes to the settings shadow, or file operations. */
+static bool style_read(uintptr_t va, uint8_t *dst, size_t count)
+{
+    while (count) {
+        size_t offset = va & 4095U;
+        const volatile uint8_t *page = msnap_page(va - offset);
+        if (!page) return false;
+        size_t n = 4096U - offset;
+        if (n > count) n = count;
+        for (size_t j = 0; j < n; ++j) *dst++ = page[offset+j];
+        count -= n;
+        va += n;
+    }
+    return true;
+}
+
+static bool style_lut_name(const uint8_t *utf16)
+{
+    static const char expected[] = "VLOGC3.CUBE";
+    for (size_t i = 0; i < sizeof(expected); ++i) {
+        unsigned ch = utf16[i*2];
+        if (utf16[i*2+1]) return false;
+        if (!ch && i == 6) return true;  /* extension omitted by camera */
+        if (ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
+        if (ch != (unsigned)expected[i]) return false;
+    }
+    return true;
+}
+
+/* Stock UI reads the name from 0x11D05A83C and checks the corresponding
+ * enable byte at 0x11CFA2698. Never call the persistent name writer. */
+#define STYLE_NAME_BYTES 46U
+#define STYLE_NAMES (S5II_UI_CONFIG_VA + 0x51D0U)
+#define STYLE_FLAGS (S5II_UI_CONFIG_VA + 0x4F01U + 0x24U)
+static const uint8_t logc_label[STYLE_NAME_BYTES] =
+    {'L',0,'o',0,'g',0,'C',0,'3',0,' ',0,'L',0,'U',0,'T',0};
+static struct {
+    uint8_t slot, alternate, enabled, name[STYLE_NAME_BYTES];
+} logc_patch;
+
+/* FW 3.7. Route the stock Sample LUT3 selection (ID 4) through the
+ * built-in sample reader. Both movie and still callers use this mapper.
+ * Plain V-Log, MOV metadata and the empty selector remain stock. */
+#define LOGC3_LUT_BUF_SIZE      0x34A60U
+#define LOGC3_LUT_HDR_SIZE      20U
+#define LOGC3_LUT_STOCK_VA      0x11EA7E0F0ULL
+#define LOGC3_LUT_REF1_VA       0x11D227C28ULL
+#define LOGC3_LUT_REF2_VA       0x11D227E18ULL
+#define LOGC3_MAP_VA            0x11D222D64ULL
+#define LOGC3_CACHE_VA          0x116E35A70ULL
+#define LOGC3_SAMPLE_ROW        (S5II_UI_CONFIG_VA + 0x114BCU + 4*0x308U)
+static const uint32_t stock_map[8] = {
+    0x51000400,0x39000020,0xb900005f,0xd65f03c0,
+    0x39000020,0x52800040,0xb9000040,0xd65f03c0
+};
+/* Entry +0 handles IDs 2..40. Entry +16 handles 0 and 1.
+ * cmp w0,#4 / sub w0,w0,#1 / cset w3,eq / b store
+ * mov w3,#2 / store: strb w0,[x1] / str w3,[x2] / ret
+ * The ID 41 sentinel and invalid-ID handler are outside this range. */
+static const uint32_t sample_map[8] = {
+    0x7100101f,0x51000400,0x1a9f17e3,0x14000002,
+    0x52800043,0x39000020,0xb9000043,0xd65f03c0
+};
+static const uint8_t stock_row[26] = {
+    0,0,'S',0,'a',0,'m',0,'p',0,'l',0,'e',0,' ',0,'L',0,'U',0,'T',0,'3',0
+};
+static const uint8_t logc_row[26] = {
+    10,0,'L',0,'o',0,'g',0,'C',0,'3',0,' ',0,'L',0,'U',0,'T',0
+};
+static uint8_t g_logc3_lut_buf[LOGC3_LUT_BUF_SIZE] __attribute__((aligned(64)));
+static bool g_logc3_lut_built;
+static struct {
+    bool active, loaded;
+    uint32_t loads;
+} g_logc_internal;
+
+#ifdef LANTERN_HOST_TEST
+static uint64_t *g_logc_host_ref1, *g_logc_host_ref2;
+static uint32_t *g_logc_host_map;
+static uint8_t *g_logc_host_cache;
+void kern_inst_logc_set_host_targets(uint64_t *ref1, uint64_t *ref2, uint32_t *map, uint8_t *cache)
+{
+    g_logc_host_ref1 = ref1;
+    g_logc_host_ref2 = ref2;
+    g_logc_host_map = map;
+    g_logc_host_cache = cache;
+}
+const uint8_t *kern_inst_logc_lut_buf(void) { return g_logc3_lut_buf; }
+#endif
+
+static int64_t logc3_log2_q20(uint64_t u)
+{
+    static const uint32_t k_log2_tbl[65] = {
+        0U, 23454U, 46551U, 69300U, 91711U, 113796U, 135563U, 157021U,
+        178179U, 199045U, 219628U, 239934U, 259971U, 279746U, 299266U, 318537U,
+        337566U, 356359U, 374920U, 393257U, 411375U, 429278U, 446971U, 464460U,
+        481749U, 498843U, 515745U, 532461U, 548995U, 565349U, 581529U, 597537U,
+        613378U, 629054U, 644570U, 659928U, 675132U, 690185U, 705089U, 719848U,
+        734464U, 748941U, 763280U, 777484U, 791557U, 805500U, 819315U, 833005U,
+        846573U, 860020U, 873348U, 886561U, 899658U, 912644U, 925518U, 938284U,
+        950944U, 963498U, 975949U, 988298U, 1000547U, 1012698U, 1024752U, 1036711U,
+        1048576U,
+    };
+    if (u == 0ULL) return -(20LL << 20);
+    int k = 63 - __builtin_clzll(u);
+    uint64_t m = (k >= 20) ? (u >> (k - 20)) : (u << (20 - k));
+    uint64_t frac = m - (1ULL << 20);
+    uint32_t idx = (uint32_t)(frac >> 14);
+    uint32_t rem = (uint32_t)(frac & ((1U << 14) - 1U));
+    uint32_t y0 = k_log2_tbl[idx];
+    uint32_t y1 = k_log2_tbl[idx + 1U];
+    int64_t mant = (int64_t)y0 + (int64_t)((((uint64_t)(y1 - y0) * rem) + (1ULL << 13)) >> 14);
+    return ((int64_t)(k - 20) * (1LL << 20)) + mant;
+}
+
+static uint16_t logc3_encode_q20_u16(int64_t x_q20)
+{
+    int64_t y;
+    if (x_q20 <= 11105LL) { /* 0.010591 * 2^20 */
+        y = ((5628394LL * x_q20) >> 20) + 97317LL;
+    } else {
+        int64_t v = ((5825423LL * x_q20) >> 20) + 54811LL;
+        int64_t l2 = logc3_log2_q20((uint64_t)(v > 1LL ? v : 1LL));
+        y = ((78026LL * l2) >> 20) + 404265LL;
+    }
+    if (y <= 0LL) return 0U;
+    if (y >= (1LL << 20)) return 65535U;
+    return (uint16_t)(((uint64_t)y * 65535ULL + (1ULL << 19)) >> 20);
+}
+
+void kern_inst_logc_build_lut33(uint8_t *buf)
+{
+    static const int64_t k_vlog_lin[33] = {
+        -23406LL, -17554LL, -11703LL, -5851LL, 0LL, 5851LL, 11741LL, 18994LL,
+        28763LL, 41923LL, 59651LL, 83532LL, 115701LL, 159035LL, 217409LL, 296044LL,
+        401970LL, 544662LL, 736878LL, 995808LL, 1344606LL, 1814464LL, 2447398LL,
+        3300008LL, 4448538LL, 5995696LL, 8079835LL, 10887328LL, 14669235LL,
+        19763751LL, 26626451LL, 35871029LL, 48324179LL
+    };
+    static const int64_t k_m[3][3] = {
+        { 1145046LL, -105565LL,    9093LL },
+        {  -76187LL, 1031561LL,   93202LL },
+        {  -15672LL,   56021LL, 1008225LL },
+    };
+    memset(buf, 0, LOGC3_LUT_BUF_SIZE);
+    buf[0]  = 0U;   /* ldrh==0x2100 static/ROM sentinel -> 0x11D227E30 never frees */
+    buf[1]  = 33U;  /* 33x33x33 cube */
+    buf[16] = 10U;  /* base_style = 10 (V-Log) */
+    uint8_t *p = buf + LOGC3_LUT_HDR_SIZE;
+    for (unsigned b = 0; b < 33U; ++b) {
+        int64_t lb = k_vlog_lin[b];
+        for (unsigned g = 0; g < 33U; ++g) {
+            int64_t lg = k_vlog_lin[g];
+            for (unsigned r = 0; r < 33U; ++r) {
+                int64_t lr = k_vlog_lin[r];
+                for (unsigned ch = 0; ch < 3U; ++ch) {
+                    int64_t awg = (k_m[ch][0] * lr + k_m[ch][1] * lg + k_m[ch][2] * lb) >> 20;
+                    uint16_t v = logc3_encode_q20_u16(awg);
+                    *p++ = (uint8_t)(v & 0xFFU);
+                    *p++ = (uint8_t)(v >> 8);
+                }
+            }
+        }
+    }
+}
+
+bool kern_inst_logc_internal_active(void) { return g_logc_internal.active; }
+
+bool kern_inst_logc_lut_loaded(void) { return g_logc_internal.loaded; }
+
+/* Check the actual layer cache built at 0x11D224404..454. An enabled
+ * switch, a selected style or a metadata tag alone proves nothing. */
+static bool sample_loaded(void)
+{
+    uint8_t state[60], active[4], pct[2];
+#ifdef LANTERN_HOST_TEST
+    if (!g_logc_host_cache) return false;
+    memcpy(state, g_logc_host_cache, sizeof(state));
+#else
+    if (!style_read(LOGC3_CACHE_VA, state, sizeof(state))) return false;
+#endif
+    if (!style_read(S5II_UI_CONFIG_VA + 0x1bc6, active, 4) ||
+        !style_read(S5II_UI_CONFIG_VA + 0x1c8a, pct, 2)) return false;
+    uint64_t result, ptr, other;
+    uint32_t strength;
+    memcpy(&result, state+16, 8);
+    memcpy(&ptr, state+32, 8);
+    memcpy(&other, state+40, 8);
+    memcpy(&strength, state+52, 4);
+    return state[0] && state[8] && result && state[24] == 1 && state[26] == 3 &&
+           ptr == (uintptr_t)g_logc3_lut_buf && !other && strength == 65536U &&
+           active[0] == 1 && !active[1] && active[2] == 4 && pct[0] == 100;
+}
+
+static void default_title(unsigned i, uint8_t *title)
+{
+    char name[24];
+    snprintf(name, sizeof(name), "MY PHOTO STYLE %u", i+1);
+    memset(title, 0, STYLE_NAME_BYTES);
+    for (unsigned j = 0; name[j]; ++j) title[2*j] = (uint8_t)name[j];
+}
+
+bool kern_inst_logc_menu(lantern_logc_menu_t *menu)
+{
+    if (!menu) return false;
+    memset(menu, 0, sizeof(*menu));
+    lantern_logc_style_t *out = &menu->saved;
+    const uintptr_t ui = S5II_UI_CONFIG_VA, settings = S5II_SETTINGS_SHADOW_VA;
+    uint8_t flags, split, active;
+    if (!style_read(S5II_STYLE_BANK_FLAGS_VA, &flags, 1) ||
+        !style_read(ui + 0x5d11, &split, 1) || !style_read(ui + 0xe0c, &active, 1))
+        return false;
+    /* 0x11CFA1E80, 0x11CFA2D70 and 0x11CFA3330 use this same bank test. */
+    bool alt = (flags & 1U) && split == 1;
+    uint8_t base[10], enabled[22], index[22];
+    if (!style_read(settings + (alt ? 0xf9ef : 0xf610), base, sizeof(base)) ||
+        !style_read(settings + (alt ? 0x10175 : 0x1011d), enabled, sizeof(enabled)) ||
+        !style_read(settings + (alt ? 0x1018b : 0x10133), index, sizeof(index)))
+        return false;
+
+    /* 0x11CFA4800 indexes 41 library records. 0x29 is the empty selector.
+     * Recognize the layout via its built-in Vlog_709 record. The built-in
+     * ARRI 709 display transform is never a LogC3 recording conversion. */
+    uint8_t strength[44], flags_ui[10], live[4], live_pct[2];
+    if (!style_read(settings + (alt ? 0x10228 : 0x101d0), strength, sizeof(strength)) ||
+        !style_read(STYLE_FLAGS, flags_ui, sizeof(flags_ui)) ||
+        !style_read(ui + 0x1bc6, live, sizeof(live)) ||
+        !style_read(ui + 0x1c8a, live_pct, sizeof(live_pct))) return false;
+    menu->alternate = alt;
+    menu->patched = logc_patch.slot;
+    menu->internal_on = g_logc_internal.active ? 1U : 0U;
+    menu->meta_on = 0;
+    menu->vlog_active = active == 10;
+    menu->isp_hits = g_logc_internal.loads;
+    menu->isp_loaded = g_logc_internal.loaded;
+    bool target[41] = {false}, vlog[41] = {false};
+    uint8_t row[8 + 24];
+    unsigned count = 0;
+    for (unsigned i = 0; i < 41; ++i) {
+        if (!style_read(ui + 0x114bc + 0x308*i, row, sizeof(row))) return false;
+        if (row[0] != i || row[1] || row[2] || row[3]) return false;
+        if (i == 0 && (row[6] != 10 || row[7])) return false;
+        if (i >= 5 && row[4] == i && !row[5] && style_lut_name(row+8)) {
+            target[i] = true;
+            vlog[i] = row[6] == 10 && !row[7];
+            ++count;
+        }
+    }
+    out->imported = (uint8_t)count;
+    if (active >= 0x24 && active <= 0x2d) out->selected = active - 0x23;
+    for (unsigned i = 0; i < 10; ++i) {
+        for (unsigned layer = 0; layer < 2; ++layer) {
+            unsigned k = i + layer*11;
+            if (enabled[k] != 1 || index[k] >= 41 || !target[index[k]]) continue;
+            uint16_t bit = (uint16_t)(1U << i);
+            if (enabled[i + (1-layer)*11]) out->stacked |= bit;
+            else if (base[i] != 10) out->needs_base |= bit;
+            else {
+                out->matching |= bit;
+                if (count != 1 || !vlog[index[k]] || strength[2*k] != 100 || strength[2*k+1]) continue;
+                menu->full |= bit;
+                if (i+1 == out->selected && flags_ui[i] == 1 && live[layer] == 1 &&
+                    !live[1-layer] && live[2+layer] == index[k] && live_pct[layer] == 100)
+                    menu->loaded = 1;
+                uint8_t title[STYLE_NAME_BYTES], original[STYLE_NAME_BYTES];
+                if (!style_read(STYLE_NAMES + i*STYLE_NAME_BYTES, title, sizeof(title))) return false;
+                default_title(i, original);
+                if (flags_ui[i] <= 1 && ((!logc_patch.slot && !memcmp(title, original, sizeof(title))) ||
+                    (logc_patch.slot == i+1 && flags_ui[i] && !memcmp(title, logc_label, sizeof(title)))))
+                    menu->eligible |= bit;
+            }
+        }
+    }
+    return true;
+}
+
+bool kern_inst_logc_style(lantern_logc_style_t *out)
+{
+    lantern_logc_menu_t menu;
+    if (!out) return false;
+    bool ok = kern_inst_logc_menu(&menu);
+    *out = ok ? menu.saved : (lantern_logc_style_t){0};
+    return ok;
+}
+
+/* Both arrays are entirely within individual normal-memory pages. */
+static volatile uint8_t *style_ui_page(uintptr_t va)
+{
+    uintptr_t base = va & ~(uintptr_t)4095;
+    const uint8_t *p = msnap_page(base);
+    if (!p) return NULL;
+#ifndef LANTERN_HOST_TEST
+    uint64_t par;
+    __asm__ volatile("at s1e1w, %1\n\tisb\n\tmrs %0, par_el1" : "=r"(par) : "r"(base) : "memory");
+    if (par & 1U) return NULL;
+#endif
+    return (volatile uint8_t *)(uintptr_t)(p + (va - base));
+}
+
+bool kern_inst_logc_patch(unsigned slot)
+{
+    if (slot > 10 || (slot && logc_patch.slot)) return false;
+    if (!slot && !logc_patch.slot) return true;
+    unsigned i = (slot ? slot : logc_patch.slot) - 1;
+    volatile uint8_t *name = style_ui_page(STYLE_NAMES + STYLE_NAME_BYTES*i);
+    volatile uint8_t *enabled = style_ui_page(STYLE_FLAGS + i);
+    if (!name || !enabled) return false;
+    if (slot) {
+#ifndef LANTERN_HOST_TEST
+        uint32_t stride, offset, flag;
+        if (!cam_read_u32(0x11D05A83CULL, &stride) || stride != 0x528005c0U ||
+            !cam_read_u32(0x11D05A840ULL, &offset) || offset != 0xd28a3a01U ||
+            !cam_read_u32(0x11CFA2698ULL, &flag) || flag != 0x397c0400U) return false;
+#endif
+        lantern_logc_menu_t state;
+        if (!kern_inst_logc_menu(&state) || !(state.eligible & (1U << i))) return false;
+        default_title(i, logc_patch.name);
+        for (unsigned j = 0; j < STYLE_NAME_BYTES; ++j)
+            if (name[j] != logc_patch.name[j]) return false;
+        logc_patch.enabled = *enabled;
+        if (logc_patch.enabled > 1) return false;
+        logc_patch.alternate = state.alternate;
+        logc_patch.slot = (uint8_t)slot;
+        for (unsigned j = 0; j < STYLE_NAME_BYTES; ++j) name[j] = logc_label[j];
+        if (!logc_patch.enabled) *enabled = 1;
+    } else {
+        /* Do not overwrite a later edit or a name restored by the camera. */
+        bool ours = true;
+        for (unsigned j = 0; j < STYLE_NAME_BYTES; ++j)
+            if (name[j] != logc_label[j]) ours = false;
+        if (ours) {
+            if (!logc_patch.enabled && *enabled == 1) *enabled = 0;
+            for (unsigned j = 0; j < STYLE_NAME_BYTES; ++j) name[j] = logc_patch.name[j];
+        }
+        logc_patch.slot = 0;
+    }
+    return true;
+}
+
+static void logc3_sync_icache(volatile void *addr, size_t bytes)
+{
+#ifndef LANTERN_HOST_TEST
+    uintptr_t p = (uintptr_t)addr & ~(uintptr_t)63U;
+    uintptr_t end = (uintptr_t)addr + bytes;
+    for (; p < end; p += 64U)
+        __asm__ volatile("dc cvau, %0" :: "r"(p) : "memory");
+    __asm__ volatile(
+        "dsb ish\n\t"
+        "ic ialluis\n\t"
+        "dsb ish\n\t"
+        "isb\n\t" ::: "memory");
+#else
+    (void)addr; (void)bytes;
+#endif
+}
+
+bool kern_inst_logc_internal_set(bool enable)
+{
+    if (enable == g_logc_internal.active) return true;
+#ifdef LANTERN_HOST_TEST
+    volatile uint64_t *ref1 = g_logc_host_ref1, *ref2 = g_logc_host_ref2;
+    volatile uint32_t *map = g_logc_host_map;
+#else
+    volatile uint64_t *ref1 = (volatile uint64_t *)style_ui_page(LOGC3_LUT_REF1_VA);
+    volatile uint64_t *ref2 = (volatile uint64_t *)style_ui_page(LOGC3_LUT_REF2_VA);
+    volatile uint32_t *map = (volatile uint32_t *)style_ui_page(LOGC3_MAP_VA);
+    uint64_t cache;
+    if (!style_read(0x11D2245D8ULL, (uint8_t *)&cache, sizeof(cache)) || cache != LOGC3_CACHE_VA)
+        return false;
+#endif
+    volatile uint8_t *row = style_ui_page(LOGC3_SAMPLE_ROW);
+    if (!ref1 || !ref2 || !map || !row) return false;
+    const uint64_t target = (uintptr_t)g_logc3_lut_buf;
+    bool same = row[0] == 4 && !row[1] && !row[2] && !row[3] && row[4] == 4 && !row[5];
+    for (unsigned j = 0; j < sizeof(stock_row); ++j)
+        if (row[j+6] != (enable ? stock_row[j] : logc_row[j])) same = false;
+    for (unsigned j = 0; j < 8; ++j)
+        if (map[j] != (enable ? stock_map[j] : sample_map[j])) return false;
+
+    if (enable) {
+        uint8_t live[4];
+        if (!same || *ref1 != LOGC3_LUT_STOCK_VA || *ref2 != LOGC3_LUT_STOCK_VA ||
+            !style_read(S5II_UI_CONFIG_VA + 0x1bc6, live, 4) ||
+            (live[0] && live[2] == 4) || (live[1] && live[3] == 4)) return false;
+        if (!g_logc3_lut_built) {
+            kern_inst_logc_build_lut33(g_logc3_lut_buf);
+            g_logc3_lut_built = true;
+        }
+#ifndef LANTERN_HOST_TEST
+        lantern_dc_cvac_range((uintptr_t)g_logc3_lut_buf, sizeof(g_logc3_lut_buf));
+        __asm__ volatile("dsb sy" ::: "memory");
+#endif
+        *ref1 = target;
+        *ref2 = target;
+        g_logc_internal.loads = 0;
+    }
+    /* Only the first seven words change, all on the same I-cache line. */
+    for (unsigned j = 0; j < 7; ++j) map[j] = enable ? sample_map[j] : stock_map[j];
+    logc3_sync_icache(map, 28);
+    if (same)
+        for (unsigned j = 0; j < sizeof(stock_row); ++j)
+            row[j+6] = enable ? logc_row[j] : stock_row[j];
+    if (!enable) {
+        if (*ref1 == target) *ref1 = LOGC3_LUT_STOCK_VA;
+        if (*ref2 == target) *ref2 = LOGC3_LUT_STOCK_VA;
+    }
+    g_logc_internal.active = enable;
+    g_logc_internal.loaded = false;
+    lantern_log_printf("LOGC3: sample slot 3 %s, stock MOV tags, loads=%u\n",
+                       enable ? "armed" : "restored", (unsigned)g_logc_internal.loads);
+    return true;
+}
+
+void kern_inst_logc_tick(void)
+{
+    if (g_logc_internal.active) {
+        bool loaded = sample_loaded();
+        if (loaded != g_logc_internal.loaded) {
+            g_logc_internal.loaded = loaded;
+            if (loaded) ++g_logc_internal.loads;
+            lantern_log_printf("LOGC3: ISP cache %s, loads=%u\n", loaded ? "matched" : "cleared",
+                               (unsigned)g_logc_internal.loads);
+        }
+    }
+    if (!logc_patch.slot) return;
+    lantern_logc_menu_t state;
+    if (!kern_inst_logc_menu(&state) || state.alternate != logc_patch.alternate ||
+        !(state.eligible & (1U << (logc_patch.slot-1))))
+        (void)kern_inst_logc_patch(0);
+}
+
+/* FW 3.7 Linux 4.19.124. booti aligns 0x403700000 to 2 MiB and adds
+ * Image.text_offset 0x80000. Verify the running image before sampling any
+ * records. Only USB event counts leave the camera's Linux log. */
+#define LX_IMAGE_VA 0x103880000ULL
+#define LX_LOG_OFF  0xd3db80U
+#define LX_LOG_SIZE (1U << 17)
+
+static bool usb_log_pages(size_t off, size_t bytes)
+{
+    for (size_t i = off & ~(size_t)4095; i < off + bytes; i += 4096)
+        if (!msnap_page(LX_IMAGE_VA + i)) return false;
+    return true;
+}
+
+static const volatile uint8_t *usb_log_at(size_t off)
+{
+    const uint8_t *p = msnap_page(LX_IMAGE_VA + (off & ~(size_t)4095));
+    return p ? p + (off & 4095U) : NULL;
+}
+
+static const volatile uint8_t *usb_log_ring(const char **failure)
+{
+    *failure = "LINUX=UNAVAILABLE reason=image_page";
+    static const char banner[] = "Linux version 4.19.124 ";
+    static const char stamp[] = "#1 SMP Thu Jan 22 11:25:10 JST 2026";
+    const volatile uint8_t *b = usb_log_at(0x6f00bc);
+    if (!b) return NULL;
+    *failure = "LINUX=UNAVAILABLE reason=build";
+    for (size_t i = 0; i < sizeof(banner)-1; ++i) if (b[i] != banner[i]) return NULL;
+    for (size_t i = 0; i < sizeof(stamp)-1; ++i) if (b[97+i] != stamp[i]) return NULL;
+    const volatile uint64_t *ptr = (const volatile uint64_t *)usb_log_at(0xc6bc48);
+    const volatile uint32_t *len = (const volatile uint32_t *)usb_log_at(0xc6bcac);
+    *failure = "LINUX=UNAVAILABLE reason=layout";
+    /* Image RELATIVE relocation at +0xb65188, CONFIG_RANDOMIZE_BASE off.
+     * Never follow the pointer. Reject a relocated or resized buffer. */
+    if (!ptr || !len || *len != LX_LOG_SIZE || *ptr != 0xffffff8008080000ULL + LX_LOG_OFF)
+        return NULL;
+    *failure = "LINUX=UNAVAILABLE reason=ring_page";
+    if (!usb_log_pages(LX_LOG_OFF, LX_LOG_SIZE)) return NULL;
+    return usb_log_at(LX_LOG_OFF);
+}
+
+/* The start cursor excludes boot chatter. Refuse a stale, overwritten or
+ * concurrently wrapping interval. Never print kernel text or device IDs. */
+uint64_t kern_usb_log_cursor(void)
+{
+    const volatile uint64_t *next = (const volatile uint64_t *)usb_log_at(0xd3adf8);
+    const char *failure;
+    return usb_log_ring(&failure) && next ? *next : UINT64_MAX;
+}
+
+static uint16_t usb_log_word(const volatile uint8_t *p)
+{
+    return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
+}
+
+const char *kern_usb_log_summary(uint64_t start, char *out, size_t cap)
+{
+    const char *failure;
+    const volatile uint8_t *ring = usb_log_ring(&failure);
+    if (!ring) return failure;
+    const volatile uint64_t *next = (const volatile uint64_t *)usb_log_at(0xd3adf8);
+    const volatile uint64_t *first = (const volatile uint64_t *)usb_log_at(0xd3ae00);
+    const volatile uint32_t *idx = (const volatile uint32_t *)usb_log_at(0xd3ae08);
+    if (!next || !first || !idx || start == UINT64_MAX) return "LINUX=UNAVAILABLE reason=cursor";
+    uint64_t oldest = *first, end = *next;
+    uint32_t pos = *idx;
+    if (start < oldest || end < start || end - oldest > LX_LOG_SIZE / 16) return "LINUX=STALE";
+    unsigned buses = 0, devices = 0, storage = 0, disks = 0, partitions = 0, errors = 0, unplug = 0;
+    for (uint64_t seq = oldest; seq < end; ++seq) {
+        if (pos > LX_LOG_SIZE - 16 || (pos & 3)) return "LINUX=BAD_INDEX";
+        if (!usb_log_word(ring + pos + 8)) pos = 0;  /* wrap marker */
+        uint16_t len = usb_log_word(ring + pos + 8);
+        uint16_t text = usb_log_word(ring + pos + 10);
+        uint16_t dict = usb_log_word(ring + pos + 12);
+        if (len < 16 || (len & 3U) || len > LX_LOG_SIZE - pos ||
+            16U + text + dict > len) return "LINUX=BAD_RECORD";
+        if (seq >= start) {
+            char msg[192];
+            if (text >= sizeof(msg)) text = sizeof(msg) - 1;
+            for (size_t j = 0; j < text; ++j) msg[j] = (char)ring[pos + 16 + j];
+            msg[text] = 0;
+            if (strstr(msg, "new USB bus registered")) ++buses;
+            if (strstr(msg, "New USB device found") && !strstr(msg, "idVendor=1d6b")) ++devices;
+            if (strstr(msg, "USB Mass Storage device detected") || (strstr(msg, "scsi host") && strstr(msg, "uas"))) ++storage;
+            if (strstr(msg, "[sda] Attached SCSI") && strstr(msg, "disk")) ++disks;
+            if (strstr(msg, "sda:") && strstr(msg, "sda1")) ++partitions;
+            if (strstr(msg, "unable to enumerate USB") || strstr(msg, "device descriptor read") ||
+                strstr(msg, "over-current") || strstr(msg, "device not accepting address")) ++errors;
+            if (strstr(msg, "USB disconnect")) ++unplug;
+        }
+        pos += len;
+    }
+    if (*first != oldest) return "LINUX=STALE";
+    snprintf(out, cap, "LINUX=OK buses=%u devices=%u storage=%u disks=%u sda1=%u errors=%u disconnects=%u",
+             buses, devices, storage, disks, partitions, errors, unplug);
+    return out;
+}
+
+/* Read-only Path 2 diagnostic: walk live Linux 4.19.124 swapper_pg_dir (VA_BITS=39,
+ * 4 KiB pages) and the loaded `modules` list to locate live `sdd.ko`, its
+ * register layout and live Slot 1/2 `sdd_devinfo` state -> \DATA\SDD1PRB.TXT.
+ * Zero writes to Linux memory! */
+static bool lx_pa_read64(uint64_t pa, uint64_t *val)
+{
+    if (pa < 0x400000000ULL || pa >= 0x4FF000000ULL || (pa & 7ULL)) return false;
+    uint64_t rva = (pa - 0x400000000ULL) + 0x100000000ULL;
+    const uint8_t *p = msnap_page(rva & ~4095ULL);
+    if (!p) return false;
+    memcpy(val, p + (rva & 4095U), 8U);
+    return true;
+}
+
+static bool lx_va_to_pa(uint64_t lx_va, uint64_t *pa_out)
+{
+    /* Direct-mapped kernel linear region (VA_BITS=39: 0xffffffc000000000.. or Image) */
+    if (lx_va >= 0xFFFFFF8008080000ULL && lx_va < 0xFFFFFF8009000000ULL) {
+        *pa_out = 0x403880000ULL + (lx_va - 0xFFFFFF8008080000ULL);
+        return true;
+    }
+    if (lx_va < 0xFFFFFF8000000000ULL) return false;
+    /* 3-level 4 KiB page-table walk from swapper_pg_dir (PA 0x4_0465_3000) */
+    uint64_t l1_idx = (lx_va >> 30) & 0x1FFULL;
+    uint64_t l2_idx = (lx_va >> 21) & 0x1FFULL;
+    uint64_t l3_idx = (lx_va >> 12) & 0x1FFULL;
+    uint64_t pte = 0ULL;
+    if (!lx_pa_read64(0x404653000ULL + l1_idx * 8ULL, &pte) || !(pte & 1ULL)) return false;
+    if ((pte & 3ULL) == 1ULL) { /* 1 GiB block */
+        *pa_out = (pte & 0x0000FFFFC0000000ULL) | (lx_va & 0x3FFFFFFFULL);
+        return true;
+    }
+    uint64_t l2_pa = pte & 0x0000FFFFFFFFF000ULL;
+    if (!lx_pa_read64(l2_pa + l2_idx * 8ULL, &pte) || !(pte & 1ULL)) return false;
+    if ((pte & 3ULL) == 1ULL) { /* 2 MiB block */
+        *pa_out = (pte & 0x0000FFFFFFE00000ULL) | (lx_va & 0x1FFFFFULL);
+        return true;
+    }
+    uint64_t l3_pa = pte & 0x0000FFFFFFFFF000ULL;
+    if (!lx_pa_read64(l3_pa + l3_idx * 8ULL, &pte) || (pte & 3ULL) != 3ULL) return false;
+    *pa_out = (pte & 0x0000FFFFFFFFF000ULL) | (lx_va & 0xFFFULL);
+    return true;
+}
+
+static bool lx_read_bytes(uint64_t lx_va, void *dst, size_t n)
+{
+    uint8_t *out = (uint8_t *)dst;
+    size_t done = 0;
+    while (done < n) {
+        uint64_t pa = 0;
+        if (!lx_va_to_pa(lx_va + done, &pa)) return false;
+        if (pa < 0x400000000ULL || pa >= 0x4FF000000ULL) return false;
+        uint64_t rva = (pa - 0x400000000ULL) + 0x100000000ULL;
+        const uint8_t *p = msnap_page(rva & ~4095ULL);
+        if (!p) return false;
+        size_t off = (size_t)(rva & 4095U);
+        size_t chunk = 4096U - off;
+        if (chunk > n - done) chunk = n - done;
+        memcpy(out + done, p + off, chunk);
+        done += chunk;
+    }
+    return true;
+}
+
+int kern_inst_probe_sdd1(char *detail, size_t cap)
+{
+    const char *fail = NULL;
+    if (!usb_log_ring(&fail)) {
+        snprintf(detail, cap, "ERR %s", fail ? fail : "LINUX_UNAVAILABLE");
+        return -19;
+    }
+    char txt[4096];
+    int n = snprintf(txt, sizeof(txt),
+        "SCHEMA=sdd1-probe-v3\nFW=%s\nLX_IMAGE_PA=0x403880000\nSWAPPER_PG_DIR_PA=0x404653000\n",
+        LANTERN_FW_ID_STR);
+
+    const uint64_t head_va = 0xFFFFFF8008080000ULL + 0x00C71E80ULL; /* modules */
+    uint64_t cur = 0ULL;
+    if (!lx_read_bytes(head_va, &cur, 8U)) {
+        snprintf(detail, cap, "ERR read modules head failed");
+        return -5;
+    }
+    uint32_t count = 0U;
+    uint64_t sdd_mod_va = 0ULL;
+    n += snprintf(txt + n, sizeof(txt) - (size_t)n, "MODULES_HEAD=0x%016lx FIRST=0x%016lx\n",
+                  (unsigned long)head_va, (unsigned long)cur);
+
+    while (cur != head_va && cur >= 0xFFFFFF8000000000ULL && count < 64U) {
+        uint64_t mod_va = cur - 8ULL; /* offsetof(struct module, list) == 8 */
+        uint64_t next_va = 0ULL;
+        char name[56];
+        memset(name, 0, sizeof(name));
+        if (!lx_read_bytes(cur, &next_va, 8U) || !lx_read_bytes(mod_va + 24ULL, name, 55U))
+            break;
+        name[55] = '\0';
+        uint64_t mod_pa = 0ULL;
+        (void)lx_va_to_pa(mod_va, &mod_pa);
+        if (n < (int)sizeof(txt) - 750) {
+            n += snprintf(txt + n, sizeof(txt) - (size_t)n, "MOD[%02u]=%-20s va=0x%016lx pa=0x%09lx\n",
+                          (unsigned)count, name, (unsigned long)mod_va, (unsigned long)mod_pa);
+        }
+        if (strcmp(name, "sdd") == 0) sdd_mod_va = mod_va;
+        if (next_va == cur) break;
+        cur = next_va;
+        count++;
+    }
+
+    /* v1 confirmed core_layout at +0x180 on MC8223. Derive the
+     * per-boot device array from the relocated SDD_Init references.
+     * Keep the CID (including serial number) out of the report. */
+    bool matched = false;
+    uint64_t core = 0;
+    uint32_t size = 0, page = 0, low = 0;
+    if (sdd_mod_va && lx_read_bytes(sdd_mod_va+0x180, &core, 8) &&
+        lx_read_bytes(sdd_mod_va+0x188, &size, 4) &&
+        core >= 0xffffff8000000000ULL && core < 0xffffff8008080000ULL &&
+        !(core & 4095) && size == 0x3d000 && core+0x33080 == sdd_mod_va &&
+        lx_read_bytes(core+0x1688, &page, 4) && lx_read_bytes(core+0x16a4, &low, 4) &&
+        (page & 0x9f00001fU) == 0x90000013U && (low & 0xffc003ffU) == 0x91000273U) {
+        uint32_t pages = ((page >> 29) & 3) | (((page >> 5) & 0x7ffff) << 2);
+        uint64_t off = 4096ULL + (uint64_t)pages*4096 + ((low >> 10) & 4095);
+        if (off >= 0x333c0 && off+0x330 <= size && !(off & 7)) {
+            matched = true;
+            for (unsigned i=0; i<2; ++i) {
+                uint64_t dev = core + off + 0x198*i;
+                uint32_t present = 0, wp = 0;
+                uint8_t csd[16];
+                if (!lx_read_bytes(dev+0x18c, &present, 4) ||
+                    !lx_read_bytes(dev+0x108, &wp, 4) ||
+                    !lx_read_bytes(dev+0x130, csd, sizeof(csd))) {
+                    matched = false;
+                    break;
+                }
+                unsigned format = csd[0] >> 6;
+                uint64_t sectors = 0;
+                if (present && format == 1) {
+                    unsigned csize = ((csd[7]&63U)<<16) | (csd[8]<<8) | csd[9];
+                    sectors = (csize+1ULL)*1024;
+                }
+                if (n < (int)sizeof(txt)-128)
+                    n += snprintf(txt+n, sizeof(txt)-(size_t)n,
+                        "SLOT%u present=%u reported_sectors=%u wp=%u csd_format=%u sectors=%llu\n",
+                        i+1, present != 0, present, wp, format, (unsigned long long)sectors);
+            }
+        }
+    }
+    const volatile uint64_t *first_seq = (const volatile uint64_t *)usb_log_at(0xd3ae00);
+    char summary[160];
+    const char *status = kern_usb_log_summary(first_seq ? *first_seq : UINT64_MAX,
+                                              summary, sizeof(summary));
+    if (n < (int)sizeof(txt)-260)
+        n += snprintf(txt+n, sizeof(txt)-(size_t)n,
+                      "SDD_LAYOUT=%s\nRTOS_USB_MOUNTED=%u\nUSB_LOG_HISTORY %s\n",
+                      matched ? "MATCH" : "UNKNOWN", (unsigned)kern_ssd_rtos_mounted(), status);
+    char actual[64];
+    int wrc = kern_broker_file_write("\\DATA\\SDD1PRB.TXT", txt, (size_t)n, actual, sizeof(actual));
+    if (sdd_mod_va) {
+        snprintf(detail, cap, "Slot layout %s. %s", matched ? "matched" : "unknown", wrc ? "Save failed" : "SDD1PRB.TXT saved");
+    } else {
+        snprintf(detail, cap, "SDD1PRB: %u mods, sdd NOT FOUND", (unsigned)count);
+    }
+    return wrc;
+}
+
 uint32_t kern_inst_camera_iso(void)
 {
     uint32_t a = 0, b = 0, c = 0, idx = 0;
@@ -1894,13 +2637,16 @@ static void run_parallel_tap_pair(uintptr_t p2m0, uintptr_t pwch0,
     while (lantern_cntvct() < deadline) {
         f0 = lantern_mmio_read32(pwch0 + 0x20UL);
         f1 = lantern_mmio_read32(pwch1 + 0x20UL);
-        if (((f0 | f1) & 0x111U) != 0U) break;
+        if ((f0 & f1 & 1U) || ((f0 | f1) & 0x110U)) break;
         kern_sleep_ms(2);
     }
 #else
     (void)deadline;
     f0 = lantern_mmio_read32(pwch0 + 0x20UL);
     f1 = lantern_mmio_read32(pwch1 + 0x20UL);
+    /* The host MMIO store retains the W1C mask written during setup. */
+    f0 &= 1U;
+    f1 &= 1U;
     if ((f0 & 1U) != 0U) {
         /* Host test simulation: write deterministic non-0xA5 Bayer pattern */
         for (size_t i = 0; i < frame_bytes; i++) {
@@ -1936,9 +2682,7 @@ int kern_inst_raw_tap_1frame(lantern_raw_tap_result_t *out)
 
     lantern_raw_tap_result_t res;
     memset(&res, 0, sizeof(res));
-    lantern_job_t *job = alloc_job(LANTERN_JOB_KIND_RAW_TAP, true);
-
-    /* Borrow live geometry & format from active B2B0_P2M0 / B2B0_PWCH0 (or proven 2K OG defaults) */
+    /* Only use geometry actually observed on the live path. */
     uint32_t w_px    = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x5CUL) & 0xFFFFU;
     uint32_t h_half  = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x58UL) & 0xFFFFU;
     uint32_t vstart  = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x50UL) & 0xFFFFU;
@@ -1950,24 +2694,21 @@ int kern_inst_raw_tap_1frame(lantern_raw_tap_result_t *out)
     uint32_t lsize   = lantern_mmio_read32(S5II_IMPRO_B2B0_PWCH0_BASE + 0x80UL);
     uint32_t pw_dw   = lantern_mmio_read32(S5II_IMPRO_B2B0_PWCH0_BASE + 0x84UL);
 
-    if (w_px < 64U || h_half < 16U || lsize < 128U) {
-        w_px    = 2008U;
-        h_half  = 672U;
-        vstart  = 16U;
-        hstart  = 0U;
-        p2m_ctl = 0x00000300U;
-        p2m_ofs = 0x00000200U;
-        pw_ax   = 0x00000203U;
-        pw_ctl  = 0x00000101U;
-        lsize   = 9216U;
-        pw_dw   = 1U;
+    size_t frame_bytes = (size_t)lsize * h_half;
+#ifdef LANTERN_HOST_TEST
+    /* The synthetic camera has a 128 KiB test pool. */
+    if (frame_bytes > g_frame_pool_cap && lsize) {
+        h_half = (uint32_t)(g_frame_pool_cap / lsize);
+        frame_bytes = (size_t)lsize * h_half;
     }
-
-    size_t frame_bytes = (size_t)lsize * (size_t)h_half;
-    if (frame_bytes > g_frame_pool_cap) {
-        h_half      = (uint32_t)(g_frame_pool_cap / (size_t)lsize);
-        frame_bytes = (size_t)lsize * (size_t)h_half;
+#endif
+    if (w_px < 64U || w_px > 6064U || (w_px & 1U) || !h_half || h_half > 2048U ||
+        lsize < w_px * 4U || (lsize & 1U) || frame_bytes > g_frame_pool_cap) {
+        snprintf(res.detail, sizeof(res.detail), "ERR tap %ux%u stride %u", w_px, h_half * 2U, lsize);
+        if (out) *out = res;
+        return -22;
     }
+    lantern_job_t *job = alloc_job(LANTERN_JOB_KIND_RAW_TAP, true);
 
     res.width_px     = w_px;
     res.height_lines = h_half * 2U;
@@ -2073,4 +2814,97 @@ int kern_inst_raw_tap_1frame(lantern_raw_tap_result_t *out)
     lantern_log_printf("INST: raw_tap %s\n", res.detail);
     if (out) *out = res;
     return wrc;
+}
+
+/* One short, sequential exposure per idle pair. These samples identify
+ * routing and overlap. Never assemble different exposures into a frame.
+ * 2976x1984 stays inside the measured valid portion of SEN 0/1. */
+int kern_inst_raw_tap_1x1_1frame(lantern_raw_tap_result_t *out)
+{
+    enum { W = 2976, H = 1984, STRIDE = 4480, BYTES = H*STRIDE };
+    lantern_raw_tap_result_t res = {0};
+    if (!g_frame_pool || g_frame_pool_cap < BYTES || !g_export_buf || g_export_cap < 4096) return -12;
+    uint32_t sw, sh, bin;
+    int mode = sensor_raster(&sw, &sh, &bin);
+    if (mode < 0 || bin != 0x10001U || sw < 5952 || sh < 3968) {
+        snprintf(res.detail, sizeof(res.detail), "Need 6K open gate for SEN pairs");
+        if (out) *out = res;
+        return -22;
+    }
+    const uint32_t ax = lantern_mmio_read32(S5II_IMPRO_B2B0_PWCH0_BASE + 12);
+    const uint32_t ctl = lantern_mmio_read32(S5II_IMPRO_B2B0_PWCH0_BASE + 16);
+    const uint32_t ofs = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 12);
+    res.width_px = W;
+    res.height_lines = H;
+    res.stride_bytes = STRIDE;
+    res.frame_bytes = BYTES;
+    size_t pos = kern_raw_readout(g_export_buf, 512);
+    pos += (size_t)snprintf(g_export_buf+pos, 256,
+        "SCHEMA=senpairs-v1\nGEOM=%ux%u\nROW_STRIDE=%u\nCROP_ORIGIN=56,32\n"
+        "FORMAT=HW12P\nSEQUENTIAL=1\nROUTE=%016lx\n",
+        W, H, STRIDE, (unsigned long)read_mmio64_pair(S5II_IMPRO_SENTOP_BASE + 0x20));
+    unsigned saved = 0;
+    for (unsigned ch = 0; ch < 8; ch += 2) {
+        uintptr_t p = S5II_IMPRO_P2M0_BASE + 256*ch;
+        uintptr_t w = S5II_IMPRO_PWCH0_BASE + 256*ch;
+        if (sensor_raster(&sw, &sh, &bin) != mode || bin != 0x10001U) break;
+        bool idle = true;
+        for (unsigned k = 0; k <= 256; k += 256) {
+            if (lantern_mmio_read32(p+k) != 2 || lantern_mmio_read32(w+k) != 2 ||
+                lantern_mmio_read32(p+k+4) || lantern_mmio_read32(w+k+4)) idle = false;
+        }
+        if (!idle) {
+            pos += (size_t)snprintf(g_export_buf+pos, 128, "PAIR=%u%u SKIP=busy_or_unmapped\n", ch, ch+1);
+            continue;
+        }
+        uint32_t bs[2], clip[2];
+        for (unsigned k = 0; k < 2; ++k) {
+            uintptr_t a = p + 256*k;
+            bs[k] = lantern_mmio_read32(a+16);
+            clip[k] = lantern_mmio_read32(a+20);
+            lantern_mmio_write32(a+16, 4);
+            lantern_mmio_write32(a+20, 0xffff);
+        }
+        raw_tap_attempt_t att;
+        run_parallel_tap_pair(p, w, 0x200, ofs ? ofs : 0x200, 32, 56, H/2, W,
+                              ax ? ax : 0x203, ctl ? ctl : 0x101, STRIDE*2, 0, BYTES, &att);
+        for (unsigned k = 0; k < 2; ++k) {
+            lantern_mmio_write32(p+256*k+16, bs[k]);
+            lantern_mmio_write32(p+256*k+20, clip[k]);
+        }
+        unsigned flat = 0, blank = 0;
+        bool complete = !att.skipped_busy && (att.intflg0 & 0x111) == 1 &&
+            (att.intflg1 & 0x111) == 1 && !att.bresp0 && !att.bresp1 && att.non_sentinel;
+        bool valid = complete && kern_raw_check_packed(g_frame_pool, W, H, STRIDE, &flat, &blank);
+        int rc = -5;
+        uint32_t crc = 0;
+        if (complete) {
+            char file[32], actual[64];
+            snprintf(file, sizeof(file), "\\DATA\\SEN%u%u.BIN", ch, ch+1);
+            crc = s5rv_crc32(g_frame_pool, BYTES);
+            int fd = kern_broker_file_open(file, LANTERN_FMODE_WRITE, actual, sizeof(actual));
+            if (fd > 0) {
+                size_t written = 0;
+                rc = kern_broker_file_write_fd_chunk(fd, g_frame_pool, BYTES, 1048576, &written);
+                if (kern_broker_file_close(fd) || written != BYTES) rc = -5;
+            }
+        }
+        res.elapsed_ms += att.elapsed_ms;
+        if (!rc) {
+            ++saved;
+            res.source = 2;
+            res.captured |= valid;
+            res.non_sentinel_bytes = att.non_sentinel;
+            res.crc32 = crc;
+        }
+        pos += (size_t)snprintf(g_export_buf+pos, 256,
+            "PAIR=%u%u PWF=%x,%x BRESP=%x,%x MS=%u NON_A5=%u FLAT=%u BLANK=%u VALID=%u CRC32=%08x WRITE_RC=%d\n",
+            ch, ch+1, att.intflg0, att.intflg1, att.bresp0, att.bresp1, att.elapsed_ms,
+            att.non_sentinel, flat, blank, (unsigned)valid, crc, rc);
+    }
+    int rc = kern_broker_file_write("\\DATA\\SENPAIRS.TXT", g_export_buf, pos, res.out_path, sizeof(res.out_path));
+    snprintf(res.detail, sizeof(res.detail), rc ? "ERR SENPAIRS.TXT write" :
+             "SENPAIRS.TXT  %u/4 pairs saved", saved);
+    if (out) *out = res;
+    return rc;
 }

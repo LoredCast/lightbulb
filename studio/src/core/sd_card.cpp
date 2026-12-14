@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cstdio>
 #include <fstream>
+#include <iomanip>
+#include <locale>
 #include <map>
 #include <mutex>
 #include <set>
@@ -14,6 +16,7 @@
 
 #include "core/card_io.h"
 #include "core/log.h"
+#include "core/logc3.h"
 #include "core/sha256.h"
 
 namespace lb {
@@ -470,6 +473,97 @@ Status write_file_safely(const fs::path& dst, std::span<const unsigned char> byt
   return replace_with_verified(dst, bytes, sha, backup_name, nullptr, nullptr, nullptr);
 }
 
+Status save_logc3_lut(const fs::path& root) {
+  std::error_code ec;
+  auto* backend = card_backend(root);
+  if (root.empty() || (backend ? !backend->stat(root.generic_string()).dir : !fs::is_directory(root, ec)))
+    return err("Card folder unavailable. Rescan the card.");
+  std::ostringstream cube;
+  cube.imbue(std::locale::classic());
+  cube << "#LUMIXPHOTOSTYLE VLOG\nLUT_3D_SIZE 33\n" << std::fixed << std::setprecision(6);
+  for (int b = 0; b <= 32; ++b)
+    for (int g = 0; g <= 32; ++g)
+      for (int r = 0; r <= 32; ++r) {
+        auto v = logc3::from_vlog({r / 32., g / 32., b / 32.});
+        cube << v[0] << ' ' << v[1] << ' ' << v[2] << '\n';
+      }
+  auto text = cube.str();
+  auto bytes = std::span(reinterpret_cast<const unsigned char*>(text.data()), text.size());
+  const auto path = root / "VLOGC3.cube";
+  const auto sha = Sha256::hex_of(bytes);
+  // A photographer may already have a different file under this name.
+  if (backend ? backend->stat(path.generic_string()).exists : fs::exists(path, ec)) {
+    if (backend) {
+      auto old = backend->read(path.generic_string(), bytes.size() + 1);
+      if (old && Sha256::hex_of(*old) == sha) return {};
+    } else if (verify_on_card(path, sha, bytes.size())) return {};
+    return err("VLOGC3.cube already exists with different contents. Rename it before saving.");
+  }
+  if (ec) return err("Cannot check VLOGC3.cube on this card.");
+  const auto tmp = root / "VLOGC3.NEW";
+  if ((backend ? backend->stat(tmp.generic_string()).exists : fs::exists(tmp, ec)) || ec)
+    return err("Cannot safely create VLOGC3.NEW on this card.");
+  return replace_with_verified(path, bytes, sha, "VLOGC3.BAK", nullptr, nullptr, nullptr);
+}
+
+// Look at names in one DCF directory once per desktop install. Never
+// open camera media or scan DCIM in the card discovery loop. The camera
+// treats this as an editable suggestion and refuses existing files.
+static void suggest_movie_name(const fs::path& root) {
+  std::error_code ec;
+  const auto dcim = root / "DCIM";
+  auto safe = [](const std::string& s) {
+    return s.size() == 8 && s.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == std::string::npos;
+  };
+  auto digits = [](std::string_view s) { return s.find_first_not_of("0123456789") == std::string_view::npos; };
+  std::string dir;
+  for (fs::directory_iterator i(dcim, ec), end; !ec && i != end; i.increment(ec)) {
+    auto name = i->path().filename().string();
+    if (name > dir && safe(name) && digits(name.substr(0,3)) && i->is_directory(ec) && !i->is_symlink(ec))
+      dir = name;
+  }
+  if (ec || dir.empty()) return;
+  std::string last, ext, number;
+  for (fs::directory_iterator i(dcim / dir, ec), end; !ec && i != end; i.increment(ec)) {
+    auto name = i->path().filename().string();
+    if (name.size() != 12 || name[8] != '.' || !safe(name.substr(0,8)) || !digits(name.substr(4,4))) continue;
+    auto suffix = name.substr(8);
+    if (suffix == ".MOV" || suffix == ".MP4") {
+      if (last.empty() || name.substr(4,4) > last.substr(4,4)) {
+        last = name.substr(0,8);
+        ext = suffix;
+      }
+    } else if (suffix != ".JPG" && suffix != ".RW2" && suffix != ".mdt" && suffix != ".MDT") continue;
+    number = std::max(number, name.substr(4,4));
+  }
+  if (ec || last.empty() || number == "9999") return;
+  for (int i=3; i>=0; --i) {
+    if (number[i] != '9') { ++number[i]; break; }
+    number[i] = '0';
+  }
+  const auto folder = root / "DATA";
+  if (!fs::is_directory(folder,ec) || fs::is_symlink(folder,ec) || ec) return;
+  const auto path = folder / "MOVNEXT.TXT";
+  const std::string marker = "\nLB-MOVIE-1\n";
+  const std::string hint = dir + "/" + last.substr(0,4) + number + ext + marker;
+  if (fs::exists(path,ec)) {
+    if (fs::is_symlink(path,ec) || fs::file_size(path,ec) != hint.size() || ec) return;
+    auto old = slurp(path);
+    if (!old || old->size()!=hint.size() || std::string(old->begin()+21,old->end())!=marker ||
+        std::equal(old->begin(),old->end(),hint.begin())) return;
+  }
+  if (ec || fs::exists(folder / "MOVNEXT.NEW",ec) || ec) return;
+  const auto backup = folder / "MOVNEXT.BAK";
+  if (fs::exists(backup,ec)) {
+    if (fs::is_symlink(backup,ec) || fs::file_size(backup,ec) != hint.size() || ec) return;
+    auto old = slurp(backup);
+    if (!old || old->size()!=hint.size() || std::string(old->begin()+21,old->end())!=marker) return;
+  }
+  if (ec) return;
+  std::vector<unsigned char> data(hint.begin(),hint.end());
+  (void)replace_with_verified(path, data, Sha256::hex_of(data), "MOVNEXT.BAK", nullptr, nullptr, nullptr);
+}
+
 Result<DeployReport> deploy_bulb(const fs::path& src, const fs::path& sd_root, const Progress& progress) {
   std::error_code ec;
   auto* be = card_backend(sd_root);
@@ -488,6 +582,10 @@ Result<DeployReport> deploy_bulb(const fs::path& src, const fs::path& sd_root, c
   rep.sha256 = sha;
   auto s = replace_with_verified(rep.dst, *bytes, sha, "BULB.BAK", progress, &rep.replaced_existing, &rep.backup);
   if (!s) return err(s.error());
+  if (!be) {
+    try { suggest_movie_name(sd_root); }
+    catch (const fs::filesystem_error&) { /* Optional, can also edit on camera. */ }
+  }
   if (progress) progress("Done", 1.0f);
   return rep;
 }

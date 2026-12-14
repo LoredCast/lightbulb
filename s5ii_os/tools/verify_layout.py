@@ -28,6 +28,8 @@ BIN_PATH = BUILD / "BULB.TXT"
 LOADER_PATH = BUILD / "lantern_loader_payload.bin"
 BTN_STUB_PATH = BUILD / "lantern_btn_boot_stub.bin"
 BTN_STUB_OBJ = BUILD / "btn_boot_stub.o"
+WARM_STUB_PATH = BUILD / "lantern_warm_boot_stub.bin"
+WARM_STUB_OBJ = BUILD / "warm_boot_stub.o"
 WAD_PATH = REPO_ROOT / "doom" / "freedoom1.wad"
 GOLDEN_DOOM_PATH = REPO_ROOT / "doom" / "s5ii_doom" / "build" / "DOOM.TXT"
 GOLDEN_DOOM_SHA256 = "fdbea99df64e5808770f684092b83435f2f5b6d7cf2d50637b5720dd99765d04"
@@ -63,6 +65,7 @@ def check_regions(d: dict[str, int]) -> list[str]:
         ("IPC_REGION",   d["LANTERN_IPC_CACHED"],        d["LANTERN_IPC_SIZE"]),
         ("DISP_BACKBUF", d["LANTERN_DISP_BACKBUF_BASE"], d["LANTERN_DISP_BACKBUF_SIZE"]),
         ("FRAME_POOL",   d["LANTERN_FRAME_POOL_BASE"],   d["LANTERN_FRAME_POOL_SIZE"]),
+        ("DISP_SCANOUT", d["LANTERN_DISP_SCAN_BASE"],    d["LANTERN_DISP_SCAN_SIZE"]),
     ]
 
     print("Memory Layout Audit (proven idle ring 0x1_C27E_0000 .. 0x1_CDBE_0000):")
@@ -117,6 +120,24 @@ def check_elf_and_bins(d: dict[str, int]) -> list[str]:
                 ins = ln.split("\t", 2)[-1]
                 if fp_p.search(ins) or lse_p.search(ins):
                     errs.append(f"Unsupported insn in btn_boot_stub.o: {ln.strip()}")
+                    break
+
+    if WARM_STUB_PATH.exists():
+        wsz = WARM_STUB_PATH.stat().st_size
+        if wsz > 1488:
+            errs.append(f"Warm-boot stub {wsz} B > 1488 B")
+        else:
+            print(f"  PASS: Volatile warm-resume stub size = {wsz} B (cap 1488 B)")
+        if WARM_STUB_OBJ.exists():
+            wdis = subprocess.check_output(["llvm-objdump", "-d", str(WARM_STUB_OBJ)], text=True)
+            fp_p = re.compile(r"\b(fadd|fsub|fmul|fdiv|fmov|fcvt|scvtf|ucvtf|fcmp|ld1|st1|dup|ushl|addv)\b|\b[vqdsh][0-9]+\b")
+            lse_p = re.compile(r"\b(ldadd|ldclr|ldeor|ldset|swp|cas)[abhl]*\b")
+            for ln in wdis.splitlines():
+                if "\t" not in ln:
+                    continue
+                ins = ln.split("\t", 2)[-1]
+                if fp_p.search(ins) or lse_p.search(ins):
+                    errs.append(f"Unsupported insn in warm_boot_stub.o: {ln.strip()}")
                     break
 
     # Check undefined symbols

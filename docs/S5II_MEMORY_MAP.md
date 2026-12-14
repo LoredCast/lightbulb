@@ -108,7 +108,7 @@ In Service Mode (`04DA:2370`), the Linux video recorder is inactive and the enti
 | `0x1_C8C0_F100 .. 0x1_C8C0_F1FF` | `0x4_C8C0_F100 .. 0x4_C8C0_F1FF` | 256 B | `s5ii_keyring_t` (USB keyboard + clean-exit mailbox) | Host writes via **`op 0x76`** (`0x1_C8C0_F100`); target reads/writes via `0x4_` |
 | `0x1_C8C1_0000 .. 0x1_CDBE_0000` | `0x4_C8C1_0000 .. 0x4_CDBE_0000` | ~79.9 MiB | Unallocated high-ring headroom | Empirical; test before relying on addresses above `0x1_C8C1_0000` |
 
-Lightbulb OS uses this headroom (see `s5ii_os/include/lantern_mem.h`): display back buffer `0x1_C8C5_0000`, RAW frame pool `0x1_C8D6_0000 .. 0x1_CD96_0000`, and the private GR0 scanout buffer of the own-GR0 experiment `0x1_CD96_0000 .. 0x1_CDA9_0000` (one stock-sized Port-2 buffer).
+Lightbulb OS uses this headroom (see `s5ii_os/include/lantern_mem.h`): display back buffer `0x1_C8C5_0000`, RAW frame pool `0x1_C8D6_0000 .. 0x1_CD46_0000` (71 MiB), and private scanout memory `0x1_CD46_0000 .. 0x1_CDBE_0000` (7.5 MiB): the stable display's three 960x640 ARGB8888 buffers for display plane 0x15, or the own-GR0 experiment's one stock-sized Port-2 buffer (never both).
 
 ### Why Earlier Notes Mentioned a "~28 MiB Ring Limit" (`proven` resolution)
 

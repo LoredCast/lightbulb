@@ -53,10 +53,22 @@ typedef enum {
     S5RV_REC_COUNT  = 2,
 } s5rv_rec_mode_t;
 
+typedef enum {
+    S5RV_TAP_SRO0_BIN = 0, /* Current binned/scaled tap: SRO0_P2M0/1 -> SRO0_PWCH0/1 (2984x1992) */
+    S5RV_TAP_SEN_1X1  = 1, /* Full 1x1 readout tap: SEN_P2M0..3 -> SEN_PWCH0..3 (5952x3968 / 1x1) */
+    S5RV_TAP_SEN_3K   = 2, /* 6K->3K oversampled 2x2 Bayer tap from SEN 1x1 (2976x1984, PDAF-free) */
+    S5RV_TAP_COUNT    = 3,
+} s5rv_tap_t;
+
 #define S5RV_FLAG_PAYLOAD_CRC     (1U << 0)
 #define S5RV_FLAG_SPLIT_CONT      (1U << 1)
 #define S5RV_FLAG_AUDIO_CHUNKS    (1U << 2) /* S5AU audio chunks are interleaved with frames */
 #define S5RV_FLAG_DPCM_XBLK       (1U << 3) /* DPCM blocks predict their first pixels from the previous block */
+#define S5RV_FLAG_TAP_SHIFT       4U        /* bits 4..5: 0=legacy, 1=SRO0 binned, 2=SEN 1x1 6K, 3=SEN 6K->3K */
+#define S5RV_FLAG_TAP_MASK        (3U << S5RV_FLAG_TAP_SHIFT)
+#define S5RV_FLAG_TAP_SRO0_BIN    (1U << S5RV_FLAG_TAP_SHIFT)
+#define S5RV_FLAG_TAP_SEN_1X1     (2U << S5RV_FLAG_TAP_SHIFT)
+#define S5RV_FLAG_TAP_SEN_3K      (3U << S5RV_FLAG_TAP_SHIFT)
 /* Upper 16 bits of flags passed to s5rv_codec_encode_rows(): optional S5R2 k_x1000 override */
 #define S5RV_FLAG_S5R2_K_SHIFT    16U
 #define S5RV_FLAG_S5R2_K_MASK     0xFFFF0000U
@@ -154,6 +166,7 @@ static_assert(sizeof(s5rv_audio_hdr_t) == 32, "s5rv_audio_hdr_t must be 32 B");
 #endif
 
 /* Pure-integer CRC-32/ISO-HDLC (zlib polynomial 0xEDB88320) */
+uint32_t s5rv_crc32_extend(uint32_t prior, const void *data, size_t len);
 uint32_t s5rv_crc32(const void *data, size_t len);
 
 /* Initialize static 12->8 and 12->9 PWL lookup tables (idempotent, ~0.05 ms) */

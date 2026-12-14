@@ -399,16 +399,16 @@ def _enc_movk64_32(rd: int, imm16: int) -> int:
     return 0xF2C00000 | ((imm16 & 0xFFFF) << 5) | (rd & 31)
 
 
-def _utf16_diff(va: int, stock_str: str, new_str: str) -> List[Dict[str, Any]]:
-    if len(new_str) > len(stock_str):
-        raise ValueError(f"Label too long: {new_str!r} ({len(new_str)}) > {stock_str!r} ({len(stock_str)})")
-    out = []
-    for i in range(len(new_str) + 1):
-        sv = ord(stock_str[i]) if i < len(stock_str) else 0
-        nv = ord(new_str[i]) if i < len(new_str) else 0
-        if sv != nv:
-            out.append({"kind": "dram16", "addr": va + i * 2, "stock": sv, "val": nv})
-    return out
+def _quality_text(va: int, stock: str, width: int, height: int) -> List[Dict[str, Any]]:
+    """FW 3.7 stores these descriptions in 24 UTF-16 code units, including NUL."""
+    from math import gcd
+    d = gcd(width, height)
+    fps = stock.split(",")[1]
+    label = f"{width}x{height}({width // d}:{height // d}),{fps}"
+    if len(label) >= 24 or len(stock) >= 24:
+        raise ValueError(f"Recording quality text exceeds slot: {label!r}")
+    return [{"kind": "dram16", "addr": va + i * 2, "stock": ord(a), "val": ord(b)}
+            for i, (a, b) in enumerate(zip(stock.ljust(24, "\0"), label + "\0")) if a != b]
 
 
 def _rom_u16_array_ops(slot_va: int, values: List[int]) -> List[Dict[str, Any]]:
@@ -679,8 +679,13 @@ FHD_HFR_RC_TABLES = (
 )
 
 
-def _fhd_hfr_rc_ops(w: int, h: int, pipes: int = 2) -> List[Dict[str, Any]]:
-    """Sync the 4 FHD HFR Gaia HEVC rate-control tables (+0x728 pipe count, +0x72C..+0x740 pipe dims)."""
+def _fhd_hfr_rc_ops(w: int, h: int, pipes: int = 2, relax_rc: bool = False) -> List[Dict[str, Any]]:
+    """Sync the 4 FHD HFR Gaia HEVC rate-control tables (+0x728 pipe count, +0x72C..+0x740 pipe dims).
+
+    When relax_rc=True (3-pipe 3K 100/120p), also relax the 119.88/120p VBV/bit ceilings (+0x4CC/+0x4D0
+    from 5M/12M to stock FHD 100p's 50M/70M), disable the HFR scene-clamp block (+0x378..+0x39C), and
+    match stock 4K 60p 3-pipe QP recovery steps (+0x574..+0x590, +0x5C4..+0x5D0) to prevent whip-pan smearing.
+    """
     ops: List[Dict[str, Any]] = []
     if pipes == 3:
         rows6 = _balanced_ctu_rows(h, 6)
@@ -705,10 +710,37 @@ def _fhd_hfr_rc_ops(w: int, h: int, pipes: int = 2) -> List[Dict[str, Any]]:
         for off, stock, val in fields:
             if val != stock:
                 ops.append({"kind": "dram32", "addr": rc + off, "stock": stock, "val": val})
+        if relax_rc:
+            # Match stock 4K 59.94p 3-pipe (0x11DCD3D40) scene-clamp & QP step recovery fields
+            for off, stock, val in (
+                (0x378, 1, 0),
+                (0x37C, 15, 0),
+                (0x380, 75, 100),
+                (0x384, 60, 0),
+                (0x388, 15, 0),
+                (0x38C, 15, 0),
+                (0x390, 1500, 0),
+                (0x394, 450, 0),
+                (0x398, 400, 0),
+                (0x39C, 100, 0),
+                (0x574, 2, 6), (0x578, 2, 6), (0x57C, 2, 6), (0x580, 2, 6),
+                (0x584, 0xFFFFFFFF, 0xFFFFFFFD), (0x588, 0xFFFFFFFF, 0xFFFFFFFD),
+                (0x58C, 0xFFFFFFFF, 0xFFFFFFFD), (0x590, 0xFFFFFFFF, 0xFFFFFFFD),
+                (0x5C4, 14, 23), (0x5C8, 14, 23), (0x5CC, 14, 23), (0x5D0, 14, 23),
+            ):
+                ops.append({"kind": "dram32", "addr": rc + off, "stock": stock, "val": val})
+            # 119.88p (0x11DCA6ADC) & 120.00p (0x11DCA8F58) ship with 5M/12M & 5M/10M ceilings;
+            # raise both to stock FHD 100.00p's verified 50M/70M ceilings.
+            if rc == 0x11DCA6ADC:
+                ops.append({"kind": "dram32", "addr": rc + 0x4CC, "stock": 5_000_000, "val": 50_000_000})
+                ops.append({"kind": "dram32", "addr": rc + 0x4D0, "stock": 12_000_000, "val": 70_000_000})
+            elif rc == 0x11DCA8F58:
+                ops.append({"kind": "dram32", "addr": rc + 0x4CC, "stock": 5_000_000, "val": 50_000_000})
+                ops.append({"kind": "dram32", "addr": rc + 0x4D0, "stock": 10_000_000, "val": 70_000_000})
     return ops
 
 
-def _fhd_hfr_3pipe_ops(w: int, h: int) -> List[Dict[str, Any]]:
+def _fhd_hfr_3pipe_ops(w: int, h: int, relax_rc: bool = True) -> List[Dict[str, Any]]:
     """Full HD 100/120p encoding over 3 pipes instead of 2, laid out like 4K 59.94p 3-sl.
 
     Descriptor: +0x00 400 -> 600, +0x3C slices 2 -> 3, then per slice its macroblock rows and first
@@ -718,9 +750,11 @@ def _fhd_hfr_3pipe_ops(w: int, h: int) -> List[Dict[str, Any]]:
     mb_w, mb_h = w >> 4, (h + 15) >> 4
     s = mb_h // 3
     ops: List[Dict[str, Any]] = []
-    for d, _sl, _hs, _co in FHD_HFR_WIRED_DESCS:
+    for d, _sl, hs, _co in FHD_HFR_WIRED_DESCS:
         ops += [
             {"kind": "dram32", "addr": d + 0x00, "stock": 0x190, "val": 0x258},
+            # Raise HEVC Level 5.1 (51, 160M High-Tier cap) -> Level 5.2 (52, 240M, stock 4K 60p 3-pipe)
+            {"kind": "dram32", "addr": d + 0x18, "stock": 51, "val": 52},
             {"kind": "dram32", "addr": d + 0x3C, "val": 3},
             {"kind": "dram32", "addr": d + 0x40, "val": s},
             {"kind": "dram32", "addr": d + 0x48, "val": s},
@@ -728,6 +762,9 @@ def _fhd_hfr_3pipe_ops(w: int, h: int) -> List[Dict[str, Any]]:
             {"kind": "dram32", "addr": d + 0x50, "val": mb_h - 2 * s},
             {"kind": "dram32", "addr": d + 0x54, "val": 2 * mb_w * s},
         ]
+        # Switch master-mode encoder buffer struct (+16) from 2-pipe FHD 120p (43M/1K/8M/6M)
+        # to stock 3-pipe 4K 60p 200M (0x11DC22208: 70M/64K/19M/22M) so Pipe 2 never overruns.
+        ops += _ptr64_ops(hs + 16, 0x11DC22208)
     for entry in (TILE_FHD_1T_4RB_ENTRY, TILE_FHD_1T_4RD_ENTRY):
         ops += _tile1_3sl_ops(entry, TILE_FHD_1T_2SL_RECTS, TILE_FHD_1T_WH, w, h, ROM_SLOT_FHD_ROWS4)
         ops += _ptr64_ops(entry + 0x28, SLICES_3X2_VA)
@@ -735,7 +772,7 @@ def _fhd_hfr_3pipe_ops(w: int, h: int) -> List[Dict[str, Any]]:
         {"kind": "dram32", "addr": TILE_FHD_1T_2SL_RECTS + 0x30, "val": 2},  # slice 1 has one below
         {"kind": "dram32", "addr": TILE_FHD_1T_2SL_RECTS + 0x5C, "val": 2},  # slice 2 has one above
     ]
-    ops += _fhd_hfr_rc_ops(w, h, pipes=3)
+    ops += _fhd_hfr_rc_ops(w, h, pipes=3, relax_rc=relax_rc)
     return ops
 
 
@@ -893,7 +930,7 @@ def _dedup_ops(ops: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def _xpan48_ops(
     br: Optional[int], crop_uhd: Tuple[int, int], crop_c4k: Tuple[int, int], h_uhd: int, h_c4k: int,
-    lv_h: int, asp_uhd: Tuple[int, int], asp_c4k: Tuple[int, int], tag: str = "XPAN",
+    lv_h: int, asp_uhd: Tuple[int, int], asp_c4k: Tuple[int, int],
 ) -> List[Dict[str, Any]]:
     """6K XPan 48p: the 6064x2360 readout recorded as 3840 x h_uhd and 4096 x h_c4k.
 
@@ -931,13 +968,13 @@ def _xpan48_ops(
         *_tile1_2sl_ops(TILE_4K_1T_8R_ENTRY, TILE_4K_1T_8R_RECTS, TILE_4K_1T_WH, w4k, h_uhd, ROM_SLOT_4K_ROWS8),
         *_tile1_1sl_ops(TILE_4K_1T_4R_ENTRY, TILE_4K_1T_4R_RECTS, TILE_4K_1T_WH, w4k, h_uhd, 4, ROM_SLOT_4K_ROWS4),
         _full_badge_op(),
-        *_utf16_diff(0x11F2007A0, "4096x2160(17:9),48.00p", f"FF 4096x{h_c4k} {tag} 48p"),
-        *_utf16_diff(0x11F200830, "3840x2160(16:9),48.00p", f"FF 3840x{h_uhd} {tag} 48p"),
+        *_quality_text(0x11F2007A0, "4096x2160(17:9),48.00p", 4096, h_c4k),
+        *_quality_text(0x11F200830, "3840x2160(16:9),48.00p", 3840, h_uhd),
     ])
 
 
 def _xpan60_ops(
-    br: Optional[int], crop: Tuple[int, int], h: int, lv_h: int, asp: Tuple[int, int], tag: str = "XPAN",
+    br: Optional[int], crop: Tuple[int, int], h: int, lv_h: int, asp: Tuple[int, int],
 ) -> List[Dict[str, Any]]:
     """6K XPan 59.94p and 50p: the 6064x2360 readout recorded as 3840 x h."""
     return _dedup_ops([
@@ -959,8 +996,8 @@ def _xpan60_ops(
         *_tile1_3sl_ops(TILE_4K_1T_6R_ENTRY, TILE_4K_1T_6R_RECTS, TILE_4K_1T_WH, 3840, h, ROM_SLOT_4K_ROWS6),
         *_tile1_1sl_ops(TILE_4K_1T_4R_ENTRY, TILE_4K_1T_4R_RECTS, TILE_4K_1T_WH, 3840, h, 4, ROM_SLOT_4K_ROWS4),
         _full_badge_op(),
-        *_utf16_diff(0x11F2004A0, "3840x2160(16:9),59.94p", f"FF 3840x{h} {tag} 60p"),
-        *_utf16_diff(0x11F200560, "3840x2160(16:9),50.00p", f"FF 3840x{h} {tag} 50p"),
+        *_quality_text(0x11F2004A0, "3840x2160(16:9),59.94p", 3840, h),
+        *_quality_text(0x11F200560, "3840x2160(16:9),50.00p", 3840, h),
     ])
 
 
@@ -992,7 +1029,6 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 {"kind": "code32", "addr": 0x11D153D54, "stock": 0x52807E80, "val": _enc_movz_w0(712)},
                 {"kind": "code32", "addr": 0x11D153DAC, "stock": 0x52808700, "val": _enc_movz_w0(712)},
                 _full_badge_op(),
-                *_utf16_diff(0x11F2007A0, "4096x2160(17:9),48.00p", "FF 6K-SW 4K XPAN 48.0p"),
             ]),
         },
         "ff_12bit_48p": {
@@ -1013,7 +1049,6 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                     if br is not None else []
                 ),
                 _full_badge_op(),
-                *_utf16_diff(0x11F200830, "3840x2160(16:9),48.00p", "FF12b 4K 16:9 48.00p"),
             ]),
         },
         "6k_xpan_48p": {
@@ -1064,7 +1099,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 {"kind": "code32", "addr": 0x11D153CB0, "stock": 0x52808700, "val": _enc_movz_w0(744)},
                 {"kind": "code32", "addr": 0x11D2AEA2C, "stock": 0x5282E000, "val": _enc_movz_w0(5952)},
                 {"kind": "code32", "addr": 0x11D2AEA34, "stock": 0x52819E00, "val": _enc_movz_w0(2304)},
-                *_utf16_diff(0x11F200A40, "5888x3312(16:9),24.00p", "FF 5952x2304 XPAN 24p"),
+                *_quality_text(0x11F200A40, "5888x3312(16:9),24.00p", 5952, 2304),
             ]),
         },
         "3k_og_48p": {
@@ -1104,7 +1139,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 *_tile1_2sl_ops(TILE_4K_1T_8R_ENTRY, TILE_4K_1T_8R_RECTS, TILE_4K_1T_WH, 2880, 1920, ROM_SLOT_4K_ROWS8),
                 *_tile1_1sl_ops(TILE_4K_1T_4R_ENTRY, TILE_4K_1T_4R_RECTS, TILE_4K_1T_WH, 2880, 1920, 4, ROM_SLOT_4K_ROWS4),
                 _full_badge_op(),
-                *_utf16_diff(0x11F200830, "3840x2160(16:9),48.00p", "FF2x2 2880x1920 OG 48p"),
+                *_quality_text(0x11F200830, "3840x2160(16:9),48.00p", 2880, 1920),
             ]),
         },
         "3k_og_60p": {
@@ -1145,8 +1180,8 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 *_tile1_3sl_ops(TILE_4K_1T_6R_ENTRY, TILE_4K_1T_6R_RECTS, TILE_4K_1T_WH, 2880, 1920, ROM_SLOT_4K_ROWS6),
                 *_tile1_1sl_ops(TILE_4K_1T_4R_ENTRY, TILE_4K_1T_4R_RECTS, TILE_4K_1T_WH, 2880, 1920, 4, ROM_SLOT_4K_ROWS4),
                 _full_badge_op(),
-                *_utf16_diff(0x11F2004A0, "3840x2160(16:9),59.94p", "FF2x2 2880x1920 OG 60p"),
-                *_utf16_diff(0x11F200560, "3840x2160(16:9),50.00p", "FF2x2 2880x1920 OG 50p"),
+                *_quality_text(0x11F2004A0, "3840x2160(16:9),59.94p", 2880, 1920),
+                *_quality_text(0x11F200560, "3840x2160(16:9),50.00p", 2880, 1920),
             ]),
         },
         "3k_og_24p": {
@@ -1168,7 +1203,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 {"kind": "code32", "addr": 0x11CE5A08C, "stock": 0x5281F000, "val": _enc_movz_w0(1920)},
                 {"kind": "code32", "addr": 0x11D153CD4, "stock": 0x5282E800, "val": _enc_movz_w0(2880)},
                 {"kind": "code32", "addr": 0x11D153CDC, "stock": 0x5281F000, "val": _enc_movz_w0(1920)},
-                *_utf16_diff(0x11F200A10, "5952x3968(3:2),24.00p", "FF2x2 2880x1920 OG24p"),
+                *_quality_text(0x11F200A10, "5952x3968(3:2),24.00p", 2880, 1920),
             ]),
         },
         "full_height_48p": {
@@ -1210,8 +1245,8 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 *_tile1_2sl_ops(TILE_33K_1T_8R_ENTRY, TILE_33K_1T_8R_RECTS, TILE_33K_1T_WH, 2560, 1920, ROM_SLOT_33K_ROWS8),
                 *_tile1_1sl_ops(TILE_33K_1T_4R_ENTRY, TILE_33K_1T_4R_RECTS, TILE_33K_1T_WH, 2560, 1920, 4, ROM_SLOT_33K_ROWS4),
                 _full_badge_op(),
-                *_utf16_diff(0x11F2006E0, "3328x2496(4:3),48.00p", "FF-H 2560x1920 4:3 48"),
-                *_utf16_diff(0x11F200920, "3328x2496(4:3),50.00p", "FF-H 2560x1920 4:3 50"),
+                *_quality_text(0x11F2006E0, "3328x2496(4:3),48.00p", 2560, 1920),
+                *_quality_text(0x11F200920, "3328x2496(4:3),50.00p", 2560, 1920),
             ]),
         },
         "3k_scope_hfr": {
@@ -1231,8 +1266,8 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 2880, 1152, sl, hs, co, br)],
                 *_fhd_hfr_rc_ops(2880, 1152, pipes=2),
                 _full_badge_op(),
-                *_utf16_diff(0x11F200860, "1920x1080(16:9),119.88p", "FF2x2 2880x1152 SC120p"),
-                *_utf16_diff(0x11F2009E0, "1920x1080(16:9),100.00p", "FF2x2 2880x1152 SC100p"),
+                *_quality_text(0x11F200860, "1920x1080(16:9),119.88p", 2880, 1152),
+                *_quality_text(0x11F2009E0, "1920x1080(16:9),100.00p", 2880, 1152),
             ]),
         },
         # 3k_scope_hfr spreads 2880x1152 at 119.88p (398 Mpx/s) over 2 encoder pipes, 199 Mpx/s each. The
@@ -1246,7 +1281,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
             "group": "REC MODES",
             "sensor": "drv=0x16 (3032x1186 11-bit 2x2, full width, the only one with 100p and 119.88p timing)",
             "target_slot": "Appended: '2880x1152 SC120p 3P' (0x016F) & '2880x1152 SC100p 3P' (0x00FB)",
-            "desc": "3k_scope_hfr with 3 slices: descriptors, FHD 2-slice tiles (6 rows / 3 slices), and Gaia RC tables (+0x728=3, per-pipe dims)",
+            "desc": "3k_scope_hfr with 3 slices, 200M target, and relaxed Gaia RC ceilings/QP clamps against whip-pan smearing",
             "append_qids": [0x016F, 0x00FB],
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 54 * 4, "stock": 0x10, "val": DRV_FHD_HFR_22},
             "ops": _dedup_ops([
@@ -1254,11 +1289,11 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 *[op for va in (ISP_CROP_GRP1_VAS + ISP_CROP_FF_16_9_VAS) for op in _crop_pair(va, 5760, 2304)],
                 *_lv_aspect_ops(5, 2, c4k_w=5, c4k_h=2, route_xpan=True),
                 *_fhd_scaler_and_tile_ops(2880, 1152, lv_h=768),
-                *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 2880, 1152, sl, hs, co, br)],
-                *_fhd_hfr_3pipe_ops(2880, 1152),
+                *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 2880, 1152, sl, hs, co, br if br is not None else 200)],
+                *_fhd_hfr_3pipe_ops(2880, 1152, relax_rc=True),
                 _full_badge_op(),
-                *_utf16_diff(0x11F200860, "1920x1080(16:9),119.88p", "2880x1152 SC120p 3P"),
-                *_utf16_diff(0x11F2009E0, "1920x1080(16:9),100.00p", "2880x1152 SC100p 3P"),
+                *_quality_text(0x11F200860, "1920x1080(16:9),119.88p", 2880, 1152),
+                *_quality_text(0x11F2009E0, "1920x1080(16:9),100.00p", 2880, 1152),
             ]),
         },
         "3k_ultra_hfr": {
@@ -1278,8 +1313,8 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 2880, 960, sl, hs, co, br)],
                 *_fhd_hfr_rc_ops(2880, 960, pipes=2),
                 _full_badge_op(),
-                *_utf16_diff(0x11F200860, "1920x1080(16:9),119.88p", "FF2x2 2880x960 US120p"),
-                *_utf16_diff(0x11F2009E0, "1920x1080(16:9),100.00p", "FF2x2 2880x960 US100p"),
+                *_quality_text(0x11F200860, "1920x1080(16:9),119.88p", 2880, 960),
+                *_quality_text(0x11F2009E0, "1920x1080(16:9),100.00p", 2880, 960),
             ]),
         },
         "3k_og_hfr": {
@@ -1299,7 +1334,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 2400, 1600, sl, hs, co, br)],
                 *_fhd_hfr_rc_ops(2400, 1600, pipes=2),
                 _full_badge_op(),
-                *_utf16_diff(0x11F2009E0, "1920x1080(16:9),100.00p", "FF2x2 2400x1600 OG100p"),
+                *_quality_text(0x11F2009E0, "1920x1080(16:9),100.00p", 2400, 1600),
             ]),
         },
         "2k_og_60p": {
@@ -1318,8 +1353,8 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 *_fhd_scaler_and_tile_ops(1920, 1280),
                 *[op for d, sl, hs, co in FHD_50_60P_DESCS for op in _desc_dim_ops(d, 1920, 1280, sl, hs, co, br)],
                 _full_badge_op(),
-                *_utf16_diff(0x11F2003B0, "1920x1080(16:9),59.94p", "FF3x3 1920x1280 OG 60p"),
-                *_utf16_diff(0x11F200440, "1920x1080(16:9),50.00p", "FF3x3 1920x1280 OG 50p"),
+                *_quality_text(0x11F2003B0, "1920x1080(16:9),59.94p", 1920, 1280),
+                *_quality_text(0x11F200440, "1920x1080(16:9),50.00p", 1920, 1280),
             ]),
         },
         "2k_og_120p": {
@@ -1340,8 +1375,8 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 1920, 1280, sl, hs, co, br)],
                 *_fhd_hfr_rc_ops(1920, 1280, pipes=2),
                 _full_badge_op(),
-                *_utf16_diff(0x11F200860, "1920x1080(16:9),119.88p", "FF3x3 1920x1280 OG120p"),
-                *_utf16_diff(0x11F2009E0, "1920x1080(16:9),100.00p", "FF3x3 1920x1280 OG100p"),
+                *_quality_text(0x11F200860, "1920x1080(16:9),119.88p", 1920, 1280),
+                *_quality_text(0x11F2009E0, "1920x1080(16:9),100.00p", 1920, 1280),
             ]),
         },
     }
@@ -1361,7 +1396,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
             "desc": "Crop 5536x2304 (4096: 5456x2304), the same shape as the file",
             "append_qids": [0x00B8, 0x0094],
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 30 * 4, "stock": 0x0D, "val": DRV_6K_SCOPE_11B},
-            "ops": _xpan48_ops(br, (5536, 2304), (5456, 2304), 1600, 1728, 800, (12, 5), (64, 27), tag="X2.40"),
+            "ops": _xpan48_ops(br, (5536, 2304), (5456, 2304), 1600, 1728, 800, (12, 5), (64, 27)),
         },
         "6k_xpan240_60p": {
             "id": "lab_6k_xpan240_60p",
@@ -1372,7 +1407,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
             "desc": "Crop 5536x2304, the same shape as the file",
             "append_qids": [0x00B5, 0x00B6],
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 30 * 4, "stock": 0x0D, "val": DRV_6K_SCOPE_11B},
-            "ops": _xpan60_ops(br, (5536, 2304), 1600, 800, (12, 5), tag="X2.40"),
+            "ops": _xpan60_ops(br, (5536, 2304), 1600, 800, (12, 5)),
         },
         "6k_xpan83_48p": {
             "id": "lab_6k_xpan83_48p",
@@ -1479,7 +1514,7 @@ def _addr_allowed(kind: str, addr: int) -> bool:
             (0x11D001AE0, 0x11D001D60),
             (0x11DC20700, 0x11DC22600),  # encoder stream buffer sizes
             (0x11DC22600, 0x11DC40800),
-            (0x11DCA7200, 0x11DCAA540),  # encoder rate-control pipe fields (Full HD 100/120p)
+            (0x11DCA6ADC, 0x11DCAA540),  # encoder rate-control tables (Full HD 100/120p)
             (0x11DCB2EF4, 0x11DCB2FD8),  # 6K Open Gate rate-control pipe fields
             (0x11DCB6954, 0x11DCB6A38),
             (0x11DCBF3F8, 0x11DCBF4DC),

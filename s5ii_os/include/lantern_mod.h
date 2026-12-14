@@ -18,6 +18,7 @@
 #define LANTERN_MOD_CAT_GAME      2U
 #define LANTERN_MOD_CAT_SYSTEM    3U
 #define LANTERN_MOD_CAT_CAMERA    4U
+#define LANTERN_MOD_CAT_STORAGE   6U
 #define LANTERN_MOD_CAT_RAW       5U
 
 typedef enum {
@@ -55,5 +56,6 @@ extern const lantern_module_t g_mod_settings;
 extern const lantern_module_t g_mod_patches;
 extern const lantern_module_t g_mod_raw;
 extern const lantern_module_t g_mod_dprobe;
+extern const lantern_module_t g_mod_ssd;
 
 #endif /* LANTERN_MOD_H */

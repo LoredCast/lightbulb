@@ -15,10 +15,51 @@ There are five tabs:
 | SD card | Pick the card. Install or update `BULB.TXT` and check it, see whether the card is up to date, and eject it safely. You can also rebuild `BULB.TXT` from source. |
 | Camera | Camera status, Start Lightbulb (also a warm start and a check without starting), open modules on the camera (Patches, Workbench, Settings, Doom), go back to recording and keep patches, stop a module, quit. |
 | Patches | All 23 Lightbulb OS patches and 31 extra recording modes, on a Tested and an Experimental page. One button sets all noise reduction and sharpening to off. Apply them to the camera now (until the battery is out) or save them to the SD card (`DATA/BULBCFG.TXT`). The camera's current state is shown next to your choice. Also: a preview of every memory write, Match camera, Load from card, and Restore camera to stock. |
-| RAW | The RAW clips on the card (or any `.BIN`): play them with sound at the recorded rate or 24p, set exposure and white balance with a filmic or V-Log view, check the recording report, and export CinemaDNG for DaVinci Resolve (16, 12 or 10-bit lossless LJ92, or 8-bit LOG codes for LOG clips), one clip, a trimmed range or many at once. On Windows a clip can also be mounted as a virtual CinemaDNG folder without copying (needs WinFsp). |
+| RAW | The RAW clips on the card (or any `.BIN`): play them with sound at the recorded rate or 24p, set exposure and white balance with a filmic, V-Log or LogC3 view, check the recording report, and export CinemaDNG for DaVinci Resolve (16, 12 or 10-bit lossless LJ92, or 8-bit LOG codes for LOG clips), one clip, a trimmed range or many at once. On Windows a clip can also be mounted as a virtual CinemaDNG folder without copying (needs WinFsp). |
 | Diagnostics | The camera's memory log, the SD card logs, the image processing audit, low-level details, and a support file to send. |
 
 Settings apply right away. The accent color starts at 6500 K, plain white (Monochrome, like the camera's menus), and goes from warm orange (1800 K) to light blue (10000 K). Python, USB helper and `BULB.TXT` options are under Developer. Shortcuts: Ctrl+Q quits, Ctrl+1 to Ctrl+5 switch tabs, Ctrl+comma opens Settings, Esc closes a dialog.
+
+### V-Log to LogC3
+
+For a **temporary camera test** on FW 3.7, start on plain V-Log with no
+LUT selected. Open **Settings → LogC3 Style** in Lightbulb and press
+**DISP**. This temporarily replaces Sample LUT3. In the camera choose
+**Photo Style → Real Time LUT → LogC3 LUT** on V-Log at 100%, with the
+second layer off. Reopen the Lightbulb page and press **SET** to check
+for **ISP cache LogC3 LUT at 100%**. Deselect the LUT before using DISP
+to undo the change or exiting Lightbulb. Avoid saving this temporary
+selection as a preset.
+
+For a **saved My Photo Style** slot, leave the session LUT off.
+
+1. In **SD card**, choose the card and click **Save LUT to card**. Studio
+   generates and verifies `VLOGC3.cube` at the card root as a separate
+   operation from the OS update. It preserves a different file of that name.
+2. Eject the card. In the camera's **LUT Library**, import `VLOGC3.cube`
+   and keep the filename. Set a spare **My Photo Style** slot to V-Log
+   with VLOGC3 at 100% opacity and the second layer off. Save the style.
+3. Give the slot a permanent name in the camera, or keep the default name
+   and press **RIGHT** on Lightbulb's **LogC3 Style** page for a session
+   label when exactly one slot qualifies. Select it in Photo Style and
+   check recall after switching away and back.
+
+Both options use a 33³ conversion to LogC3 / ARRI Wide Gamut 3 at EI 800.
+The camera keeps its stock movie tags. Compare a gray card and color chart
+at matched exposure with plain V-Log before assigning this input in post.
+The ISP cache shows which LUT loaded. Recorded output needs hardware
+verification. A separate factory ARRI Photo Style remains unavailable.
+
+In the RAW player press **L** to cycle between LUT, V-Log and LogC3. This
+preview leaves the Bayer file and CinemaDNG exports unchanged.
+
+### Camera and SD patch settings
+
+In Patches, the USB choices and the card have separate controls. **Save to SD card** shows the selected card’s startup settings. **Copy USB choices** stages the USB selections for saving. If the camera has changed the card while you were editing, **Load from card** discards your unsaved edits and reads the latest scanned choices. Saving to the card leaves the current camera session alone.
+
+**Keep patches active after quitting Lightbulb** is the camera’s **On Exit OS** setting. Leave it off for a normal quit that restores stock. **Keep & Exit OS** and **Back to REC** keep patches active for recording on that exit only. If recording modes remain active, power off and remove the battery for five seconds before reconnecting. Start Lightbulb before applying USB patches.
+
+Studio can identify a card and read its settings while the RAW clip list is still loading. Use Eject before removing the card.
 
 Demo mode (in Settings, off at first start) pretends to be a camera and an SD card, so you can try the whole app without hardware. To use a real camera, turn it off and point the app at your `lightbulb` folder.
 

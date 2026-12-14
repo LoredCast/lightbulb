@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "core/result.h"
+#include "core/modes.h"
 
 namespace lb {
 
@@ -20,6 +21,16 @@ struct BulbConfig {
   std::vector<std::string> ignored_lines;   // lines that were not key=int
 };
 
+// Separate from the USB patch selection. Missing choices start at stock.
+struct CardPatchChoices {
+  std::map<std::string, int> patches;
+  ModeSet modes;
+  bool keep_on_exit = false;
+  bool operator==(const CardPatchChoices&) const = default;
+  static CardPatchChoices from(const BulbConfig& cfg);
+  std::map<std::string, long long> values() const;
+};
+
 BulbConfig parse_bulbcfg(const std::string& text);
 std::string render_bulbcfg(const std::map<std::string, long long>& values);
 
@@ -28,6 +39,6 @@ Result<BulbConfig> read_bulbcfg(const std::filesystem::path& sd_root);
 // Merges `updates` into the existing file (other keys are preserved), writes it
 // atomically, keeps the previous file as BULBCFG.BAK and verifies the result.
 Status write_bulbcfg(const std::filesystem::path& sd_root, const std::map<std::string, long long>& updates,
-                     const std::vector<std::string>& remove_keys = {});
+                     const std::vector<std::string>& remove_keys = {}, const BulbConfig* expected = nullptr);
 
 }  // namespace lb

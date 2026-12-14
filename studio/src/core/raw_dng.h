@@ -101,9 +101,11 @@ struct RawClipInfo {
   uint16_t bits_in = 16;
   uint16_t black_level = 512;
   uint8_t cfa_phase = 0;       // 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR
-  uint8_t codec_id = 0;        // 0..8 (AUTO quality clips: the top codec; frames say their own)
+  uint8_t codec_id = 0;        // 0..14 (AUTO quality clips: the top codec; frames say their own)
   uint8_t rec_mode = 0;        // 0=STREAM, 1=BURST
-  uint32_t file_flags = 0;     // S5RV_FLAG_* (bit 3: cross-block DPCM)
+  uint8_t tap_id = 0;          // 0=unknown, 1=SRO0 binned, 2=SEN 1x1 6K, 3=SEN 6K->3K oversampled
+  uint32_t file_flags = 0;     // S5RV_FLAG_* (bit 3: cross-block DPCM; bits 4..5: tap_id)
+  uint32_t ll12_frames = 0;    // frames tagged with S5R2_LL12, including fixed-quality clips
   bool auto_quality = false;   // frames carry their own codec (bits 8..11 of the frame flags)
   uint8_t crop_id = 0;
   uint32_t cntvct_hz = 24000000;
@@ -127,6 +129,8 @@ struct RawClipInfo {
   std::string codec_name;
   std::string cfa_name;
   std::string mode_name;
+  std::string tap_name;        // e.g. "6K -> 3K Oversampled", "3K Binned", "6K Full Readout"
+  std::string tap_short;       // compact badge: "6K->3K", "3K Bin", "6K 1x1"
 };
 
 struct RawFrameEntry {
@@ -215,10 +219,15 @@ Result<RawClipDetail> inspect_s5rv_clip_detailed(const std::filesystem::path& cl
 // part after the last '/' or ':' ("RAW006.BIN"). Plain names pass through unchanged.
 std::string display_file_name(const std::string& raw);
 
-std::vector<RawClipInfo> scan_sd_raw_clips(const std::filesystem::path& sd_root);
+std::vector<RawClipInfo> scan_sd_raw_clips(const std::filesystem::path& sd_root,
+                                           const std::function<bool()>& interrupted = {});
+std::vector<RawClipInfo> scan_raw_clips_in_folder(const std::filesystem::path& folder,
+                                                  const std::function<bool()>& interrupted = {});
 void forget_raw_clip_cache();
 
 inline constexpr uint32_t kS5rvFlagDpcmXblk = 1U << 3;  // file header: DPCM continues across blocks
+inline constexpr uint32_t kS5rvFlagTapShift = 4U;       // bits 4..5: 0=legacy, 1=SRO0 binned, 2=SEN 1x1, 3=SEN 6K->3K
+inline constexpr uint32_t kS5rvFlagTapMask  = 3U << kS5rvFlagTapShift;
 
 // A frame's quantisation curve ("curve key"): the codec id in bits 0..7, for S5RAW2 noise-matched
 // frames the frame's k in milli-sigma in bits 8..23 (AUTO changes it from frame to frame),
@@ -267,7 +276,7 @@ Status write_wav_s16(const std::filesystem::path& path, const int16_t* samples, 
 
 // Fast 2x2 Bayer superpixel demosaic -> RGBA8 preview + 64-bin luma histogram.
 // wb_preset: 0=Daylight (D65), 1=Tungsten (3200K), 2=Auto Gray-World.
-// view_mode: 0=Rec.709 LUT (filmic sRGB), 1=Panasonic V-Log (flat wide-gamut log).
+// view_mode: 0=Rec.709 LUT (filmic sRGB), 1=Panasonic V-Log, 2=LogC3 / AWG3 EI 800.
 // white_level: the decoded clip point (s5rv_white_level), 0 = the sensor's.
 // full_res: one RGB pixel per sensor pixel (bilinear from the 3x3 Bayer neighbourhood) for
 // inspecting focus and noise; same colour, slower (several threads).
@@ -296,6 +305,14 @@ std::pair<float, float> s5m2_tungsten_gains();
 // curve: the frame's curve key (decode_s5rv_payload's curve_out) or a codec id.
 // threads: the four CFA colours can run in parallel (about 25 MB each for a 3K frame).
 void s5rv_deband(uint16_t* pixels, uint32_t curve, uint32_t width, uint32_t height, int threads = 1);
+
+// Unbinned 1x1 SEN readout (Sony IMX410) includes raw on-sensor PDAF pixels on the Blue
+// channel of one row out of every 12 (normally hidden by hardware SRO DPC on 2x2 binned taps).
+// Detects that unique 12-row Blue phase automatically (no-op on SRO/binned or non-PDAF frames)
+// and interpolates only those Blue sites from clean vertical same-color neighbors (y-2, y+2).
+// Returns detected row phase 0..11, or -1 if no PDAF rows were present.
+int s5rv_correct_pdaf_rows(uint16_t* pixels, uint32_t width, uint32_t height,
+                           uint16_t black_level, uint8_t cfa_phase);
 
 // Anti-alias (an export option). The S5 II has no optical low-pass filter and its 2x2 binned
 // readout keeps detail up to the Bayer limit: finer detail folds back as stair-stepped

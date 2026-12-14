@@ -33,8 +33,13 @@ Software and research notes for the **Panasonic Lumix S5 II** (DC-S5M2), firmwar
 | 400+ Mbps All-Intra recording | tested C4K 29.97p |
 | Turn noise reduction and sharpening off | Mostly, though you have to record in high bitrates to really see a difference |
 | Record from the full sensor: 3K Open Gate 60p, 2K Open Gate 120p and more | Works ([list](#extra-recording-modes)), with corrected live view and true-proportion files |
+| 3K CinemaScope 100/120p | Records, but fast motion smears in the file. Not fixed yet, also not with 3 encoder pipes ([why](#full-sensor-modes)) |
 | More All-Intra sizes, higher bitrates, no 5.9K/6K time limit | Not thoroughly tested ([list](#all-patches)) |
-| RAW video recorded in the camera | Works: 12-bit lossless to the SD card, 3K 2.39:1 at 24p ([RAW video](#raw-video)) |
+| RAW video recorded in the camera | Works: 12-bit lossless to the SD card (3K 2.39:1 at 24p) or a USB-C SSD (full 3:2 3K Open Gate at 24p) ([RAW video](#raw-video)) |
+| RAW to a USB-C SSD | Works over USB 3 on a SanDisk Extreme, in takes of up to 10 seconds so far. Experimental ([SSD](#usb-c-ssd)) |
+| Normal movies straight to the SSD (*Direct Movie*) | Works in short tests: four 6K Open Gate takes (3 to 7.5 s, about 200 Mbps) were written only to the SSD and play cleanly. Three earlier tries failed and left unfinished `.mvd`/`.mdt` files on the card |
+| Copy each movie from the card to the SSD (*Movie Mirror*) | Doesn't work yet: the copies were cancelled |
+| Hide the menu with AF-ON and come back (Stable Display) | Works |
 | Stays installed after a battery pull | Later |
 
 More detail: [research notes](research/README.md).
@@ -42,8 +47,11 @@ More detail: [research notes](research/README.md).
 ## Features
 
 Lightbulb OS (on the camera):
-- Menu over the live view, with themes (Monochrome by default), see-through backgrounds and a button to hide it
-- RAW video to the SD card: 12-bit lossless S5RAW 2, with sound, a live view with timecode, histogram and frame lines, and a card speed test
+- Hold **AF-ON for 0.5 seconds** to hide the menu. A yellow dot at the left of live view means Lightbulb is still running. Release and hold again to return. On the first return, Lightbulb tries Stable Display for this session so camera redraws can’t erase the menu. You can turn it off under Settings without changing the saved preference. You can change the shortcut in Settings.
+- New menu look: a clean proportional font, bigger rows and the tabs under the title
+- RAW video to the SD card or a USB-C SSD: 12-bit lossless S5RAW 2, with sound, a live view with timecode, histogram and frame lines, and a card speed test
+- *SSD Recording* on the Home screen: mount and unmount a USB-C SSD, *Direct Movie* (the camera's own MOV/MP4 straight to the SSD), *Movie Mirror* (not working yet), a 3-frame SSD write test
+- *LogC3 Style* in Settings: try a V-Log to LogC3 look on the camera ([how](studio/README.md#v-log-to-logc3))
 - Patches, recording modes and settings saved on the SD card and loaded at start
 - Experimental tab for everything not tested yet
 - Live view of the sensor mode and image processing
@@ -54,8 +62,8 @@ Lightbulb OS (on the camera):
 | Noise reduction patches | Recording modes |
 |---|---|
 | ![Camera Patches, NR tab](s5ii_os/docs/screenshots/patches_nr.png) | ![Camera Patches, MODES tab](s5ii_os/docs/screenshots/patches_modes.png) |
-| **Settings** | **Tools** |
-| ![Settings](s5ii_os/docs/screenshots/settings.png) | ![Tools tab](s5ii_os/docs/screenshots/tools.png) |
+| **Settings** | **SSD Recording** |
+| ![Settings](s5ii_os/docs/screenshots/settings.png) | ![SSD Recording menu](s5ii_os/docs/screenshots/ssd.png) |
 
 Lightbulb Studio (Linux, Windows, Android):
 - Installs Lightbulb on an SD card and checks it
@@ -76,23 +84,44 @@ Lightbulb Studio (Linux, Windows, Android):
 |---|---|
 | ![RAW live view on the camera](s5ii_os/docs/screenshots/raw_live.jpg) | ![RAW VIDEO menu on the camera](s5ii_os/docs/screenshots/raw_menu.png) |
 
-*RAW VIDEO* on the camera records the sensor's Bayer data to the SD card as `DATA/RAWnnn.BIN`, with a `.TXT` report and a `.LOG` next to it. The format is S5RAW 2 ([spec](s5ii_os/docs/raw/S5RAW2_SPECS.md)): 12-bit, every frame on its own, checked with a checksum. Studio's RAW tab plays the clips and exports CinemaDNG.
+*Direct RAW Video* on the camera records the sensor's Bayer data to the SD card as `DATA/RAWnnn.BIN`, or to a USB-C SSD as `RAWnnn.BIN` in its root, with a `.TXT` report and a `.LOG` on the card. The format is S5RAW 2 ([spec](s5ii_os/docs/raw/S5RAW2_SPECS.md)): 12-bit, every frame on its own, checked with a checksum. Studio's RAW tab plays the clips and exports CinemaDNG.
 
 | Codec | What it keeps | When to use it |
 |---|---|---|
-| 12-bit lossless AUTO (default) | Every bit. Frames the card can't keep up with are stored as HQ instead, and the report counts them | Almost always |
+| 12-bit AUTO (default) | Starts in LL12 and can switch to lossy HQ. Studio shows the number of LL12 frames out of the total | When continuity matters more than exact 12-bit values |
 | 12-bit lossless | Every bit, never less. If the card falls behind, frames are dropped | Short takes on a fast card |
 | AUTO HQ, AUTO STD | Noise-level compression; steps down when the card falls behind | Long takes, full Open Gate |
 | HQ, STD, CMP, V30 | Fixed compression, from finest (HQ) to smallest (V30) | When the size must be known in advance |
 
-Lossless frames are about 2.7 to 3 bits per pixel, so a 2984×1248 frame is about 1.3 MB.
+LL12 preserves the top 12 bits of each 16-bit tap sample. File size depends on the scene. The 2984×1992 test frame compressed to 1.99 MB. See the [clip checks, readout evidence and LogC3 conversion](research/notes/s5ii_recording_2026-12-12.md).
 
-- **3K 2.39:1** (2984×1248) records steady 23.98p in every codec. Set the camera to 24p: at 30p the recorder can't keep up and skips frames.
+*Sensor Tap* picks how the picture is read: **3K Binned** (2984 px wide, the default and the fastest), **6K → 3K Oversampled** (2976 px from the full 6K readout, sharper, slower to encode) and **6K Full Readout** (5952 px).
+
+On the SD card:
+- **3K 2.39:1** (2984×1248) can approach 23.98p. Check the report for dropped frames, even at 24p.
 - **Full 3:2 Open Gate** (2984×1992) reaches 15 to 22 fps; SD cards write at most about 37 MB/s here.
+- **Oversampled 2.39:1** (2976×1248) reached 23.5 to 23.9 fps with 1 or 2 dropped frames. Oversampled full 3:2 reaches about 11 fps.
 - Run *SD card speed test* once per card. It shows which codecs your card can hold.
 - Clips in the first RAW format (S5RV: LOG and 10-bit lossless) still play and export in Studio; the camera no longer offers those codecs.
 
 ![RAW tab in Lightbulb Studio](studio/docs/screenshots/raw.png)
+
+### USB-C SSD
+
+Experimental. Tested with one drive, a SanDisk Extreme (1 TB), which the camera now runs at USB 3 speed. Connect it, then *Direct RAW Video → USB SSD → Mount* (or *SSD Recording → Mount USB SSD*) and set *Mode* to *Stream (USB SSD)*. Unmount before you unplug. Use an empty or backed-up drive: Lightbulb writes the exFAT file system itself, and a crash or unplug during a take can leave it needing a repair on a computer. The mount report is `DATA/USBSSD.TXT` on the card.
+
+Measured on 2026-12-14, 12-bit, 24p, with sound, takes of 4 to 10 seconds:
+
+| Readout | Size | Result |
+|---|---|---|
+| 3K Binned, full 3:2 Open Gate | 2984×1992 | **24.0 fps, no dropped frames**, lossless (62 to 67 MB/s) and V30 |
+| 6K → 3K Oversampled, 2.39:1 | 2976×1248 | 24.0 fps lossless with 0 or 1 dropped frame in the last two takes; 21 fps in the earlier ones |
+| 6K → 3K Oversampled, 16:9 | 2976×1674 | 13 to 18 fps |
+| 6K Full Readout, 2.39:1 | 5952×2496 | 8 to 10 fps |
+
+Longer takes haven't been measured: a short take can lean on the camera's RAM buffer. The [three-frame SSD test](s5ii_os/docs/raw/USB_SSD_RAW_PIPE.md#camera-test) writes a real clip and checks it on readback. More numbers: [RAW cadence](s5ii_os/docs/raw/RAW_CADENCE.md).
+
+*SSD Recording* also records the camera's own movies to the SSD. *Direct Movie* sends one MOV or MP4 take straight to the SSD instead of the card: arm it, hold AF-ON to go back to the camera, record, then come back and wait for the saved message. Four 6K Open Gate takes worked this way. *Movie Mirror* is meant to copy a take from the card to the SSD after it stops, but in the tests so far every copy was cancelled ([how it should work](s5ii_os/docs/raw/SLOT2_SSD.md)).
 
 ## All patches
 
@@ -137,7 +166,7 @@ settings copies the camera can save to flash ([B24](research/RESEARCH_LOG_B24.md
 
 ## Extra recording modes
 
-Turn them on in Studio, on the camera, or with `s5ii_os/tools/mode_lab.py`.
+Turn them on in Studio, on the camera, or with `s5ii_os/tools/mode_lab.py`. Lightbulb’s Camera Patches rows show the recorded raster and rates. Native recording quality descriptions use the size, aspect and frame rate of the output.
 They add up: each mode you pick is added to the MOV list. Menu texts belong to a size and frame rate, not a codec: a mode that renames "1920x1080, 119.88p" would rename the 4:2:2 entry of that size too, and that entry records a green picture while the mode is on. So while a mode is on, the MOV list shows the mode in place of that 4:2:2 entry. Some modes need the same camera settings with different values and can't be on together, for example 6K XPan 50/60p and 3K Open Gate 50/60p. Switching one on switches the other off, in Studio and in Lightbulb OS. The same goes for three recording patches: CinemaScope 4K 48/60p (2.37:1) with 3K Open Gate 48p and 50/60p and 6K XPan 50/60p, 6K CinemaScope with 6K XPan 24p, and Open Gate Size with 3K Open Gate 24p. The processing patches (noise reduction and sharpening) go with every mode.
 
 ### Full-sensor modes
@@ -156,13 +185,15 @@ They add up: each mode you pick is added to the MOV list. Menu texts belong to a
 | 6K XPan full width 8:3 | 3840×1440, 50/60p | Not tested. 59.94p pixel rate may stop after seconds; try 50p |
 | 6K XPan | 5952×2304, 24p | Not tested |
 | 3K Open Gate | 2880×1920, 24p | Not tested |
-| 3K CinemaScope | 2880×1152, 100/120p | Tested at 120p: about 150 Mbps, clean. Play it with hardware decoding (see below) |
-| 3K CinemaScope, 3 pipes | 2880×1152, 100/120p | Tested at 120p: about 150 Mbps, clean, 3 encoder pipes like 4K 60p |
+| 3K CinemaScope | 2880×1152, 100/120p | Records at 120p, about 150 Mbps, but fast motion smears (see below) |
+| 3K CinemaScope, 3 pipes | 2880×1152, 100/120p | Records at 120p over 3 encoder pipes like 4K 60p, with looser rate control. Fast motion still smears |
 | 3K UltraScope | 2880×960, 100/120p | Not tested |
 | 2K Open Gate | 1920×1280, 50/60p | Not tested |
 | XPan sensor baseline | 4K, 48p | Not tested. For comparison |
 
-**Playing the 100/120p modes on a computer:** 3K at 120p is too much for most computers to decode in software, and a player that falls behind smears the picture until the next keyframe (the file itself is fine). Turn on hardware decoding: in VLC, *Tools → Preferences → Input / Codecs → Hardware-accelerated decoding*, or `mpv --hwdec=auto`.
+**Smearing in 3K CinemaScope 120p:** on fast motion such as a quick pan, the picture smears and only recovers at the next keyframe, and it is in the recorded file. The encoder seems to run out of time per frame at 2880×1152 and 120p. Spreading the picture over 3 encoder pipes and loosening the rate control (the *3 pipes* mode) has not fixed it yet. Slow scenes look clean.
+
+**Playing the 100/120p modes on a computer:** 3K at 120p is too much for most computers to decode in software, and a player that falls behind smears the picture as well. Turn on hardware decoding before judging a clip: in VLC, *Tools → Preferences → Input / Codecs → Hardware-accelerated decoding*, or `mpv --hwdec=auto`.
 
 ### All-Intra (not fully tested)
 10-bit H.264 4:2:2. Every frame is stored whole.
@@ -190,6 +221,10 @@ More detail: [research log B23](research/RESEARCH_LOG_B23.md).
 | The camera program accepts a wide range of addresses and stops halfway at a bad one | Some changes may be made, others not |
 | USB pauses are 1 to 2 ms. Reading was reliable at 8 ms, with retries | More timeouts |
 | Restore skips blocked values without saying so | A value may stay changed |
+| 3K CinemaScope 100/120p smears on fast motion | The smear is in the file, in both the 2-pipe and the 3-pipe mode. Not fixed yet |
+| *Movie Mirror* cancels the copy | The take stays on the card only. Use *Direct Movie* or copy it on a computer |
+| A failed *Direct Movie* take | Leaves an unfinished `.mvd` or `.mdt` file in `DCIM` on the card |
+| The SSD's exFAT can be left marked dirty | Mount still works. Check the drive on a computer now and then, and keep backups |
 
 
 Reconnecting an connecting the camera again solves many timeout quirks.

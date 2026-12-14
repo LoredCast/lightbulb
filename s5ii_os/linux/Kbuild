@@ -1,0 +1,1 @@
+obj-m := lb_sdd1_bridge.o
