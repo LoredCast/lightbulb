@@ -1,4 +1,5 @@
 // Tab 2: start Lightbulb OS on the camera and control it.
+#include <SDL3/SDL.h>
 #include <algorithm>
 #include <cstdio>
 
@@ -80,7 +81,7 @@ void App::tab_start() {
         Hero("Recording modes are active", col::Warn);
         TextWrappedDim("Turn the camera off, remove the battery for 5 seconds, then reconnect and start Lightbulb before applying patches over USB. Your SD settings stay saved.");
       } else Hero("Ready to start");
-      TextWrappedDim("Lumix S5 II, firmware 3.7. Lightbulb OS v1.8 boots from the SD card.");
+      TextWrappedDim("Lumix S5 II, firmware 3.7. Lightbulb OS v1.9 boots from the SD card.");
       if (cam_.os_state == CameraStatus::OsState::Error)
         TextColored(col::Bad, "The last Lightbulb session stopped with an error (%u errors logged). See Diagnostics, Camera log.",
                     cam_.err_count);
@@ -174,7 +175,61 @@ void App::tab_start() {
 void App::tab_diagnostics() {
   float sc = ImGui::GetStyle().FontScaleDpi;
   PageTitle("Diagnostics");
-  TextWrappedDim("Logs and low-level details. The support bundle collects all of it in one file.");
+  TextWrappedDim("Logs and low-level details for troubleshooting.");
+  if (settings_.developer_mode) {
+    VSpace(6);
+    BeginCard("##rtos");
+    if (DisclosureRow("Firmware dump", &dump_open_)) {
+      VSpace(6);
+      const bool live = cam_connected_ && cam_.os_running && !settings_.demo_mode &&
+                        cam_.pre.model == fw::MODEL_EXPECTED && cam_.pre.fw16 == fw::FW_LOW16_EXPECTED;
+      if (dump_mode_ < 0) dump_mode_ = live ? 0 : 2;
+      if (Segmented("##rt_dest", {"Camera SD", "USB file", "Import"}, &dump_mode_, -1)) { dump_result_.clear(); dump_recover_ = false; }
+      VSpace(6);
+      if (dump_mode_ == 2) {
+        TextWrappedDim("Open an existing RTOS dump from any model. Choose a card or archive folder. No camera connection needed.");
+        auto source = dump_source_;
+        if (source.empty() && selected_card()) source = selected_card()->vol.mount;
+        if (!source.empty()) TextSmallWrappedDim("%s", source.string().c_str());
+        if (SecondaryButton("Choose source", {0, 0}, !busy()))
+          folder_picked([](App& a, std::string p) {
+            if (p.empty()) return;
+            a.dump_source_ = p;
+            a.dump_result_.clear();
+            a.dump_recover_ = false;
+          });
+        VSpace(4);
+        SwitchRow("Recover unverified blocks", &dump_recover_);
+        if (dump_recover_) TextSmallWrappedDim("For older dumps only. Flags checksum mismatches and still rejects missing or truncated files.");
+      } else {
+        TextWrappedDim("Live capture requires Lightbulb OS on an S5 II with firmware 3.7. Leave the camera idle at Home.");
+        if (dump_mode_ == 0)
+          TextSmallWrappedDim("Fastest. Saves the RTOS snapshot in DATA on the camera card. Allow 300 MB free.");
+        else
+          TextSmallWrappedDim("Transfers over USB without writing the card. This can take many hours.");
+        TextSmallWrappedDim("Includes running code and data. Excludes flash partitions.");
+      }
+      VSpace(4);
+      TextSmallWrappedDim("Memory may contain private data. Dumps stay out of support bundles.");
+      VSpace(8);
+      bool enabled = !busy() && (dump_mode_ == 2 ? (selected_card() || !dump_source_.empty()) :
+                                 live);
+      const char* why = busy() ? "Busy" : dump_mode_ == 2 ? "Choose a source first" : "Connect a camera running Lightbulb OS";
+      if (PrimaryButton(dump_mode_ == 0 ? "Save to camera SD" : "Choose destination", {0, 0}, enabled, why)) {
+        if (dump_mode_ == 0) start_dump(0, {});
+        else folder_picked([mode = dump_mode_](App& a, std::string p) { a.start_dump(mode, p); });
+      }
+      if (!dump_result_.empty()) TextSmallWrappedDim("%s", dump_result_.c_str());
+      if (!live) {
+        VSpace(6);
+        TextSmallWrappedDim("Stock cameras have no verified live export here. Panasonic provides firmware update files by model.");
+        if (LinkButton("Panasonic firmware downloads"))
+          SDL_OpenURL("https://av.jpn.support.panasonic.com/support/global/cs/dsc/download/index4.html");
+      }
+    }
+    EndCard();
+    VSpace(6);
+  }
   VSpace(6);
   int prev = diag_tab_;
   if (compact_) Segmented("diag", {"Camera", "Card", "ISP", "Details"}, &diag_tab_, -1);
@@ -221,7 +276,8 @@ void App::tab_diagnostics() {
       }
       // Load it once by itself; after a failure, wait for Refresh instead of retrying every frame.
       if (prev != 0) ram_log_tried_ = false;
-      if (!b && !ram_log_loaded_ && !ram_log_tried_) read_ram_log();
+      const bool offline_import = settings_.developer_mode && dump_open_ && dump_mode_ == 2;
+      if (!b && !offline_import && !ram_log_loaded_ && !ram_log_tried_) read_ram_log();
       if (SecondaryButton("Refresh", {0, 0}, !b)) read_ram_log();
       ImGui::SameLine();
       bool copied = Clock::now() - copied_at_ < std::chrono::seconds(2) && copied_what_ == "ramlog";

@@ -62,6 +62,7 @@ Settings Settings::load() {
     s.raw_export_antialias = std::clamp(j.value("raw_export_antialias", 0), 0, 2);
     s.raw_export_folder = j.value("raw_export_folder", std::string("{clip}_CinemaDNG"));
     s.raw_deband = j.value("raw_deband", true);
+    s.developer_mode = j.value("developer_mode", false);
     s.show_stability_testing = j.value("show_stability_testing", false);
   } catch (const std::exception& e) {
     log_warn(std::string("Settings file was unreadable and has been reset: ") + e.what());
@@ -77,6 +78,7 @@ Status Settings::save() const {
          {"raw_export_dng_bits", raw_export_dng_bits}, {"raw_export_dng_lj92", raw_export_dng_lj92}, {"raw_export_iso", raw_export_iso},
          {"raw_export_antialias", raw_export_antialias}, {"raw_export_folder", raw_export_folder},
          {"raw_deband", raw_deband},
+         {"developer_mode", developer_mode},
          {"show_stability_testing", show_stability_testing}};
   std::error_code ec;
   fs::create_directories(file().parent_path(), ec);

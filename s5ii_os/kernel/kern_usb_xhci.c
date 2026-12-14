@@ -269,20 +269,33 @@ static void ring_doorbell(uint32_t slot, uint32_t target)
 }
 
 static bool poll_event(uint32_t want_type, uint64_t want_trb_pa, uint32_t want_slot, uint32_t want_dci,
-                       size_t bulk_bytes, uint32_t timeout_ms, uint32_t *cc_out, uint32_t *rem_out, uint32_t *slot_out)
+                       size_t bulk_bytes, bool sensor_dma, uint32_t timeout_ms, uint32_t *cc_out, uint32_t *rem_out, uint32_t *slot_out)
 {
     uint64_t now      = lantern_cntvct();
     uint64_t deadline = now + (uint64_t)timeout_ms * S5II_TICKS_PER_MS;
-    /* A 31-byte CBW and 13-byte CSW bracket each data transfer. Allow
-     * those handshakes two HS microframes before sleeping a whole tick.
-     * For large data transfers (64 KiB HS or >= 256 KiB SS/SSP where wire
-     * time is >= 1.5 ms), yield immediately to the encoder cores instead of
-     * busy-spinning at priority 119 while DMA completes. */
+    /* A 31-byte CBW (~7 us) and 13-byte CSW (~35-275 us) bracket each data transfer.
+     * LBSSD runs at pri 117 (above pri-118 encoders) so CBWs & doorbells fire in ~7 us.
+     * On USB 3 SS/SSP large bulk transfers (>= 256 KiB, ~1.14 ms on wire), yield 1 tick
+     * immediately so all 3 encoder cores and stock tasks run uninterrupted during DMA
+     * (locking 5K 2.39:1 HW12P, 4K DCI HW12P, 4K 2.39:1 HW12P & 6K->3K at 24.0 fps
+     * with ~488 MB/s sustained SSD throughput and zero CPU starvation). */
+    bool ss_link    = (g_xhci.bulk_out_mps >= 1024U);
     bool short_bulk = bulk_bytes && bulk_bytes <= 31U;
-    bool large_data = (bulk_bytes >= 65536U && g_xhci.bulk_out_mps == 512U) ||
-                      (bulk_bytes >= 262144U);
-    uint64_t first_sleep_at = now + (large_data ? 0ULL : S5II_TICKS_PER_MS / (short_bulk ? 4ULL : 12ULL));
-    uint64_t stall_sleep_at = now + (large_data ? 0ULL : (22ULL * S5II_TICKS_PER_MS) / 10ULL);
+    bool hs_large   = (bulk_bytes >= 65536U && !ss_link);
+    bool ss_large   = (bulk_bytes >= 262144U && ss_link);
+    uint64_t first_sleep_at = now + ((hs_large || ss_large) ? 0ULL :
+                                     ((ss_link && short_bulk) ? (6ULL * S5II_TICKS_PER_MS) / 10ULL :
+                                     ((ss_link && bulk_bytes >= 65536U) ? (4ULL * S5II_TICKS_PER_MS) / 10ULL :
+                                                 S5II_TICKS_PER_MS / (short_bulk ? 4ULL : 12ULL))));
+    uint64_t stall_sleep_at = now + (hs_large ? 0ULL :
+                                     (ss_large ? (16ULL * S5II_TICKS_PER_MS) / 10ULL :
+                                     ((ss_link && short_bulk) ? (6ULL * S5II_TICKS_PER_MS) / 10ULL :
+                                                 (12ULL * S5II_TICKS_PER_MS) / 10ULL)));
+    /* The native sensor path has no encoder threads. On this path only,
+     * allow a 1 MiB transfer (~1.18 ms on the tested drive) to complete
+     * within a tick pair. Keep yielding on a delayed or stalled drive. */
+    if (sensor_dma && ss_large)
+        first_sleep_at = stall_sleep_at = now + 1600ULL * S5II_TICKS_PER_US;
     bool     did_first_sleep = false;
     while (lantern_cntvct() < deadline) {
         volatile xhci_trb_t *ev = &g_xhci.ev_trbs[g_xhci.ev_deq];
@@ -336,7 +349,7 @@ static int run_cmd(uint64_t param, uint32_t status, uint32_t ctrl_no_cycle,
     uint64_t trb_pa = ring_push(&g_xhci.cmd, param, status, ctrl_no_cycle);
     ring_doorbell(0U, 0U);
     uint32_t cc = 0U, slot = 0U;
-    if (!poll_event(XHCI_TRB_CMD_COMP_EV, trb_pa, 0U, 0U, 0, 1000U, &cc, NULL, &slot))
+    if (!poll_event(XHCI_TRB_CMD_COMP_EV, trb_pa, 0U, 0U, 0, false, 1000U, &cc, NULL, &slot))
         return -110;
     if (slot_out) *slot_out = slot;
     if (cc_out)   *cc_out   = cc;
@@ -617,7 +630,7 @@ int kern_xhci_control_xfer(uint8_t bmReqType, uint8_t bReq, uint16_t wVal, uint1
     ring_doorbell(g_xhci.slot_id, 1U); /* DCI 1 = EP0 */
 
     uint32_t cc = 0U;
-    if (!poll_event(XHCI_TRB_TRANSFER_EV, stat_pa, g_xhci.slot_id, 1U, 0, 1500U, &cc, NULL, NULL))
+    if (!poll_event(XHCI_TRB_TRANSFER_EV, stat_pa, g_xhci.slot_id, 1U, 0, false, 1500U, &cc, NULL, NULL))
         return -110;
     if (cc != XHCI_CC_SUCCESS && cc != XHCI_CC_SHORT_PKT)
         return -5;
@@ -676,6 +689,9 @@ int kern_xhci_bulk_xfer(bool dir_in, void *buf, size_t len, size_t *actual_out, 
     uint32_t    mps = dir_in ? g_xhci.bulk_in_mps : g_xhci.bulk_out_mps;
     if (dci == 0U || mps == 0U) return -19;
 
+    const uintptr_t sensor_base = LANTERN_FRAME_POOL_BASE + LANTERN_UNCACHED_DELTA;
+    const bool sensor_dma = !dir_in && in_phys && bva >= sensor_base &&
+                            bva + len <= sensor_base + LANTERN_FRAME_POOL_SIZE;
     bool cache_ops = false;
     uint64_t pa = buf_to_dma_pa(buf, &cache_ops);
     if (cache_ops) {
@@ -715,7 +731,7 @@ int kern_xhci_bulk_xfer(bool dir_in, void *buf, size_t len, size_t *actual_out, 
         ring_doorbell(g_xhci.slot_id, dci);
 
         uint32_t cc = 0U, xfer_rem = 0U;
-        if (!poll_event(XHCI_TRB_TRANSFER_EV, 0ULL, g_xhci.slot_id, dci, chunk,
+        if (!poll_event(XHCI_TRB_TRANSFER_EV, 0ULL, g_xhci.slot_id, dci, chunk, sensor_dma,
                         timeout_ms ? timeout_ms : 5000U, &cc, &xfer_rem, NULL)) {
             return -110;
         }
@@ -770,42 +786,58 @@ static bool parse_msc_config(const uint8_t *cfg, size_t len, lb_usb_dev_info_t *
     info->config_val = cfg[5];
     bool in_msc = false;
     uint8_t cur_if = 0U;
+    uint8_t last_bulk_dir = 0U; /* 1=IN, 2=OUT */
     size_t pos = 0U;
     while (pos + 2U <= len) {
         uint8_t blen  = cfg[pos];
         uint8_t btype = cfg[pos + 1U];
         if (blen < 2U || pos + blen > len) break;
         if (btype == 4U && blen >= 9U) {
+            /* If we already found a complete MSC BOT interface, stop before another interface overwrites it */
+            if (in_msc && info->bulk_in_ep && info->bulk_out_ep) return true;
             /* Interface Descriptor: Mass Storage (0x08), SCSI Transparent (0x06), BOT (0x50) */
             in_msc = (cfg[pos + 5U] == 0x08U && cfg[pos + 6U] == 0x06U && cfg[pos + 7U] == 0x50U);
             cur_if = cfg[pos + 2U];
+            last_bulk_dir = 0U;
             if (in_msc) {
-                info->iface_num    = cur_if;
-                info->bulk_in_ep   = 0U;
-                info->bulk_out_ep  = 0U;
-                info->bulk_in_mps  = 0U;
-                info->bulk_out_mps = 0U;
+                info->iface_num      = cur_if;
+                info->bulk_in_ep     = 0U;
+                info->bulk_out_ep    = 0U;
+                info->bulk_in_mps    = 0U;
+                info->bulk_out_mps   = 0U;
+                info->bulk_in_burst  = 0U;
+                info->bulk_out_burst = 0U;
             }
         } else if (in_msc && btype == 5U && blen >= 7U) {
             /* Endpoint Descriptor: Bulk (attr & 3 == 2) */
             uint8_t ep_addr = cfg[pos + 2U];
             uint8_t bm_attr = cfg[pos + 3U];
             uint16_t mps    = (uint16_t)cfg[pos + 4U] | ((uint16_t)cfg[pos + 5U] << 8);
+            last_bulk_dir = 0U;
             if ((bm_attr & 3U) == 2U && (ep_addr & 0x0FU) != 0U) {
                 if (ep_addr & 0x80U) {
                     if (!info->bulk_in_ep) {
                         info->bulk_in_ep  = ep_addr & 0x0FU;
                         info->bulk_in_mps = mps ? mps : 512U;
+                        last_bulk_dir     = 1U;
                     }
                 } else {
                     if (!info->bulk_out_ep) {
                         info->bulk_out_ep  = ep_addr & 0x0FU;
                         info->bulk_out_mps = mps ? mps : 512U;
+                        last_bulk_dir      = 2U;
                     }
                 }
             }
+        } else if (in_msc && btype == 0x30U && blen >= 6U && last_bulk_dir != 0U) {
+            /* USB 3.0 SuperSpeed Endpoint Companion Descriptor (USB 3.2 §9.6.7):
+             * bMaxBurst (byte +2) is 0..15 (1..16 packets per burst). */
+            uint8_t burst = cfg[pos + 2U];
+            if (burst > 15U) burst = 15U;
+            if (last_bulk_dir == 1U) info->bulk_in_burst  = burst;
+            else                     info->bulk_out_burst = burst;
+            last_bulk_dir = 0U;
         }
-        if (info->bulk_in_ep && info->bulk_out_ep) return true;
         pos += blen;
     }
     return (info->bulk_in_ep && info->bulk_out_ep);
@@ -1167,12 +1199,15 @@ int kern_xhci_start_and_enum(lb_usb_dev_info_t *info, char *err, size_t err_cap)
     slot[0] = ((uint32_t)max_dci << 27) | ((uint32_t)chosen_speed << 20);
     slot[1] = ((uint32_t)chosen_port << 16);
 
-    ep_out[1] = (3U << 1) | (2U << 3) | ((uint32_t)local.bulk_out_mps << 16); /* Bulk OUT */
+    uint32_t burst_out = (chosen_speed >= 4U) ? (uint32_t)(local.bulk_out_burst & 0x0FU) : 0U;
+    uint32_t burst_in  = (chosen_speed >= 4U) ? (uint32_t)(local.bulk_in_burst  & 0x0FU) : 0U;
+
+    ep_out[1] = (3U << 1) | (2U << 3) | (burst_out << 8) | ((uint32_t)local.bulk_out_mps << 16); /* Bulk OUT */
     ep_out[2] = (uint32_t)((g_xhci.bout.pa | 1ULL) & 0xFFFFFFFFULL);
     ep_out[3] = (uint32_t)(g_xhci.bout.pa >> 32);
     ep_out[4] = 4096U;
 
-    ep_in[1]  = (3U << 1) | (6U << 3) | ((uint32_t)local.bulk_in_mps << 16);  /* Bulk IN */
+    ep_in[1]  = (3U << 1) | (6U << 3) | (burst_in << 8)  | ((uint32_t)local.bulk_in_mps << 16);  /* Bulk IN */
     ep_in[2]  = (uint32_t)((g_xhci.bin.pa | 1ULL) & 0xFFFFFFFFULL);
     ep_in[3]  = (uint32_t)(g_xhci.bin.pa >> 32);
     ep_in[4]  = 4096U;
@@ -1294,8 +1329,10 @@ int kern_xhci_start_and_enum(lb_usb_dev_info_t *info, char *err, size_t err_cap)
     local.iface_num   = 0U;
     local.bulk_in_ep  = 1U;
     local.bulk_out_ep = 2U;
-    local.bulk_in_mps = 1024U;
-    local.bulk_out_mps = 1024U;
+    local.bulk_in_mps = g_host_hs ? 512U : 1024U;
+    local.bulk_out_mps = g_host_hs ? 512U : 1024U;
+    local.bulk_in_burst = g_host_hs ? 0U : 15U;
+    local.bulk_out_burst = g_host_hs ? 0U : 15U;
     local.nports      = 2U;
     local.vid         = 0x04E8U;
     local.pid         = 0x61F5U;
@@ -1360,14 +1397,23 @@ int kern_xhci_bulk_xfer(bool dir_in, void *buf, size_t len, size_t *actual_out, 
         memcpy(g_vmsc.cdb, p + 15, 16);
         uint8_t op = g_vmsc.cdb[0];
         if (op == 0x12U) { /* INQUIRY */
-            memset(g_vmsc.resp, ' ', 36);
-            g_vmsc.resp[0] = 0x00U; /* Direct Access Block Device */
-            g_vmsc.resp[2] = 0x06U;
-            g_vmsc.resp[4] = 31U;
-            memcpy(g_vmsc.resp + 8,  "SAMSUNG ", 8);
-            memcpy(g_vmsc.resp + 16, "PSSD T7 SHIELD  ", 16);
-            memcpy(g_vmsc.resp + 32, "1.00", 4);
-            g_vmsc.resp_len = 36U;
+            if ((g_vmsc.cdb[1] & 1U) && g_vmsc.cdb[2] == 0xB0U) {
+                /* VPD Page 0xB0 (Block Limits): max transfer length = 4096 blocks */
+                memset(g_vmsc.resp, 0, 64);
+                g_vmsc.resp[1] = 0xB0U;
+                g_vmsc.resp[3] = 0x3CU;
+                put_be32(g_vmsc.resp + 8, 4096U);
+                g_vmsc.resp_len = 64U;
+            } else {
+                memset(g_vmsc.resp, ' ', 36);
+                g_vmsc.resp[0] = 0x00U; /* Direct Access Block Device */
+                g_vmsc.resp[2] = 0x06U;
+                g_vmsc.resp[4] = 31U;
+                memcpy(g_vmsc.resp + 8,  "SAMSUNG ", 8);
+                memcpy(g_vmsc.resp + 16, "PSSD T7 SHIELD  ", 16);
+                memcpy(g_vmsc.resp + 32, "1.00", 4);
+                g_vmsc.resp_len = 36U;
+            }
         } else if (op == 0x00U || op == 0x35U) { /* TEST UNIT READY / SYNCHRONIZE CACHE(10) */
             g_vmsc.status = 0U;
         } else if (op == 0x25U) { /* READ CAPACITY(10) */

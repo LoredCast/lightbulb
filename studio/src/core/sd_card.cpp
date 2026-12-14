@@ -509,7 +509,7 @@ Status save_logc3_lut(const fs::path& root) {
 // Look at names in one DCF directory once per desktop install. Never
 // open camera media or scan DCIM in the card discovery loop. The camera
 // treats this as an editable suggestion and refuses existing files.
-static void suggest_movie_name(const fs::path& root) {
+static void suggest_movie_name(const fs::path& root, std::string& confirmed) {
   std::error_code ec;
   const auto dcim = root / "DCIM";
   auto safe = [](const std::string& s) {
@@ -549,8 +549,11 @@ static void suggest_movie_name(const fs::path& root) {
   if (fs::exists(path,ec)) {
     if (fs::is_symlink(path,ec) || fs::file_size(path,ec) != hint.size() || ec) return;
     auto old = slurp(path);
-    if (!old || old->size()!=hint.size() || std::string(old->begin()+21,old->end())!=marker ||
-        std::equal(old->begin(),old->end(),hint.begin())) return;
+    if (!old || old->size()!=hint.size() || std::string(old->begin()+21,old->end())!=marker) return;
+    if (std::equal(old->begin(),old->end(),hint.begin())) {
+      confirmed = hint.substr(0,21);
+      return;
+    }
   }
   if (ec || fs::exists(folder / "MOVNEXT.NEW",ec) || ec) return;
   const auto backup = folder / "MOVNEXT.BAK";
@@ -561,7 +564,8 @@ static void suggest_movie_name(const fs::path& root) {
   }
   if (ec) return;
   std::vector<unsigned char> data(hint.begin(),hint.end());
-  (void)replace_with_verified(path, data, Sha256::hex_of(data), "MOVNEXT.BAK", nullptr, nullptr, nullptr);
+  if (replace_with_verified(path, data, Sha256::hex_of(data), "MOVNEXT.BAK", nullptr, nullptr, nullptr))
+    confirmed = hint.substr(0,21);
 }
 
 Result<DeployReport> deploy_bulb(const fs::path& src, const fs::path& sd_root, const Progress& progress) {
@@ -583,7 +587,7 @@ Result<DeployReport> deploy_bulb(const fs::path& src, const fs::path& sd_root, c
   auto s = replace_with_verified(rep.dst, *bytes, sha, "BULB.BAK", progress, &rep.replaced_existing, &rep.backup);
   if (!s) return err(s.error());
   if (!be) {
-    try { suggest_movie_name(sd_root); }
+    try { suggest_movie_name(sd_root, rep.movie_hint); }
     catch (const fs::filesystem_error&) { /* Optional, can also edit on camera. */ }
   }
   if (progress) progress("Done", 1.0f);

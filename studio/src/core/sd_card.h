@@ -47,6 +47,7 @@ struct DeployReport {
   std::string sha256;
   bool replaced_existing = false;
   std::filesystem::path backup;  // previous BULB.TXT kept here
+  std::string movie_hint;
 };
 
 // Copies BULB.TXT onto the card:

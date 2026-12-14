@@ -1988,7 +1988,7 @@ void App::tab_raw() {
     float ctrl_h = TouchSize(30);
     float step_w = TouchUi() ? 48 * sc : 30 * sc;
     const uint8_t cid = raw_clip_->info.codec_id;
-    const bool is_log = cid == 3 || cid == 4 || cid == 5 || cid == 7 || cid == 8;
+    const bool is_log = cid == 3 || cid == 4 || cid == 5 || cid == 7 || cid == 8 || cid == 15 || cid == 16 || cid == 17;
     const bool can_deband = is_log || cid == 9 || (cid >= 11 && cid <= 14);
     const float ev_w = 70 * sc;
     const float exposure_w = step_w + 4 * sc + ev_w + 4 * sc + step_w;
@@ -2513,9 +2513,9 @@ void App::tab_raw() {
         char preview[96];
         std::snprintf(preview, sizeof preview, "%s  ~%.1f MB/f", kDepth[di], kMb[di]);
         bool picked = false;
-        // 8-bit LOG + table only fits the legacy LOG codecs (LOG8/9 DPCM, LOG8 fast, LOG7, LOG6).
+        // 8-bit LOG + table fits the LOG codecs (LOG8/9/7/6 DPCM and Fast LOG8/7/6 RAW).
         const uint8_t cc = info.codec_id;
-        const bool log_clip = cc == 3 || cc == 4 || cc == 5 || cc == 7 || cc == 8;
+        const bool log_clip = cc == 3 || cc == 4 || cc == 5 || cc == 7 || cc == 8 || cc == 15 || cc == 16;
         if (ImGui::BeginCombo("##dng_bits", preview)) {
           for (int i = 0; i < 5; ++i) {
             if (i == 4 && !log_clip && di != 4) continue;

@@ -66,10 +66,18 @@ void kern_ssd_init(void *base, size_t bytes);
 void kern_ssd_shutdown(void);
 bool kern_ssd_present(void);
 bool kern_ssd_slow_link(void);
+typedef bool (*lb_ssd_bench_cb_t)(uint32_t done_mib, uint32_t total_mib,
+                                  uint32_t cur_mbps_x10, uint32_t worst_ms, void *ctx);
 int kern_ssd_test_clip(char *detail, size_t cap);
+int kern_ssd_bench_sustained(uint32_t target_mib, uint32_t *stream_mbps_x10_out,
+                             uint32_t *tail_mbps_x10_out, char *detail, size_t cap,
+                             lb_ssd_bench_cb_t cb, void *cb_ctx);
+int kern_ssd_bench_64m(uint32_t *mbps_x10_out, char *detail, size_t cap);
 int kern_ssd_ping(void);
 int kern_ssd_open(uint32_t clip);
 int kern_ssd_submit(const void *src, size_t bytes);
+int kern_ssd_submit_planes(const void *src, size_t prefix, size_t payload);
+int kern_ssd_plane_report(char *out, size_t size);
 bool kern_ssd_busy(void);
 int kern_ssd_wait(size_t *written);
 int kern_ssd_frame_begin(void);

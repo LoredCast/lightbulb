@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## Studio 2.6.0, OS 1.9
+
+**6K RAW to a USB-C SSD** (experimental)
+- *Direct 12-Bit (SSD)* writes uncompressed 12-bit RAW from the full 6K readout. Tested at 24p, in takes of 3 to 9 seconds: full-width 6K CinemaScope (5952×2496), 5K 2.39:1 (5120×2144), 4K DCI (4096×2160) and 4K 2.39:1 (4096×1712) with no dropped frames; full-width 6K 16:9 (5952×3348) at 23.6 fps with 3 of 213 frames dropped.
+- At full width the camera writes both halves of the sensor readout as they are and Studio puts them together. That cut the camera's work per frame from 41 ms to 0.3 ms. These clips need Studio 2.6.
+- New *Crop* choices for 6K Full Readout: 5K 2.39:1, 4K DCI and 4K 2.39:1, all 1:1 sensor pixels.
+- *Fast 10-Bit Log* and *Fast 8-Bit Log* (SSD): smaller log-encoded RAW. They reached 9 to 20 fps so far.
+- *SSD Speed Test* writes 2 GiB and shows the speed. The SanDisk Extreme took about 690 MB/s; with closing the file the average was about 300 MB/s.
+- The SSD driver pauses briefly between large transfers, so recording keeps all three processor cores: 5K 2.39:1 went from 21.8 back to 24 fps.
+
+**Studio**
+- Firmware dump for developers: *Settings → Developer → Developer mode*, then *Diagnostics → Firmware dump*. Saves the running RTOS (261 MB) to the camera's card or over USB to a folder, with checksums, or checks and imports an existing dump. Live capture needs Lightbulb OS on the S5 II.
 
 **USB-C SSD** (experimental, tested with a SanDisk Extreme)
 - Lightbulb mounts an exFAT USB-C SSD with its own driver, now at USB 3 speed, from *Direct RAW Video* or the new *SSD Recording* screen.
@@ -23,7 +34,7 @@
 - Fast motion still smears in the recorded file. The 3-pipe mode now also loosens the rate control and raises the HEVC level, but the smearing isn't fixed yet.
 - The Full HD 100/120p rate control the mode uses still differs from every 4K 3-pipe mode in its likely motion search range, reference frames, bit weights and keyframe interval (48 or 60 frames, so a smear lasts up to 0.4 s). Four test patches under Experimental, *3K 120p Test: Search*, *Refs*, *Bits* and *GOP*, each copy one of these groups from stock 4K 59.94p. They can be combined. Not tested on the camera yet.
 
-**Studio**
+**Studio for macOS**
 - macOS (Apple Silicon): GitHub now builds `lightbulb-studio-macos-arm64.zip` with SDL3 and libusb built in. The app is signed ad hoc, so the first start needs right-click → *Open*. On macOS the update bar opens the download page. Not yet run on a real Mac.
 
 **Bitrates** (issue #3)

@@ -13,6 +13,8 @@
 
 #include "core/bulbcfg.h"
 #include "core/card_io.h"
+#include "core/rt_dump.h"
+#include <cstring>
 #include "core/camera.h"
 #include "core/catalog.h"
 #include "core/guardrails.h"
@@ -25,6 +27,7 @@
 #include "core/native_usb_link.h"
 #include "core/lj92.h"
 #include "core/raw_dng.h"
+#include "s5rv_planes.h"
 #include "core/virtual_dng.h"
 #include "s5raw2_codec.h"
 #include "core/shutdown.h"
@@ -262,7 +265,7 @@ static void test_boot_flow_and_logs() {
   auto st = cam.status();
   CHECK(st->os_running);
   auto logs = cam.read_logs();
-  CHECK(logs.ok() && logs->ram_log.find("Lightbulb OS v1.8") != std::string::npos);
+  CHECK(logs.ok() && logs->ram_log.find("Lightbulb OS v1.9") != std::string::npos);
   auto seq = cam.unload_to_rec();
   CHECK(seq.ok());
   st = cam.status();
@@ -308,6 +311,135 @@ static void test_rig_mailbox() {
   raw->rc = -3;
   u = cam.unload_to_rec();
   CHECK(!u.ok() && u.error().find("rc -3") != std::string::npos);
+}
+
+class SnapshotLink final : public MockLink {
+ public:
+  static constexpr uint64_t page=0x4C8C0F000, cmd=0x1C8C0F100;
+  bool bad=false, short_once=true, pending=false;
+  int commands=0;
+  bool is_mock() const override { return false; }
+  SnapshotLink() {
+    write32(page,0x4C424F01);
+    write32(page+12,UINT32_MAX);
+    write32(page+156,4);
+  }
+  Result<std::vector<uint8_t>> read_bytes(uint64_t a,size_t n) override {
+    if (a!=0x1C6800000) return MockLink::read_bytes(a,n);
+    if (short_once) { short_once=false; return err("transient read"); }
+    return std::vector<uint8_t>{'a','b','c',uint8_t(bad?'x':'d')};
+  }
+  Status write32(uint64_t a,uint32_t v) override {
+    LB_TRY(MockLink::write32(a,v));
+    if (pending && a==cmd+12 && v==13) {
+      write32(cmd+8,*read32(cmd+4));
+      write32(cmd+28,0);
+      write32(page+128,0);
+      pending=false;
+    }
+    if (a==cmd+4) {
+      ++commands;
+      CHECK(*read32(cmd+12)==14);
+      if (pending) return {};
+      bool usb=*read32(cmd+16)!=0;
+      std::string answer=usb ? "LBD1 app 11000 4 ce3479bd" : "stopped=0";
+      write32(cmd+8,v);
+      write32(cmd+28,answer.size());
+      write32(page+128,4);
+      answer.append(4,'\0');
+      for (size_t i=0;i+4<answer.size();i+=4) {
+        uint32_t word=0;
+        std::memcpy(&word,answer.data()+i,4);
+        write32(cmd+32+i,word);
+      }
+    }
+    return {};
+  }
+};
+
+static void test_rt_dump() {
+  TempDir t;
+  auto link=std::make_unique<SnapshotLink>();
+  auto* sim=link.get();
+  Camera camera(std::move(link),{});
+  CHECK(!capture_rt_dump(camera,t.p) && !sim->commands);
+  sim->write32(sim->page+152,0x3144424c);
+  sim->write32(sim->page+12,1);
+  CHECK(!capture_rt_dump(camera,{}) && !sim->commands);
+  sim->write32(sim->page+12,UINT32_MAX);
+  sim->write32(sim->cmd+8,42);
+  CHECK(!capture_rt_dump(camera,t.p) && !sim->commands);
+  CHECK(!camera.rig_command(14,0,0) && !sim->commands);
+  sim->write32(sim->cmd+8,0);
+  sim->pending=true;
+  CHECK(!capture_rt_dump(camera,{},[](const auto& stage,float){return stage=="Checking Lightbulb OS";}) && !sim->pending);
+  auto sd=capture_rt_dump(camera,{});
+  CHECK(sd && sd->bytes==4 && sd->folder=="DATA");
+  auto direct=capture_rt_dump(camera,t.p);
+  CHECK(direct && read_file(direct->folder/"rtdump.bin")=="abcd" && !sim->short_once);
+  sim->bad=true;
+  CHECK(!capture_rt_dump(camera,t.p));
+  CHECK(!capture_rt_dump(camera,t.p,[](auto&,float){return false;}));
+  auto src=t.p/"DATA";
+  fs::create_directory(src);
+  std::string entry="file=\\DATA\\RTDMP00.BIN start=0x11000 len=0x4 range=app fnv=0xce3479bd offset=0x2 chunk=0\n";
+  std::string end="summary files=1 chunks=1 bytes=4 errors=0\n";
+  write_file(src/"RTDMP00.BIN","xxabcd");
+  write_file(src/"RTDMP.TXT",entry+end);
+  auto rep=import_rt_dump(t.p,t.p);
+  CHECK(rep && direct && rep->sha256==direct->sha256 && read_file(rep->folder/"rtdump.bin")=="abcd");
+  CHECK(rep && read_file(rep->folder/"rtdump_ranges.json").find("fnv_ok")!=std::string::npos);
+  if (rep) {
+    auto roundtrip=import_rt_dump(rep->folder,t.p);
+    CHECK(roundtrip && roundtrip->sha256==rep->sha256);
+    write_file(rep->folder/"rtdump.bin","abce");
+    CHECK(!import_rt_dump(rep->folder,t.p,{},true));
+    write_file(rep->folder/"rtdump.bin","abcde");
+    CHECK(!import_rt_dump(rep->folder,t.p,{},true));
+    write_file(rep->folder/"rtdump_ranges.json","{}");
+    CHECK(!import_rt_dump(rep->folder,t.p,{},true));
+  }
+  CHECK(!import_rt_dump(src,t.p,[](auto&,float){return false;}));
+  write_file(src/"RTDMP.TXT",entry+"summary files=2 chunks=1 bytes=4 errors=0\n");
+  CHECK(!import_rt_dump(src,t.p,{},true));
+  std::string next=entry;
+  next[next.size()-2]='1';
+  const std::string two="summary files=1 chunks=2 bytes=8 errors=0\n";
+  write_file(src/"RTDMP.TXT",entry+next+two);
+  CHECK(!import_rt_dump(src,t.p,{},true));
+  next.replace(next.find("11000"),5,"11004");
+  write_file(src/"RTDMP.TXT",entry+next+two);
+  CHECK(!import_rt_dump(src,t.p,{},true));
+  next.replace(next.find("RTDMP00"),7,"RTDMP01");
+  write_file(src/"RTDMP01.BIN","xxabcd");
+  write_file(src/"RTDMP.TXT",entry+next+"summary files=2 chunks=2 bytes=8 errors=0\n");
+  auto pair=import_rt_dump(src,t.p);
+  CHECK(pair && read_file(pair->folder/"rtdump.bin")=="abcdabcd");
+  write_file(src/"RTDMP.TXT",entry);
+  CHECK(!import_rt_dump(src,t.p));
+  write_file(src/"RTDMP.TXT","file=../RTDMP00.BIN"+entry.substr(entry.find(" start="))+end);
+  CHECK(!import_rt_dump(src,t.p));
+  write_file(src/"RTDMP.TXT",entry+end);
+  write_file(src/"RTDMP00.BIN","xxabce");
+  CHECK(!import_rt_dump(src,t.p));
+  auto legacy=import_rt_dump(src,t.p,{},true);
+  CHECK(legacy && legacy->mismatches==1 && read_file(legacy->folder/"rtdump_ranges.json").find("\"fnv_ok\": false")!=std::string::npos);
+  write_file(src/"RTDMP00.BIN","xxabc");
+  CHECK(!import_rt_dump(src,t.p,{},true));
+  write_file(src/"rtdump.bin","abcd");
+  CHECK(!import_rt_dump(src,t.p,{},true)); // do not hide a truncated card segment
+  fs::remove(src/"RTDMP00.BIN");
+  auto archive=import_rt_dump(src,t.p);
+  CHECK(archive && rep && archive->sha256==rep->sha256);
+  write_file(src/"rtdump.bin","abc");
+  CHECK(!import_rt_dump(src,t.p,{},true));
+  if (const char* folder=std::getenv("LB_RT_FIXTURE")) {
+    auto replay=import_rt_dump(folder,t.p,{},true);
+    if (!replay) std::printf("  Snapshot import failed: %s\n",replay.error().c_str());
+    else std::printf("  Snapshot import %llu bytes %s\n",(unsigned long long)replay->bytes,replay->sha256.c_str());
+    CHECK(replay && replay->bytes==261100784 && replay->mismatches==22 &&
+          replay->sha256=="b38ad07a5566b1ac523efb3ba98084da14d4e12da4cabe015d27d03acf1e44d2");
+  }
 }
 
 static void test_status_layouts() {
@@ -409,6 +541,7 @@ static void test_deploy() {
   CHECK(rep.ok());
   CHECK(read_file(sd / "BULB.TXT") == payload);
   CHECK(read_file(sd / "DATA/MOVNEXT.TXT") == "160_PANA/PS529189.MOV\nLB-MOVIE-1\n");
+  CHECK(rep && rep->movie_hint=="160_PANA/PS529189.MOV");
   write_file(sd / "DATA/MOVNEXT.TXT", "manual");
   CHECK(!rep->replaced_existing);
   CHECK(!fs::exists(sd / "BULB.NEW"));
@@ -1599,6 +1732,50 @@ static void test_raw_dng() {
     CHECK((*ddpcm)[1] == (*ddpcm)[15]);   // row 0 odd pixels equal
     CHECK((*ddpcm)[16 + 14] > (*ddpcm)[16 + 0]);  // row 1 even increased by +7
     CHECK((*ddpcm)[16 + 15] < (*ddpcm)[16 + 1]);  // row 1 odd decreased by -7
+  }
+
+  // Planar frames retain the entire 12-bit sensor banks. Uneven seam
+  // widths and both guard regions must be handled without a CFA shift.
+  {
+    constexpr unsigned w = 5952, h = 4;
+    std::vector<uint8_t> planes(64 + h * 9216, 0xee);
+    s5rv_plane_hdr_t hd{S5RV_PLANE_MAGIC, 64, 2988, 8, 0};
+    hd.hash = s5rv_plane_hash(&hd);
+    std::memcpy(planes.data(), &hd, sizeof(hd));
+    for (unsigned y = 0; y < h; ++y) {
+      for (unsigned x = 0; x < w; x += 2) {
+        size_t off = x < 2980 ? 64 + y * 4608 + (x + 8) * 3 / 2 :
+                                64 + (h + y) * 4608 + (x - 2980) * 3 / 2;
+        uint32_t v = ((x + y) & 4095) | (((x + y + 1) & 4095) << 12);
+        for (unsigned j = 0; j < 3; ++j) planes[off + j] = uint8_t(v >> (8 * j));
+      }
+    }
+    auto d = decode_s5rv_payload(6, planes.data(), planes.size(), w, h, 0x60);
+    bool exact = d && d->size() == w*h;
+    for (unsigned i = 0; exact && i < w*h; ++i)
+      exact = (*d)[i] == (((i / w + i % w) & 4095) << 4);
+    CHECK(exact);
+    CHECK(!decode_s5rv_payload(6, planes.data(), planes.size()-1, w, h, 0x60));
+    CHECK(!decode_s5rv_payload(6, planes.data(), planes.size(), w, h, 0x20));
+    planes[9] ^= 1;
+    CHECK(!decode_s5rv_payload(6, planes.data(), planes.size(), w, h, 0x60));
+    hd.crop = 2990;
+    hd.hash = s5rv_plane_hash(&hd);
+    std::memcpy(planes.data(), &hd, sizeof(hd));
+    CHECK(!decode_s5rv_payload(6, planes.data(), planes.size(), w, h, 0x60));
+  }
+  if (const char* path = std::getenv("LB_PLANES_CLIP")) {
+    auto cap = inspect_s5rv_clip_detailed(path);
+    CHECK(cap && cap->info.width == 5952 && cap->info.height == 2496 && cap->frames.size() == 4 &&
+          cap->info.has_footer && cap->info.audio_in_clip && (cap->info.file_flags & 0x40));
+    if (cap) {
+      auto frame = decode_s5rv_frame_at(*cap, 3);
+      CHECK(frame && frame->size() == 5952U*2496U);
+      TempDir dest;
+      auto result = export_s5rv_to_cinemadng(path, dest.p);
+      if (!result) std::printf("Plane clip export failed: %s\n", result.error().c_str());
+      CHECK(result && result->frames_exported == 4);
+    }
   }
 
   // 4) Synthetic 2-frame S5RV v1 HW12P clip -> scan_sd_raw_clips -> inspect -> DaVinci CinemaDNG export
@@ -3067,6 +3244,302 @@ void test_display_file_name() {
   CHECK(lb::display_file_name("50%") == "50%");
 }
 
+static void test_fast_raw_studio_offload() {
+  using namespace lb;
+  auto push_u16 = [](std::vector<uint8_t>& v, uint16_t x) {
+    v.push_back(static_cast<uint8_t>(x & 0xFF));
+    v.push_back(static_cast<uint8_t>(x >> 8));
+  };
+  auto push_u32 = [](std::vector<uint8_t>& v, uint32_t x) {
+    for (int i = 0; i < 4; ++i) v.push_back(static_cast<uint8_t>((x >> (i * 8)) & 0xFF));
+  };
+  auto push_u64 = [](std::vector<uint8_t>& v, uint64_t x) {
+    for (int i = 0; i < 8; ++i) v.push_back(static_cast<uint8_t>((x >> (i * 8)) & 0xFF));
+  };
+  auto crc32 = [](const uint8_t* p, size_t n) {
+    uint32_t c = 0xFFFFFFFFU;
+    for (size_t i = 0; i < n; ++i) {
+      c ^= p[i];
+      for (int b = 0; b < 8; ++b) c = (c >> 1) ^ (0xEDB88320U & -(c & 1U));
+    }
+    return ~c;
+  };
+
+  // 1) LOG7_RAW (15) & LOG6_RAW (16) decoding + malformed payload rejection
+  {
+    const uint32_t W = 20, H = 4;  // intentionally non-multiple-of-8 width
+    const size_t rb7 = (W * 7U + 7U) / 8U;
+    std::vector<uint8_t> p7(rb7 * H, 0);
+    for (uint32_t y = 0; y < H; ++y) {
+      uint8_t* row = p7.data() + y * rb7;
+      for (uint32_t x = 0; x < W; ++x) {
+        uint8_t code = static_cast<uint8_t>((x * 5U + y * 13U) & 0x7FU);
+        uint32_t bit = x * 7U;
+        uint32_t bi = bit >> 3, bo = bit & 7U;
+        row[bi] |= static_cast<uint8_t>(code << bo);
+        if (bo > 1U) row[bi + 1] |= static_cast<uint8_t>(code >> (8U - bo));
+      }
+    }
+    auto d7 = decode_s5rv_payload(15, p7.data(), p7.size(), W, H);
+    CHECK(d7.ok() && d7->size() == W * H);
+    if (d7.ok()) {
+      CHECK((*d7)[19] > (*d7)[0]);
+      CHECK((*d7)[W + 19] > (*d7)[W]);
+    }
+    CHECK(!decode_s5rv_payload(15, p7.data(), p7.size() - 1, W, H).ok());
+
+    const size_t rb6 = (W * 6U + 7U) / 8U;
+    std::vector<uint8_t> p6(rb6 * H, 0);
+    for (uint32_t y = 0; y < H; ++y) {
+      uint8_t* row = p6.data() + y * rb6;
+      for (uint32_t x = 0; x < W; ++x) {
+        uint8_t code = static_cast<uint8_t>((x * 3U + y * 7U) & 0x3FU);
+        uint32_t bit = x * 6U;
+        uint32_t bi = bit >> 3, bo = bit & 7U;
+        row[bi] |= static_cast<uint8_t>(code << bo);
+        if (bo > 2U) row[bi + 1] |= static_cast<uint8_t>(code >> (8U - bo));
+      }
+    }
+    auto d6 = decode_s5rv_payload(16, p6.data(), p6.size(), W, H);
+    CHECK(d6.ok() && d6->size() == W * H);
+    if (d6.ok()) {
+      CHECK((*d6)[19] > (*d6)[0]);
+    }
+    CHECK(!decode_s5rv_payload(16, p6.data(), p6.size() - 1, W, H).ok());
+
+    // LOG10_RAW (17): 10-bit PWL (4 px -> 5 B LE per row), 1:1 shadows on 0..255
+    const size_t rb10 = (W * 10U + 7U) / 8U;
+    std::vector<uint8_t> p10(rb10 * H, 0);
+    for (uint32_t y = 0; y < H; ++y) {
+      uint8_t* row = p10.data() + y * rb10;
+      for (uint32_t x = 0; x < W; x += 4U) {
+        uint64_t acc = 0;
+        for (uint32_t i = 0; i < 4U; ++i) {
+          uint32_t c = (y == 0) ? (x + i) : ((x + i) * 45U + y * 50U);
+          if (c > 1007U) c = 1007U;
+          acc |= (static_cast<uint64_t>(c) << (i * 10U));
+        }
+        uint8_t* dst = row + (x / 4U) * 5U;
+        for (int b = 0; b < 5; ++b) dst[b] = static_cast<uint8_t>((acc >> (b * 8)) & 0xFFU);
+      }
+    }
+    auto d10 = decode_s5rv_payload(17, p10.data(), p10.size(), W, H);
+    CHECK(d10.ok() && d10->size() == W * H);
+    if (d10.ok()) {
+      // Row 0 encodes codes 0..19 -> must reconstruct 1:1 exact to (c << 4)!
+      for (uint32_t x = 0; x < W; ++x) CHECK((*d10)[x] == static_cast<uint16_t>(x << 4));
+      CHECK((*d10)[W + 19] > (*d10)[W]);
+    }
+    CHECK(!decode_s5rv_payload(17, p10.data(), p10.size() - 1, W, H).ok());
+  }
+
+  // 2) Full Studio offload pipeline for a synthetic SEN 1x1 LOG7_RAW clip with PDAF Blue rows + S5AU audio:
+  //    inspect -> decode + auto PDAF repair -> deband -> 8-bit LOG DNG & 12-bit LJ92 DNG + synced WAV!
+  {
+    const uint32_t W = 256, H = 96;
+    const size_t rb7 = (W * 7U) / 8U;
+    std::vector<uint8_t> frame_pay(rb7 * H, 0);
+    // Clean pixels at LOG7 code 60 (midtone), IMX410 PDAF Blue sites at y%12==5, x odd boosted to code 100
+    for (uint32_t y = 0; y < H; ++y) {
+      uint8_t* row = frame_pay.data() + y * rb7;
+      for (uint32_t x = 0; x < W; x += 8U) {
+        uint64_t acc = 0;
+        for (uint32_t i = 0; i < 8U; ++i) {
+          uint32_t c = ((y % 12U) == 5U && ((x + i) & 1U) == 1U) ? 100U : 60U;
+          acc |= (static_cast<uint64_t>(c) << (i * 7U));
+        }
+        uint8_t* dst = row + (x / 8U) * 7U;
+        for (int b = 0; b < 7; ++b) dst[b] = static_cast<uint8_t>((acc >> (b * 8)) & 0xFFU);
+      }
+    }
+
+    std::vector<uint8_t> clip;
+    push_u32(clip, 0x56523553U);  // "S5RV"
+    push_u16(clip, 1);
+    push_u16(clip, 64);
+    push_u32(clip, W);
+    push_u32(clip, H);
+    push_u16(clip, 12);           // bits_in
+    push_u16(clip, 512);          // black_level
+    clip.push_back(0);            // RGGB
+    clip.push_back(15);           // S5RV_CODEC_LOG7_RAW
+    clip.push_back(0);            // STREAM
+    clip.push_back(4);            // S5RV_CROP_5K_239
+    push_u32(clip, 24000000U);    // cntvct_hz
+    push_u32(clip, 0x200U);       // p2m_ctl
+    push_u32(clip, 0x200U);       // p2m_ofs
+    push_u32(clip, (1U << 2) | (2U << 4));  // AUDIO_CHUNKS | TAP_SEN_1X1
+    push_u64(clip, 1000000ULL);   // start_ticks
+    push_u32(clip, 24000U);       // fps_num
+    push_u32(clip, 1001U);        // fps_den
+    push_u32(clip, 2398U);        // sensor_meta
+    push_u32(clip, crc32(clip.data(), 60));
+
+    // Write 2 frames (23.976 fps -> 1,001,000 ticks) + 1 interleaved S5AU audio chunk
+    for (uint32_t fi = 0; fi < 2U; ++fi) {
+      std::vector<uint8_t> fh;
+      push_u32(fh, 0x52463553U);
+      push_u32(fh, fi);
+      push_u64(fh, 1000000ULL + static_cast<uint64_t>(fi) * 1001000ULL);
+      push_u32(fh, static_cast<uint32_t>(frame_pay.size()));
+      push_u32(fh, 0U);
+      push_u16(fh, 12000U);
+      push_u16(fh, 0U);
+      push_u32(fh, crc32(fh.data(), 28));
+      clip.insert(clip.end(), fh.begin(), fh.end());
+      clip.insert(clip.end(), frame_pay.begin(), frame_pay.end());
+
+      if (fi == 0U) {
+        std::vector<uint8_t> pcm(4096U * 4U, 0);
+        for (size_t s = 0; s < 4096U; ++s) {
+          int16_t v = static_cast<int16_t>((s & 63U) * 200 - 6400);
+          pcm[s * 4 + 0] = static_cast<uint8_t>(v & 0xFF);
+          pcm[s * 4 + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+          pcm[s * 4 + 2] = pcm[s * 4 + 0];
+          pcm[s * 4 + 3] = pcm[s * 4 + 1];
+        }
+        std::vector<uint8_t> ah;
+        push_u32(ah, 0x55413553U);
+        push_u32(ah, 0U);
+        push_u64(ah, 1000000ULL);
+        push_u32(ah, static_cast<uint32_t>(pcm.size()));
+        push_u32(ah, 0U);
+        push_u16(ah, 1024U);
+        push_u16(ah, 0U);
+        push_u32(ah, crc32(ah.data(), 28));
+        clip.insert(clip.end(), ah.begin(), ah.end());
+        clip.insert(clip.end(), pcm.begin(), pcm.end());
+      }
+    }
+    const uint64_t total_before_end = clip.size();
+    std::vector<uint8_t> eh;
+    push_u32(eh, 0x4E453553U);
+    push_u32(eh, 2U);
+    push_u64(eh, total_before_end);
+    push_u64(eh, 3002000ULL);
+    push_u32(eh, 0U);
+    push_u32(eh, crc32(eh.data(), 28));
+    clip.insert(clip.end(), eh.begin(), eh.end());
+
+    fs::path tmp = fs::temp_directory_path() / "lb_fast_raw_test";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp, ec);
+    fs::path cpath = tmp / "RAW777.BIN";
+    {
+      std::ofstream fo(cpath, std::ios::binary);
+      fo.write(reinterpret_cast<const char*>(clip.data()), static_cast<std::streamsize>(clip.size()));
+    }
+
+    auto det = inspect_s5rv_clip_detailed(cpath);
+    CHECK(det.ok());
+    if (det.ok()) {
+      CHECK(det->info.codec_id == 15 && det->info.codec_name == "LOG7_RAW");
+      CHECK(det->info.tap_id == 2 && det->info.audio_in_clip && det->info.frame_count == 2);
+      CHECK(det->info.has_footer && !det->info.truncated);
+
+      uint32_t fcurve = 0;
+      auto pix = decode_s5rv_frame_at(*det, 0, nullptr, &fcurve);
+      CHECK(pix.ok() && pix->size() == W * H && fcurve == 15U);
+      if (pix.ok()) {
+        // PDAF row y=41 (41%12==5), x=41 (Blue) must have been interpolated cleanly to match clean Blue neighbor!
+        CHECK((*pix)[41U * W + 41U] == (*pix)[39U * W + 41U]);
+      }
+
+      // Export 8-bit LOG + LinearizationTable DNG + synced WAV
+      RawExportOptions o8;
+      o8.dng_bits = 8; o8.dng_lj92 = false; o8.write_audio = true;
+      o8.folder_name = "out_log8";
+      auto e8 = export_s5rv_to_cinemadng(cpath, tmp, {}, o8);
+      CHECK(e8.ok() && e8->frames_exported == 2 && e8->audio_copied && e8->audio_samples > 0);
+      if (e8.ok()) {
+        CHECK(fs::exists(e8->out_dir / "RAW777_000000.dng"));
+        CHECK(fs::exists(e8->out_dir / "RAW777.wav"));
+      }
+
+      // Export 12-bit LJ92 CinemaDNG + deband + synced WAV
+      RawExportOptions o12;
+      o12.dng_bits = 12; o12.dng_lj92 = true; o12.deband = true; o12.write_audio = true;
+      o12.folder_name = "out_lj92";
+      auto e12 = export_s5rv_to_cinemadng(cpath, tmp, {}, o12);
+      CHECK(e12.ok() && e12->frames_exported == 2 && e12->audio_copied);
+      if (e12.ok()) {
+        CHECK(fs::exists(e12->out_dir / "RAW777_000000.dng"));
+      }
+    }
+
+    // 3) Full Studio offload for ARRI-style SEN 1x1 LOG10_RAW (17) clip with PDAF Blue rows:
+    //    auto PDAF repair + 10-bit LJ92 exact LinearizationTable DNG + 12-bit LJ92 DNG!
+    {
+      const size_t rb10 = (W * 10U) / 8U;
+      std::vector<uint8_t> pay10(rb10 * H, 0);
+      for (uint32_t y = 0; y < H; ++y) {
+        uint8_t* row = pay10.data() + y * rb10;
+        for (uint32_t x = 0; x < W; x += 4U) {
+          uint64_t acc = 0;
+          for (uint32_t i = 0; i < 4U; ++i) {
+            // Normal pixel at code 180 (inside 1:1 shadow zone!) or 520, PDAF Blue boosted to 900
+            uint32_t c = ((y % 12U) == 5U && ((x + i) & 1U) == 1U) ? 900U : ((x + i) < 128U ? 180U : 520U);
+            acc |= (static_cast<uint64_t>(c) << (i * 10U));
+          }
+          uint8_t* dst = row + (x / 4U) * 5U;
+          for (int b = 0; b < 5; ++b) dst[b] = static_cast<uint8_t>((acc >> (b * 8)) & 0xFFU);
+        }
+      }
+      std::vector<uint8_t> c10;
+      push_u32(c10, 0x56523553U);
+      push_u16(c10, 1); push_u16(c10, 64);
+      push_u32(c10, W); push_u32(c10, H);
+      push_u16(c10, 12); push_u16(c10, 512);
+      c10.push_back(0); c10.push_back(17); c10.push_back(0); c10.push_back(6);  // LOG10_RAW, 4K_239
+      push_u32(c10, 24000000U); push_u32(c10, 0x200U); push_u32(c10, 0x200U);
+      push_u32(c10, (2U << 4));  // TAP_SEN_1X1
+      push_u64(c10, 2000000ULL);
+      push_u32(c10, 24000U); push_u32(c10, 1001U); push_u32(c10, 2398U);
+      push_u32(c10, crc32(c10.data(), 60));
+      std::vector<uint8_t> fh;
+      push_u32(fh, 0x52463553U); push_u32(fh, 0U); push_u64(fh, 2000000ULL);
+      push_u32(fh, static_cast<uint32_t>(pay10.size())); push_u32(fh, 0U);
+      push_u16(fh, 12000U); push_u16(fh, 0U); push_u32(fh, crc32(fh.data(), 28));
+      c10.insert(c10.end(), fh.begin(), fh.end());
+      c10.insert(c10.end(), pay10.begin(), pay10.end());
+      const uint64_t end_off = c10.size();
+      std::vector<uint8_t> eh;
+      push_u32(eh, 0x4E453553U); push_u32(eh, 1U); push_u64(eh, end_off);
+      push_u64(eh, 3001000ULL); push_u32(eh, 0U); push_u32(eh, crc32(eh.data(), 28));
+      c10.insert(c10.end(), eh.begin(), eh.end());
+
+      fs::path p10 = tmp / "RAW778.BIN";
+      {
+        std::ofstream fo(p10, std::ios::binary);
+        fo.write(reinterpret_cast<const char*>(c10.data()), static_cast<std::streamsize>(c10.size()));
+      }
+      auto det10 = inspect_s5rv_clip_detailed(p10);
+      CHECK(det10.ok());
+      if (det10.ok()) {
+        CHECK(det10->info.codec_id == 17 && det10->info.codec_name == "LOG10_RAW");
+        uint32_t fc10 = 0;
+        auto px10 = decode_s5rv_frame_at(*det10, 0, nullptr, &fc10);
+        CHECK(px10.ok() && px10->size() == W * H && fc10 == 17U);
+        if (px10.ok()) {
+          // 1:1 shadow value at code 180 -> exact 180 << 4; PDAF Blue at y=41,x=41 repaired!
+          CHECK((*px10)[0] == static_cast<uint16_t>(180U << 4));
+          CHECK((*px10)[41U * W + 41U] == (*px10)[39U * W + 41U]);
+        }
+        RawExportOptions o10;
+        o10.dng_bits = 10; o10.dng_lj92 = true; o10.deband = false; o10.write_audio = false;
+        o10.folder_name = "out_log10_lj92";
+        auto e10 = export_s5rv_to_cinemadng(p10, tmp, {}, o10);
+        CHECK(e10.ok() && e10->frames_exported == 1);
+        if (e10.ok()) {
+          CHECK(fs::exists(e10->out_dir / "RAW778_000000.dng"));
+        }
+      }
+    }
+    fs::remove_all(tmp, ec);
+  }
+}
+
 int main() {
   struct { const char* name; void (*fn)(); } tests[] = {
       {"activity log file and job details", test_log_and_jobs},
@@ -3082,6 +3555,7 @@ int main() {
       {"read-modify-write cells: only the patch's bits", test_rmw_owned_bits},
       {"boot flow and logs", test_boot_flow_and_logs},
       {"RIG! mailbox protocol (as rig.py)", test_rig_mailbox},
+      {"RTOS snapshot export and import", test_rt_dump},
       {"status page layouts", test_status_layouts},
       {"precondition failure blocks writes", test_precondition_failure_blocks_writes},
       {"backup store", test_backup_persisted_before_write},
@@ -3104,6 +3578,7 @@ int main() {
       {"S5RAW2 BRICE2 predictors and BRICE clips from before", test_s5raw2_brice2},
       {"anti-alias (false colour, flat noise, clipped highlights, CFA phases)", test_antialias},
       {"IMX410 1x1 SEN PDAF row auto-detection and Blue interpolation", test_pdaf_row_correction},
+      {"Fast-RAW LOG7/LOG6 decode, SEN 1x1 PDAF, deband, WAV sync & DNG export", test_fast_raw_studio_offload},
       {"leftover card driver after a pulled card", test_stale_card_driver},
       {"bench test harness (plan, faults, recovery, resume, evidence)", test_harness_suite},
   };

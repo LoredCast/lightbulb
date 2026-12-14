@@ -60,6 +60,7 @@ static struct {
     int             write_error;
     bool            frame_open;
     uint64_t        frame_hdr_off;
+    uint64_t        plane_end;       /* Last acknowledged whole SEN frame. */
     uint64_t        published;
     uint32_t        publish_ms;
 } g_ef;
@@ -422,12 +423,17 @@ static int alloc_clusters_run(uint32_t want_clusters, uint32_t *first_cl_out)
     uint32_t bits_per_sec = g_ef.bps * 8U;
 
     /* Search starting at bm_hint, wrapping once around cluster 2.
-     * On a dirty volume (VolumeDirty bit set), also verify FAT[cl] == 0 using a separate
-     * sector cache (meta + 4096) so an un-synced fragmented FAT chain is never overwritten. */
-    bool     check_fat    = (g_ef.info.volume_flags & 2U) != 0U;
-    uint8_t *fat_buf      = meta + 4096;
-    uint32_t fat_sec_cur  = 0xFFFFFFFFU;
-    uint32_t fat_per_sec  = g_ef.bps / 4U;
+     * On a dirty volume (VolumeDirty bit set), also verify FAT[cl] == 0 using a batched
+     * sector cache (meta + 4096, up to 32 sectors = 16 KiB) so multi-GB streaming never
+     * issues per-sector FAT reads. */
+    bool     check_fat     = (g_ef.info.volume_flags & 2U) != 0U;
+    uint8_t *fat_buf       = meta + 4096;
+    uint32_t fat_sec_base  = 0xFFFFFFFFU;
+    uint32_t fat_sec_cnt   = 0U;
+    uint32_t fat_per_sec   = g_ef.bps / 4U;
+    uint32_t fat_batch_max = 16384U / g_ef.bps;
+    if (fat_batch_max < 1U) fat_batch_max = 1U;
+    if (fat_batch_max > 32U) fat_batch_max = 32U;
 
     uint32_t start_idx = (g_ef.bm_hint >= 2U && g_ef.bm_hint < cl_count + 2U)
                              ? (g_ef.bm_hint - 2U) : 0U;
@@ -454,12 +460,16 @@ static int alloc_clusters_run(uint32_t want_clusters, uint32_t *first_cl_out)
                 if (check_fat) {
                     uint32_t cl = idx + 2U;
                     uint32_t fsec = cl / fat_per_sec;
-                    if (fsec != fat_sec_cur) {
-                        int rc = kern_msc_read(g_ef.info.fat_lba + fsec, 1U, fat_buf);
+                    if (fsec < fat_sec_base || fsec >= fat_sec_base + fat_sec_cnt) {
+                        uint32_t rem_f = (fsec < g_ef.info.fat_sectors) ? (g_ef.info.fat_sectors - fsec) : 1U;
+                        uint32_t nread = (rem_f < fat_batch_max) ? rem_f : fat_batch_max;
+                        int rc = kern_msc_read(g_ef.info.fat_lba + fsec, nread, fat_buf);
                         if (rc != 0) return rc;
-                        fat_sec_cur = fsec;
+                        fat_sec_base = fsec;
+                        fat_sec_cnt  = nread;
                     }
-                    if (rd_le32(fat_buf + (cl % fat_per_sec) * 4U) != 0U) {
+                    const uint8_t *fp = fat_buf + (size_t)(fsec - fat_sec_base) * g_ef.bps;
+                    if (rd_le32(fp + (cl % fat_per_sec) * 4U) != 0U) {
                         idx++;
                         continue;
                     }
@@ -495,12 +505,16 @@ static int alloc_clusters_run(uint32_t want_clusters, uint32_t *first_cl_out)
         if (check_fat) {
             uint32_t cl = idx + 2U;
             uint32_t fsec = cl / fat_per_sec;
-            if (fsec != fat_sec_cur) {
-                int rc = kern_msc_read(g_ef.info.fat_lba + fsec, 1U, fat_buf);
+            if (fsec < fat_sec_base || fsec >= fat_sec_base + fat_sec_cnt) {
+                uint32_t rem_f = (fsec < g_ef.info.fat_sectors) ? (g_ef.info.fat_sectors - fsec) : 1U;
+                uint32_t nread = (rem_f < fat_batch_max) ? rem_f : fat_batch_max;
+                int rc = kern_msc_read(g_ef.info.fat_lba + fsec, nread, fat_buf);
                 if (rc != 0) return rc;
-                fat_sec_cur = fsec;
+                fat_sec_base = fsec;
+                fat_sec_cnt  = nread;
             }
-            if (rd_le32(fat_buf + (cl % fat_per_sec) * 4U) != 0U) break;
+            const uint8_t *fp = fat_buf + (size_t)(fsec - fat_sec_base) * g_ef.bps;
+            if (rd_le32(fp + (cl % fat_per_sec) * 4U) != 0U) break;
         }
         buf[bit_in_sec >> 3] |= mask;
         dirty = true;
@@ -645,6 +659,7 @@ scan_done:
     g_ef.sec_used       = 0U;
     g_ef.frame_open     = false;
     g_ef.frame_hdr_off  = 0ULL;
+    g_ef.plane_end      = 0ULL;
     g_ef.published      = 0ULL;
     g_ef.write_error    = 0;
     g_ef.clip_open      = true;
@@ -657,6 +672,21 @@ int kern_exfat_open_clip(uint32_t clip_idx)
     char name[16];
     snprintf(name, sizeof(name), "RAW%03u.BIN", (unsigned)clip_idx);
     return open_root_file(name, false);
+}
+
+int kern_exfat_open_bench(char *name_out, size_t cap)
+{
+    for (uint32_t i = 0U; i < 100U; i++) {
+        char name[16];
+        snprintf(name, sizeof(name), "SSDBEN%02u.BIN", (unsigned)i);
+        int rc = open_root_file(name, false);
+        if (rc == 0) {
+            if (name_out && cap) snprintf(name_out, cap, "%s", name);
+            return 0;
+        }
+        if (rc != -17) return rc;
+    }
+    return -28;
 }
 
 static bool valid_movie_fname(const char *name)
@@ -726,10 +756,14 @@ static int ensure_clusters_for_write(uint32_t want_clusters)
     }
 
     if (want_clusters < 1U) want_clusters = 1U;
-    /* Pre-allocate in healthy contiguous runs (at least 4 MiB worth if available, capped at 256 clusters) */
-    uint32_t min_batch = (4U * 1048576U + g_ef.cl_bytes - 1U) / g_ef.cl_bytes;
+    /* Pre-allocate in large contiguous runs (up to 128 MiB, capped at 512 clusters
+     * and <= half of currently free clusters so movie-prepend & metadata always have room). */
+    uint32_t min_batch = (128U * 1048576U + g_ef.cl_bytes - 1U) / g_ef.cl_bytes;
+    uint32_t half_free = g_ef.info.free_clusters / 2U;
+    if (min_batch > half_free) min_batch = half_free;
+    if (min_batch < 1U) min_batch = 1U;
     if (want_clusters < min_batch) want_clusters = min_batch;
-    if (want_clusters > 256U) want_clusters = 256U;
+    if (want_clusters > 512U) want_clusters = 512U;
 
     if (g_ef.nextents >= EXFAT_MAX_EXTENTS) return -28;
     uint32_t first_cl = 0U;
@@ -1062,6 +1096,17 @@ int kern_exfat_write(const void *buf, size_t len)
     return rc;
 }
 
+/* One aligned write per complete frame. Never issue a sub-sector
+ * memcpy from the device-mapped alias or publish an incomplete bank. */
+int kern_exfat_write_planes(const void *buf, size_t len)
+{
+    if (!g_ef.clip_open || g_ef.movie || g_ef.frame_open || g_ef.sec_used ||
+        g_ef.file_size != g_ef.plane_end || !len || (len & 4095U)) return -22;
+    int rc = kern_exfat_write(buf, len);
+    if (!rc) g_ef.plane_end = g_ef.file_size;
+    return rc;
+}
+
 int kern_exfat_frame_begin(void)
 {
     if (!g_ef.mounted || !g_ef.clip_open || g_ef.movie || g_ef.frame_open) return -22;
@@ -1174,9 +1219,9 @@ int kern_exfat_close_clip(void)
             (uint32_t)(g_ef.file_size - g_ef.flushed_bytes) : 0;
     }
     if (g_ef.write_error && !partial && !g_ef.published) {
-        /* A sequential stream has no committed frame boundary to recover.
-         * Do not retry a failed tail sector or expose a truncated clip. */
-        g_ef.file_size = 0;
+        /* Native planes have an aligned complete-frame boundary. Other
+         * sequential streams still discard a failed uncommitted clip. */
+        g_ef.file_size = g_ef.plane_end;
         g_ef.sec_used = 0;
     }
     /* 1. Flush any partial tail sector */

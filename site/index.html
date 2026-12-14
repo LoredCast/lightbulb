@@ -45,7 +45,7 @@
   <div class="hero">
     
     <h1>Lightbulb</h1>
-    <p class="lede">12-bit lossless RAW video to the SD card or a USB-C SSD, full-sensor recording modes, noise reduction off and higher bitrates for the Lumix S5&nbsp;II, in RAM.</p>
+    <p class="lede">12-bit RAW video up to full-width 6K on a USB-C SSD, lossless RAW to the SD card, full-sensor recording modes, noise reduction off and higher bitrates for the Lumix S5&nbsp;II, in RAM.</p>
     <div class="actions">
       <a class="btn btn-primary" href="#install">Install</a>
       <a class="btn btn-secondary" href="https://github.com/LoredCast/lightbulb/releases/latest">Download <small data-v="studio">Studio</small></a>
@@ -90,16 +90,16 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v9.6l3.3-3.3 1.4 1.4-5.7 5.7-5.7-5.7 1.4-1.4 3.3 3.3V3ZM4 18h16v2H4z"/></svg>
             <span><b>Android</b><small>9 and up</small></span>
           </a>
-          <a class="dl" href="https://github.com/LoredCast/lightbulb/blob/main/studio/README.md#macos-apple-silicon">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.7 6.3 3 12l5.7 5.7 1.4-1.4L5.8 12l4.3-4.3-1.4-1.4Zm6.6 0-1.4 1.4 4.3 4.3-4.3 4.3 1.4 1.4L21 12l-5.7-5.7Z"/></svg>
-            <span><b>macOS</b><small>from source</small></span>
+          <a class="dl" href="https://github.com/LoredCast/lightbulb/releases/latest">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v9.6l3.3-3.3 1.4 1.4-5.7 5.7-5.7-5.7 1.4-1.4 3.3 3.3V3ZM4 18h16v2H4z"/></svg>
+            <span><b>macOS</b><small>Apple Silicon, untested</small></span>
           </a>
         </div>
       </li>
       <li>
         <h3>USB access</h3>
         <p><b>Windows:</b> install the WinUSB driver once with <a href="https://zadig.akeo.ie/">Zadig</a>. With the camera in <a href="#start">Service Mode</a> and connected: <em>Options → List All Devices</em>, pick <code>04DA 2370</code>, WinUSB, <em>Install Driver</em>.</p>
-        <p><b>macOS:</b> nothing to install.</p>
+        <p><b>macOS:</b> nothing to install. The app isn't signed by a registered developer: the first time, right-click it and choose <em>Open</em>.</p>
         <p><b>Linux:</b> add this rule, then replug the camera.</p>
         <div class="code"><pre><code>echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="04da", ATTR{idProduct}=="2370", MODE="0660", TAG+="uaccess"' \
   | sudo tee /etc/udev/rules.d/70-lumix-s5ii.rules
@@ -168,11 +168,13 @@ sudo udevadm control --reload</code></pre></div>
           <tr><td>12-bit lossless<span class="sub">Never less; frames are dropped if the card falls behind</span></td><td>Short takes</td></tr>
           <tr><td>AUTO HQ, AUTO STD<span class="sub">Noise-level compression, steps down when needed</span></td><td>Long takes, full Open Gate</td></tr>
           <tr><td>HQ, STD, CMP, V30<span class="sub">Fixed, from finest to smallest</span></td><td>Known file size</td></tr>
+          <tr><td>Direct 12-Bit (SSD)<span class="sub">Uncompressed, every bit; needs a USB-C SSD</span></td><td>6K, 5K and 4K at 24p</td></tr>
+          <tr><td>Fast 10-Bit / 8-Bit Log (SSD)<span class="sub">Smaller log-encoded RAW</span></td><td>Experimental, below 24p so far</td></tr>
         </tbody>
       </table>
     </div>
     <dl class="facts">
-      <dt>Sensor tap</dt><dd><em>3K Binned</em> is the default and the fastest. <em>6K → 3K Oversampled</em> is sharper and slower; <em>6K Full Readout</em> is for tests.</dd>
+      <dt>Sensor tap</dt><dd><em>3K Binned</em> is the default and the fastest. <em>6K → 3K Oversampled</em> is sharper and slower. <em>6K Full Readout</em> records 1:1 sensor pixels to the SSD: full width, 5K 2.39:1, 4K DCI or 4K 2.39:1.</dd>
       <dt>3K 2.39:1</dt><dd>2984×1248 on the SD card can reach 23.98p. Set the camera to 24p and check the report for dropped frames.</dd>
       <dt>Full 3:2</dt><dd>2984×1992 on the SD card reaches 15 to 22 fps: SD cards write at most about 37&nbsp;MB/s here. On the SSD it holds 24p.</dd>
       <dt>REC button</dt><dd>Starts and stops RAW recording. If it doesn't, <em>Settings → REC Button</em> learns it in one press.</dd>
@@ -183,15 +185,20 @@ sudo udevadm control --reload</code></pre></div>
     <p>Tested with one drive, a SanDisk Extreme, at USB 3 speed. Connect it, choose <em>USB SSD → Mount</em> in the RAW menu and set <em>Mode</em> to <em>Stream (USB SSD)</em>. Unmount before unplugging. Use an empty or backed-up drive: a crash during a take can leave its file system needing a repair.</p>
     <div class="table">
       <table>
-        <thead><tr><th>RAW to the SSD, 24p<span class="sub">Takes of 4 to 10 seconds</span></th><th>Result</th></tr></thead>
+        <thead><tr><th>RAW to the SSD, 24p<span class="sub">Takes of 3 to 20 seconds</span></th><th>Result</th></tr></thead>
         <tbody>
           <tr><td>3K Binned, full 3:2<span class="sub">2984×1992 · lossless or V30</span></td><td><span class="st ok">24 fps, no dropped frames</span></td></tr>
           <tr><td>6K → 3K Oversampled, 2.39:1<span class="sub">2976×1248 · lossless</span></td><td><span class="st ok">24 fps, 0 or 1 dropped frame</span></td></tr>
           <tr><td>6K → 3K Oversampled, 16:9<span class="sub">2976×1674</span></td><td><span class="st part">13 to 18 fps</span></td></tr>
-          <tr><td>6K Full Readout, 2.39:1<span class="sub">5952×2496</span></td><td><span class="st no">8 to 10 fps</span></td></tr>
+          <tr><td>6K CinemaScope, full width<span class="sub">5952×2496 · Direct 12-Bit · about 545&nbsp;MB/s</span></td><td><span class="st ok">24 fps, no dropped frames</span></td></tr>
+          <tr><td>6K 16:9, full width<span class="sub">5952×3348 · Direct 12-Bit · about 720&nbsp;MB/s</span></td><td><span class="st part">23.6 fps, 3 of 213 frames dropped</span></td></tr>
+          <tr><td>5K 2.39:1<span class="sub">5120×2144 · Direct 12-Bit</span></td><td><span class="st ok">24 fps, no dropped frames</span></td></tr>
+          <tr><td>4K DCI, 4K 2.39:1<span class="sub">4096×2160, 4096×1712 · Direct 12-Bit</span></td><td><span class="st ok">24 fps, no dropped frames</span></td></tr>
         </tbody>
       </table>
     </div>
+    <img class="screen photo" src="img/raw_6k_scope.webp" alt="A frame of full-width 6K CinemaScope 12-bit RAW (5952×2496) recorded to the SSD, with two 100% crops of book spines" width="1600" height="1161" loading="lazy">
+    <p>Full-width 6K clips (5952 px) need Studio 2.6: the camera writes both halves of the sensor readout and Studio puts them together. Takes so far were 3 to 9 seconds; <em>SSD Speed Test</em> in the RAW menu shows what your drive can hold.</p>
     <img class="screen" src="img/ssd.webp" alt="The SSD Recording menu on the camera: Mount USB SSD, Movie Mirror, Direct Movie, SSD 3-Frame Test" width="1080" height="720" loading="lazy">
     <dl class="facts">
       <dt>Direct Movie</dt><dd>Records the camera's own MOV or MP4 straight to the SSD instead of the card. In <em>SSD Recording</em>, arm it, hold <kbd>AF ON</kbd>, record, then come back and wait for the saved message. Four short 6K Open Gate takes worked; earlier failed tries left unfinished <code>.mvd</code>/<code>.mdt</code> files on the card.</dd>
@@ -307,6 +314,7 @@ sudo udevadm control --reload</code></pre></div>
       <dt>Full height 4:3</dt><dd>An 8-pixel column in the middle is repeated.</dd>
       <dt>3K 120p smearing</dt><dd>3K CinemaScope at 100/120p smears on fast motion such as quick pans, until the next keyframe. It is in the file, in both the normal and the 3-pipe mode, and isn't fixed yet. Separately, play 120p clips with hardware decoding: a player that falls behind smears too.</dd>
       <dt>SSD</dt><dd>The drive's exFAT can be left marked dirty. Mounting still works; check it on a computer now and then and keep backups.</dd>
+      <dt>Long 6K takes</dt><dd>Not tested yet. Once the drive's cache is full it may fall behind, and frames are dropped.</dd>
       <dt>USB</dt><dd>Slow and can time out. Reconnect the cable. Changing patches on the camera is faster.</dd>
       <dt>Cards</dt><dd>600 Mbps and up needs V90.</dd>
     </dl>

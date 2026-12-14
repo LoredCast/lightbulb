@@ -101,7 +101,7 @@ struct RawClipInfo {
   uint16_t bits_in = 16;
   uint16_t black_level = 512;
   uint8_t cfa_phase = 0;       // 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR
-  uint8_t codec_id = 0;        // 0..14 (AUTO quality clips: the top codec; frames say their own)
+  uint8_t codec_id = 0;        // 0..16 (AUTO quality clips: the top codec; frames say their own)
   uint8_t rec_mode = 0;        // 0=STREAM, 1=BURST
   uint8_t tap_id = 0;          // 0=unknown, 1=SRO0 binned, 2=SEN 1x1 6K, 3=SEN 6K->3K oversampled
   uint32_t file_flags = 0;     // S5RV_FLAG_* (bit 3: cross-block DPCM; bits 4..5: tap_id)

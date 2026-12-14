@@ -1,6 +1,6 @@
 # Lightbulb Studio 2
 
-The computer and phone app for Lightbulb OS v1.8 on the Lumix S5 II (MC8223, firmware 3.7).
+The computer and phone app for Lightbulb OS v1.9 on the Lumix S5 II (MC8223, firmware 3.7).
 
 Written in C++20 with Dear ImGui, SDL3 and OpenGL. Linux (Wayland) comes first. Windows 11, macOS (Apple Silicon) and Android each need only their own platform file.
 
@@ -19,6 +19,24 @@ There are five tabs:
 | Diagnostics | The camera's memory log, the SD card logs, the image processing audit, low-level details, and a support file to send. |
 
 Settings apply right away. The accent color starts at 6500 K, plain white (Monochrome, like the camera's menus), and goes from warm orange (1800 K) to light blue (10000 K). Python, USB helper and `BULB.TXT` options are under Developer. Shortcuts: Ctrl+Q quits, Ctrl+1 to Ctrl+5 switch tabs, Ctrl+comma opens Settings, Esc closes a dialog.
+
+### Firmware dump
+
+Enable **Settings → Developer → Developer mode**, then open **Diagnostics → Firmware dump**. On a narrow screen, open **Tools**. The switch is off by default.
+
+**Without Lightbulb OS**, choose **Import** to copy and verify an existing archive. Studio accepts a card manifest with numbered files, an older `RTDMP.TXT` with an assembled `rtdump.bin`, or a Studio folder containing `rtdump_ranges.json` and `rtdump.bin`. It never uses the addresses in an imported file to access a camera. SHA-256 failures on archived Studio images always stop import.
+
+For a stock camera, the [Panasonic download page](https://av.jpn.support.panasonic.com/support/global/cs/dsc/download/index4.html) provides model-specific update packages. These are separate from snapshots of a running camera. See the [stock export findings](docs/stock-export.md).
+
+Live capture currently requires the updated Lightbulb OS on an S5 II running firmware 3.7. Install the matching `BULB.TXT` through Studio, start Lightbulb, and leave the camera idle at Home with USB connected. The camera supplies its capture plan. Studio cannot start a live dump on another model until a compatible camera build provides that plan.
+
+* **Camera SD** is fastest. Allow 300 MB free. Wait for completion before switching off or removing the card. Keep `DATA/RTDMP.TXT` and the numbered `RTDMP*.BIN` files together. Move these files and `DATA/DUMP.STATE` off the card before starting a new capture, including after cancellation.
+* **USB file** writes to a new folder at your chosen destination. The existing diagnostic connection can take many hours. Keep the computer awake and the camera powered. Studio checks each block and reduces the request size on transfer errors.
+* **Import** works offline with compatible dumps from any model. Choose a source folder, then a destination. For an older dump that fails a checksum, **Recover unverified blocks** keeps the data and flags the affected blocks. Missing segments and incomplete manifests still stop the import.
+
+Desktop output contains `rtdump.bin` and `rtdump_ranges.json` with block checksums and a SHA-256 digest. Android document providers receive numbered segments and a manifest. Memory can contain private data. Studio excludes these files from support bundles.
+
+The current capture covers 261,100,784 bytes of running RTOS code and data across four regions. Blocks are captured at different times. Flash partitions are excluded and the result cannot be used to restore firmware.
 
 ### V-Log to LogC3
 

@@ -2,7 +2,7 @@
 
 The program that runs on the camera, the USB tools, and the research reports for the Panasonic DC-S5M2 (`MC8223`, firmware 3.7).
 
-Current stage: B25, Lightbulb OS v1.8. It has 23 patches and 31 extra recording modes, and blocks writes to the settings the camera can save permanently. It records RAW video to the SD card or a USB-C SSD: 12-bit lossless S5RAW 2 ([spec](docs/raw/S5RAW2_SPECS.md)), 3K 2.39:1 at 24p on the card and full 3:2 3K Open Gate at 24p on the SSD. *SSD Recording* also sends the camera's own movies to the SSD ([SSD notes](docs/raw/SLOT2_SSD.md)). The menu starts in the Monochrome theme, with the new proportional UI font.
+Current stage: B25, Lightbulb OS v1.9. It has 27 patches and 31 extra recording modes, and blocks writes to the settings the camera can save permanently. It records RAW video to the SD card or a USB-C SSD: 12-bit lossless S5RAW 2 ([spec](docs/raw/S5RAW2_SPECS.md)), 3K 2.39:1 at 24p on the card, full 3:2 3K Open Gate at 24p on the SSD, and uncompressed 12-bit up to full-width 6K CinemaScope (5952×2496) at 24p on the SSD. *SSD Recording* also sends the camera's own movies to the SSD ([SSD notes](docs/raw/SLOT2_SSD.md)). The menu starts in the Monochrome theme, with the new proportional UI font.
 
 ![Lightbulb OS home menu](docs/screenshots/home.png)
 

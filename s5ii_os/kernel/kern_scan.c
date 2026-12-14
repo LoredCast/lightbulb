@@ -532,8 +532,14 @@ int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
         const void *src_ptr = (const void *)(uintptr_t)cp->start;
         uint64_t chunk_off  = seg_bytes;
         size_t wrote = 0;
-        /* Snapshot the FNV before the DMA write. Dynamic ranges may still
-         * change during the write; static code ranges should remain stable. */
+#ifndef LANTERN_HOST_TEST
+        /* Freeze the bytes before both hashing and writing. BSS and heap
+         * can change while the card transaction is in progress. */
+        if (ranges == g_dump_ranges && cp->len <= LANTERN_EXPORT_SIZE) {
+            memcpy((void *)LANTERN_EXPORT_BASE,src_ptr,cp->len);
+            src_ptr=(const void *)LANTERN_EXPORT_BASE;
+        }
+#endif
         uint32_t fnv = dump_fnv1a(src_ptr, cp->len);
         int wrc = kern_broker_file_write_fd(data_fd, src_ptr, cp->len, &wrote);
         if (wrc != 0 || wrote != (size_t)cp->len) {
@@ -626,10 +632,10 @@ int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
             (unsigned)(seg_idx + 1U), (unsigned)chunks_done,
             (unsigned long)bytes_done, (unsigned)errors);
         size_t mw = 0;
-        (void)kern_broker_file_write_fd(manifest_fd, sum_line, sl, &mw);
-        (void)kern_broker_file_sync(manifest_fd);
-        cur_st.complete = 1U;
-        (void)write_dump_state_fd(state_fd, &cur_st);
+        if (kern_broker_file_write_fd(manifest_fd,sum_line,sl,&mw) || mw!=sl ||
+            kern_broker_file_sync(manifest_fd)) ++errors;
+        cur_st.complete = errors ? 0U : 1U;
+        if (write_dump_state_fd(state_fd,&cur_st)) ++errors;
     } else {
         cur_st.complete = 0U;
         cur_st.errors   = errors;
@@ -764,4 +770,56 @@ int kern_scan_run(uint64_t start, uint64_t len, const char *out_path,
              (unsigned long)g_scan_result.bytes_scanned,
              actual[0] ? actual : "(none)", rc);
     return rc < 0 ? -4 : 0;
+}
+
+/* Studio receives only the existing dump plan. An ordinal selects a
+ * bounded block, never an address, pointer or byte count from USB. */
+#define RT_BLOCK 65536U
+#define RT_RANGES (sizeof(g_dump_ranges)/sizeof(g_dump_ranges[0]))
+uint32_t kern_rt_export_size(void)
+{
+    uint32_t total=0;
+    for (unsigned i=0; i<RT_RANGES; ++i) total+=g_dump_ranges[i].len;
+    return total;
+}
+
+int kern_rt_export(uint32_t destination, uint32_t index, char *out, size_t cap)
+{
+    if (destination==0 && !index) {
+        const char *files[]={DUMP_DEFAULT_MANIFEST,DUMP_DEFAULT_STATE,"\\DATA\\RTDMP00.BIN"};
+        for (unsigned i=0; i<3; ++i) {
+            bool exists=false;
+            if (kern_broker_file_has_size(files[i],0,&exists)) return -19;
+            if (exists) {
+                snprintf(out,cap,"Move the previous RTDMP files and DUMP.STATE off the card first.");
+                return -17;
+            }
+        }
+#ifdef LANTERN_HOST_TEST
+        return -19;
+#else
+        return kern_dump_run(NULL,out,cap);
+#endif
+    }
+    if (destination!=1) return -22;
+    for (unsigned i=0; i<RT_RANGES; ++i) {
+        const lantern_dump_range_t *r=&g_dump_ranges[i];
+        uint32_t count=(r->len+RT_BLOCK-1)/RT_BLOCK;
+        if (index>=count) { index-=count; continue; }
+        uint32_t off=index*RT_BLOCK, n=r->len-off;
+        if (n>RT_BLOCK) n=RT_BLOCK;
+#ifdef LANTERN_HOST_TEST
+        static unsigned char buf[RT_BLOCK];
+        memset(buf,(unsigned char)i,n);
+#else
+        unsigned char *buf=(unsigned char *)LANTERN_EXPORT_BASE;
+        memcpy(buf,(const void *)(uintptr_t)(r->start+off),n);
+        lantern_dc_cvac_range((uintptr_t)buf,n);
+        __asm__ volatile("dsb sy" ::: "memory");
+#endif
+        snprintf(out,cap,"LBD1 %s %lx %u %08x",r->name,(unsigned long)(r->start+off),
+                 (unsigned)n,(unsigned)dump_fnv1a(buf,n));
+        return 0;
+    }
+    return -22;
 }

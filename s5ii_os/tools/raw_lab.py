@@ -354,6 +354,25 @@ def decode_s5rv_payload(codec_id: int, payload: bytes, width: int, height: int, 
             raise ValueError(f"RAW16 length {len(payload)} != {need}")
         return payload
 
+    if codec_id == 6 and file_flags & 0x40:
+        magic, skip, seam, crop, check = struct.unpack_from("<4sIHHI", payload)
+        hv = 2166136261
+        for b in payload[:12]:
+            hv = ((hv ^ b) * 16777619) & 0xffffffff
+        left = seam - crop
+        if (magic != b"SEN2" or check != hv or not 16 <= skip < 4112 or
+                width != 5952 or not 0 < height <= 3968 or height % 4 or
+                not 2880 <= seam <= 3056 or (seam | crop) & 1 or
+                not 2880 <= left <= 3072 or len(payload) != skip + height * 9216):
+            raise ValueError("Invalid HW12P sensor planes")
+        joined = bytearray()
+        for y in range(height):
+            a = skip + y * 4608 + crop * 3 // 2
+            b = skip + (height + y) * 4608
+            joined.extend(payload[a:a + left * 3 // 2])
+            joined.extend(payload[b:b + (width - left) * 3 // 2])
+        payload = bytes(joined)
+
     if codec_id in (1, 6):  # RAW12P or HW12P (identical standard LE 12-bit packed!)
         need = (width * height * 3) // 2
         if len(payload) != need:

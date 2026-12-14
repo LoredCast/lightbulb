@@ -106,6 +106,8 @@ static void raw_save_settings(void)
 
 static bool g_show_sd_card   = false;
 static bool g_have_bench     = false;
+static bool g_have_ssd_bench = false;
+static uint32_t g_ssd_bench_mbps10 = 0U;
 static bool g_have_rec       = false;
 static bool g_have_diag      = false;
 static uint8_t g_last_status_kind = 0; /* 0=tip, 1=rec, 2=diag, 3=bench */
@@ -113,10 +115,11 @@ static lantern_sd_bench_result_t g_bench;
 static lantern_raw_rec_result_t  g_rec;
 static char g_diag_msg[96];
 
-/* The codecs offered, best first. The legacy S5RV codecs (LOG6..9, LOSSLESS12/10, packed and
- * uncompressed) still record and decode, but are no longer offered: S5RAW 2 is smaller at the
- * same quality. A saved legacy choice falls back to the first entry. */
-#define K_CODEC_CHOICES 9U
+/* The codecs offered, best first. S5RAW 2 codecs stay intact; the 3 ARRI-style
+ * Fast-RAW codecs (Direct 12-bit, Fast 10-bit Log, Fast 8-bit Log) protect tonal
+ * precision first — skipping entropy coding for low-CPU 4K/5K/6K 24p SSD streaming
+ * while offloading linearization, PDAF repair & lossless DNG packing to Studio. */
+#define K_CODEC_CHOICES 12U
 static const uint8_t k_codec_order[K_CODEC_CHOICES] = {
     RAW_CODEC_AUTO | S5RV_CODEC_S5R2_LL12, /* 12-bit lossless, adaptive noise step when behind */
     S5RV_CODEC_S5R2_LL12,                  /* 12-bit lossless, never less */
@@ -127,6 +130,9 @@ static const uint8_t k_codec_order[K_CODEC_CHOICES] = {
     S5RV_CODEC_S5R2_CMP,                   /* S5RAW 2 1.5 sigma */
     S5RV_CODEC_S5R2_V30,                   /* S5RAW 2 2.0 sigma */
     RAW_CODEC_AUTO | S5RV_CODEC_S5R2_V30,  /* throughput priority, lossy 2.0..6.0 */
+    S5RV_CODEC_HW12P,                      /* Direct 12-bit packed RAW (1.5 B/px, zero tonal loss) */
+    S5RV_CODEC_LOG10_RAW,                  /* Fast 10-bit PWL Log RAW (1.25 B/px, 1:1 shadows, >82 dB) */
+    S5RV_CODEC_LOG8_RAW,                   /* Fast 8-bit PWL Log RAW (1.0 B/px, lightweight 6K/5K) */
 };
 
 static bool codec_offered(uint8_t c)
@@ -157,6 +163,9 @@ static const char *codec_friendly_label(uint8_t c)
         case S5RV_CODEC_S5R2_STD:   return "S5R2 Standard (1.25s)";
         case S5RV_CODEC_S5R2_CMP:   return "S5R2 Compact (1.5s)";
         case S5RV_CODEC_S5R2_V30:   return "S5R2 V30 (2.0s)";
+        case S5RV_CODEC_LOG10_RAW:  return "Fast 10-Bit Log (SSD)";
+        case S5RV_CODEC_LOG8_RAW:   return "Fast 8-Bit Log (SSD)";
+        case S5RV_CODEC_HW12P:      return "Direct 12-Bit (SSD)";
         default:                    return s5rv_codec_name((s5rv_codec_t)(c & 0x7FU));
     }
 }
@@ -164,22 +173,34 @@ static const char *codec_friendly_label(uint8_t c)
 static const char *crop_friendly_label(uint8_t crop)
 {
     switch ((s5rv_crop_t)crop) {
-        case S5RV_CROP_FULL:  return "Full 3:2 Open Gate";
-        case S5RV_CROP_16_9:  return "16:9 Full Width";
-        case S5RV_CROP_239:   return "2.39:1 Scope";
-        case S5RV_CROP_1080P: return "1080p Center Crop";
-        default:              return "Full 3:2 Open Gate";
+        case S5RV_CROP_FULL:   return "Full 3:2 Open Gate";
+        case S5RV_CROP_16_9:   return "16:9 Full Width";
+        case S5RV_CROP_239:    return "2.39:1 Scope";
+        case S5RV_CROP_5K_239: return "5K 2.39:1 Scope";
+        case S5RV_CROP_4K_DCI: return "4K DCI (1:1)";
+        case S5RV_CROP_4K_239: return "4K 2.39:1 (1:1)";
+        case S5RV_CROP_1080P:  return "1080p Center Crop";
+        default:               return "Full 3:2 Open Gate";
     }
 }
 
 /* Rough 24p bitrate estimate in MB/s for live on-screen guidance */
 static uint32_t est_mbps_24p(uint8_t codec, uint8_t crop)
 {
-    /* Approximate megapixels on 3K (binned SRO0 or 6K->3K oversampled) vs 6K 1x1 full readout */
+    if (codec == S5RV_CODEC_HW12P && g_rec_tap == S5RV_TAP_SEN_1X1 && g_rec_ssd &&
+        kern_ssd_rtos_mounted() && !kern_ssd_slow_link()) {
+        unsigned rows = crop == S5RV_CROP_239 ? 2496U : crop == S5RV_CROP_16_9 ? 3348U :
+                        crop == S5RV_CROP_FULL ? 3968U : 0U;
+        if (rows) return (rows * 9216U * 24U + 999999U) / 1000000U;
+    }
+    /* Approximate megapixels * 10 for 3K (binned/oversampled) vs 6K 1x1 full readout */
     uint32_t mp_x10 = (g_rec_tap == S5RV_TAP_SEN_1X1) ? 236U : 59U;
-    if (crop == S5RV_CROP_1080P)      mp_x10 = 21U; /* 1920x1080 = 2.07 MP */
-    else if (crop == S5RV_CROP_239)   mp_x10 = (g_rec_tap == S5RV_TAP_SEN_1X1) ? 148U : 37U;
-    else if (crop == S5RV_CROP_16_9)  mp_x10 = (g_rec_tap == S5RV_TAP_SEN_1X1) ? 199U : 50U;
+    if (crop == S5RV_CROP_1080P)       mp_x10 = 21U; /* 1920x1080 = 2.07 MP */
+    else if (crop == S5RV_CROP_4K_239) mp_x10 = (g_rec_tap == S5RV_TAP_SEN_1X1) ? 70U  : (g_rec_tap == S5RV_TAP_SEN_3K ? 18U : 37U);
+    else if (crop == S5RV_CROP_4K_DCI) mp_x10 = (g_rec_tap == S5RV_TAP_SEN_1X1) ? 89U  : (g_rec_tap == S5RV_TAP_SEN_3K ? 22U : 47U);
+    else if (crop == S5RV_CROP_5K_239) mp_x10 = (g_rec_tap == S5RV_TAP_SEN_1X1) ? 110U : (g_rec_tap == S5RV_TAP_SEN_3K ? 27U : 37U);
+    else if (crop == S5RV_CROP_239)    mp_x10 = (g_rec_tap == S5RV_TAP_SEN_1X1) ? 149U : 37U;
+    else if (crop == S5RV_CROP_16_9)   mp_x10 = (g_rec_tap == S5RV_TAP_SEN_1X1) ? 199U : 50U;
 
     /* Approximate bits/pixel * 10 */
     uint32_t bpp_x10 = 41U;
@@ -191,6 +212,10 @@ static uint32_t est_mbps_24p(uint8_t codec, uint8_t crop)
         case S5RV_CODEC_S5R2_STD:   bpp_x10 = 32U; break;
         case S5RV_CODEC_S5R2_HQ:    bpp_x10 = 35U; break;
         case S5RV_CODEC_S5R2_LL12:  bpp_x10 = 36U; break;
+        /* Fixed-rate zero-entropy Fast-RAW codecs (exact bits/px!) */
+        case S5RV_CODEC_LOG8_RAW:   bpp_x10 = 80U; break;
+        case S5RV_CODEC_LOG10_RAW:  bpp_x10 = 100U; break;
+        case S5RV_CODEC_HW12P:      bpp_x10 = 120U; break;
         default: break;
     }
     /* MB/s = (mp_x10 / 10) * (bpp_x10 / 80) * 24 = (mp_x10 * bpp_x10 * 3) / 100 */
@@ -253,6 +278,12 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
             } else if (g_rec_crop == S5RV_CROP_16_9) {
                 g_svc->disp_fill_rect(0, 38, 720, 1, LCOL_DIM_GRAY);
                 g_svc->disp_fill_rect(0, 442, 720, 1, LCOL_DIM_GRAY);
+            } else if (g_rec_crop == S5RV_CROP_5K_239) {
+                g_svc->disp_draw_rect(50, 110, 620, 260, LCOL_DIM_GRAY);
+            } else if (g_rec_crop == S5RV_CROP_4K_DCI) {
+                g_svc->disp_draw_rect(112, 109, 496, 262, LCOL_DIM_GRAY);
+            } else if (g_rec_crop == S5RV_CROP_4K_239) {
+                g_svc->disp_draw_rect(112, 136, 496, 208, LCOL_DIM_GRAY);
             }
         }
     }
@@ -384,11 +415,14 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
 static const char *crop_short_label(uint8_t crop)
 {
     switch (crop) {
-        case S5RV_CROP_FULL:  return "3:2 OG";
-        case S5RV_CROP_16_9:  return "16:9";
-        case S5RV_CROP_239:   return "2.39:1";
-        case S5RV_CROP_1080P: return "1080P";
-        default:              return "CROP?";
+        case S5RV_CROP_FULL:   return "3:2 OG";
+        case S5RV_CROP_16_9:   return "16:9";
+        case S5RV_CROP_239:    return "2.39:1";
+        case S5RV_CROP_5K_239: return "5K 2.39";
+        case S5RV_CROP_4K_DCI: return "4K DCI";
+        case S5RV_CROP_4K_239: return "4K 2.39";
+        case S5RV_CROP_1080P:  return "1080P";
+        default:               return "CROP?";
     }
 }
 
@@ -407,6 +441,12 @@ static void raw_draw_live_hud(bool init_clear)
             } else if (g_rec_crop == S5RV_CROP_16_9) {
                 g_svc->disp_fill_rect(0, 38, 720, 1, LCOL_DIM_GRAY);
                 g_svc->disp_fill_rect(0, 442, 720, 1, LCOL_DIM_GRAY);
+            } else if (g_rec_crop == S5RV_CROP_5K_239) {
+                g_svc->disp_draw_rect(50, 110, 620, 260, LCOL_DIM_GRAY);
+            } else if (g_rec_crop == S5RV_CROP_4K_DCI) {
+                g_svc->disp_draw_rect(112, 109, 496, 262, LCOL_DIM_GRAY);
+            } else if (g_rec_crop == S5RV_CROP_4K_239) {
+                g_svc->disp_draw_rect(112, 136, 496, 208, LCOL_DIM_GRAY);
             }
         }
     }
@@ -646,8 +686,8 @@ static void raw_render(void)
     badge_l[0] = badge_r[0] = '\0';
     uint8_t bcol = th->fg_dim;
     if (g_rec_ssd) {
-        snprintf(badge_l, sizeof(badge_l), "USB SSD");
-        snprintf(badge_r, sizeof(badge_r), "%s", kern_ssd_slow_link() ? "USB 2" : (kern_ssd_present() ? "READY" : "OFF"));
+        snprintf(badge_l, sizeof(badge_l), "%u MB/s", (unsigned)est);
+        snprintf(badge_r, sizeof(badge_r), "%s", kern_ssd_slow_link() ? "USB 2" : (kern_ssd_present() ? "SSD" : "OFF"));
         bcol = kern_ssd_slow_link() ? th->warn : (kern_ssd_present() ? th->ok : th->fg_dim);
     } else if (g_rec_mode == S5RV_REC_BURST) {
         snprintf(badge_l, sizeof(badge_l), "Burst");
@@ -713,7 +753,8 @@ static void raw_render(void)
                                 (g_rec_ssd && kern_ssd_slow_link()) ? "REC READY (USB 2)" : "REC READY",
                                 th->err, row_font);
         } else {
-            g_svc->disp_ui_text(52, ly, k_labels[i], lcol, row_font);
+            const char *lbl = (i == ROW_BENCH && g_rec_ssd) ? "SSD Speed Test" : k_labels[i];
+            g_svc->disp_ui_text(52, ly, lbl, lcol, row_font);
         }
 
         char val[44];
@@ -795,7 +836,11 @@ static void raw_render(void)
                 break;
             }
             case ROW_BENCH:
-                if (g_have_bench) {
+                if (g_rec_ssd && g_have_ssd_bench) {
+                    snprintf(val, sizeof(val), "%u.%u MB/s",
+                             (unsigned)(g_ssd_bench_mbps10 / 10U), (unsigned)(g_ssd_bench_mbps10 % 10U));
+                    vcol = (g_ssd_bench_mbps10 >= est * 10U) ? th->ok : th->warn;
+                } else if (!g_rec_ssd && g_have_bench) {
                     snprintf(val, sizeof(val), "%u.%u MB/s",
                              (unsigned)(g_bench.mbps_x10 / 10U), (unsigned)(g_bench.mbps_x10 % 10U));
                 } else {
@@ -869,11 +914,19 @@ static void raw_render(void)
                g_rec_crop != S5RV_CROP_1080P) {
         snprintf(stat, sizeof(stat), "USB 2 is too slow for 6K 24p. Check cable and link.");
         scol = th->warn;
+    } else if (s5rv_codec_is_fast_raw((s5rv_codec_t)(g_rec_codec & 0x7FU)) && g_rec_tap == S5RV_TAP_SEN_1X1) {
+        if (g_rec_ssd && (g_rec_codec & 0x7FU) == S5RV_CODEC_HW12P && est >= 553U) {
+            snprintf(stat, sizeof(stat), "Dual plane 12-bit. 24p needs %u MB/s. Use updated Studio.", (unsigned)est);
+            scol = th->warn;
+        } else {
+            snprintf(stat, sizeof(stat), "SSD RAW needs ~%u MB/s at 24p. Export DNG in Studio.", (unsigned)est);
+            scol = th->ok;
+        }
     } else if (g_rec_tap == S5RV_TAP_SEN_3K) {
         snprintf(stat, sizeof(stat), "Set camera to 24p (23.98p) for 6K->3K 24p. Best: 2.39:1.");
         scol = th->warn;
     } else if (g_rec_tap == S5RV_TAP_SEN_1X1) {
-        snprintf(stat, sizeof(stat), "Set camera to 24p (23.98p). 6K full readout needs fast SSD.");
+        snprintf(stat, sizeof(stat), "6K/5K/4K 24p: use Direct 12-Bit or Fast 10/8-Bit Log + USB 3 SSD.");
         scol = th->warn;
     } else if (g_rec_codec == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_V30)) {
         snprintf(stat, sizeof(stat), "Set camera to 24p (23.98p). 24p Auto lossy (2.0-6.0s).");
@@ -935,9 +988,97 @@ static void raw_do_record(void)
     raw_refresh_summary();
 }
 
+typedef struct {
+    uint32_t last_mib;
+    bool     cancelled;
+} raw_ssd_bench_ui_t;
+
+extern void kern_input_poll_hw(void);
+
+static bool raw_ssd_bench_progress_cb(uint32_t done_mib, uint32_t total_mib,
+                                      uint32_t cur_mbps_x10, uint32_t worst_ms, void *ctx)
+{
+    raw_ssd_bench_ui_t *ui = (raw_ssd_bench_ui_t *)ctx;
+    if (!g_svc || !ui) return true;
+
+    kern_input_poll_hw();
+    lantern_input_ev_t ev;
+    while (g_svc->input_poll && g_svc->input_poll(&ev)) {
+        if (ev.pressed && (ev.btn == LBTN_Q || ev.btn == LBTN_DISP)) {
+            ui->cancelled = true;
+            return false;
+        }
+    }
+
+    if (done_mib != 0U && done_mib < total_mib && done_mib < ui->last_mib + 64U) {
+        return true;
+    }
+    ui->last_mib = done_mib;
+
+    const lantern_theme_t *th = g_svc->get_theme ? g_svc->get_theme() : NULL;
+    uint8_t bg  = th ? th->bg : LCOL_BLACK;
+    uint8_t fg  = th ? th->fg : LCOL_WHITE;
+    uint8_t dim = th ? th->fg_dim : LCOL_DIM_GRAY;
+    uint8_t ok  = th ? th->ok : LCOL_GREEN;
+    uint8_t wrn = th ? th->warn : LCOL_YELLOW;
+    uint8_t brd = th ? th->border : LCOL_DIM_GRAY;
+    uint8_t pnl = th ? th->panel_bg : LCOL_BLACK;
+
+    uint32_t pct = total_mib ? (done_mib * 100U) / total_mib : 100U;
+    if (pct > 100U) pct = 100U;
+
+    g_svc->disp_clear(bg);
+    g_svc->disp_fill_rect(0, 0, 720, 48, th ? th->header_bg : LCOL_BLACK);
+    g_svc->disp_fill_rect(0, 48, 720, 1, brd);
+    g_svc->disp_ui_text(24, 12, "SSD SUSTAINED SPEED TEST", fg, LUI_FONT_LG);
+
+    char line[64];
+    snprintf(line, sizeof(line), "Streaming %u / %u MB (%u%%)",
+             (unsigned)done_mib, (unsigned)total_mib, (unsigned)pct);
+    g_svc->disp_ui_text(24, 82, line, fg, LUI_FONT_LG);
+
+    g_svc->disp_fill_rect(24, 126, 672, 18, pnl);
+    g_svc->disp_draw_rect(24, 126, 672, 18, brd);
+    g_svc->disp_fill_rect(26, 128, (int)((pct * 668U) / 100U), 14, fg);
+
+    snprintf(line, sizeof(line), "Live Sustained:  %u.%u MB/s",
+             (unsigned)(cur_mbps_x10 / 10U), (unsigned)(cur_mbps_x10 % 10U));
+    uint8_t scol = (cur_mbps_x10 >= 2500U) ? ok : (cur_mbps_x10 >= 1500U ? wrn : fg);
+    g_svc->disp_ui_text(24, 174, line, scol, LUI_FONT_LG);
+
+    snprintf(line, sizeof(line), "Worst 4 MiB Chunk:  %u ms", (unsigned)worst_ms);
+    g_svc->disp_ui_text(24, 218, line, dim, LUI_FONT_SM);
+    g_svc->disp_ui_text(24, 260, "Testing 2 GiB continuous exFAT write (128 MiB pre-alloc).", dim, LUI_FONT_SM);
+    g_svc->disp_ui_text(24, 290, "Press Q or DISP to stop early and keep measurement.", dim, LUI_FONT_SM);
+    g_svc->disp_commit();
+    return true;
+}
+
 static void raw_do_sd_bench(void)
 {
-    if (!g_svc || !g_svc->capture_sd_bench) return;
+    if (!g_svc) return;
+    if (g_rec_ssd) {
+        if (!kern_ssd_rtos_mounted()) {
+            snprintf(g_diag_msg, sizeof(g_diag_msg), "Mount USB SSD first to benchmark");
+            g_have_diag = true;
+            g_last_status_kind = 2U;
+            return;
+        }
+        raw_ssd_bench_ui_t ui = { 0U, false };
+        uint32_t stream10 = 0U, tail10 = 0U;
+        int rc = kern_ssd_bench_sustained(2048U, &stream10, &tail10, g_diag_msg, sizeof(g_diag_msg),
+                                          raw_ssd_bench_progress_cb, &ui);
+        kern_disp_set_force_full(true);
+        if (rc == 0 && stream10 > 0U) {
+            g_ssd_bench_mbps10 = (tail10 > 0U && tail10 < stream10) ? tail10 : stream10;
+            g_have_ssd_bench   = true;
+        }
+        g_have_diag = true;
+        g_last_status_kind = 2U;
+        raw_refresh_summary();
+        return;
+    }
+    if (!g_svc->capture_sd_bench) return;
     raw_sd_prog_t pst;
     memset(&pst, 0, sizeof(pst));
     memset(&g_bench, 0, sizeof(g_bench));

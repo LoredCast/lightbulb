@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(lightbulb_studio VERSION 2.5.0 LANGUAGES C CXX)
+project(lightbulb_studio VERSION 2.6.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -101,6 +101,7 @@ add_library(lb_core STATIC
   src/core/native_usb_link.cpp
   src/core/native_boot.cpp
   src/core/camera.cpp
+  src/core/rt_dump.cpp
   src/core/sd_card.cpp
   src/core/lj92.cpp
   src/core/raw_dng.cpp

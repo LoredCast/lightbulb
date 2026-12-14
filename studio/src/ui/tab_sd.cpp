@@ -239,6 +239,7 @@ void App::tab_sd() {
     Hero("Installed and verified", col::Ok);
     TextWrappedDim("%s written to %s and checked byte for byte.", human_bytes(last_deploy_->bytes).c_str(),
                    c->vol.label.c_str());
+    if (!last_deploy_->movie_hint.empty()) TextSmallWrappedDim("Movie Mirror suggests DCIM/%s",last_deploy_->movie_hint.c_str());
     if (!last_deploy_->backup.empty()) TextSmallDim("The previous version is kept as BULB.BAK.");
     VSpace(4);
     TextWrappedDim("Eject the card before you take it out. Pulled without ejecting, the computer can lose its "

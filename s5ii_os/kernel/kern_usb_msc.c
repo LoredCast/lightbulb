@@ -342,6 +342,28 @@ int kern_msc_init(const lb_usb_dev_info_t *usb, lb_msc_info_t *out)
     g_msc.block_size  = blk_sz;
     g_msc.block_count = blk_cnt;
     g_msc.use_rw16    = use16;
+
+    /* 4. Optional SCSI INQUIRY VPD Page 0xB0 (Block Limits): query the bridge's
+     * exact MAXIMUM TRANSFER LENGTH so SSP drives that allow 1-2 MiB SCSI writes
+     * cut CSW overhead 2-4x while drives capped at 512 KiB never see a rejected CDB! */
+    if (usb->speed >= 4U) {
+        uint8_t vpd_cdb[6] = { 0x12U, 0x01U, 0xB0U, 0U, 64U, 0U };
+        uint8_t vst = 0xFFU;
+        memset(g_msc_dma.scratch, 0, 64U);
+        if (bot_cmd(vpd_cdb, 6U, g_msc_dma.scratch, 64U, true, 1500U, &vst) == 0 &&
+            vst == 0U && g_msc_dma.scratch[1] == 0xB0U && g_msc_dma.scratch[3] >= 12U) {
+            uint32_t max_lba = get_be32(g_msc_dma.scratch + 8);
+            uint64_t cap_b   = (usb->speed >= 5U) ? (2ULL * 1048576ULL) : (1ULL * 1048576ULL);
+            uint64_t dev_b   = (max_lba > 0U) ? ((uint64_t)max_lba * (uint64_t)blk_sz) : (512ULL * 1024ULL);
+            if (dev_b > cap_b) dev_b = cap_b;
+            if (dev_b >= 65536ULL) {
+                /* Round down to a clean power-of-two multiple of 64 KiB */
+                uint32_t chosen = (uint32_t)(dev_b & ~65535ULL);
+                if (chosen >= 65536U) g_msc.max_bytes = chosen;
+            }
+        }
+    }
+
     g_msc.ready       = true;
 
     info.block_size  = blk_sz;

@@ -1273,6 +1273,8 @@ static void update_status_page(void)
 
     lantern_dump_progress_t dp;
     kern_dump_get_progress(&dp);
+    g_status->rt_export_version = 0x3144424cU;
+    g_status->rt_export_bytes   = kern_rt_export_size();
     g_status->dump_active       = dp.active;
     g_status->dump_chunks       = dp.chunks;
     g_status->dump_bytes        = dp.bytes;
@@ -1404,6 +1406,15 @@ static void poll_usb_rig_cmd(void)
                      (unsigned)h.dataset_count, (unsigned)h.uptime_ms);
             break;
         }
+        case RIG_CMD_RT_EXPORT:
+            if (!g_anchor_ok || g_active_mod_idx < LANTERN_MOD_COUNT || kern_inst_active_job_count() ||
+                kern_movie_active() || kern_runtime_is_degraded() || !kern_os_is_visible()) {
+                rc = -16;
+                snprintf(out,sizeof(out),"Return to Lightbulb Home and stop recording first.");
+            } else {
+                rc = kern_rt_export(arg0,arg1,out,sizeof(out));
+            }
+            break;
         case RIG_CMD_DUMP_STOP:
             kern_dump_request_stop();
             snprintf(out, sizeof(out), "{\"dump_stop_requested\":true}");

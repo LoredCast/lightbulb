@@ -114,7 +114,8 @@ class Camera {
   // RIG! mailbox command, same protocol as rig.py send_rig_cmd(): write id/args,
   // set magic if missing, ring the doorbell (seq) and wait up to 5 s for the ACK.
   struct RigReply { uint32_t seq = 0; int32_t rc = 0; std::string body; };
-  Result<RigReply> rig_command(uint32_t cid, uint32_t arg0 = 0, uint32_t arg1 = 0);
+  Result<RigReply> rig_command(uint32_t cid, uint32_t arg0 = 0, uint32_t arg1 = 0,
+                               const std::function<bool(uint32_t)>& sd_progress = {});
   // Module control. Demo camera: simulated; real camera: the mailbox above.
   Result<ToolOutput> rig(RigAction a);
   // Back to REC, keep patches, arm AF-ON + DISP SD reboot.

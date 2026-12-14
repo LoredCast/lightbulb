@@ -1,5 +1,5 @@
 /*
- * Lumix Lightbulb OS v1.8 — Volatile Warm-Resume Stage-1 Auto-Start Stub
+ * Lumix Lightbulb OS v1.9 — Volatile Warm-Resume Stage-1 Auto-Start Stub
  * (loader/lantern_warm_boot_stub.s)
  *
  * Installed into the verified zero cave 0x1_0F93_7600..0x1_0F93_7BFF inside the

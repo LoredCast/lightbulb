@@ -299,6 +299,8 @@ typedef struct {
     uint32_t eta_ms;
 } lantern_dump_progress_t;
 
+uint32_t kern_rt_export_size(void);
+int      kern_rt_export(uint32_t destination, uint32_t index, char *out, size_t cap);
 void     kern_dump_get_progress(lantern_dump_progress_t *out);
 void     kern_dump_request_stop(void);
 void     kern_dump_clear_stop(void);
@@ -382,6 +384,9 @@ typedef struct {
     uint16_t pid;
     uint16_t bulk_in_mps;
     uint16_t bulk_out_mps;
+    uint8_t  bulk_in_burst;  /* USB 3 SS Endpoint Companion bMaxBurst (0..15) */
+    uint8_t  bulk_out_burst; /* USB 3 SS Endpoint Companion bMaxBurst (0..15) */
+    uint16_t bulk_burst_pad;
     uint32_t gctl;
     uint32_t gsts;
     uint32_t caplength;
@@ -459,6 +464,7 @@ int      kern_exfat_mount(const lb_msc_info_t *msc, lb_exfat_info_t *out);
 void     kern_exfat_unmount(void);
 bool     kern_exfat_is_mounted(void);
 int      kern_exfat_open_movie(const char *name);
+int      kern_exfat_open_bench(char *name_out, size_t cap);
 int      kern_exfat_set_movie_name(const char *name);
 uint32_t kern_exfat_cluster_bytes(void);
 uint64_t kern_exfat_movie_size(void);
@@ -470,6 +476,7 @@ int      kern_movie_commit(uint64_t expected_bytes);
 void     kern_exfat_abort_movie(void);
 int      kern_exfat_open_clip(uint32_t clip_idx);
 int      kern_exfat_write(const void *buf, size_t len);
+int      kern_exfat_write_planes(const void *buf, size_t len);
 int      kern_exfat_frame_begin(void);
 int      kern_exfat_frame_end(const void *hdr32);
 int      kern_exfat_close_clip(void);

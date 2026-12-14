@@ -1,5 +1,6 @@
 #include "core/support_bundle.h"
 
+#include <cctype>
 #include <fstream>
 
 #include "core/bulbcfg.h"
@@ -63,6 +64,9 @@ Result<fs::path> export_support_bundle(Camera* cam, const Settings& s, const std
     json logs = json::array();
     auto files = list_sd_logs(*sd_root);
     for (size_t i = 0; i < files.size() && i < 12; ++i) {
+      auto name = files[i].name;
+      for (char& c : name) c = char(std::toupper(static_cast<unsigned char>(c)));
+      if (name.starts_with("RTDMP") || name == "RTDUMP_RANGES.JSON" || name == "UNVERIFIED.JSON") continue;
       auto t = read_text_file(files[i].path, 65536);
       logs.push_back({{"name", files[i].name}, {"size", files[i].size}, {"content", t ? *t : "<read error: " + t.error() + ">"}});
     }

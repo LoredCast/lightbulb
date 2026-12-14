@@ -12,7 +12,7 @@ Software and research notes for the **Panasonic Lumix S5 II** (DC-S5M2), firmwar
 | Part | What it is |
 |---|---|
 | [Lightbulb OS](s5ii_os/) | A small program that runs on the camera: patches, settings, test tools and Doom |
-| [Lightbulb Studio](studio/) | An app for Linux, Windows and Android that installs, starts and controls it |
+| [Lightbulb Studio](studio/) | An app for Linux, Windows, macOS and Android that installs, starts and controls it |
 | [Research](research/) | What has been found out about the camera, including tests that failed |
 | [Tools](tools/) | Python scripts that talk to the camera over USB |
 
@@ -36,7 +36,8 @@ Software and research notes for the **Panasonic Lumix S5 II** (DC-S5M2), firmwar
 | 3K CinemaScope 100/120p | Records, but fast motion smears in the file. Not fixed yet, also not with 3 encoder pipes ([why](#full-sensor-modes)) |
 | More All-Intra sizes, higher bitrates, no 5.9K/6K time limit | Not thoroughly tested ([list](#all-patches)) |
 | RAW video recorded in the camera | Works: 12-bit lossless to the SD card (3K 2.39:1 at 24p) or a USB-C SSD (full 3:2 3K Open Gate at 24p) ([RAW video](#raw-video)) |
-| RAW to a USB-C SSD | Works over USB 3 on a SanDisk Extreme, in takes of up to 10 seconds so far. Experimental ([SSD](#usb-c-ssd)) |
+| Full-width 6K RAW to a USB-C SSD | Works at 24p in short takes: 6K CinemaScope 5952×2496 and 5K/4K 1:1 crops with no dropped frames; 6K 16:9 dropped 3 of 213 frames ([SSD](#usb-c-ssd)) |
+| RAW to a USB-C SSD | Works over USB 3 on a SanDisk Extreme, in takes of up to 20 seconds so far. Experimental |
 | Normal movies straight to the SSD (*Direct Movie*) | Works in short tests: four 6K Open Gate takes (3 to 7.5 s, about 200 Mbps) were written only to the SSD and play cleanly. Three earlier tries failed and left unfinished `.mvd`/`.mdt` files on the card |
 | Copy each movie from the card to the SSD (*Movie Mirror*) | Doesn't work yet: the copies were cancelled |
 | Hide the menu with AF-ON and come back (Stable Display) | Works |
@@ -50,6 +51,7 @@ Lightbulb OS (on the camera):
 - Hold **AF-ON for 0.5 seconds** to hide the menu. A yellow dot at the left of live view means Lightbulb is still running. Release and hold again to return. On the first return, Lightbulb tries Stable Display for this session so camera redraws can’t erase the menu. You can turn it off under Settings without changing the saved preference. You can change the shortcut in Settings.
 - New menu look: a clean proportional font, bigger rows and the tabs under the title
 - RAW video to the SD card or a USB-C SSD: 12-bit lossless S5RAW 2, with sound, a live view with timecode, histogram and frame lines, and a card speed test
+- *Direct 12-Bit (SSD)*: uncompressed 12-bit RAW from the full 6K readout, up to 5952 px wide at 24p, plus an SSD speed test
 - *SSD Recording* on the Home screen: mount and unmount a USB-C SSD, *Direct Movie* (the camera's own MOV/MP4 straight to the SSD), *Movie Mirror* (not working yet), a 3-frame SSD write test
 - *LogC3 Style* in Settings: try a V-Log to LogC3 look on the camera ([how](studio/README.md#v-log-to-logc3))
 - Patches, recording modes and settings saved on the SD card and loaded at start
@@ -65,7 +67,7 @@ Lightbulb OS (on the camera):
 | **Settings** | **SSD Recording** |
 | ![Settings](s5ii_os/docs/screenshots/settings.png) | ![SSD Recording menu](s5ii_os/docs/screenshots/ssd.png) |
 
-Lightbulb Studio (Linux, Windows, Android):
+Lightbulb Studio (Linux, Windows, Android; macOS untested):
 - Installs Lightbulb on an SD card and checks it
 - Starts it over USB, then changes patches live
 - Adds recording modes over USB or saves them to the card
@@ -75,6 +77,7 @@ Lightbulb Studio (Linux, Windows, Android):
 - Puts patches back to stock and reads every value back
 - Shows progress for each step, and logs
 - Demo mode without a camera
+- For developers: *Diagnostics → Firmware dump* saves the camera's running RTOS to its card or over USB ([how](studio/README.md#firmware-dump))
 
 ![Lightbulb Studio](studio/docs/screenshots/patches.png)
 
@@ -92,10 +95,12 @@ Lightbulb Studio (Linux, Windows, Android):
 | 12-bit lossless | Every bit, never less. If the card falls behind, frames are dropped | Short takes on a fast card |
 | AUTO HQ, AUTO STD | Noise-level compression; steps down when the card falls behind | Long takes, full Open Gate |
 | HQ, STD, CMP, V30 | Fixed compression, from finest (HQ) to smallest (V30) | When the size must be known in advance |
+| Direct 12-Bit (SSD) | Every bit, uncompressed: the sensor data goes to the SSD as it is | 6K, 5K and 4K at 24p on the SSD |
+| Fast 10-Bit / 8-Bit Log (SSD) | Log-encoded RAW, smaller than Direct 12-Bit | Experimental: below 24p so far |
 
 LL12 preserves the top 12 bits of each 16-bit tap sample. File size depends on the scene. The 2984×1992 test frame compressed to 1.99 MB. See the [clip checks, readout evidence and LogC3 conversion](research/notes/s5ii_recording_2026-12-12.md).
 
-*Sensor Tap* picks how the picture is read: **3K Binned** (2984 px wide, the default and the fastest), **6K → 3K Oversampled** (2976 px from the full 6K readout, sharper, slower to encode) and **6K Full Readout** (5952 px).
+*Sensor Tap* picks how the picture is read: **3K Binned** (2984 px wide, the default and the fastest), **6K → 3K Oversampled** (2976 px from the full 6K readout, sharper, slower to encode) and **6K Full Readout** (5952 px). With 6K Full Readout, *Crop* also offers **5K 2.39:1** (5120×2144), **4K DCI** (4096×2160) and **4K 2.39:1** (4096×1712), all 1:1 sensor pixels.
 
 On the SD card:
 - **3K 2.39:1** (2984×1248) can approach 23.98p. Check the report for dropped frames, even at 24p.
@@ -118,6 +123,20 @@ Measured on 2026-12-14, 12-bit, 24p, with sound, takes of 4 to 10 seconds:
 | 6K → 3K Oversampled, 2.39:1 | 2976×1248 | 24.0 fps lossless with 0 or 1 dropped frame in the last two takes; 21 fps in the earlier ones |
 | 6K → 3K Oversampled, 16:9 | 2976×1674 | 13 to 18 fps |
 | 6K Full Readout, 2.39:1 | 5952×2496 | 8 to 10 fps |
+
+Measured on 2026-12-14 with *Direct 12-Bit (SSD)* and 6K Full Readout, 24p, takes of 3 to 9 seconds:
+
+| Crop | Size | Result |
+|---|---|---|
+| 6K CinemaScope 2.39:1, full width | 5952×2496 | **24.0 fps, no dropped frames** (about 545 MB/s) |
+| 6K 16:9, full width | 5952×3348 | 23.6 fps, 3 dropped frames out of 213 (about 720 MB/s) |
+| 5K 2.39:1 | 5120×2144 | **24.0 fps, no dropped frames** in three takes (about 390 MB/s) |
+| 4K DCI | 4096×2160 | **24.0 fps, no dropped frames** (about 310 MB/s) |
+| 4K 2.39:1 | 4096×1712 | **24.0 fps, no dropped frames** (about 250 MB/s) |
+
+![Full-width 6K CinemaScope 12-bit RAW frame with 100% crops](s5ii_os/docs/screenshots/raw_6k_scope.jpg)
+
+At full width the camera writes the two halves of the sensor readout as they are and Studio puts them together, so 5952-pixel clips need **Studio 2.6 or newer**. *Fast 10-Bit / 8-Bit Log* reached 9 to 20 fps so far. *SSD Speed Test* in the RAW menu writes 2 GiB and shows the speed: the drive above took the data at about 690 MB/s, but closing the file took another 4 seconds, which brings the average down to about 300 MB/s. So expect long 6K takes to be limited by the drive.
 
 Longer takes haven't been measured: a short take can lean on the camera's RAM buffer. The [three-frame SSD test](s5ii_os/docs/raw/USB_SSD_RAW_PIPE.md#camera-test) writes a real clip and checks it on readback. More numbers: [RAW cadence](s5ii_os/docs/raw/RAW_CADENCE.md).
 
@@ -225,6 +244,8 @@ More detail: [research log B23](research/RESEARCH_LOG_B23.md).
 | *Movie Mirror* cancels the copy | The take stays on the card only. Use *Direct Movie* or copy it on a computer |
 | A failed *Direct Movie* take | Leaves an unfinished `.mvd` or `.mdt` file in `DCIM` on the card |
 | The SSD's exFAT can be left marked dirty | Mount still works. Check the drive on a computer now and then, and keep backups |
+| Full-width 6K RAW clips in Studio 2.5 or older | They can't be read: 5952-pixel *Direct 12-Bit* clips need Studio 2.6 |
+| 6K RAW takes longer than about 10 seconds | Not tested yet. The drive may fall behind after its cache fills, and frames are dropped |
 
 
 Reconnecting an connecting the camera again solves many timeout quirks.

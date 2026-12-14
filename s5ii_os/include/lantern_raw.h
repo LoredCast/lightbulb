@@ -36,15 +36,21 @@ typedef enum {
     S5RV_CODEC_S5R2_STD   = 12, /* S5RAW2 noise-matched 1.25 sigma (V60 at 3K open gate; 1.00 before) */
     S5RV_CODEC_S5R2_CMP   = 13, /* S5RAW2 noise-matched 1.50 sigma */
     S5RV_CODEC_S5R2_V30   = 14, /* S5RAW2 noise-matched 2.00 sigma */
-    S5RV_CODEC_COUNT      = 15,
+    S5RV_CODEC_LOG7_RAW   = 15, /* Ultra-fast 12->7-bit PWL packed Log-RAW (NO DPCM, 0.875 B/px) */
+    S5RV_CODEC_LOG6_RAW   = 16, /* Ultra-fast 12->6-bit PWL packed Log-RAW (NO DPCM, 0.75 B/px) */
+    S5RV_CODEC_LOG10_RAW  = 17, /* ARRI-style 12->10-bit PWL packed Log-RAW (1:1 shadows, 1.25 B/px, >82 dB) */
+    S5RV_CODEC_COUNT      = 18,
 } s5rv_codec_t;
 
 typedef enum {
-    S5RV_CROP_FULL  = 0,  /* Native live-view sensor size (e.g. 2008x1344 or 2984x1992) */
-    S5RV_CROP_16_9  = 1,  /* Centered 16:9 hardware crop on SRO0_P2M */
-    S5RV_CROP_239   = 2,  /* Centered 2.39:1 CinemaScope hardware crop on SRO0_P2M */
-    S5RV_CROP_1080P = 3,  /* Centered 1920x1080 (clamped to active sensor) */
-    S5RV_CROP_COUNT = 4,
+    S5RV_CROP_FULL   = 0,  /* Native live-view sensor size (e.g. 2008x1344, 2984x1992, 5952x3968) */
+    S5RV_CROP_16_9   = 1,  /* Centered 16:9 crop */
+    S5RV_CROP_239    = 2,  /* Centered 2.39:1 CinemaScope crop */
+    S5RV_CROP_1080P  = 3,  /* Centered 1920x1080 (clamped to active sensor) */
+    S5RV_CROP_5K_239 = 4,  /* Centered 5120x2144 (5K 2.39:1 Scope on 6K 1x1) */
+    S5RV_CROP_4K_DCI = 5,  /* Centered 4096x2160 (DCI 4K 1:1 on 6K 1x1) */
+    S5RV_CROP_4K_239 = 6,  /* Centered 4096x1716 (4K 2.39:1 Scope 1:1 on 6K 1x1) */
+    S5RV_CROP_COUNT  = 7,
 } s5rv_crop_t;
 
 typedef enum {
@@ -60,6 +66,7 @@ typedef enum {
     S5RV_TAP_COUNT    = 3,
 } s5rv_tap_t;
 
+#include "s5rv_planes.h"
 #define S5RV_FLAG_PAYLOAD_CRC     (1U << 0)
 #define S5RV_FLAG_SPLIT_CONT      (1U << 1)
 #define S5RV_FLAG_AUDIO_CHUNKS    (1U << 2) /* S5AU audio chunks are interleaved with frames */
@@ -205,6 +212,10 @@ int      s5rv_codec_decode_ex(s5rv_codec_t codec, uint32_t flags,
  * CPU core: each row is self-contained, so bands concatenated in row order equal a whole-frame
  * encode. row_bound is the room one row may need (band buffers are sized rows * row_bound). */
 bool     s5rv_codec_is_dpcm(s5rv_codec_t codec);
+bool     s5rv_codec_is_fast_raw(s5rv_codec_t codec);
+size_t   s5rv_codec_fast_row_bytes(s5rv_codec_t codec, uint32_t width);
+const uint8_t *s5rv_codec_pwl_lut(s5rv_codec_t codec);
+const uint16_t *s5rv_codec_pwl10_lut(void);
 size_t   s5rv_codec_row_bound(s5rv_codec_t codec, uint32_t width);
 size_t   s5rv_codec_encode_rows(s5rv_codec_t codec, uint32_t flags,
                                 const uint16_t *src_u16, uint32_t width, uint32_t y0, uint32_t y1,

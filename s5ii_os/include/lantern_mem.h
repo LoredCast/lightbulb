@@ -15,7 +15,7 @@
  * ============================================================================ */
 
 #define LANTERN_FW_ID_STR            "MC8223-FW3.7"
-#define LANTERN_VERSION_STR          "Lightbulb OS v1.8"
+#define LANTERN_VERSION_STR          "Lightbulb OS v1.9"
 #ifndef LANTERN_BUILD_SHA
 #define LANTERN_BUILD_SHA            "mc8223-fw37-v13p0"
 #endif
@@ -518,6 +518,7 @@ typedef enum {
     RIG_CMD_FRAME_PROBE        = 11,  /* passive read-only PWCH0 frame probe + vdtime */
     RIG_CMD_RECOVERY_AUDIT     = 12,  /* read-only anchor/GR1/audio/Port2 health JSON */
     RIG_CMD_DUMP_STOP          = 13,  /* request safe stop after current dump chunk */
+    RIG_CMD_RT_EXPORT          = 14,  /* fixed OS diagnostics, SD or one USB block */
     RIG_CMD_QUIT               = 99,  /* ordered full shutdown */
 } lantern_rig_cmd_t;
 
@@ -558,6 +559,9 @@ typedef struct {
     volatile uint64_t dump_total;      /* +0x88: P0 total planned dump bytes */
     volatile uint32_t dump_errors;     /* +0x90: P0 dump error count */
     volatile uint32_t dump_eta_ms;     /* +0x94: P0 estimated remaining ms */
+    /* Append-only extension. Legacy clients read the original 152 bytes. */
+    volatile uint32_t rt_export_version; /* +0x98: LBD1 */
+    volatile uint32_t rt_export_bytes;   /* +0x9C */
 } lantern_status_page_t;
 
 typedef struct {
@@ -574,7 +578,7 @@ typedef struct {
     volatile char     payload[2048];    /* +0x424: host->camera recipe text */
 } lantern_cmd_page_t;
 
-_Static_assert(sizeof(lantern_status_page_t) == 152, "status page layout mismatch (update rig.py/rigd.py)");
+_Static_assert(sizeof(lantern_status_page_t) == 160, "status page layout mismatch (update rig.py/rigd.py)");
 _Static_assert(sizeof(lantern_status_page_t) <= LANTERN_STATUS_SIZE, "status page > 256B");
 _Static_assert(sizeof(lantern_cmd_page_t) <= LANTERN_CMD_SIZE, "cmd page > 3840B");
 

@@ -109,6 +109,8 @@ typedef struct {
     uint32_t     width, height, stride;
     /* Dynamic 64-row slice work-stealing (S5RAW 2 codecs) */
     bool         slice_mode;
+    bool         fast_raw_mode;
+    uint32_t     fast_row_bytes;
     bool         do_ivac;
     bool         sen_direct;
     enc_sen_src_t sen;
@@ -272,7 +274,327 @@ extern void lb_down2x_pdaf0_codes_a64(const uint64_t *top, const uint64_t *bot, 
 extern void lb_down2x_pdaf0_lin16_a64(const uint64_t *top, const uint64_t *bot, uint32_t *dst, uint32_t pairs2);
 extern void lb_down2x_pdaf0_lut12_a64(const uint64_t *top, const uint64_t *bot, uint32_t *dst, uint32_t pairs2, const uint16_t *lut12);
 extern void lb_fast_copy_w4_a64(void *dst, const void *src, size_t nbytes);
+extern void lb_fast_copy_nt_a64(void *dst, const void *src, size_t nbytes);
+extern void lb_hw12p_to_log10_a64(const uint8_t *src, uint8_t *dst, uint32_t n8, const uint16_t *lut10);
+extern void lb_hw12p_to_log8_a64(const uint8_t *src, uint8_t *dst, uint32_t n8, const uint8_t *lut);
+extern void lb_hw12p_to_log7_a64(const uint8_t *src, uint8_t *dst, uint32_t n8, const uint8_t *lut);
+extern void lb_hw12p_to_log6_a64(const uint8_t *src, uint8_t *dst, uint32_t n8, const uint8_t *lut);
 #endif
+
+static inline uint32_t hw12p_read_px(const uint8_t *row, uint32_t x)
+{
+    const uint8_t *p = row + (x >> 1) * 3U;
+    if ((x & 1U) == 0U) return (uint32_t)p[0] | (((uint32_t)p[1] & 0x0FU) << 8);
+    return ((uint32_t)p[1] >> 4) | ((uint32_t)p[2] << 4);
+}
+
+static void hw12p_to_log10_n8(const uint8_t *src, uint8_t *dst, uint32_t n8, const uint16_t *lut10)
+{
+    if (!n8) return;
+#ifndef LANTERN_HOST_TEST
+    if (((uintptr_t)src & 1U) == 0U) {
+        lb_hw12p_to_log10_a64(src, dst, n8, lut10);
+        return;
+    }
+#endif
+    for (uint32_t i = 0; i < n8; i++, src += 12U, dst += 10U) {
+        uint32_t w0 = (uint32_t)src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16) | ((uint32_t)src[3] << 24);
+        uint32_t w1 = (uint32_t)src[4] | ((uint32_t)src[5] << 8) | ((uint32_t)src[6] << 16) | ((uint32_t)src[7] << 24);
+        uint32_t w2 = (uint32_t)src[8] | ((uint32_t)src[9] << 8) | ((uint32_t)src[10] << 16) | ((uint32_t)src[11] << 24);
+        uint64_t lo = (uint64_t)lut10[w0 & 0xFFFU]
+                    | ((uint64_t)lut10[(w0 >> 12) & 0xFFFU] << 10)
+                    | ((uint64_t)lut10[((w0 >> 24) | (w1 << 8)) & 0xFFFU] << 20)
+                    | ((uint64_t)lut10[(w1 >> 4) & 0xFFFU] << 30);
+        uint64_t hi = (uint64_t)lut10[(w1 >> 16) & 0xFFFU]
+                    | ((uint64_t)lut10[((w1 >> 28) | (w2 << 4)) & 0xFFFU] << 10)
+                    | ((uint64_t)lut10[(w2 >> 8) & 0xFFFU] << 20)
+                    | ((uint64_t)lut10[w2 >> 20] << 30);
+        dst[0] = (uint8_t)(lo);
+        dst[1] = (uint8_t)(lo >> 8);
+        dst[2] = (uint8_t)(lo >> 16);
+        dst[3] = (uint8_t)(lo >> 24);
+        dst[4] = (uint8_t)(lo >> 32);
+        dst[5] = (uint8_t)(hi);
+        dst[6] = (uint8_t)(hi >> 8);
+        dst[7] = (uint8_t)(hi >> 16);
+        dst[8] = (uint8_t)(hi >> 24);
+        dst[9] = (uint8_t)(hi >> 32);
+    }
+}
+
+static void hw12p_to_log8_span(const uint8_t *src, uint8_t *dst, uint32_t npix, const uint8_t *lut)
+{
+    uint32_t n8 = npix >> 3;
+#ifndef LANTERN_HOST_TEST
+    if (n8 && (((uintptr_t)src & 1U) == 0U)) {
+        lb_hw12p_to_log8_a64(src, dst, n8, lut);
+        src += (size_t)n8 * 12U;
+        dst += (size_t)n8 * 8U;
+        npix &= 7U;
+    } else
+#endif
+    {
+        for (uint32_t i = 0; i < n8; i++, src += 12U, dst += 8U) {
+            uint32_t w0 = (uint32_t)src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16) | ((uint32_t)src[3] << 24);
+            uint32_t w1 = (uint32_t)src[4] | ((uint32_t)src[5] << 8) | ((uint32_t)src[6] << 16) | ((uint32_t)src[7] << 24);
+            uint32_t w2 = (uint32_t)src[8] | ((uint32_t)src[9] << 8) | ((uint32_t)src[10] << 16) | ((uint32_t)src[11] << 24);
+            dst[0] = lut[w0 & 0xFFFU];
+            dst[1] = lut[(w0 >> 12) & 0xFFFU];
+            dst[2] = lut[((w0 >> 24) | (w1 << 8)) & 0xFFFU];
+            dst[3] = lut[(w1 >> 4) & 0xFFFU];
+            dst[4] = lut[(w1 >> 16) & 0xFFFU];
+            dst[5] = lut[((w1 >> 28) | (w2 << 4)) & 0xFFFU];
+            dst[6] = lut[(w2 >> 8) & 0xFFFU];
+            dst[7] = lut[w2 >> 20];
+        }
+        npix &= 7U;
+    }
+    for (uint32_t i = 0; i + 2U <= npix; i += 2U, src += 3U, dst += 2U) {
+        uint32_t a = (uint32_t)src[0] | (((uint32_t)src[1] & 0x0FU) << 8);
+        uint32_t c = ((uint32_t)src[1] >> 4) | ((uint32_t)src[2] << 4);
+        dst[0] = lut[a];
+        dst[1] = lut[c];
+    }
+}
+
+static void hw12p_to_log7_n8(const uint8_t *src, uint8_t *dst, uint32_t n8, const uint8_t *lut)
+{
+    if (!n8) return;
+#ifndef LANTERN_HOST_TEST
+    if (((uintptr_t)src & 1U) == 0U) {
+        lb_hw12p_to_log7_a64(src, dst, n8, lut);
+        return;
+    }
+#endif
+    for (uint32_t i = 0; i < n8; i++, src += 12U, dst += 7U) {
+        uint32_t w0 = (uint32_t)src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16) | ((uint32_t)src[3] << 24);
+        uint32_t w1 = (uint32_t)src[4] | ((uint32_t)src[5] << 8) | ((uint32_t)src[6] << 16) | ((uint32_t)src[7] << 24);
+        uint32_t w2 = (uint32_t)src[8] | ((uint32_t)src[9] << 8) | ((uint32_t)src[10] << 16) | ((uint32_t)src[11] << 24);
+        uint64_t acc = (uint64_t)lut[w0 & 0xFFFU]
+                     | ((uint64_t)lut[(w0 >> 12) & 0xFFFU] << 7)
+                     | ((uint64_t)lut[((w0 >> 24) | (w1 << 8)) & 0xFFFU] << 14)
+                     | ((uint64_t)lut[(w1 >> 4) & 0xFFFU] << 21)
+                     | ((uint64_t)lut[(w1 >> 16) & 0xFFFU] << 28)
+                     | ((uint64_t)lut[((w1 >> 28) | (w2 << 4)) & 0xFFFU] << 35)
+                     | ((uint64_t)lut[(w2 >> 8) & 0xFFFU] << 42)
+                     | ((uint64_t)lut[w2 >> 20] << 49);
+        dst[0] = (uint8_t)(acc);
+        dst[1] = (uint8_t)(acc >> 8);
+        dst[2] = (uint8_t)(acc >> 16);
+        dst[3] = (uint8_t)(acc >> 24);
+        dst[4] = (uint8_t)(acc >> 32);
+        dst[5] = (uint8_t)(acc >> 40);
+        dst[6] = (uint8_t)(acc >> 48);
+    }
+}
+
+static void hw12p_to_log6_n8(const uint8_t *src, uint8_t *dst, uint32_t n8, const uint8_t *lut)
+{
+    if (!n8) return;
+#ifndef LANTERN_HOST_TEST
+    if (((uintptr_t)src & 1U) == 0U) {
+        lb_hw12p_to_log6_a64(src, dst, n8, lut);
+        return;
+    }
+#endif
+    for (uint32_t i = 0; i < n8; i++, src += 12U, dst += 6U) {
+        uint32_t w0 = (uint32_t)src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16) | ((uint32_t)src[3] << 24);
+        uint32_t w1 = (uint32_t)src[4] | ((uint32_t)src[5] << 8) | ((uint32_t)src[6] << 16) | ((uint32_t)src[7] << 24);
+        uint32_t w2 = (uint32_t)src[8] | ((uint32_t)src[9] << 8) | ((uint32_t)src[10] << 16) | ((uint32_t)src[11] << 24);
+        uint64_t acc = (uint64_t)lut[w0 & 0xFFFU]
+                     | ((uint64_t)lut[(w0 >> 12) & 0xFFFU] << 6)
+                     | ((uint64_t)lut[((w0 >> 24) | (w1 << 8)) & 0xFFFU] << 12)
+                     | ((uint64_t)lut[(w1 >> 4) & 0xFFFU] << 18)
+                     | ((uint64_t)lut[(w1 >> 16) & 0xFFFU] << 24)
+                     | ((uint64_t)lut[((w1 >> 28) | (w2 << 4)) & 0xFFFU] << 30)
+                     | ((uint64_t)lut[(w2 >> 8) & 0xFFFU] << 36)
+                     | ((uint64_t)lut[w2 >> 20] << 42);
+        dst[0] = (uint8_t)(acc);
+        dst[1] = (uint8_t)(acc >> 8);
+        dst[2] = (uint8_t)(acc >> 16);
+        dst[3] = (uint8_t)(acc >> 24);
+        dst[4] = (uint8_t)(acc >> 32);
+        dst[5] = (uint8_t)(acc >> 40);
+    }
+}
+
+/* Single-pass zero-unpack encoder from SEN dual-pipe HW12P DMA rows directly into
+ * stitched sequential HW12P / LOG8_RAW / LOG7_RAW / LOG6_RAW row bytes! */
+static void fast_raw_encode_sen_row(s5rv_codec_t codec, const enc_sen_src_t *s,
+                                    uint32_t y, uint32_t width, uint8_t *dst)
+{
+    const uint32_t row     = s->sen_y0 + y;
+    const uint32_t left_px = (s->offset > s->crop_x) ? (s->offset - s->crop_x) : 0U;
+    const uint32_t l_take  = (left_px < width) ? left_px : width;
+    const uint32_t r_take  = width - l_take;
+    const uint8_t *pl      = s->raw + (size_t)row * s->step + ((size_t)s->crop_x * 3U) / 2U;
+    const uint8_t *pr      = s->right + (size_t)row * s->step;
+
+    if (codec == S5RV_CODEC_HW12P) {
+        size_t lb = ((size_t)l_take * 3U) / 2U;
+        size_t rb = ((size_t)r_take * 3U) / 2U;
+#ifndef LANTERN_HOST_TEST
+        if (lb) lb_fast_copy_nt_a64(dst, pl, lb);
+        if (rb) lb_fast_copy_nt_a64(dst + lb, pr, rb);
+#else
+        if (lb) memcpy(dst, pl, lb);
+        if (rb) memcpy(dst + lb, pr, rb);
+#endif
+        return;
+    }
+
+    if (codec == S5RV_CODEC_LOG10_RAW) {
+        const uint16_t *lut10 = s5rv_codec_pwl10_lut();
+        uint32_t l_n8  = l_take >> 3;
+        uint32_t l_rem = l_take & 7U;
+        uint32_t l_pos = l_n8 * 8U;
+        if (l_n8) {
+            hw12p_to_log10_n8(pl, dst, l_n8, lut10);
+            dst += (size_t)l_n8 * 10U;
+        }
+        if (l_rem >= 4U) {
+            const uint8_t *pt = pl + ((size_t)l_pos * 3U) / 2U;
+            uint64_t acc = (uint64_t)lut10[hw12p_read_px(pt, 0U)]
+                         | ((uint64_t)lut10[hw12p_read_px(pt, 1U)] << 10)
+                         | ((uint64_t)lut10[hw12p_read_px(pt, 2U)] << 20)
+                         | ((uint64_t)lut10[hw12p_read_px(pt, 3U)] << 30);
+            dst[0] = (uint8_t)(acc);
+            dst[1] = (uint8_t)(acc >> 8);
+            dst[2] = (uint8_t)(acc >> 16);
+            dst[3] = (uint8_t)(acc >> 24);
+            dst[4] = (uint8_t)(acc >> 32);
+            dst   += 5U;
+            l_pos += 4U;
+            l_rem -= 4U;
+        }
+        uint32_t r_pos = 0U;
+        if (l_rem) {
+            /* Bridge the single 4-pixel (40-bit) group straddling the SEN seam */
+            const uint8_t *pt = pl + ((size_t)l_pos * 3U) / 2U;
+            uint64_t acc = 0ULL;
+            uint32_t sh  = 0U;
+            uint32_t cnt = 0U;
+            for (uint32_t i = 0; i < l_rem; i++, sh += 10U, cnt++) {
+                acc |= ((uint64_t)lut10[hw12p_read_px(pt, i)] << sh);
+            }
+            uint32_t need_r = 4U - l_rem;
+            if (need_r > r_take) need_r = r_take;
+            for (uint32_t i = 0; i < need_r; i++, sh += 10U, cnt++) {
+                acc |= ((uint64_t)lut10[hw12p_read_px(pr, i)] << sh);
+            }
+            r_pos = need_r;
+            uint32_t nb = (cnt == 4U) ? 5U : ((sh + 7U) >> 3);
+            for (uint32_t i = 0; i < nb; i++) dst[i] = (uint8_t)(acc >> (i * 8U));
+            dst += nb;
+        }
+        /* Align dst to 4 bytes before the right-half ASM loop! Since 4 px -> 5 B
+         * (5 == 1 mod 4), peeling 1..3 four-pixel groups restores 4-byte alignment
+         * so 99.5% of the right half hits the full PRFM + STNP fast path instead of STRB. */
+        while (((uintptr_t)dst & 3U) != 0U && r_pos + 4U <= r_take) {
+            const uint8_t *pr_cur = pr + ((size_t)r_pos * 3U) / 2U;
+            uint64_t acc = (uint64_t)lut10[hw12p_read_px(pr_cur, 0U)]
+                         | ((uint64_t)lut10[hw12p_read_px(pr_cur, 1U)] << 10)
+                         | ((uint64_t)lut10[hw12p_read_px(pr_cur, 2U)] << 20)
+                         | ((uint64_t)lut10[hw12p_read_px(pr_cur, 3U)] << 30);
+            dst[0] = (uint8_t)(acc);
+            dst[1] = (uint8_t)(acc >> 8);
+            dst[2] = (uint8_t)(acc >> 16);
+            dst[3] = (uint8_t)(acc >> 24);
+            dst[4] = (uint8_t)(acc >> 32);
+            dst   += 5U;
+            r_pos += 4U;
+        }
+        uint32_t r_left = r_take - r_pos;
+        uint32_t r_n8   = r_left >> 3;
+        if (r_n8) {
+            const uint8_t *pr_cur = pr + ((size_t)r_pos * 3U) / 2U;
+            hw12p_to_log10_n8(pr_cur, dst, r_n8, lut10);
+            dst   += (size_t)r_n8 * 10U;
+            r_pos += r_n8 * 8U;
+        }
+        while (r_pos + 4U <= r_take) {
+            const uint8_t *pr_cur = pr + ((size_t)r_pos * 3U) / 2U;
+            uint64_t acc = (uint64_t)lut10[hw12p_read_px(pr_cur, 0U)]
+                         | ((uint64_t)lut10[hw12p_read_px(pr_cur, 1U)] << 10)
+                         | ((uint64_t)lut10[hw12p_read_px(pr_cur, 2U)] << 20)
+                         | ((uint64_t)lut10[hw12p_read_px(pr_cur, 3U)] << 30);
+            dst[0] = (uint8_t)(acc);
+            dst[1] = (uint8_t)(acc >> 8);
+            dst[2] = (uint8_t)(acc >> 16);
+            dst[3] = (uint8_t)(acc >> 24);
+            dst[4] = (uint8_t)(acc >> 32);
+            dst   += 5U;
+            r_pos += 4U;
+        }
+        if (r_pos < r_take) {
+            uint64_t acc = 0ULL;
+            uint32_t sh  = 0U;
+            for (uint32_t i = r_pos; i < r_take; i++, sh += 10U) {
+                acc |= ((uint64_t)lut10[hw12p_read_px(pr, i)] << sh);
+            }
+            uint32_t nb = (sh + 7U) >> 3;
+            for (uint32_t i = 0; i < nb; i++) dst[i] = (uint8_t)(acc >> (i * 8U));
+        }
+        return;
+    }
+
+    const uint8_t *lut = s5rv_codec_pwl_lut(codec);
+    if (codec == S5RV_CODEC_LOG8_RAW) {
+        if (l_take) hw12p_to_log8_span(pl, dst, l_take, lut);
+        if (r_take) hw12p_to_log8_span(pr, dst + l_take, r_take, lut);
+        return;
+    }
+
+    const uint32_t bits = (codec == S5RV_CODEC_LOG7_RAW) ? 7U : 6U;
+    const uint32_t grp_bytes = bits; /* 8 px -> 7 B (LOG7) or 6 B (LOG6) */
+    uint32_t l_n8  = l_take >> 3;
+    uint32_t l_rem = l_take & 7U;
+    if (l_n8) {
+        if (bits == 7U) hw12p_to_log7_n8(pl, dst, l_n8, lut);
+        else            hw12p_to_log6_n8(pl, dst, l_n8, lut);
+        dst += (size_t)l_n8 * grp_bytes;
+    }
+
+    uint32_t r_pos = 0U;
+    if (l_rem) {
+        /* Bridge the single 8-pixel group straddling the SEN left/right seam */
+        uint64_t acc = 0ULL;
+        uint32_t sh  = 0U;
+        uint32_t cnt = 0U;
+        const uint8_t *pl_tail = pl + (size_t)l_n8 * 12U;
+        for (uint32_t i = 0; i < l_rem; i++, sh += bits, cnt++) {
+            acc |= ((uint64_t)lut[hw12p_read_px(pl_tail, i)] << sh);
+        }
+        uint32_t need_r = 8U - l_rem;
+        if (need_r > r_take) need_r = r_take;
+        for (uint32_t i = 0; i < need_r; i++, sh += bits, cnt++) {
+            acc |= ((uint64_t)lut[hw12p_read_px(pr, i)] << sh);
+        }
+        r_pos = need_r;
+        uint32_t nb = (cnt == 8U) ? grp_bytes : ((sh + 7U) >> 3);
+        for (uint32_t i = 0; i < nb; i++) dst[i] = (uint8_t)(acc >> (i * 8U));
+        dst += nb;
+    }
+
+    uint32_t r_left = r_take - r_pos;
+    uint32_t r_n8   = r_left >> 3;
+    if (r_n8) {
+        const uint8_t *pr_cur = pr + ((size_t)r_pos * 3U) / 2U;
+        if (bits == 7U) hw12p_to_log7_n8(pr_cur, dst, r_n8, lut);
+        else            hw12p_to_log6_n8(pr_cur, dst, r_n8, lut);
+        dst   += (size_t)r_n8 * grp_bytes;
+        r_pos += r_n8 * 8U;
+    }
+    if (r_pos < r_take) {
+        uint64_t acc = 0ULL;
+        uint32_t sh  = 0U;
+        for (uint32_t i = r_pos; i < r_take; i++, sh += bits) {
+            acc |= ((uint64_t)lut[hw12p_read_px(pr, i)] << sh);
+        }
+        uint32_t nb = (sh + 7U) >> 3;
+        for (uint32_t i = 0; i < nb; i++) dst[i] = (uint8_t)(acc >> (i * 8U));
+    }
+}
 
 /* out_mode: 0 = linear 16-bit (val<<4), 1 = raw 12-bit code (0..4095),
  *           2 = 8 KiB lut12[val],       3 = 32 KiB lut[(sum+2)&0x3ffc]. */
@@ -490,7 +812,38 @@ static void enc_run_band(uint32_t b)
     g_enc_band_cpu[b] |= (1U << (uint32_t)(mpidr & 3ULL));
 #endif
     uint64_t t0 = lantern_cntvct();
-    if (j->slice_mode) {
+    if (j->fast_raw_mode) {
+        uint64_t cache_ticks = 0;
+        size_t done_bytes = 0;
+        const uint32_t base_y0 = j->y0[0];
+        for (;;) {
+            uint32_t s = __atomic_fetch_add(&j->next_slice, 1U, __ATOMIC_RELAXED);
+            if (s >= j->nslices) break;
+            uint32_t rel0 = s * j->slice_rows;
+            uint32_t rel1 = rel0 + j->slice_rows;
+            if (rel1 > j->height) rel1 = j->height;
+            uint32_t sy0 = base_y0 + rel0;
+            uint32_t sy1 = base_y0 + rel1;
+#ifndef LANTERN_HOST_TEST
+            if (j->do_ivac) {
+                uint64_t cs = lantern_cntvct();
+                size_t off = (size_t)(j->sen.sen_y0 + sy0) * j->sen.step;
+                size_t len = (size_t)(sy1 - sy0) * j->sen.step;
+                lantern_dc_ivac_range((uintptr_t)(j->sen.raw + off), len);
+                lantern_dc_ivac_range((uintptr_t)(j->sen.right + off), len);
+                cache_ticks += lantern_cntvct() - cs;
+            }
+#endif
+            uint8_t *dst = j->out_base + (size_t)rel0 * j->fast_row_bytes;
+            for (uint32_t y = sy0; y < sy1; y++, dst += j->fast_row_bytes) {
+                fast_raw_encode_sen_row(j->codec, &j->sen, y, j->width, dst);
+            }
+            done_bytes += (size_t)(sy1 - sy0) * j->fast_row_bytes;
+            if (b == 0U) service_stream_writer();
+        }
+        j->len[b] = done_bytes;
+        g_cache_ticks[b] += cache_ticks;
+    } else if (j->slice_mode) {
         sen_pair_timer_t timer = { &j->sen, 0 };
         uint64_t cache_ticks = 0;
         s5rv_exposure_stats_t st_acc;
@@ -691,7 +1044,7 @@ static void enc_pool_stop(void)
 }
 
 /* Starts the worker tasks for one take. Returns the number of cores used (1..3). */
-static uint32_t enc_pool_start(void)
+static uint32_t enc_pool_start(bool no_workers)
 {
     memset(g_enc_band_ticks, 0, sizeof(g_enc_band_ticks));
     memset(g_cache_ticks, 0, sizeof(g_cache_ticks));
@@ -699,6 +1052,7 @@ static uint32_t enc_pool_start(void)
     for (uint32_t b = 0; b < ENC_BANDS_MAX; b++) g_enc_band_cpu[b] = 0U;
     g_enc_frames_mt = 0U;
     g_enc_broken = false;
+    if (no_workers) return 0U;
 #ifndef LANTERN_HOST_TEST
     if (g_enc_pool_poisoned) return 1U;
     if (g_enc_workers != 0U) return g_enc_workers + 1U;
@@ -789,8 +1143,9 @@ static size_t enc_frame_ex(s5rv_codec_t codec, uint32_t flags, const uint16_t *s
 #else
     uint32_t nb = (rb == 0U) ? 1U : ENC_BANDS_MAX;
 #endif
-    j->packed     = true;
-    j->unpack     = unpack;
+    j->packed        = true;
+    j->fast_raw_mode = false;
+    j->unpack        = unpack;
     j->sen_direct = (sen_src != NULL);
     if (sen_src) j->sen = *sen_src;
     if (unpack && (!s5r2_codec_is_s5r2(codec) || !rb || (!sen_src && stride < width*3U/2U))) return 0;
@@ -933,6 +1288,84 @@ static size_t enc_frame_ex(s5rv_codec_t codec, uint32_t flags, const uint16_t *s
     if (stats) merge_stats(stats, j->st, nb);
     if (!unpack || (sen_src && sen_src->down2x)) g_enc_frames_mt++;
     return pos;
+}
+
+/* Dispatch a contiguous block of SEN dual-pipe rows [y0 .. y0+rows) across all available
+ * Cortex-A53 cores, writing HW12P / LOG8_RAW / LOG7_RAW / LOG6_RAW directly into `dst`. */
+static bool enc_fast_raw_sen_chunk(s5rv_codec_t codec, const enc_sen_src_t *sen,
+                                   uint32_t width, uint32_t y0, uint32_t rows,
+                                   uint8_t *dst, uint32_t row_bytes, bool do_ivac)
+{
+    if (!sen || !dst || rows == 0U || row_bytes == 0U) return false;
+#ifndef LANTERN_HOST_TEST
+    uint32_t nb = (g_enc_broken || rows < 6U || g_enc_workers == 0U) ? 1U : (g_enc_workers + 1U);
+#else
+    uint32_t nb = (rows < 6U) ? 1U : ENC_BANDS_MAX;
+#endif
+    enc_job_t *j = &g_enc_job;
+    j->codec          = codec;
+    j->flags          = 0U;
+    j->width          = width;
+    j->height         = rows;
+    j->slice_mode     = false;
+    j->fast_raw_mode  = true;
+    j->fast_row_bytes = row_bytes;
+    j->do_ivac        = do_ivac;
+    j->sen_direct     = true;
+    j->sen            = *sen;
+    j->nbands         = nb;
+    j->want_stats     = false;
+    j->packed         = true;
+    j->y0[0]          = y0;
+    j->out_base       = dst;
+    j->slice_rows     = 16U;
+    j->nslices        = (rows + j->slice_rows - 1U) / j->slice_rows;
+    __atomic_store_n(&j->next_slice, 0U, __ATOMIC_RELAXED);
+    for (uint32_t b = 0; b < nb; b++) {
+        j->len[b] = 0U;
+    }
+
+    if (nb == 1U) {
+        enc_run_band(0U);
+        j->fast_raw_mode = false;
+        return true;
+    }
+
+#ifndef LANTERN_HOST_TEST
+    uint32_t seq = __atomic_load_n(&g_enc_seq, __ATOMIC_ACQUIRE) + 1U;
+    __atomic_store_n(&g_enc_seq, seq, __ATOMIC_RELEASE);
+    __asm__ volatile("dsb ish" ::: "memory");
+    enc_tid_fn wup = (enc_tid_fn)ENC_TK_WUP_TSK_VA;
+    for (uint32_t w = 0; w < g_enc_workers; w++) (void)wup(g_enc_tid[w]);
+    enc_run_band(0U);
+    uint64_t t0 = lantern_cntvct();
+    enc_slp_tsk_fn slp = (enc_slp_tsk_fn)S5II_TK_SLP_TSK_VA;
+    for (;;) {
+        bool all = true;
+        for (uint32_t w = 0; w < g_enc_workers; w++)
+            all &= __atomic_load_n(&g_enc_done[w], __ATOMIC_ACQUIRE) == seq;
+        if (all) break;
+        uint64_t wait_ticks = lantern_cntvct() - t0;
+        if (wait_ticks > 3000ULL * S5II_TICKS_PER_MS) {
+            lantern_log_printf("RAWENC: fast-raw worker stalled 3 s, stopping\n");
+            g_enc_broken = true;
+            j->fast_raw_mode = false;
+            return false;
+        }
+        kern_raw_keepalive_tick();
+        if (wait_ticks < 12ULL * S5II_TICKS_PER_MS) {
+            __asm__ volatile("yield" ::: "memory");
+        } else {
+            (void)slp(1);
+        }
+    }
+    enc_tid_fn can = (enc_tid_fn)ENC_TK_CAN_WUP_VA;
+    (void)can(0);
+#else
+    for (uint32_t b = 0; b < nb; b++) enc_run_band(b);
+#endif
+    j->fast_raw_mode = false;
+    return true;
 }
 
 static size_t enc_frame(s5rv_codec_t codec, uint32_t flags, const uint16_t *src, uint32_t width,
@@ -1132,8 +1565,10 @@ static void apply_crop_to_geom(sro_geom_t *g, s5rv_crop_t crop)
 
     if (crop == S5RV_CROP_16_9) {
         th = (w0 * 9U) / 16U;
-    } else if (crop == S5RV_CROP_239) {
+    } else if (crop == S5RV_CROP_239 || crop == S5RV_CROP_5K_239 || crop == S5RV_CROP_4K_239) {
         th = (w0 * 100U) / 239U;
+    } else if (crop == S5RV_CROP_4K_DCI) {
+        th = (w0 * 135U) / 256U; /* 17:9 DCI aspect on SRO0 */
     } else if (crop == S5RV_CROP_1080P) {
         tw = (w0 > 1920U) ? 1920U : w0;
         th = (h0 > 1080U) ? 1080U : h0;
@@ -1709,7 +2144,7 @@ static void raw_audrec_cb(const int16_t *pcm_s16, uint32_t frames, uint32_t samp
 }
 
 
-#define AW_SLOTS_MAX 8U  /* up to 8 x 4 MiB = 32 MiB non-blocking async SD write ring */
+#define AW_SLOTS_MAX 14U  /* up to 14 x 4 MiB = 56 MiB async RTOS SSD ring (clamped to 8 for SD/Linux) */
 
 struct async_writer {
     int      fd;
@@ -1721,6 +2156,8 @@ struct async_writer {
     uint32_t rd_idx;
     uint32_t queued;
     bool     async_inflight;
+    bool     plane_mode;
+    size_t   plane_bytes;   /* outstanding DMA read lease, including the metadata prefix */
     uint64_t total_written;
     uint64_t sd_wait_ticks;
     uint64_t submit_ticks;
@@ -1847,10 +2284,28 @@ static void aw_complete(async_writer_t *aw, int rc, size_t wrote)
     if (rc && !aw->io_err) aw->io_err = rc;
 }
 
+static int aw_finish_plane(async_writer_t *aw)
+{
+    if (!aw->plane_bytes) return aw->io_err;
+    uint64_t t = lantern_cntvct();
+    size_t wrote = 0;
+    int rc = kern_ssd_wait(&wrote);
+    aw->sd_wait_ticks += lantern_cntvct() - t;
+    aw->total_written += wrote;
+    if (!rc && wrote != aw->plane_bytes) rc = -5;
+    aw->plane_bytes = 0;
+    if (rc && !aw->io_err) aw->io_err = rc;
+    return aw->io_err;
+}
+
 /* Non-blocking pump: reap a completed async write and immediately start the next queued slot. */
 static void aw_pump(async_writer_t *aw)
 {
     if (!aw) return;
+    if (aw->plane_bytes) {
+        if (kern_ssd_busy()) return;
+        (void)aw_finish_plane(aw);
+    }
     if (aw->async_inflight && !(aw->fd == RAW_SSD_FD ? kern_ssd_busy() : kern_broker_file_write_fd_async_busy())) {
         size_t wrote = 0;
         int rc = aw->fd == RAW_SSD_FD ? kern_ssd_wait(&wrote) : kern_broker_file_write_fd_async_wait(&wrote);
@@ -1873,7 +2328,7 @@ static void service_stream_writer(void)
 {
     /* Retire even a single slot promptly so AUTO sees write time
      * independent of the interval between consecutive frames. */
-    if (stream_writer && stream_writer->async_inflight) aw_pump(stream_writer);
+    if (stream_writer && (stream_writer->async_inflight || stream_writer->plane_bytes)) aw_pump(stream_writer);
 }
 
 static int aw_wait_one(async_writer_t *aw)
@@ -1942,6 +2397,7 @@ static int aw_append(async_writer_t *aw, const void *data, size_t len)
 
 static int aw_finish(async_writer_t *aw)
 {
+    (void)aw_finish_plane(aw);
     aw_pump(aw);
     while ((aw->async_inflight || aw->queued > 0U) && aw->io_err == 0) {
         if (aw_wait_one(aw) != 0) break;
@@ -2047,6 +2503,155 @@ static size_t stream_wide_s5r2(async_writer_t *aw, s5rv_codec_t codec, uint32_t 
     return total;
 }
 
+/* Only the rows used by the HUD need a CPU view of a native frame. */
+static void sen_sparse_stats(const enc_sen_src_t *sen, unsigned width, unsigned height,
+                             s5rv_exposure_stats_t *stats, bool sensor_only)
+{
+    if (stats) {
+        memset(stats, 0, sizeof(*stats));
+        const uint8_t *hlut = s5rv_codec_pwl_lut(S5RV_CODEC_LOG6_RAW);
+        uint32_t y_step = (height >= 32U) ? (height / 16U) : 2U;
+        uint32_t left_px = (sen->offset > sen->crop_x) ? (sen->offset - sen->crop_x) : 0U;
+        if (left_px > width) left_px = width;
+        uint32_t x_step = (width >= 64U) ? (width / 32U) : 2U;
+        if (x_step < 2U) x_step = 2U;
+        for (uint32_t y = 0; y < height; y += y_step) {
+            uint32_t srow = sen->sen_y0 + y;
+            const uint8_t *pl = sen->raw + (size_t)srow * sen->step;
+            const uint8_t *pr = sen->right + (size_t)srow * sen->step;
+#ifndef LANTERN_HOST_TEST
+            if (sensor_only) {
+                lantern_dc_ivac_range((uintptr_t)pl, sen->step);
+                lantern_dc_ivac_range((uintptr_t)pr, sen->step);
+                __asm__ volatile("dsb sy" ::: "memory");
+            }
+#else
+            (void)sensor_only;
+#endif
+            for (uint32_t x = 0; x < width; x += x_step) {
+                uint32_t p12 = (x < left_px) ? hw12p_read_px(pl, sen->crop_x + x)
+                                             : hw12p_read_px(pr, x - left_px);
+                stats->hist16[hlut[p12] >> 2]++;
+                stats->sample_count++;
+                if (p12 >= S5RV_CLIP_12B) stats->clipped_count++;
+                if (p12 > stats->peak_12b) stats->peak_12b = (uint16_t)p12;
+            }
+        }
+        stats->clip_pct_x10 = stats->sample_count
+            ? (uint16_t)(((uint64_t)stats->clipped_count * 1000ULL) / stats->sample_count) : 0U;
+    }
+
+}
+
+/* The bank has a private metadata prefix immediately before the left
+ * plane. Only headers, alignment and pending audio are CPU-written. */
+static size_t stream_sensor_planes(async_writer_t *aw, const enc_sen_src_t *sen,
+                                   unsigned width, unsigned height, uint32_t seq,
+                                   uint64_t ticks, uint16_t prev_us,
+                                   s5rv_exposure_stats_t *stats, uint64_t *encode_ticks)
+{
+    size_t bytes = (size_t)height * 2U * S5RV_PLANE_STEP;
+    size_t used = aw->wr_len + sizeof(s5rv_frame_hdr_t);
+    size_t prefix = align_up_sz(used + sizeof(s5rv_plane_hdr_t), 4096U);
+    if (prefix > aw->slot_cap || aw->queued || aw->async_inflight ||
+        sen->step != S5RV_PLANE_STEP || sen->right != sen->raw + bytes/2 ||
+        !s5rv_plane_valid(width, height, sen->offset, sen->crop_x)) return 0;
+    uint64_t t0 = lantern_cntvct();
+    uint8_t *base = (uint8_t *)sen->raw - prefix;
+    memcpy(base, aw->slot[aw->wr_idx], aw->wr_len);
+    s5rv_plane_hdr_t d = { S5RV_PLANE_MAGIC, (uint32_t)(prefix - used),
+                           (uint16_t)sen->offset, (uint16_t)sen->crop_x, 0 };
+    d.hash = s5rv_plane_hash(&d);
+    s5rv_frame_hdr_t fr = {0};
+    fr.magic = S5RV_FRAME_MAGIC;
+    fr.seq = seq;
+    fr.ticks = ticks;
+    fr.payload_bytes = (uint32_t)(bytes + d.skip);
+    fr.encode_us = prev_us;
+    fr.header_crc32 = s5rv_crc32(&fr, offsetof(s5rv_frame_hdr_t, header_crc32));
+    memcpy(base + aw->wr_len, &fr, sizeof(fr));
+    memcpy(base + used, &d, sizeof(d));
+    memset(base + used + sizeof(d), 0, d.skip - sizeof(d));
+    sen_sparse_stats(sen, width, height, stats, true);
+    *encode_ticks = lantern_cntvct() - t0;
+    if (aw_finish_plane(aw)) return 0;
+    int rc = kern_ssd_submit_planes(base, prefix, bytes);
+    if (rc) { aw->io_err = rc; return 0; }
+    aw->plane_bytes = prefix + bytes;
+    aw->wr_len = 0;
+    return fr.payload_bytes;
+}
+
+/* Ultra-light direct-to-staging 3-core streamer for fixed-rate 6K/5K/4K RAW
+ * (HW12P / LOG8_RAW / LOG7_RAW / LOG6_RAW).
+ * Writes s5rv_frame_hdr_t up front (exact payload_bytes is deterministic), then
+ * encodes SEN dual-pipe rows directly into the 4 MiB async SSD staging slots with
+ * ZERO scratch buffer, ZERO second memcpy, ZERO seek-back, and ZERO pipeline drain! */
+static size_t stream_fast_raw_sen(async_writer_t *aw, s5rv_codec_t codec,
+                                  const enc_sen_src_t *sen, uint32_t width, uint32_t height,
+                                  uint32_t seg_seq, uint64_t t_done, uint16_t prev_enc_us,
+                                  s5rv_exposure_stats_t *stats, uint64_t *encode_ticks)
+{
+    static uint8_t row_tmp[16384] __attribute__((aligned(64)));
+    uint32_t row_bytes = (uint32_t)s5rv_codec_fast_row_bytes(codec, width);
+    if (!aw || !sen || row_bytes == 0U || row_bytes > sizeof(row_tmp)) return 0U;
+    size_t plen = (size_t)row_bytes * (size_t)height;
+    if (plen == 0U || plen > 0xFFFFFFFFUL) return 0U;
+
+    s5rv_frame_hdr_t fr;
+    memset(&fr, 0, sizeof(fr));
+    fr.magic         = S5RV_FRAME_MAGIC;
+    fr.seq           = seg_seq;
+    fr.ticks         = t_done;
+    fr.payload_bytes = (uint32_t)plen;
+    fr.payload_crc32 = 0U;
+    fr.encode_us     = prev_enc_us;
+    fr.flags         = 0U;
+    fr.header_crc32  = s5rv_crc32(&fr, offsetof(s5rv_frame_hdr_t, header_crc32));
+    if (aw_append(aw, &fr, sizeof(fr)) != 0) return 0U;
+
+    *encode_ticks = 0ULL;
+    for (uint32_t y = 0U; y < height; ) {
+        if (aw->io_err != 0) return 0U;
+        size_t avail = aw->slot_cap - aw->wr_len;
+        uint32_t rows_fit = (uint32_t)(avail / row_bytes);
+        if (rows_fit > (height - y)) rows_fit = height - y;
+
+        if (rows_fit >= 1U) {
+            uint8_t *dst = aw->slot[aw->wr_idx] + aw->wr_len;
+            uint64_t et0 = lantern_cntvct();
+            bool ok = enc_fast_raw_sen_chunk(codec, sen, width, y, rows_fit, dst, row_bytes, true);
+            *encode_ticks += (lantern_cntvct() - et0);
+            if (!ok) return 0U;
+            aw->wr_len += (size_t)rows_fit * row_bytes;
+            y += rows_fit;
+            if (aw->wr_len == aw->slot_cap) {
+                aw->wr_idx = (aw->wr_idx + 1U) % aw->nslots;
+                aw->wr_len = 0U;
+                aw->queued++;
+                aw_pump(aw);
+                kern_raw_keepalive_tick();
+                while (aw->queued >= aw->nslots && aw->io_err == 0) {
+                    if (aw_wait_one(aw) != 0) return 0U;
+                }
+                if (aw->io_err != 0) return 0U;
+            }
+        } else {
+            /* Single row straddling the 4 MiB async slot boundary */
+            uint64_t et0 = lantern_cntvct();
+            bool ok = enc_fast_raw_sen_chunk(codec, sen, width, y, 1U, row_tmp, row_bytes, true);
+            *encode_ticks += (lantern_cntvct() - et0);
+            if (!ok) return 0U;
+            if (aw_append(aw, row_tmp, row_bytes) != 0) return 0U;
+            y += 1U;
+        }
+    }
+
+    sen_sparse_stats(sen, width, height, stats, false);
+    ++g_enc_frames_mt;
+    return plen;
+}
+
 /* Recorder-side drain state for one take. */
 typedef struct {
     bool     decided;       /* 2ch vs 4ch split pages known */
@@ -2108,7 +2713,10 @@ static uint64_t aud_drain(async_writer_t *aw, aud_drain_t *st, bool final)
     uint64_t avail = end - r;
     uint32_t unit  = st->four_ch ? AUD_PAGE_BYTES : 4U;
     avail -= avail % unit;
-    if (avail > AUD_CHUNK_MAX_RAW) avail = AUD_CHUNK_MAX_RAW - (AUD_CHUNK_MAX_RAW % unit);
+    /* Leave room for both headers and 4 KiB alignment in the next bank.
+     * A large first audio drain can span successive frames. */
+    size_t limit = aw->plane_mode ? aw->slot_cap - 8192U : AUD_CHUNK_MAX_RAW;
+    if (avail > limit) avail = limit - (limit % unit);
     if (avail == 0ULL || (!final && avail < AUD_DRAIN_MIN && end == w)) {
         if (avail == 0ULL && gap_bytes != 0ULL && r == end) goto skip_gap;
         return 0ULL;
@@ -2457,7 +3065,9 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
                 (unsigned)(g_txt_fast_blk16 ? 1U : 0U));
         }
         if (pos < cap && cfg->usb_ssd && kern_ssd_rtos_mounted()) {
-            int n = kern_msc_timing_report(g_raw_txt + pos, cap - pos);
+            int n = kern_ssd_plane_report(g_raw_txt + pos, cap - pos);
+            if (n > 0) pos += (size_t)n;
+            n = pos < cap ? kern_msc_timing_report(g_raw_txt + pos, cap - pos) : 0;
             if (n > 0) pos += (size_t)n;
         }
         if (pos < cap)
@@ -3121,7 +3731,9 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
 
     sro_geom_t g;
     kern_raw_readout(g_txt_readout, sizeof(g_txt_readout));
-    bool s5r2_usb = cfg->usb_ssd && s5r2_codec_is_s5r2((s5rv_codec_t)cfg->codec_id);
+    const bool fast_raw   = s5rv_codec_is_fast_raw((s5rv_codec_t)cfg->codec_id);
+    const bool fast_direct = fast_raw && tap_1x1 && (cfg->rec_mode == S5RV_REC_STREAM);
+    bool s5r2_usb = cfg->usb_ssd && (s5r2_codec_is_s5r2((s5rv_codec_t)cfg->codec_id) || fast_raw);
     uint32_t sen_vstart = 32U;
     uint32_t sen_h      = SEN_H;
     uint32_t sen_in_w   = SEN_OUT;
@@ -3133,9 +3745,9 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             if (out) *out = res;
             return -22;
         }
-        if (!s5r2_codec_is_s5r2((s5rv_codec_t)cfg->codec_id)) {
+        if (!s5r2_codec_is_s5r2((s5rv_codec_t)cfg->codec_id) && !(tap_1x1 && fast_raw)) {
             res.stop_reason = 4U;
-            snprintf(res.detail, sizeof(res.detail), "6K tap requires an S5RAW 2 codec");
+            snprintf(res.detail, sizeof(res.detail), "6K tap requires S5RAW 2 or Fast-RAW codec");
             if (out) *out = res;
             return -22;
         }
@@ -3158,6 +3770,15 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             sen_h = 3348U; /* 5952x3348 (16:9) -> 2976x1674 in 6K->3K */
         } else if (cfg->crop_id == S5RV_CROP_239) {
             sen_h = 2496U; /* 5952x2496 (2.39:1) -> 2976x1248 in 6K->3K */
+        } else if (cfg->crop_id == S5RV_CROP_5K_239) {
+            sen_in_w = 5120U; /* 5120x2144 (5K 2.39:1 Scope) -> 2560x1072 in 6K->3K */
+            sen_h    = 2144U;
+        } else if (cfg->crop_id == S5RV_CROP_4K_DCI) {
+            sen_in_w = 4096U; /* 4096x2160 (DCI 4K 1:1) -> 2048x1080 in 6K->3K */
+            sen_h    = 2160U;
+        } else if (cfg->crop_id == S5RV_CROP_4K_239) {
+            sen_in_w = 4096U; /* 4096x1712 (4K 2.39:1 Scope 1:1) -> 2048x856 in 6K->3K */
+            sen_h    = 1712U;
         } else if (cfg->crop_id == S5RV_CROP_1080P) {
             if (tap_sen3k) {
                 sen_in_w = 3840U; /* 3840x2160 -> 1920x1080 2x2 oversampled */
@@ -3249,7 +3870,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         }
     }
 
-    if (wide || dual) {
+    if ((wide || dual) && !fast_direct) {
         size_t tile_need = ENC_BANDS_MAX * (size_t)g.w_px * 2U * S5R2_SLICE_ROWS;
         size_t minimum   = tile_need + (wide ? s5rv_codec_row_bound((s5rv_codec_t)cfg->codec_id, g.w_px) * S5R2_SLICE_ROWS : 0U);
         if (g_raw_txt_cap < minimum || ((uintptr_t)g_raw_txt & 7U)) {
@@ -3259,39 +3880,59 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         }
     }
     /* A whole encoded scope frame fits beside one word DMA bank.
-     * Leave larger wide frames on the bounded stripe path. */
+     * Leave larger wide frames on the bounded stripe path.
+     * Fast-RAW direct streaming writes straight into 4 MiB async slots (scratch_cap=0)
+     * so all crops including Full 6K Open Gate get 2 ping-pong SEN banks + up to 32 MiB SSD ring! */
     const size_t words_bytes = (size_t)sen_h*SEN_W*4;
     /* RAW220/226 measured 117-120 ms of worker conversion per scope
      * frame in words vs 81-84 ms packed. Keep the two-bank pipeline but
      * avoid moving 33% more sensor bytes for oversampling. */
-    const bool word_candidate = dual && tap_1x1 && sen_h <= 2496 &&
+    const bool word_candidate = !fast_direct && dual && tap_1x1 && sen_h <= 2496 &&
         words_bytes + scratch_cap + 2U*stage_cap + aud_cap + 4096 <= g_raw_pool_cap;
-    const bool striped = wide && !word_candidate;
-    if (striped) {
+    const bool striped = !fast_direct && wide && !word_candidate;
+    if (fast_direct) {
+        scratch_cap = 0U;
+        if (aud_cap > 2U * 1048576U) aud_cap = 2U * 1048576U;
+    } else if (striped) {
         scratch_cap = 0;
         stage_cap = 1024U * 1024U;
         if (aud_cap) aud_cap = 1024U * 1024U;
     }
     const size_t dual_bank_stride = align_up_sz(2U * sen_half_bytes, 4096U);
     size_t capture_bytes = dual ? (word_candidate ? words_bytes : dual_bank_stride) : (2U * bank_bytes);
-    sen_bank_t dual_banks[2] = {0};
+    /* A third bank lets us arm the next scope capture before waiting
+     * for the last SSD transfer. Taller rasters use two protected banks. */
+    bool planes = fast_direct && cfg->codec_id == S5RV_CODEC_HW12P &&
+                  cfg->usb_ssd && kern_ssd_rtos_mounted() && !kern_ssd_slow_link() &&
+                  g.w_px == SEN_OUT && (uintptr_t)g_raw_pool % 64U == 0;
+    unsigned plane_banks = sen_h == 2496U ? 3U : 2U;
+    size_t plane_head = sen_h == SEN_H ? 128U*1024U : 256U*1024U;
+    size_t plane_stride = dual_bank_stride + plane_head;
+    size_t plane_audio = aud_cap && sen_h == SEN_H ? 640U*1024U : aud_cap;
+    if (planes && 2U*plane_head + plane_banks*plane_stride + plane_audio <= g_raw_pool_cap) {
+        stage_cap = plane_head;
+        aud_cap = plane_audio;
+        capture_bytes = plane_banks * plane_stride;
+    } else planes = false;
+    sen_bank_t dual_banks[3] = {0};
     bool dual_db = false;
     const bool queue_fit = !dual && !wide && cfg->rec_mode == S5RV_REC_STREAM &&
         s5r2_codec_is_s5r2(cfg->codec_id) && height >= 1600 &&
         SRO_QUEUE_BANKS*bank_bytes + scratch_cap + aud_cap + 2U*stage_cap + 4096 <= g_raw_pool_cap;
     if (queue_fit) capture_bytes = SRO_QUEUE_BANKS*bank_bytes;
     uint32_t stage_slots = 2U;
-    if (cfg->rec_mode == S5RV_REC_STREAM && g_raw_pool_cap >= 48U * 1048576U) {
+    uint32_t max_slots = (cfg->usb_ssd && kern_ssd_rtos_mounted()) ? AW_SLOTS_MAX : 8U;
+    if (!planes && cfg->rec_mode == S5RV_REC_STREAM && g_raw_pool_cap >= 48U * 1048576U) {
         size_t need_min = scratch_cap + capture_bytes + aud_cap + 4096U;
         if (g_raw_pool_cap > need_min) {
             uint32_t fit = (uint32_t)((g_raw_pool_cap - need_min) / stage_cap);
-            if (fit > AW_SLOTS_MAX) fit = AW_SLOTS_MAX;
+            if (fit > max_slots) fit = max_slots;
             if (fit >= 2U) stage_slots = fit;
         }
     }
 
     size_t stage_total = (size_t)stage_slots * stage_cap;
-    if ((!wide && scratch_cap == 0U) || (stage_total + scratch_cap) >= g_raw_pool_cap) {
+    if ((!wide && !fast_direct && scratch_cap == 0U) || (stage_total + scratch_cap) >= g_raw_pool_cap) {
         snprintf(res.detail, sizeof(res.detail), "Frame pool too small for %ux%u", (unsigned)g.w_px, (unsigned)height);
         if (out) *out = res;
         return -12;
@@ -3349,6 +3990,8 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         /* Invalidate DMA buffer cleanly without a slow 36 MB CPU memset; sen_dual_layout_ex
          * verifies textured overlap across all rows! */
         sen_dma_prepare_bytes(ring, capture_bytes);
+        /* Each native bank owns its prefix until the matching write ACK. */
+        if (planes) ring += plane_head;
         dual_banks[0] = sen_packed_bank(ring, sen_h);
         int rc = sen_dual_capture_ex(dual_banks[0], sen_vstart, sen_h, &first, 0, false);
         if (!rc) rc = sen_dual_capture_ex(dual_banks[0], sen_vstart, sen_h, &second, 0, false);
@@ -3374,7 +4017,11 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 g.pw_dw = 1;
             }
         }
-        if (!striped) {
+        if (planes) {
+            for (unsigned i = 1; i < plane_banks; ++i)
+                dual_banks[i] = sen_packed_bank(ring + i * plane_stride, sen_h);
+            dual_db = true;
+        } else if (!striped) {
             size_t bytes = 2U * dual_banks[0].step * sen_h;
             if (ring_cap >= 2U*bytes) {
                 sen_dma_prepare_bytes(ring+bytes, bytes);
@@ -3387,10 +4034,15 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         size_t used = strlen(g_txt_readout);
         snprintf(g_txt_readout + used, sizeof(g_txt_readout)-used,
                  "SEN_OFFSET=%u\nSEN_OVERLAP=%u\nSEN_LEFT_SKIP=%u\nSEN_RIGHT_VALID=%u\nSEN_CROP=%u\nSEN_VSTART=%u\nSEN_H=%u\n"
-                 "SEN_DMA_BITS=%u\nSEN_BANKS=%u\nSEN_STRIPES=%u\n",
+                 "SEN_DMA_BITS=%u\nSEN_BANKS=%u\nSEN_STRIPES=%u\nSTAGE_SLOTS=%u\n",
                  seam, SEN_W-seam, second.left_skip, second.right_valid, seam_crop,
                  (unsigned)sen_vstart, (unsigned)sen_h, dual_banks[0].step == SEN_STEP ? 12 : 16,
-                 dual_db ? 2 : 1, (unsigned)striped);
+                 planes ? plane_banks : (dual_db ? 2U : 1U), (unsigned)striped, (unsigned)stage_slots);
+        if (planes) {
+            used = strlen(g_txt_readout);
+            snprintf(g_txt_readout + used, sizeof(g_txt_readout)-used,
+                     "SEN_PLANES=1\nSEN_NATIVE_BYTES=%u\n", (unsigned)dual_bank_stride);
+        }
         if (ssd_starting) ssd_stage("SENSOR_SYNCED", 0);
         uint64_t dt = second.ticks - first.ticks;
         if (dt >= 200000 && dt <= 4000000)
@@ -3509,6 +4161,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
 
     async_writer_t aw;
     aw_init(&aw, fd, stage_base, stage_slots, stage_cap, 0ULL);
+    aw.plane_mode = planes;
 
     uint64_t t_rec_start = lantern_cntvct();
     uint64_t t_seg_start = t_rec_start;
@@ -3531,9 +4184,10 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     fhdr.p2m_ctl      = g.p2m_ctl;
     fhdr.p2m_ofs      = g.p2m_ofs;
     const uint32_t codec_flags = s5rv_codec_is_dpcm((s5rv_codec_t)cfg->codec_id) ? S5RV_FLAG_DPCM_XBLK : 0U;
-    const uint32_t tap_flags   = tap_sen3k ? S5RV_FLAG_TAP_SEN_3K :
+    const uint32_t tap_flags   = planes ? (S5RV_FLAG_TAP_SEN_1X1 | S5RV_FLAG_SEN_PLANES) :
+                                 tap_sen3k ? S5RV_FLAG_TAP_SEN_3K :
                                  (tap_1x1  ? S5RV_FLAG_TAP_SEN_1X1 : S5RV_FLAG_TAP_SRO0_BIN);
-    fhdr.flags        = (cfg->enable_payload_crc ? S5RV_FLAG_PAYLOAD_CRC : 0U) |
+    fhdr.flags        = ((cfg->enable_payload_crc && !fast_direct) ? S5RV_FLAG_PAYLOAD_CRC : 0U) |
                         (audio_started ? S5RV_FLAG_AUDIO_CHUNKS : 0U) | codec_flags | tap_flags;
     fhdr.start_ticks  = t_rec_start;
     fhdr.fps_num      = fps_num;
@@ -3574,7 +4228,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     uint32_t seg_audio_chunks0 = 0; /* ad.chunks when the current segment started */
     uint8_t  last_hist16[16];
     memset(last_hist16, 0, sizeof(last_hist16));
-    const uint32_t enc_cores = enc_pool_start();
+    const uint32_t enc_cores = enc_pool_start(planes);
 
     /* AUTO quality:
      *  - Legacy LOG codecs: step down LOG9 -> LOG8 -> LOG7 -> LOG6.
@@ -3750,6 +4404,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         const bool want_blk16 = br2_on && (tap_sen3k || fast_ssd);
         uint32_t br2_pred = S5R2_PRED_LEFT, br2_best = want_blk16 ? S5R2_PRED_LEFT : S5R2_PRED_MED, br2_calm = 0U;
         uint64_t br2_work_ema = 0ULL, br2_enc_ema = 0ULL;
+        uint16_t prev_fast_enc_us = 0U;
         g_txt_fast_blk16 = want_blk16;
         s5r2_set_encode_pred(S5R2_PRED_LEFT);
         s5r2_set_encode_fast_blk16(want_blk16);
@@ -3856,7 +4511,13 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
 
             /* Ping-pong arm the next bank immediately so SEN/SRO DMA overlaps with
              * 3-core encoding and async SD/SSD writes! */
-            uint32_t next = cur ^ 1U;
+            /* With two banks the previous writer owns next. With three
+             * it owns neither cur nor next, and is reaped before submit. */
+            uint32_t next = planes ? (cur + 1U) % plane_banks : cur ^ 1U;
+            if (planes && plane_banks == 2U && aw_finish_plane(&aw)) {
+                res.stop_reason = 3U;
+                break;
+            }
             if (!dual && !queued_sro) {
                 if (will_cont) sro_arm_bank(bpas[next], g.row_stride);
                 else sro_stop_pair();
@@ -3896,63 +4557,72 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             uint64_t e0 = lantern_cntvct();
             uint64_t stripe_ticks = 0;
             uint32_t stripe_crc = 0;
-            size_t plen = striped ?
+            size_t plen = planes ?
+                stream_sensor_planes(&aw, &sen_src, g.w_px, height, seg_frames, t_done,
+                                     prev_fast_enc_us, &exp_st, &stripe_ticks) :
+                fast_direct ?
+                stream_fast_raw_sen(&aw, (s5rv_codec_t)codec_now, &sen_src, g.w_px, height,
+                                    seg_frames, t_done, prev_fast_enc_us, &exp_st, &stripe_ticks) :
+                (striped ?
                 stream_wide_s5r2(&aw, (s5rv_codec_t)codec_now, frame_enc_flags,
                                  dual ? NULL : banks[cur], dual ? &sen_src : NULL,
                                  &g, &exp_st, need_pack, &stripe_crc, &stripe_ticks) :
                 enc_frame_ex((s5rv_codec_t)codec_now, frame_enc_flags,
                              dual ? NULL : (const uint16_t *)banks[cur], g.w_px, height, g.row_stride,
                              scratch, scratch_cap, &exp_st, true, need_pack,
-                             dual ? (uint16_t *)g_raw_txt : NULL, dual ? &sen_src : NULL);
-            uint64_t e1 = striped ? e0 + stripe_ticks : lantern_cntvct();
+                             dual ? (uint16_t *)g_raw_txt : NULL, dual ? &sen_src : NULL));
+            uint64_t e1 = (fast_direct || striped) ? e0 + stripe_ticks : lantern_cntvct();
             uint32_t enc_us = (uint32_t)((e1 > e0 ? (e1 - e0) : 0ULL) / S5II_TICKS_PER_US);
+            prev_fast_enc_us = (enc_us > 65535U) ? 65535U : (uint16_t)enc_us;
             sum_enc_us += enc_us;
             if (enc_us > max_enc_us) max_enc_us = enc_us;
             if (plen == 0U) {
-                if (striped && !aw.io_err) aw.io_err = -5;
+                if ((fast_direct || striped) && !aw.io_err) aw.io_err = -5;
                 res.stop_reason = 3U;
                 break;
             }
             last_clip_pct_x10 = exp_st.clip_pct_x10;
             normalize_hist16(&exp_st, last_hist16);
 
-            s5rv_frame_hdr_t fr;
-            memset(&fr, 0, sizeof(fr));
-            fr.magic         = S5RV_FRAME_MAGIC;
-            fr.seq           = seg_frames;
-            fr.ticks         = t_done;
-            fr.payload_bytes = (uint32_t)plen;
-            fr.payload_crc32 = striped ? stripe_crc : need_pack ? s5rv_crc32(scratch, plen) : 0U;
-            fr.encode_us     = (enc_us > 65535U) ? 65535U : (uint16_t)enc_us;
-            fr.flags         = (uint16_t)((cfg->enable_payload_crc ? S5RV_FRAME_FLAG_CRC : 0U) |
-                                          ((q_lvl >= 0 || ll_auto) ? ((uint32_t)codec_now + 1U) << S5RV_FRAME_CODEC_SHIFT : 0U));
-            fr.header_crc32  = s5rv_crc32(&fr, offsetof(s5rv_frame_hdr_t, header_crc32));
+            int app_rc = 0;
+            if (!fast_direct) {
+                s5rv_frame_hdr_t fr;
+                memset(&fr, 0, sizeof(fr));
+                fr.magic         = S5RV_FRAME_MAGIC;
+                fr.seq           = seg_frames;
+                fr.ticks         = t_done;
+                fr.payload_bytes = (uint32_t)plen;
+                fr.payload_crc32 = striped ? stripe_crc : need_pack ? s5rv_crc32(scratch, plen) : 0U;
+                fr.encode_us     = (enc_us > 65535U) ? 65535U : (uint16_t)enc_us;
+                fr.flags         = (uint16_t)((cfg->enable_payload_crc ? S5RV_FRAME_FLAG_CRC : 0U) |
+                                              ((q_lvl >= 0 || ll_auto) ? ((uint32_t)codec_now + 1U) << S5RV_FRAME_CODEC_SHIFT : 0U));
+                fr.header_crc32  = s5rv_crc32(&fr, offsetof(s5rv_frame_hdr_t, header_crc32));
 
-            int app_rc;
-            if (striped) {
-                /* aw_finish drained all slots. Reuse an idle slot for the
-                 * header, and keep file accounting identical to append. */
-                memcpy(aw.slot[0], &fr, sizeof(fr));
-                if (ssd_starting) ssd_stage("WROTE_PAYLOAD", 0);
-                app_rc = kern_ssd_frame_end(aw.slot[0]);
-                if (ssd_starting) {
-                    ssd_stage(app_rc ? "COMMIT_FAILED" : "FIRST_FRAME_SAVED", app_rc);
-                    ssd_starting = false;
-                }
-                if (!app_rc) aw.total_written += sizeof(fr);
-                else aw.io_err = app_rc;
-            } else app_rc = aw_append(&aw, &fr, sizeof(fr));
-            if (!striped && app_rc == 0) {
-                if (g_enc_job.packed) {
-                    app_rc = aw_append(&aw, scratch, plen);
-                } else if (g_enc_job.slice_mode) {
-                    for (uint32_t s = 0; s < g_enc_job.nslices && app_rc == 0; s++) {
-                        app_rc = aw_append(&aw, g_enc_job.out_base + (size_t)s * g_enc_job.slice_cap,
-                                           g_enc_job.slice_len[s]);
+                if (striped) {
+                    /* aw_finish drained all slots. Reuse an idle slot for the
+                     * header, and keep file accounting identical to append. */
+                    memcpy(aw.slot[0], &fr, sizeof(fr));
+                    if (ssd_starting) ssd_stage("WROTE_PAYLOAD", 0);
+                    app_rc = kern_ssd_frame_end(aw.slot[0]);
+                    if (ssd_starting) {
+                        ssd_stage(app_rc ? "COMMIT_FAILED" : "FIRST_FRAME_SAVED", app_rc);
+                        ssd_starting = false;
                     }
-                } else {
-                    for (uint32_t b = 0; b < g_enc_job.nbands && app_rc == 0; b++) {
-                        app_rc = aw_append(&aw, g_enc_job.out[b], g_enc_job.len[b]);
+                    if (!app_rc) aw.total_written += sizeof(fr);
+                    else aw.io_err = app_rc;
+                } else app_rc = aw_append(&aw, &fr, sizeof(fr));
+                if (!striped && app_rc == 0) {
+                    if (g_enc_job.packed) {
+                        app_rc = aw_append(&aw, scratch, plen);
+                    } else if (g_enc_job.slice_mode) {
+                        for (uint32_t s = 0; s < g_enc_job.nslices && app_rc == 0; s++) {
+                            app_rc = aw_append(&aw, g_enc_job.out_base + (size_t)s * g_enc_job.slice_cap,
+                                               g_enc_job.slice_len[s]);
+                        }
+                    } else {
+                        for (uint32_t b = 0; b < g_enc_job.nbands && app_rc == 0; b++) {
+                            app_rc = aw_append(&aw, g_enc_job.out[b], g_enc_job.len[b]);
+                        }
                     }
                 }
             }
@@ -3960,7 +4630,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 res.stop_reason = 3U;
                 break;
             }
-            logical_bytes += sizeof(fr) + plen;
+            logical_bytes += sizeof(s5rv_frame_hdr_t) + plen;
             if (audio_started) logical_bytes += aud_drain(&aw, &ad, false);
             aw_pump(&aw);
             const uint64_t t_app = lantern_cntvct();
@@ -4188,13 +4858,14 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
 
                 uint64_t prev_wait = aw.sd_wait_ticks;
                 aw_init(&aw, fd, stage_base, stage_slots, stage_cap, prev_wait);
+                aw.plane_mode = planes;
 
                 t_seg_start = lantern_cntvct();
                 seg_frames  = 0U;
                 g_txt_ll_frames = 0U;
                 seg_first_ticks = 0ULL;
                 seg_first_bytes = 0ULL;
-                fhdr.flags        = (cfg->enable_payload_crc ? S5RV_FLAG_PAYLOAD_CRC : 0U) | S5RV_FLAG_SPLIT_CONT |
+                fhdr.flags        = ((cfg->enable_payload_crc && !fast_direct) ? S5RV_FLAG_PAYLOAD_CRC : 0U) | S5RV_FLAG_SPLIT_CONT |
                                     (audio_started ? S5RV_FLAG_AUDIO_CHUNKS : 0U) | codec_flags | tap_flags;
                 fhdr.start_ticks  = t_seg_start;
                 fhdr.sensor_meta  = (sensor_hz_x100 & 0x00FFFFFFU) | ((uint32_t)seg_idx << 24);
@@ -4381,6 +5052,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     /* Append S5EN end-of-clip footer and flush remaining bytes */
     uint64_t t_rec_end = lantern_cntvct();
     int frc = fd < 1 && res.stop_reason == 3U ? -5 : 0;
+    if (planes && fd >= 1) (void)aw_finish_plane(&aw);
     if (fd >= 1 && audio_started) {
         /* Everything still in the ring goes into the last segment. */
         for (int i = 0; i < 4096 && aw.io_err == 0; i++) {

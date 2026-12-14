@@ -57,7 +57,7 @@ std::string Preconditions::explain() const {
   if (ok) return "Lumix S5 II on firmware 3.7, stock noise tables: ready.";
   std::string s;
   if (model != MODEL_EXPECTED) s += "This is not a Lumix S5 II (model " + hex(model, 4) + "). ";
-  if (fw16 != FW_LOW16_EXPECTED) s += "Firmware is not 3.7 (" + hex(fw16, 4) + "). Lightbulb OS v1.8 only supports FW 3.7. ";
+  if (fw16 != FW_LOW16_EXPECTED) s += "Firmware is not 3.7 (" + hex(fw16, 4) + "). Lightbulb OS v1.9 only supports FW 3.7. ";
   if (nr10 != TDNR_NR10_STOCK) s += "Noise tables are not stock (" + hex(nr10, 4) + "); power-cycle the camera. ";
   return s;
 }
@@ -619,8 +619,12 @@ Result<LogsReport> Camera::read_logs(const StepProgress& progress) {
   return r;
 }
 
-Result<Camera::RigReply> Camera::rig_command(uint32_t cid, uint32_t arg0, uint32_t arg1) {
+Result<Camera::RigReply> Camera::rig_command(uint32_t cid, uint32_t arg0, uint32_t arg1,
+                                            const std::function<bool(uint32_t)>& sd_progress) {
   LB_READ(hdr, link_->read_bytes(RIG_CMD_VA, 16));
+  if (hdr.size() != 16) return err("Incomplete camera command header.");
+  if (cid == 14 && le32(hdr, 4) != le32(hdr, 8))
+    return err("A camera operation is already in progress.");
   uint32_t magic = le32(hdr, 0), cur_seq = le32(hdr, 4);
   uint32_t seq = cur_seq + 1;
   if (seq == 0) seq = 1;
@@ -630,9 +634,12 @@ Result<Camera::RigReply> Camera::rig_command(uint32_t cid, uint32_t arg0, uint32
   if (magic != RIG_CMD_MAGIC) LB_TRY(link_->write32(RIG_CMD_VA + 0x00, RIG_CMD_MAGIC));
   LB_TRY(link_->write32(RIG_CMD_VA + 0x04, seq));  // doorbell last
 
-  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(sd_progress ? 90 : 5);
+  uint32_t previous = 0;
+  bool cancelling = false;
   while (!stopping() && std::chrono::steady_clock::now() < deadline) {
     LB_READ(resp, link_->read_bytes(RIG_CMD_VA, 32));
+    if (resp.size() != 32 || le32(resp, 4) != seq) return err("The camera command changed during the operation.");
     if (le32(resp, 8) == seq) {
       RigReply r;
       r.seq = seq;
@@ -640,13 +647,26 @@ Result<Camera::RigReply> Camera::rig_command(uint32_t cid, uint32_t arg0, uint32
       uint32_t rlen = std::min<uint32_t>(le32(resp, 0x1C), 512);
       if (rlen) {
         LB_READ(body, link_->read_bytes(RIG_CMD_VA + 0x20, rlen));
+        if (body.size() != rlen) return err("Incomplete camera command reply.");
         r.body.assign(body.begin(), body.end());
         r.body = r.body.substr(0, r.body.find('\0'));
       }
       return r;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    if (sd_progress) {
+      LB_READ(done, link_->read32(STATUS_PAGE_UNCACHED + 128));
+      if (done > previous) deadline = std::chrono::steady_clock::now() + std::chrono::seconds(90);
+      previous = done;
+      if (!cancelling && !sd_progress(done)) {
+        // The running exporter polls the current command for a stop
+        // request at each chunk boundary. Keep its original sequence.
+        LB_TRY(link_->write32(RIG_CMD_VA + 12, 13));
+        cancelling = true;
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(sd_progress ? 300 : 50));
   }
+  if (sd_progress) return err("No dump progress for 90 seconds. Check the camera before removing the card.");
   return err("No answer from Lightbulb OS within 5 s (command " + std::to_string(cid) +
              "). Is Lightbulb running on the camera?");
 }

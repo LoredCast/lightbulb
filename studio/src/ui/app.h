@@ -201,6 +201,11 @@ class App {
 
   // Diagnostics
   int diag_tab_ = 0;
+  bool dump_open_ = false, dump_recover_ = false;
+  int dump_mode_ = -1;
+  std::filesystem::path dump_source_;
+  std::string dump_result_;
+  void start_dump(int mode, const std::filesystem::path& destination);
   std::vector<LogEntry> activity_;  // copy of the activity log, refreshed when it changes
   std::vector<std::string> activity_times_;
   uint64_t activity_ver_ = 0;

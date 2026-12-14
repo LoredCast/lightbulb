@@ -5,6 +5,7 @@
 #include "core/card_io.h"
 #include "core/lj92.h"
 #include "s5raw2_codec.h"
+#include "s5rv_planes.h"
 
 #include <algorithm>
 #include <array>
@@ -166,6 +167,28 @@ const std::array<uint16_t, 512>& lut_9to12() {
   return t;
 }
 
+const std::array<uint16_t, 1024>& lut_10to12() {
+  static const auto t = [] {
+    std::array<uint16_t, 1024> lut{};
+    lut.fill(4095);
+    constexpr std::pair<uint32_t, uint32_t> segs[4] = {
+        {256, 0}, {640, 1}, {1664, 2}, {4096, 3}};
+    uint32_t code = 0, pos = 0;
+    for (auto [end, sh] : segs) {
+      uint32_t step = 1U << sh;
+      uint32_t n = (end - pos) >> sh;
+      for (uint32_t i = 0; i < n; ++i) {
+        uint32_t rec = pos + i * step + (step > 1 ? (step >> 1) : 0);
+        lut[code + i] = static_cast<uint16_t>(std::min<uint32_t>(4095, rec));
+      }
+      code += n;
+      pos = end;
+    }
+    return lut;
+  }();
+  return t;
+}
+
 const char* codec_name_str(uint8_t id) {
   switch (id) {
     case 0:  return "RAW16";
@@ -183,6 +206,9 @@ const char* codec_name_str(uint8_t id) {
     case 12: return "S5R2_STD";
     case 13: return "S5R2_CMP";
     case 14: return "S5R2_V30";
+    case 15: return "LOG7_RAW";
+    case 16: return "LOG6_RAW";
+    case 17: return "LOG10_RAW";
     default: return "UNKNOWN";
   }
 }
@@ -532,6 +558,7 @@ Result<ClipWalk> walk_clip(const fs::path& clip_path, bool keep_frames,
     info.segment_idx = static_cast<uint8_t>((hdr_smeta >> 24) & 0xFFU);
   }
   info.codec_name  = codec_name_str(info.codec_id);
+  if (info.codec_id == 6 && (info.file_flags & S5RV_FLAG_SEN_PLANES)) info.codec_name = "HW12P · Dual plane";
   info.cfa_name    = cfa_name_str(info.cfa_phase);
   info.mode_name   = (info.rec_mode == 1) ? "BURST" : "STREAM";
   resolve_clip_tap(info, nullptr);
@@ -931,6 +958,12 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
     return out;
   }
 
+  if (codec_id == 6 && (file_flags & S5RV_FLAG_SEN_PLANES)) {
+    if (s5rv_decode_planes(payload, len, out.data(), width, height))
+      return err("Invalid dual-plane HW12P frame or seam descriptor");
+    return out;
+  }
+
   if (codec_id == 1 || codec_id == 6) {  // RAW12P / HW12P (standard LE 12-bit packed)
     if (len != (npix * 3) / 2) return err("RAW12P/HW12P payload length mismatch");
     const uint8_t* p = payload;
@@ -949,6 +982,106 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
     if (len != npix) return err("LOG8_RAW payload length mismatch");
     const auto& l8 = lut_8to12();
     for (size_t i = 0; i < npix; ++i) out[i] = static_cast<uint16_t>(l8[payload[i]] << 4);
+    return out;
+  }
+
+  if (codec_id == 15) {  // LOG7_RAW (7-bit LE packed per row, no DPCM)
+    const size_t row_bytes = (static_cast<size_t>(width) * 7U + 7U) / 8U;
+    if (len != row_bytes * height) return err("LOG7_RAW payload length mismatch");
+    const auto& l7 = lut_7to12();
+    for (uint32_t y = 0; y < height; ++y) {
+      const uint8_t* p = payload + static_cast<size_t>(y) * row_bytes;
+      uint16_t* d = out.data() + static_cast<size_t>(y) * width;
+      uint32_t x = 0;
+      for (; x + 8U <= width; x += 8U, p += 7U) {
+        uint64_t acc = static_cast<uint64_t>(p[0])
+                     | (static_cast<uint64_t>(p[1]) << 8)
+                     | (static_cast<uint64_t>(p[2]) << 16)
+                     | (static_cast<uint64_t>(p[3]) << 24)
+                     | (static_cast<uint64_t>(p[4]) << 32)
+                     | (static_cast<uint64_t>(p[5]) << 40)
+                     | (static_cast<uint64_t>(p[6]) << 48);
+        d[x + 0U] = static_cast<uint16_t>(l7[(acc      ) & 0x7FU] << 4);
+        d[x + 1U] = static_cast<uint16_t>(l7[(acc >>  7) & 0x7FU] << 4);
+        d[x + 2U] = static_cast<uint16_t>(l7[(acc >> 14) & 0x7FU] << 4);
+        d[x + 3U] = static_cast<uint16_t>(l7[(acc >> 21) & 0x7FU] << 4);
+        d[x + 4U] = static_cast<uint16_t>(l7[(acc >> 28) & 0x7FU] << 4);
+        d[x + 5U] = static_cast<uint16_t>(l7[(acc >> 35) & 0x7FU] << 4);
+        d[x + 6U] = static_cast<uint16_t>(l7[(acc >> 42) & 0x7FU] << 4);
+        d[x + 7U] = static_cast<uint16_t>(l7[(acc >> 49) & 0x7FU] << 4);
+      }
+      if (x < width) {
+        const uint32_t rem = width - x;
+        const uint32_t nb = (rem * 7U + 7U) >> 3;
+        uint64_t acc = 0;
+        for (uint32_t i = 0; i < nb; ++i) acc |= static_cast<uint64_t>(p[i]) << (i * 8U);
+        for (uint32_t i = 0; i < rem; ++i) {
+          d[x + i] = static_cast<uint16_t>(l7[(acc >> (i * 7U)) & 0x7FU] << 4);
+        }
+      }
+    }
+    return out;
+  }
+
+  if (codec_id == 16) {  // LOG6_RAW (6-bit LE packed per row, no DPCM)
+    const size_t row_bytes = (static_cast<size_t>(width) * 6U + 7U) / 8U;
+    if (len != row_bytes * height) return err("LOG6_RAW payload length mismatch");
+    const auto& l6 = lut_6to12();
+    for (uint32_t y = 0; y < height; ++y) {
+      const uint8_t* p = payload + static_cast<size_t>(y) * row_bytes;
+      uint16_t* d = out.data() + static_cast<size_t>(y) * width;
+      uint32_t x = 0;
+      for (; x + 4U <= width; x += 4U, p += 3U) {
+        uint32_t acc = static_cast<uint32_t>(p[0])
+                     | (static_cast<uint32_t>(p[1]) << 8)
+                     | (static_cast<uint32_t>(p[2]) << 16);
+        d[x + 0U] = static_cast<uint16_t>(l6[(acc      ) & 0x3FU] << 4);
+        d[x + 1U] = static_cast<uint16_t>(l6[(acc >>  6) & 0x3FU] << 4);
+        d[x + 2U] = static_cast<uint16_t>(l6[(acc >> 12) & 0x3FU] << 4);
+        d[x + 3U] = static_cast<uint16_t>(l6[(acc >> 18) & 0x3FU] << 4);
+      }
+      if (x < width) {
+        const uint32_t rem = width - x;
+        const uint32_t nb = (rem * 6U + 7U) >> 3;
+        uint32_t acc = 0;
+        for (uint32_t i = 0; i < nb; ++i) acc |= static_cast<uint32_t>(p[i]) << (i * 8U);
+        for (uint32_t i = 0; i < rem; ++i) {
+          d[x + i] = static_cast<uint16_t>(l6[(acc >> (i * 6U)) & 0x3FU] << 4);
+        }
+      }
+    }
+    return out;
+  }
+
+  if (codec_id == 17) {  // LOG10_RAW (10-bit LE packed per row, 4 px -> 5 B, no DPCM)
+    const size_t row_bytes = (static_cast<size_t>(width) * 10U + 7U) / 8U;
+    if (len != row_bytes * height) return err("LOG10_RAW payload length mismatch");
+    const auto& l10 = lut_10to12();
+    for (uint32_t y = 0; y < height; ++y) {
+      const uint8_t* p = payload + static_cast<size_t>(y) * row_bytes;
+      uint16_t* d = out.data() + static_cast<size_t>(y) * width;
+      uint32_t x = 0;
+      for (; x + 4U <= width; x += 4U, p += 5U) {
+        uint64_t acc = static_cast<uint64_t>(p[0])
+                     | (static_cast<uint64_t>(p[1]) << 8)
+                     | (static_cast<uint64_t>(p[2]) << 16)
+                     | (static_cast<uint64_t>(p[3]) << 24)
+                     | (static_cast<uint64_t>(p[4]) << 32);
+        d[x + 0U] = static_cast<uint16_t>(l10[(acc      ) & 0x3FFU] << 4);
+        d[x + 1U] = static_cast<uint16_t>(l10[(acc >> 10) & 0x3FFU] << 4);
+        d[x + 2U] = static_cast<uint16_t>(l10[(acc >> 20) & 0x3FFU] << 4);
+        d[x + 3U] = static_cast<uint16_t>(l10[(acc >> 30) & 0x3FFU] << 4);
+      }
+      if (x < width) {
+        const uint32_t rem = width - x;
+        const uint32_t nb = (rem * 10U + 7U) >> 3;
+        uint64_t acc = 0;
+        for (uint32_t i = 0; i < nb; ++i) acc |= static_cast<uint64_t>(p[i]) << (i * 8U);
+        for (uint32_t i = 0; i < rem; ++i) {
+          d[x + i] = static_cast<uint16_t>(l10[(acc >> (i * 10U)) & 0x3FFU] << 4);
+        }
+      }
+    }
     return out;
   }
 
@@ -1098,9 +1231,10 @@ namespace {
 // The bins of a LOG codec: each code covers [lo, hi] of the 12-bit linear range and decodes to
 // the middle of it. Built from the decode LUT, whose bins are contiguous from 0.
 struct LogBins {
-  std::array<uint16_t, 4096> lo{}, hi{};   // by 12-bit reconstruction value
-  std::array<int16_t, 4096> code{};        // by 12-bit reconstruction value, -1 = not a code
-  std::vector<uint16_t> rec;               // code -> 12-bit reconstruction
+  std::array<uint16_t, 4096> lo{}, hi{};    // by 12-bit reconstruction value
+  std::array<int16_t, 4096> code{};         // by 12-bit reconstruction value, -1 = not a code
+  std::array<uint16_t, 4096> nearest{};     // every 12-bit value -> nearest code (safe after PDAF repair)
+  std::vector<uint16_t> rec;                // code -> 12-bit reconstruction
 };
 
 template <size_t N>
@@ -1116,6 +1250,7 @@ LogBins build_bins(const std::array<uint16_t, N>& lut) {
     b.lo[r] = static_cast<uint16_t>(start);
     b.hi[r] = static_cast<uint16_t>(end - 1U);
     if (b.code[r] < 0) b.code[r] = static_cast<int16_t>(c);
+    for (uint32_t v = start; v < end; ++v) b.nearest[v] = static_cast<uint16_t>(c);
     start = end;
   }
   return b;
@@ -1175,6 +1310,7 @@ const LogBins* log_bins(uint32_t curve) {
   static const LogBins b7 = build_bins(lut_7to12());
   static const LogBins b6 = build_bins(lut_6to12());
   static const LogBins b9 = build_bins(lut_9to12());
+  static const LogBins b10 = build_bins(lut_10to12());
   static const LogBins b_ll10 = build_s5r2_bins(S5RV_CODEC_LOSSLESS10);
   static const LogBins b_hq   = build_s5r2_bins(S5RV_CODEC_S5R2_HQ);
   static const LogBins b_std  = build_s5r2_bins(S5RV_CODEC_S5R2_STD);
@@ -1183,13 +1319,14 @@ const LogBins* log_bins(uint32_t curve) {
   switch (codec_id) {
     case 3: case 5: return &b8;
     case 4: return &b9;
-    case 7: return &b7;
-    case 8: return &b6;
+    case 7: case 15: return &b7;
+    case 8: case 16: return &b6;
     case 9: return &b_ll10;
     case 11: return &b_hq;
     case 12: return &b_std;
     case 13: return &b_cmp;
     case 14: return &b_v30;
+    case 17: return &b10;
     default: return nullptr;
   }
 }
@@ -1698,6 +1835,20 @@ void settle_depth(DngLayout& L, uint32_t curve, bool debanded, DngDepth& d) {
     L.white >>= 6;
     return;
   }
+  if (L.bits == 10 && codec == S5RV_CODEC_LOG10_RAW && !debanded) {
+    // Preserve exact 10-bit PWL Log-RAW codes with a 1024-entry DNG LinearizationTable
+    // (zero double-quantization; PDAF-repaired pixels map smoothly via bins->nearest).
+    const LogBins* bins = log_bins(codec);
+    if (bins && !bins->rec.empty() && bins->rec.size() <= 1024) {
+      d.coding = DngCoding::Log8;
+      d.bins = bins;
+      d.lin8.reserve(1024);
+      for (uint16_t r : bins->rec) d.lin8.push_back(static_cast<uint16_t>(r << 4));
+      while (d.lin8.size() < 1024) d.lin8.push_back(static_cast<uint16_t>(4095U << 4));
+      L.lin = &d.lin8;
+      return;
+    }
+  }
   if (L.bits == 12 || L.bits == 10) {
     d.coding = DngCoding::Curve;
     d.curve = &export_curve(L.bits, s5rv_curve_noise_model(curve));
@@ -1716,8 +1867,7 @@ uint16_t dng_sample(const DngDepth& d, uint16_t v) {
     case DngCoding::Linear10: return static_cast<uint16_t>(v >> 6);
     case DngCoding::Curve: return d.curve->enc[v];
     case DngCoding::Log8: {
-      int16_t c = d.bins->code[v >> 4];
-      return static_cast<uint16_t>(c < 0 ? 0 : c);
+      return d.bins->nearest[v >> 4];
     }
     default: return v;
   }

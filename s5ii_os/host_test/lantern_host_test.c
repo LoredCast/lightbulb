@@ -2063,6 +2063,12 @@ int main(int argc, char **argv)
               stp->dump_errors == 0 && stp->dump_eta_ms == 0,
               "P0: Status page reflects completed 63-chunk dump progress");
 
+        CHECK(kern_rt_export_size()==261100784 && stp->rt_export_version==0x3144424cU &&
+              stp->rt_export_bytes==261100784, "Studio RTOS export advertises the complete plan");
+        CHECK(!kern_rt_export(1,0,d_det,sizeof(d_det)) && strstr(d_det,"LBD1 program ") &&
+              kern_rt_export(1,UINT32_MAX,d_det,sizeof(d_det))==-22 &&
+              kern_rt_export(2,0,d_det,sizeof(d_det))==-22, "Studio export accepts only bounded diagnostic blocks");
+        CHECK(kern_rt_export(0,0,d_det,sizeof(d_det))==-17, "Studio export protects existing SD diagnostics");
         char st_buf[512];
         size_t st_got = 0;
         CHECK(kern_broker_file_read("\\DATA\\DUMP.STATE", st_buf, sizeof(st_buf) - 1, &st_got) == 0 &&
@@ -3794,16 +3800,18 @@ int main(int argc, char **argv)
                 uint8_t *disk = calloc(disk_capacity, bps);
                 CHECK(disk != NULL, "RTOS SSD: allocate 96 MiB virtual USB-C SSD image");
                 if (disk) {
-                    for (unsigned scenario = 0; scenario < 5; scenario++) {
-                        const bool scope = scenario >= 3;
+                    for (unsigned scenario = 0; scenario < 8; scenario++) {
+                        const bool native = scenario >= 5;
+                        const bool scope = scenario >= 3 && scenario <= 5;
+                        const bool wide16 = scenario == 6;
                         const bool bad_words = scenario == 4;
                         const uint32_t total_secs = bad_words ? disk_capacity : 196608U;
-                        const bool hs = scenario >= 2;
+                        const bool hs = scenario >= 2 && !native;
                         const bool mode_gpt = scenario != 1;
                         const bool wide_disk = scenario != 0;
                         const uint32_t spc = hs ? 2048U : 64U;
                         lb_ssd_rtos_host_set_hs(hs);
-                        kern_raw_host_packed_frame(hs ? packed : NULL);
+                        kern_raw_host_packed_frame((hs || native) ? packed : NULL);
                         memset(disk, 0, (size_t)total_secs * bps);
                         const uint32_t part_secs = total_secs - part_lba - 64U;
                         const uint32_t fat_off   = 32U;
@@ -3920,6 +3928,13 @@ int main(int argc, char **argv)
                         rcfg.tap_source         = !wide_disk ? S5RV_TAP_SRO0_BIN : S5RV_TAP_SEN_1X1;
                         rcfg.max_frames         = wide_disk ? 2U : 5U;
 
+                        if (native) {
+                            rcfg.codec_id = S5RV_CODEC_HW12P;
+                            rcfg.crop_id = scope ? S5RV_CROP_239 : wide16 ? S5RV_CROP_16_9 : S5RV_CROP_FULL;
+                            rcfg.max_frames = scope ? 4U : wide16 ? 3U : 2U;
+                            rcfg.enable_audio = 1U;
+                            rcfg.enable_payload_crc = 0;
+                        }
                         ssd_capture_watch_t watch = { .root = rdir };
                         if (hs && packed) {
                             unsigned flat, blank;
@@ -3946,7 +3961,15 @@ int main(int argc, char **argv)
                         bool r_ok = (rrc == 0 && !take.stop_reason && take.frames_recorded == rcfg.max_frames &&
                                      sscanf(take.clip_path, "SSD/RAW%3u.BIN", &cid) == 1);
                         if (!r_ok) printf("RTOS SSD rec failed rc=%d (%s)\n", rrc, take.detail);
-                        CHECK(r_ok, !wide_disk ? "RTOS SSD (GPT): record 3K SRO0 LL12 clip"
+                        if (native && r_ok) {
+                            char path[512];
+                            snprintf(path,sizeof(path),"%s/DATA/RAW%03u.TXT",sd_dir,cid);
+                            char *txt = host_read_text(path);
+                            CHECK(txt && strstr(txt,"SEN_PLANES=1") && strstr(txt,"PLANE_WRITE_AVG_US=") && strstr(txt,scope ? "SEN_BANKS=3" : "SEN_BANKS=2"),
+                                  "Native HW12P: guarded bank count and layout in telemetry");
+                            free(txt);
+                        }
+                        CHECK(r_ok, native ? "Native HW12P: capture with deferred SSD reads and audio" : !wide_disk ? "RTOS SSD (GPT): record 3K SRO0 LL12 clip"
                                              : "RTOS SSD: record 6K 1x1 SEN LL12 clip");
                         if (scenario == 0) {
                             char path[512];
@@ -4006,9 +4029,36 @@ int main(int argc, char **argv)
                                   strstr(mdetail, "READBACK OK"),
                                   "USB2: remount after failed write, record and read back 3 frames");
                             if (bad_words) test_movie_mirror(sd_dir,rdir);
+                            {
+                                uint32_t bm_mbps10 = 0U;
+                                char bm_msg[96];
+                                int bm_rc = kern_ssd_bench_64m(&bm_mbps10, bm_msg, sizeof(bm_msg));
+                                CHECK(bm_rc == 0 && strstr(bm_msg, "MB/s"),
+                                      "RTOS SSD: sustained write benchmark creates clean file & SSDBENCH.TXT");
+                            }
                             kern_ssd_shutdown();
                             CHECK(!kern_xhci_is_up() && !kern_ssd_rtos_mounted() &&
                                   !lb_ssd_rtos_host_vbus_is_on(), "Exit with mounted USB2 drive releases storage");
+                        }
+                        if (native && scope) {
+                            /* Simulate a failure after one whole native frame. No
+                             * retry, no reuse of the held bank, only one committed
+                             * frame in the directory. Use small sector-aligned spans. */
+                            size_t bytes = 4096U + 4U * 9216U;
+                            CHECK(!kern_ssd_open(996) &&
+                                  kern_ssd_submit_planes(full, 4095U, 4U*9216U) == -22 &&
+                                  kern_ssd_submit_planes(full+LANTERN_FRAME_POOL_SIZE-4096U, 4096U, 4U*9216U) == -22 &&
+                                  !kern_ssd_submit_planes(full, 4096U, 4U*9216U) &&
+                                  kern_ssd_submit_planes(full, 4096U, 4U*9216U) == -22 &&
+                                  !kern_ssd_wait(NULL), "Native HW12P: protect in-flight slot and bound DMA");
+                            lb_ssd_host_fail_write(1);
+                            CHECK(!kern_ssd_submit_planes(full, 4096U, 4U*9216U) &&
+                                  kern_ssd_wait(NULL) == -5 && kern_ssd_close() == -5,
+                                  "Native HW12P: propagate a failed bank write");
+                            uint64_t published = 0;
+                            memcpy(&published, rdir + 160 + 24, 8);
+                            CHECK(rdir[128] == 0x85 && published == bytes,
+                                  "Native HW12P: preserve only the acknowledged prefix after SSD error");
                         }
                         CHECK(kern_ssd_rtos_unmount() == 0 && !kern_ssd_rtos_mounted(),
                               !wide_disk ? "RTOS SSD (GPT): clean unmount" : "RTOS SSD: clean unmount");
@@ -4045,9 +4095,9 @@ int main(int argc, char **argv)
                             s5rv_file_hdr_t fh;
                             memcpy(&fh, fdata, sizeof(fh)); pos += sizeof(fh);
                             uint32_t exp_w = !wide_disk ? 2984U : width;
-                            uint32_t exp_h = !wide_disk ? 1992U : scope ? 2496U : height;
-                            bool dec_ok = (!scope || fh.p2m_ctl == (bad_words ? 0x200 : 0x300)) && (fh.magic == S5RV_FILE_MAGIC && fh.width == exp_w && fh.height == exp_h &&
-                                           fh.codec_id == S5RV_CODEC_S5R2_LL12);
+                            uint32_t exp_h = !wide_disk ? 1992U : scope ? 2496U : wide16 ? 3348U : height;
+                            bool dec_ok = (!scope || fh.p2m_ctl == (bad_words || native ? 0x200 : 0x300)) && (fh.magic == S5RV_FILE_MAGIC && fh.width == exp_w && fh.height == exp_h &&
+                                           fh.codec_id == rcfg.codec_id && !!(fh.flags & S5RV_FLAG_SEN_PLANES) == native);
                             for (unsigned j = 0; dec_ok && j < rcfg.max_frames; j++) {
                                 s5rv_frame_hdr_t fr;
                                 if (pos + sizeof(fr) > f_sz) { dec_ok = false; break; }
@@ -4055,7 +4105,7 @@ int main(int argc, char **argv)
                                 if (fr.magic != S5RV_FRAME_MAGIC || fr.seq != j ||
                                     fr.header_crc32 != s5rv_crc32(&fr, offsetof(s5rv_frame_hdr_t, header_crc32)) ||
                                     pos + fr.payload_bytes > f_sz ||
-                                    fr.payload_crc32 != (hs ? 0U : s5rv_crc32(fdata + pos, fr.payload_bytes)) ||
+                                    fr.payload_crc32 != (hs || native ? 0U : s5rv_crc32(fdata + pos, fr.payload_bytes)) ||
                                     s5rv_codec_decode_ex(fh.codec_id, fh.flags, fdata + pos, fr.payload_bytes,
                                                          pixels, exp_w, exp_h) != 0) {
                                     dec_ok = false;
@@ -4066,9 +4116,9 @@ int main(int argc, char **argv)
                                     /* Verify EVERY SINGLE PIXEL of the 6K 5952x3968 1x1 SEN capture! */
                                     for (unsigned y = 0; dec_ok && y < exp_h; y++) {
                                         for (unsigned x = 0; x < exp_w; x++) {
-                                            unsigned sy = y + (scope ? 736U : 0U);
+                                            unsigned sy = y + (scope ? 736U : wide16 ? 310U : 0U);
                                             unsigned sample = (x * 3U + sy * 2U + j * 12U) & 0xFFFU;
-                                            if (hs && packed) {
+                                            if ((hs || native) && packed) {
                                                 const uint8_t *pair = packed + sy*8960 + (x/2)*3;
                                                 unsigned word = pair[0] | (pair[1]<<8) | (pair[2]<<16);
                                                 sample = (word >> (12*(x&1))) & 4095;
@@ -4076,6 +4126,22 @@ int main(int argc, char **argv)
                                             if (pixels[y * exp_w + x] != sample * 16U) { dec_ok = false; break; }
                                         }
                                     }
+                                }
+                            }
+                            if (dec_ok && native) {
+                                s5rv_audio_hdr_t audio;
+                                if (pos + sizeof(audio) > f_sz) dec_ok = false;
+                                else {
+                                    memcpy(&audio, fdata + pos, sizeof(audio));
+                                    dec_ok = audio.magic == S5RV_AUDIO_MAGIC &&
+                                             audio.payload_bytes == 4096U * rcfg.max_frames &&
+                                             audio.header_crc32 == s5rv_crc32(&audio, offsetof(s5rv_audio_hdr_t,header_crc32));
+                                    pos += sizeof(audio) + audio.payload_bytes;
+                                }
+                                const char *path = getenv("LB_PLANES_OUT");
+                                if (scope && path && *path && dec_ok) {
+                                    FILE *f = fopen(path,"wbx");
+                                    if (f) { CHECK(fwrite(fdata,1,f_sz,f) == f_sz,"Native clip fixture saved"); fclose(f); }
                                 }
                             }
                             s5rv_end_hdr_t fe;
@@ -4087,7 +4153,10 @@ int main(int argc, char **argv)
                             } else {
                                 dec_ok = false;
                             }
-                            CHECK(dec_ok, !wide_disk ? "RTOS SSD (GPT): decode 3K SRO0 frames + CRCs + footer from exFAT image"
+                            CHECK(dec_ok, native ? (scope ? "Native HW12P: every 5952x2496 pixel after three-bank wrap, audio and footer" :
+                                                     wide16 ? "Native HW12P: 5952x3348 every pixel, audio and footer" :
+                                                              "Native HW12P: open gate every pixel, audio and footer") :
+                                                   !wide_disk ? "RTOS SSD (GPT): decode 3K SRO0 frames + CRCs + footer from exFAT image"
                                                    : bad_words ? "RTOS SSD: invalid words fall back to packed 6K scope, all pixels match"
                                                    : scope ? "RTOS SSD: both 5952x2496 word DMA frames match every input pixel"
                                                    : "RTOS SSD: decode BOTH 6K 5952x3968 1x1 SEN frames (every pixel!) from exFAT image");
@@ -4190,6 +4259,188 @@ int main(int argc, char **argv)
                             CHECK(ok3k, "6K->3K Oversampled (SEN_6K3K): every output pixel matches exact 2x2 Bayer + PDAF-skip!");
                         }
                     }
+
+                    /* Ultra-light 24p Fast-RAW (HW12P / LOG8_RAW / LOG7_RAW / LOG6_RAW) on SEN 1x1
+                     * direct-to-staging SSD across 6K 2.39:1, 5K 2.39:1, and 4K DCI crops! */
+                    {
+                        /* 1) Codec round-trip across full 12-bit range + non-multiple-of-8 width (20x4) */
+                        uint16_t tiny_in[20 * 4], tiny_out[20 * 4];
+                        uint8_t  tiny_enc[256];
+                        for (unsigned i = 0; i < 80U; i++) tiny_in[i] = (uint16_t)(((i * 51U) & 0xFFFU) << 4);
+                        for (int ci = 0; ci < 3; ci++) {
+                            s5rv_codec_t cc = (ci == 0) ? S5RV_CODEC_LOG10_RAW :
+                                              (ci == 1) ? S5RV_CODEC_LOG7_RAW : S5RV_CODEC_LOG6_RAW;
+                            size_t n = s5rv_codec_encode(cc, tiny_in, 20U, 4U, 40U, tiny_enc, sizeof(tiny_enc));
+                            size_t exp_n = s5rv_codec_bound(cc, 20U, 4U);
+                            bool ok_t = (n == exp_n &&
+                                         s5rv_codec_decode(cc, tiny_enc, n, tiny_out, 20U, 4U) == 0);
+                            uint32_t max_err = 0U;
+                            bool exact_shadows = true;
+                            for (unsigned i = 0; ok_t && i < 80U; i++) {
+                                uint32_t a = tiny_in[i] >> 4, b = tiny_out[i] >> 4;
+                                if (ci == 0 && a < 256U && a != b) exact_shadows = false;
+                                uint32_t d = (a > b) ? (a - b) : (b - a);
+                                if (d > max_err) max_err = d;
+                            }
+                            CHECK(ok_t && exact_shadows && max_err <= (ci == 0 ? 4U : (ci == 1 ? 32U : 64U)),
+                                  ci == 0 ? "ARRI-style LOG10_RAW codec round-trip (width=20, 1:1 shadows, max_err<=4)" :
+                                  ci == 1 ? "Fast LOG7_RAW codec round-trip (width=20 non-mult-of-8)"
+                                          : "Fast LOG6_RAW codec round-trip (width=20 non-mult-of-8)");
+                        }
+                        /* Exhaustive 0..255 bit-exact shadow verification for LOG10_RAW */
+                        {
+                            uint16_t sh_in[256 * 2], sh_out[256 * 2];
+                            uint8_t  sh_enc[1024];
+                            for (unsigned i = 0; i < 256U; i++) {
+                                sh_in[i] = (uint16_t)(i << 4);
+                                sh_in[256U + i] = (uint16_t)((i * 16U) << 4);
+                            }
+                            size_t n = s5rv_codec_encode(S5RV_CODEC_LOG10_RAW, sh_in, 256U, 2U, 512U, sh_enc, sizeof(sh_enc));
+                            bool ok_sh = (n == 640U &&
+                                          s5rv_codec_decode(S5RV_CODEC_LOG10_RAW, sh_enc, n, sh_out, 256U, 2U) == 0);
+                            for (unsigned i = 0; ok_sh && i < 256U; i++) {
+                                if (sh_out[i] != sh_in[i]) ok_sh = false;
+                            }
+                            CHECK(ok_sh, "LOG10_RAW: 100% bit-exact 1:1 shadow reconstruction across 0..255");
+                        }
+
+                        /* 2) Full direct-to-staging SEN 1x1 SSD streaming for ARRI-style Fast-RAW codecs + crops */
+                        struct {
+                            s5rv_codec_t codec;
+                            s5rv_crop_t  crop;
+                            uint32_t     w, h, x0, vstart;
+                            const char  *label;
+                        } const k_fast_cases[5] = {
+                            { S5RV_CODEC_LOG8_RAW,  S5RV_CROP_239,    5952U, 2496U,    0U, 400U, "6K 2.39:1 LOG8_RAW SSD" },
+                            { S5RV_CODEC_LOG10_RAW, S5RV_CROP_5K_239, 5120U, 2144U,  416U, 488U, "5K 2.39:1 LOG10_RAW SSD" },
+                            { S5RV_CODEC_LOG10_RAW, S5RV_CROP_4K_DCI, 4096U, 2160U,  928U, 484U, "4K DCI 1:1 LOG10_RAW SSD" },
+                            { S5RV_CODEC_HW12P,     S5RV_CROP_4K_239, 4096U, 1712U,  928U, 596U, "4K 2.39:1 HW12P SSD" },
+                            { S5RV_CODEC_HW12P,     S5RV_CROP_4K_DCI, 4096U, 2160U,  928U, 484U, "4K DCI 1:1 HW12P SSD" },
+                        };
+                        char fssd_dir[256];
+                        snprintf(fssd_dir, sizeof(fssd_dir), "%s/fssd", sd_dir);
+                        (void)mkdir(fssd_dir, 0755);
+                        kern_ssd_init(full, LANTERN_FRAME_POOL_SIZE);
+                        int fatt = lb_ssd_host_attach(fssd_dir);
+                        CHECK(fatt == 0, "Fast-RAW SSD: attach host SSD sink");
+                        for (int k = 0; fatt == 0 && k < 5; k++) {
+                            lantern_raw_rec_cfg_t cf;
+                            memset(&cf, 0, sizeof(cf));
+                            cf.codec_id     = (uint8_t)k_fast_cases[k].codec;
+                            cf.crop_id      = (uint8_t)k_fast_cases[k].crop;
+                            cf.rec_mode     = S5RV_REC_STREAM;
+                            cf.tap_source   = S5RV_TAP_SEN_1X1;
+                            cf.usb_ssd      = 1U;
+                            cf.enable_audio = 1U;
+                            cf.max_frames   = 2U;
+                            lantern_raw_rec_result_t rf;
+                            int rcf = kern_raw_record(&cf, &rf, NULL, NULL);
+                            CHECK(rcf == 0 && !rf.stop_reason && rf.frames_recorded == 2U &&
+                                  rf.width_px == k_fast_cases[k].w && rf.height_lines == k_fast_cases[k].h,
+                                  k_fast_cases[k].label);
+                            if (rcf == 0) {
+                                char cpath[512];
+                                snprintf(cpath, sizeof(cpath), "%s/%s", sd_dir, rf.txt_path + 1);
+                                for (char *q = cpath; *q; ++q) if (*q == '\\') *q = '/';
+                                char *txt = host_read_text(cpath);
+                                CHECK(txt && strstr(txt, "SEN_DMA_BITS=12") &&
+                                      strstr(txt, "SEN_BANKS=2") && strstr(txt, "SEN_STRIPES=0"),
+                                      "Fast-RAW SSD: 2 ping-pong HW12P SEN banks + unstriped direct streaming");
+                                free(txt);
+
+                                const char *bn = strrchr(rf.clip_path, '/');
+                                bn = bn ? bn + 1 : rf.clip_path;
+                                snprintf(cpath, sizeof(cpath), "%s/%s", fssd_dir, bn);
+                                FILE *ff = fopen(cpath, "rb");
+                                bool ok_f = (ff != NULL);
+                                uint32_t seen_fr = 0U, seen_au = 0U;
+                                bool seen_end = false;
+                                if (ff) {
+                                    s5rv_file_hdr_t fh;
+                                    ok_f = (fread(&fh, sizeof(fh), 1, ff) == 1 &&
+                                            fh.magic == S5RV_FILE_MAGIC &&
+                                            fh.width == k_fast_cases[k].w && fh.height == k_fast_cases[k].h &&
+                                            fh.codec_id == (uint8_t)k_fast_cases[k].codec &&
+                                            (fh.flags & S5RV_FLAG_TAP_MASK) == S5RV_FLAG_TAP_SEN_1X1 &&
+                                            s5rv_crc32(&fh, offsetof(s5rv_file_hdr_t, header_crc32)) == fh.header_crc32);
+                                    size_t exp_pay = s5rv_codec_fast_row_bytes(k_fast_cases[k].codec, k_fast_cases[k].w) *
+                                                     (size_t)k_fast_cases[k].h;
+                                    while (ok_f) {
+                                        uint32_t m = 0U;
+                                        if (fread(&m, sizeof(m), 1, ff) != 1) break;
+                                        if (fseek(ff, -(long)sizeof(m), SEEK_CUR) != 0) { ok_f = false; break; }
+                                        if (m == S5RV_FRAME_MAGIC) {
+                                            s5rv_frame_hdr_t fr;
+                                            if (fread(&fr, sizeof(fr), 1, ff) != 1 ||
+                                                s5rv_crc32(&fr, offsetof(s5rv_frame_hdr_t, header_crc32)) != fr.header_crc32 ||
+                                                fr.payload_bytes != exp_pay) { ok_f = false; break; }
+                                            uint8_t *pbuf = (uint8_t *)malloc(fr.payload_bytes);
+                                            uint16_t *dec = (uint16_t *)malloc((size_t)fh.width * fh.height * sizeof(uint16_t));
+                                            if (!pbuf || !dec ||
+                                                fread(pbuf, 1, fr.payload_bytes, ff) != fr.payload_bytes ||
+                                                s5rv_codec_decode(k_fast_cases[k].codec, pbuf, fr.payload_bytes,
+                                                                  dec, fh.width, fh.height) != 0) {
+                                                ok_f = false;
+                                            } else if (seen_fr == 0U) {
+                                                /* Compare against ground-truth packed sensor rows (including seam x~2980!) */
+                                                uint32_t abs_y0 = (k_fast_cases[k].vstart - 32U) * 2U;
+                                                uint16_t ref_row[6000], ref_dec[6000];
+                                                uint8_t  ref_enc[16384];
+                                                for (uint32_t sy = 0; ok_f && sy < fh.height; sy += (sy < 8U ? 1U : 197U)) {
+                                                    for (uint32_t sx = 0; sx < fh.width; sx++) {
+                                                        ref_row[sx] = (uint16_t)(host_sensor_sample(packed, k_fast_cases[k].x0 + sx, abs_y0 + sy) << 4);
+                                                    }
+                                                    if (k_fast_cases[k].codec == S5RV_CODEC_HW12P) {
+                                                        for (uint32_t sx = 0; sx < fh.width; sx++) {
+                                                            if (dec[(size_t)sy * fh.width + sx] != ref_row[sx]) { ok_f = false; break; }
+                                                        }
+                                                    } else {
+                                                        size_t rn = s5rv_codec_encode(k_fast_cases[k].codec, ref_row, fh.width, 2U, 0U, ref_enc, sizeof(ref_enc));
+                                                        (void)rn;
+                                                        /* Encode 2 identical rows to satisfy valid_dims(height>=2) */
+                                                        uint16_t pair_in[12000];
+                                                        memcpy(pair_in, ref_row, fh.width * sizeof(uint16_t));
+                                                        memcpy(pair_in + fh.width, ref_row, fh.width * sizeof(uint16_t));
+                                                        size_t pn = s5rv_codec_encode(k_fast_cases[k].codec, pair_in, fh.width, 2U,
+                                                                                      fh.width * 2U, ref_enc, sizeof(ref_enc));
+                                                        uint16_t pair_dec[12000];
+                                                        if (pn == 0U || s5rv_codec_decode(k_fast_cases[k].codec, ref_enc, pn, pair_dec, fh.width, 2U) != 0) {
+                                                            ok_f = false; break;
+                                                        }
+                                                        memcpy(ref_dec, pair_dec, fh.width * sizeof(uint16_t));
+                                                        if (memcmp(dec + (size_t)sy * fh.width, ref_dec, fh.width * sizeof(uint16_t)) != 0) {
+                                                            ok_f = false; break;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            free(pbuf); free(dec);
+                                            seen_fr++;
+                                        } else if (m == S5RV_AUDIO_MAGIC) {
+                                            s5rv_audio_hdr_t ah;
+                                            if (fread(&ah, sizeof(ah), 1, ff) != 1 ||
+                                                s5rv_crc32(&ah, offsetof(s5rv_audio_hdr_t, header_crc32)) != ah.header_crc32 ||
+                                                fseek(ff, (long)ah.payload_bytes, SEEK_CUR) != 0) { ok_f = false; break; }
+                                            seen_au++;
+                                        } else if (m == S5RV_END_MAGIC) {
+                                            s5rv_end_hdr_t eh;
+                                            if (fread(&eh, sizeof(eh), 1, ff) != 1 ||
+                                                s5rv_crc32(&eh, offsetof(s5rv_end_hdr_t, footer_crc32)) != eh.footer_crc32 ||
+                                                eh.frame_count != 2U) { ok_f = false; break; }
+                                            seen_end = true;
+                                            break;
+                                        } else {
+                                            ok_f = false; break;
+                                        }
+                                    }
+                                    fclose(ff);
+                                }
+                                CHECK(ok_f && seen_fr == 2U && seen_au >= 1U && seen_end,
+                                      "Fast-RAW SSD: bit-exact pixels across seam + S5AU audio + S5EN footer verified!");
+                            }
+                        }
+                        if (fatt == 0) lb_ssd_host_detach();
+                    }
                 }
                 kern_raw_host_packed_frame(NULL);
                 free(packed);
@@ -4241,7 +4492,7 @@ int main(int argc, char **argv)
     snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", sd_dir);
     (void)system(rm_cmd);
 
-    printf("\n=== Lightbulb OS v1.8 Release Test: %s (failures=%d) ===\n",
+    printf("\n=== Lightbulb OS v1.9 Release Test: %s (failures=%d) ===\n",
            g_failures == 0 ? "ALL GATES PASSED" : "FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

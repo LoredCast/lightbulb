@@ -19,6 +19,7 @@
 #include "core/mock_transport.h"
 #include "core/native_usb_link.h"
 #include "core/sha256.h"
+#include "core/rt_dump.h"
 #include "core/support_bundle.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -59,6 +60,7 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
     raw_prefetch_ = std::make_unique<RawFramePrefetch>(workers, wake);
   }
   if (opt_.force_demo) settings_.demo_mode = true;
+  dump_open_ = settings_.developer_mode;
   if (opt_.initial_tab == TabDev) settings_.show_stability_testing = true;
   raw_export_audio_ = settings_.raw_export_audio;
   raw_export_fill_gaps_ = settings_.raw_export_fill_gaps;
@@ -1089,6 +1091,13 @@ void App::draw_settings() {
     VSpace(2);
     if (DisclosureRow("Developer", &settings_dev_open_)) {
       VSpace(4);
+      if (SwitchRow("Developer mode", &settings_.developer_mode)) {
+        dump_open_ = settings_.developer_mode;
+        dump_recover_ = false;
+        save_settings();
+      }
+      TextSmallWrappedDim("Adds Firmware dump to Diagnostics.");
+      VSpace(8);
       bool show_st = settings_.show_stability_testing;
       if (SwitchRow("Show Stability testing tab", &show_st)) {
         settings_.show_stability_testing = show_st;
@@ -1977,6 +1986,32 @@ void App::load_patches_from_sd() {
   if (it == card_cfg_.end()) return;
   draft_card_ = sel_card_;
   sd_choices_ = sd_base_ = CardPatchChoices::from(it->second);
+}
+
+void App::start_dump(int mode, const fs::path& destination) {
+  if (!settings_.developer_mode || busy() || (mode && destination.empty())) return;
+  auto source = dump_source_;
+  if (mode == 2 && source.empty() && selected_card()) source = selected_card()->vol.mount;
+  if (mode == 2 && source.empty()) return;
+  dump_result_.clear();
+  const bool recover_legacy = mode == 2 && dump_recover_;
+  dump_recover_ = false;
+  jobs_.submit(mode == 2 ? "Verifying card dump" : "Saving RTOS snapshot",
+               [this, w = worker_, env = CAM_ENV, mode, source, destination, recover = recover_legacy](JobContext& ctx) -> Status {
+    auto progress = [&](const std::string& stage, float f) { return ctx.progress(stage, f); };
+    if (mode != 2) LB_TRY(ensure_camera(w->cam, env));
+    auto r = mode == 2 ? import_rt_dump(source, destination, progress, recover)
+                       : capture_rt_dump(*w->cam, destination, progress);
+    if (!r) return err(r.error());
+    auto msg = mode == 0 ? "Saved " + human_bytes(r->bytes) + " in DATA on the camera card. Choose Import to verify it."
+                         : "Verified " + human_bytes(r->bytes) + " in " + r->folder.string();
+    if (r->mismatches) {
+      msg = "Unverified dump saved in " + r->folder.string() + ". " + std::to_string(r->mismatches) + " blocks failed checksums.";
+      log_warn(msg);
+    }
+    ctx.post([this, msg] { dump_result_ = msg; dump_recover_ = false; });
+    return {};
+  }, false, true);
 }
 
 void App::read_ram_log() {

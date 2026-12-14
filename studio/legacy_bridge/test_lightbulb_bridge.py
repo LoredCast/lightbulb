@@ -11,10 +11,10 @@ import lightbulb_bridge as lb
 
 
 class TestLightbulbBridge(unittest.TestCase):
-    def test_catalog_has_all_23_patches_and_bulb_sha(self):
+    def test_catalog_has_all_27_patches_and_bulb_sha(self):
         res = lb.cmd_catalog(Namespace(mock=True))
         self.assertTrue(res["ok"])
-        self.assertEqual(len(res["patches"]), 23)
+        self.assertEqual(len(res["patches"]), 27)
         ids = {p["id"] for p in res["patches"]}
         self.assertFalse(ids & {"tdnr_wght", "tdnr_bldof", "raw_elf"})
         self.assertTrue(res["bulb_bin"]["exists"])
@@ -38,7 +38,7 @@ class TestLightbulbBridge(unittest.TestCase):
         self.assertEqual(st["btn_boot_diag"]["magic"], "0x424f4f54")
         logs = lb.cmd_logs_read(Namespace(mock=True))
         self.assertTrue(logs["ok"])
-        self.assertIn("Lightbulb OS v1.8", logs["ram_log"])
+        self.assertIn("Lightbulb OS v1.9", logs["ram_log"])
 
     def test_mock_patch_apply_dry_and_live(self):
         sel = json.dumps({"r2y_ynr": 1, "tdnr_alpha": 1, "rec_cs6k": 2, "rec_extra_menu": 1})
