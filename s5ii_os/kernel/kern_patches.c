@@ -149,6 +149,19 @@ static void host_tdnr_ensure_init(void)
         host_dram_seed(0x11DD0CCF8UL, 0x1DD15BC0U);
         host_dram_seed(0x11EADA6C8UL, 0x1EAD9570U);
         host_dram_seed(0x11EADA788UL, 0x1EADA530U);
+        /* Full HD 100/120p rate-control fields the 3K 120p tests change (FW 3.7 RAM dump) */
+        {
+            static const uint32_t off[] = { 0x028, 0x02C, 0x030, 0x034, 0x084, 0x08C, 0x0F4, 0x0F8, 0x100, 0x104,
+                                            0x108, 0x110, 0x208, 0x27C, 0x5B4, 0x5B8, 0x5BC, 0x5C0 };
+            static const uint32_t val[] = { 20, 20, 30, 30, (uint32_t)-6, 16, 105, 81, 144, 73,
+                                            53, 80, 14, 0x00020004U, (uint32_t)-8, (uint32_t)-12, (uint32_t)-4, (uint32_t)-4 };
+            static const uint32_t gop[4] = { 48U << 16, 60U << 16, 60U << 16, 48U << 16 };
+            static const uintptr_t rc[4] = { 0x11DCA6ADCUL, 0x11DCA8F58UL, 0x11DCA9DF0UL, 0x11DCA7974UL };
+            for (int t = 0; t < 4; t++) {
+                for (size_t k = 0; k < sizeof(off) / sizeof(off[0]); k++) host_dram_seed(rc[t] + off[k], val[k]);
+                host_dram_seed(rc[t] + 0x470UL, gop[t]);
+            }
+        }
         /* Recording modes: stock cells and menu pointers */
         kern_modes_host_seed(host_code_seed, host_dram_seed);
         g_host_code_ready = true;
@@ -715,6 +728,46 @@ static void add_og_size_choice(lantern_patch_t *p, const char *label,
     add_utf16_diff(c, 0x11F200A10UL, "5952x3968(3:2),24.00p", lbl2400);
 }
 
+/* 3K 100/120p encoder tests. The Full HD 100/120p rate-control tables (also used by the 3K CinemaScope
+ * and UltraScope 100/120p modes) differ from every 3-pipe 4K table in a few fields besides the bit ceilings,
+ * scene clamp and QP recovery the 3-pipe mode already sets: +0x028..+0x034 (20/20/30/30 vs 40/40/60/60,
+ * likely the motion search range), +0x27C/+0x208 (0x20004/14 vs 0x10004/6, likely 2 vs 1 reference
+ * frames), the bit weights +0x084/+0x08C/+0x0F4..+0x110/+0x5B4..+0x5C0, and +0x470, the keyframe
+ * interval in 16.16 (48 or 60 frames). Each test copies one group from stock 4K 59.94p 3-pipe. Stock
+ * Full HD 100/120p uses the same tables, so it changes too while a test is on. */
+static const uintptr_t k_fhd_hfr_rc[4] = { 0x11DCA6ADCUL, 0x11DCA8F58UL, 0x11DCA9DF0UL, 0x11DCA7974UL };
+
+static void add_hfr_rc_test(lantern_patch_choice_t *c, int test)
+{
+    for (int i = 0; i < 4; i++) {
+        uintptr_t rc = k_fhd_hfr_rc[i];
+        switch (test) {
+        case 0:                                                                /* search range */
+            add_dram32_n(c, rc + 0x028UL, 40U, 2U, 4U);
+            add_dram32_n(c, rc + 0x030UL, 60U, 2U, 4U);
+            break;
+        case 1:                                                                /* reference frames? */
+            add_dram32(c, rc + 0x208UL, 6U);
+            add_dram32(c, rc + 0x27CUL, 0x00010004U);
+            break;
+        case 2:                                                                /* bit weights */
+            add_dram32(c, rc + 0x084UL, (uint32_t)-15);
+            add_dram32(c, rc + 0x08CUL, 20U);
+            add_dram32(c, rc + 0x0F4UL, 121U);
+            add_dram32(c, rc + 0x0F8UL, 73U);
+            add_dram32(c, rc + 0x100UL, 80U);
+            add_dram32(c, rc + 0x104UL, 89U);
+            add_dram32(c, rc + 0x108UL, 45U);
+            add_dram32(c, rc + 0x110UL, 48U);
+            add_dram32_n(c, rc + 0x5B4UL, (uint32_t)-9, 4U, 4U);
+            break;
+        default:                                                               /* keyframe every 24 */
+            add_dram32(c, rc + 0x470UL, 24U << 16);
+            break;
+        }
+    }
+}
+
 /* 6K Open Gate at 300M over 3 encoder pipes.
  * The HEVC encoder caps a mode's average bitrate at slices x 96 Mbps (0x1_1CB8_82AC), so the stock
  * 2-pipe 6K Open Gate can't go past 192M, and asking for more made it record at 2/3 of stock. Every
@@ -1159,6 +1212,24 @@ static void register_builtin_patches(void)
         LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (30 MIN)");
     c = add_choice(p, "NO LIMIT (LIKE 4K)");
     add_code32(c, 0x11CF7F9B4UL, 0x1A801294U, 0xD503201FU);
+
+    /* 3K 100/120p smearing tests (see add_hfr_rc_test); they add up */
+    static const struct { const char *id, *name, *desc, *stock, *on; } k_hfr_tests[4] = {
+        { "rec_hfr_search", "3K 120p Test: Search",
+          "Smear test: 4K motion search range in FHD/3K 100/120p", "STOCK (FHD)", "4K RANGE [TEST]" },
+        { "rec_hfr_refs", "3K 120p Test: Refs",
+          "Smear test: 4K reference-frame setting in FHD/3K 100/120p", "STOCK (FHD)", "4K REFS [TEST]" },
+        { "rec_hfr_weights", "3K 120p Test: Bits",
+          "Smear test: 4K bit weights and QP offsets in FHD/3K 100/120p", "STOCK (FHD)", "4K WEIGHTS [TEST]" },
+        { "rec_hfr_gop", "3K 120p Test: GOP",
+          "Smear test: keyframe every 24 frames in FHD/3K 100/120p", "STOCK (48/60)", "24 FRAMES [TEST]" },
+    };
+    for (int t = 0; t < 4; t++) {
+        p = reg_patch(k_hfr_tests[t].id, k_hfr_tests[t].name, k_hfr_tests[t].desc,
+                      LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, k_hfr_tests[t].stock);
+        c = add_choice(p, k_hfr_tests[t].on);
+        add_hfr_rc_test(c, t);
+    }
 
     /* 20) IMX410 Sensor Aspect & High-Speed Readout Lab (experimental weird aspect ratios!) */
     p = reg_patch(

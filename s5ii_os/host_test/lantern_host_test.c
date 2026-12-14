@@ -2346,8 +2346,8 @@ int main(int argc, char **argv)
     printf("\n--- Step 1I: v1.3 Patch Registry, CinemaScope, [REC MODES] & Boot Hook ---\n");
     {
         uint32_t base_cnt = kern_patches_count();
-        CHECK(base_cnt == 23U + kern_modes_count() && base_cnt <= LANTERN_MAX_PATCHES,
-              "23 patches and every extra recording mode registered");
+        CHECK(base_cnt == 27U + kern_modes_count() && base_cnt <= LANTERN_MAX_PATCHES,
+              "27 patches and every extra recording mode registered");
 
         /* Verify hardcoded volatile-only address guardrails */
         CHECK(kern_patches_addr_allowed(LPATCH_OP_MMIO32, S5II_R2Y_YNR_CTL_MMIO, 4U),
@@ -2553,6 +2553,46 @@ int main(int argc, char **argv)
               kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x72CUL) == 1920U &&
               kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x730UL) == 544U,
               "Modes: 3K Scope on 3 pipes (200M + relaxed RC); 2-pipe replaces it; then everything is stock");
+        /* 3K 120p smearing tests: each copies one group of 4K 59.94p rate-control fields into the four
+         * Full HD 100/120p tables; they work with the 3-pipe mode on and leave stock values when off */
+        {
+            static const uintptr_t rc[4] = { 0x11DCA6ADCUL, 0x11DCA8F58UL, 0x11DCA9DF0UL, 0x11DCA7974UL };
+            static const uint32_t offs[] = { 0x028, 0x030, 0x034, 0x084, 0x0F4, 0x110, 0x208, 0x27C, 0x470, 0x5B4, 0x5C0 };
+            uint32_t stock[4][sizeof(offs) / sizeof(offs[0])];
+            for (int t = 0; t < 4; t++)
+                for (size_t k = 0; k < sizeof(offs) / sizeof(offs[0]); k++)
+                    stock[t][k] = kern_patches_host_read_dram32(rc[t] + offs[k]);
+            bool on = kern_patches_set_by_id("3k_scope_hfr_3p", 1U) == 0 &&
+                      kern_patches_set_by_id("rec_hfr_search", 1U) == 0 &&
+                      kern_patches_set_by_id("rec_hfr_refs", 1U) == 0 &&
+                      kern_patches_set_by_id("rec_hfr_weights", 1U) == 0 &&
+                      kern_patches_set_by_id("rec_hfr_gop", 1U) == 0 &&
+                      kern_patches_get((uint32_t)kern_patches_find_by_id("3k_scope_hfr_3p"))->cur_choice == 1U;
+            for (int t = 0; t < 4; t++)
+                on = on && kern_patches_host_read_dram32(rc[t] + 0x028UL) == 40U &&
+                     kern_patches_host_read_dram32(rc[t] + 0x034UL) == 60U &&
+                     kern_patches_host_read_dram32(rc[t] + 0x084UL) == 0xFFFFFFF1U &&
+                     kern_patches_host_read_dram32(rc[t] + 0x0F4UL) == 121U &&
+                     kern_patches_host_read_dram32(rc[t] + 0x110UL) == 48U &&
+                     kern_patches_host_read_dram32(rc[t] + 0x208UL) == 6U &&
+                     kern_patches_host_read_dram32(rc[t] + 0x27CUL) == 0x00010004U &&
+                     kern_patches_host_read_dram32(rc[t] + 0x470UL) == 0x00180000U &&
+                     kern_patches_host_read_dram32(rc[t] + 0x5C0UL) == 0xFFFFFFF7U &&
+                     kern_patches_host_read_dram32(rc[t] + 0x5C4UL) == 23U &&     /* the mode's cells stay */
+                     kern_patches_host_read_dram32(rc[t] + 0x728UL) == 3U;
+            CHECK(on, "3K 120p tests: 4K search range, refs, bit weights and GOP 24 together with 3K Scope 3 pipes");
+            bool off = kern_patches_set_by_id("rec_hfr_search", 0U) == 0 &&
+                       kern_patches_set_by_id("rec_hfr_refs", 0U) == 0 &&
+                       kern_patches_set_by_id("rec_hfr_weights", 0U) == 0 &&
+                       kern_patches_set_by_id("rec_hfr_gop", 0U) == 0 &&
+                       kern_patches_set_by_id("3k_scope_hfr_3p", 0U) == 0;
+            for (int t = 0; t < 4; t++)
+                for (size_t k = 0; k < sizeof(offs) / sizeof(offs[0]); k++)
+                    off = off && kern_patches_host_read_dram32(rc[t] + offs[k]) == stock[t][k];
+            CHECK(off && kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x028UL) == 20U &&
+                  kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x470UL) == 0x00300000U,
+                  "3K 120p tests: off leaves the Full HD 100/120p tables stock");
+        }
         CHECK(kern_patches_set_by_id("2k_og_120p", 1U) == 0, "Modes: 2K Open Gate 120p back on");
         /* A size patch and a mode that need the same cells with different values: the mode sets the patch
          * to stock, and switching the mode off leaves everything stock */

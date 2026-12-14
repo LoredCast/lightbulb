@@ -145,6 +145,47 @@ def _og6k_300m_3pipe_ops() -> List[Dict[str, Any]]:
     return ops
 
 
+# Full HD 100/120p rate-control tables, also used by the 3K CinemaScope/UltraScope 100/120p modes
+FHD_HFR_RC = (0x11DCA6ADC, 0x11DCA8F58, 0x11DCA9DF0, 0x11DCA7974)
+
+
+def _hfr_rc_test_ops(test: int) -> List[Dict[str, Any]]:
+    """3K 100/120p smearing tests (same ops as add_hfr_rc_test in kern_patches.c): copy one group of
+    stock 4K 59.94p 3-pipe rate-control values into the four Full HD 100/120p tables."""
+    d32 = lambda a, v, n=1: {"kind": "dram32", "addr": a, "val": v & 0xFFFFFFFF, **({"count": n, "stride": 4} if n > 1 else {})}
+    ops: List[Dict[str, Any]] = []
+    for rc in FHD_HFR_RC:
+        if test == 0:  # search range
+            ops += [d32(rc + 0x028, 40, 2), d32(rc + 0x030, 60, 2)]
+        elif test == 1:  # reference frames?
+            ops += [d32(rc + 0x208, 6), d32(rc + 0x27C, 0x00010004)]
+        elif test == 2:  # bit weights and QP offsets
+            ops += [d32(rc + 0x084, -15), d32(rc + 0x08C, 20), d32(rc + 0x0F4, 121), d32(rc + 0x0F8, 73),
+                    d32(rc + 0x100, 80), d32(rc + 0x104, 89), d32(rc + 0x108, 45), d32(rc + 0x110, 48),
+                    d32(rc + 0x5B4, -9, 4)]
+        else:  # keyframe every 24 frames (16.16)
+            ops += [d32(rc + 0x470, 24 << 16)]
+    return ops
+
+
+def _hfr_rc_test_patches() -> List[Dict[str, Any]]:
+    tests = (
+        ("rec_hfr_search", "3K 120p Test: Search", "Smear test: 4K motion search range in FHD/3K 100/120p",
+         "STOCK (FHD)", "4K RANGE [TEST]", 0x028, 20, 40),
+        ("rec_hfr_refs", "3K 120p Test: Refs", "Smear test: 4K reference-frame setting in FHD/3K 100/120p",
+         "STOCK (FHD)", "4K REFS [TEST]", 0x27C, 0x00020004, 0x00010004),
+        ("rec_hfr_weights", "3K 120p Test: Bits", "Smear test: 4K bit weights and QP offsets in FHD/3K 100/120p",
+         "STOCK (FHD)", "4K WEIGHTS [TEST]", 0x0F4, 105, 121),
+        ("rec_hfr_gop", "3K 120p Test: GOP", "Smear test: keyframe every 24 frames in FHD/3K 100/120p",
+         "STOCK (48/60)", "24 FRAMES [TEST]", 0x470, 48 << 16, 24 << 16),
+    )
+    return [{"id": i, "name": n, "group": "REC MODES", "desc": d,
+             "probe": {"kind": "dram32", "addr": FHD_HFR_RC[0] + off},
+             "choices": [{"label": st, "probe_val": sv, "ops": []},
+                         {"label": on, "probe_val": ov, "ops": _hfr_rc_test_ops(t)}]}
+            for t, (i, n, d, st, on, off, sv, ov) in enumerate(tests)]
+
+
 def _tile2_ops(tile_va: int, w: int, h: int, w0: int, w1: int) -> List[Dict[str, Any]]:
     return [
         {"kind": "dram32", "addr": tile_va + 0x18, "val": w0},
@@ -742,6 +783,7 @@ def build_patch_catalog() -> List[Dict[str, Any]]:
                 {"label": "NO LIMIT (LIKE 4K)", "probe_val": 0xD503201F, "ops": [{"kind": "code32", "addr": 0x11CF7F9B4, "stock": 0x1A801294, "val": 0xD503201F}]},
             ],
         },
+        *_hfr_rc_test_patches(),
         # --- SECTION 4: SENSOR LAB ---
         {
             "id": "rec_sensor_lab",
@@ -819,6 +861,7 @@ def _addr_allowed(kind: str, addr: int) -> bool:
             (0x11DC20700, 0x11DC22600),  # encoder stream buffer sizes
             (0x11DC22600, 0x11DC22A00),
             (0x11DC30000, 0x11DC40800),
+            (0x11DCA6ADC, 0x11DCAA540),  # Full HD 100/120p rate-control tables
             (0x11DCB2EF4, 0x11DCB2FD8),  # 6K Open Gate rate-control pipe fields
             (0x11DCB6954, 0x11DCB6A38),
             (0x11DCBF3F8, 0x11DCBF4DC),

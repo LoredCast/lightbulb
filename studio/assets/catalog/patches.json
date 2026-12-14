@@ -5050,6 +5050,446 @@
    ]
   },
   {
+   "id": "rec_hfr_search",
+   "name": "3K 120p Test: Search",
+   "group": "REC MODES",
+   "desc": "Smear test: 4K motion search range in FHD/3K 100/120p",
+   "probe": {
+    "kind": "dram32",
+    "addr": 4794772228
+   },
+   "choices": [
+    {
+     "label": "STOCK (FHD)",
+     "probe_val": 20,
+     "ops": []
+    },
+    {
+     "label": "4K RANGE [TEST]",
+     "probe_val": 40,
+     "ops": [
+      {
+       "kind": "dram32",
+       "addr": 4794772228,
+       "val": 40,
+       "count": 2,
+       "stride": 4
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794772236,
+       "val": 60,
+       "count": 2,
+       "stride": 4
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794781568,
+       "val": 40,
+       "count": 2,
+       "stride": 4
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794781576,
+       "val": 60,
+       "count": 2,
+       "stride": 4
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794785304,
+       "val": 40,
+       "count": 2,
+       "stride": 4
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794785312,
+       "val": 60,
+       "count": 2,
+       "stride": 4
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794775964,
+       "val": 40,
+       "count": 2,
+       "stride": 4
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794775972,
+       "val": 60,
+       "count": 2,
+       "stride": 4
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "rec_hfr_refs",
+   "name": "3K 120p Test: Refs",
+   "group": "REC MODES",
+   "desc": "Smear test: 4K reference-frame setting in FHD/3K 100/120p",
+   "probe": {
+    "kind": "dram32",
+    "addr": 4794772824
+   },
+   "choices": [
+    {
+     "label": "STOCK (FHD)",
+     "probe_val": 131076,
+     "ops": []
+    },
+    {
+     "label": "4K REFS [TEST]",
+     "probe_val": 65540,
+     "ops": [
+      {
+       "kind": "dram32",
+       "addr": 4794772708,
+       "val": 6,
+       "stock": 14
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794772824,
+       "val": 65540,
+       "stock": 131076
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794782048,
+       "val": 6,
+       "stock": 14
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794782164,
+       "val": 65540,
+       "stock": 131076
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794785784,
+       "val": 6,
+       "stock": 14
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794785900,
+       "val": 65540,
+       "stock": 131076
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794776444,
+       "val": 6,
+       "stock": 14
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794776560,
+       "val": 65540,
+       "stock": 131076
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "rec_hfr_weights",
+   "name": "3K 120p Test: Bits",
+   "group": "REC MODES",
+   "desc": "Smear test: 4K bit weights and QP offsets in FHD/3K 100/120p",
+   "probe": {
+    "kind": "dram32",
+    "addr": 4794772432
+   },
+   "choices": [
+    {
+     "label": "STOCK (FHD)",
+     "probe_val": 105,
+     "ops": []
+    },
+    {
+     "label": "4K WEIGHTS [TEST]",
+     "probe_val": 121,
+     "ops": [
+      {
+       "kind": "dram32",
+       "addr": 4794772320,
+       "val": 4294967281,
+       "stock": 4294967290
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794772328,
+       "val": 20,
+       "stock": 16
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794772432,
+       "val": 121,
+       "stock": 105
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794772436,
+       "val": 73,
+       "stock": 81
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794772444,
+       "val": 80,
+       "stock": 144
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794772448,
+       "val": 89,
+       "stock": 73
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794772452,
+       "val": 45,
+       "stock": 53
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794772460,
+       "val": 48,
+       "stock": 80
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794773648,
+       "val": 4294967287,
+       "count": 4,
+       "stride": 4
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794781660,
+       "val": 4294967281,
+       "stock": 4294967290
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794781668,
+       "val": 20,
+       "stock": 16
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794781772,
+       "val": 121,
+       "stock": 105
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794781776,
+       "val": 73,
+       "stock": 81
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794781784,
+       "val": 80,
+       "stock": 144
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794781788,
+       "val": 89,
+       "stock": 73
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794781792,
+       "val": 45,
+       "stock": 53
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794781800,
+       "val": 48,
+       "stock": 80
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794782988,
+       "val": 4294967287,
+       "count": 4,
+       "stride": 4
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794785396,
+       "val": 4294967281,
+       "stock": 4294967290
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794785404,
+       "val": 20,
+       "stock": 16
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794785508,
+       "val": 121,
+       "stock": 105
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794785512,
+       "val": 73,
+       "stock": 81
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794785520,
+       "val": 80,
+       "stock": 144
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794785524,
+       "val": 89,
+       "stock": 73
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794785528,
+       "val": 45,
+       "stock": 53
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794785536,
+       "val": 48,
+       "stock": 80
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794786724,
+       "val": 4294967287,
+       "count": 4,
+       "stride": 4
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794776056,
+       "val": 4294967281,
+       "stock": 4294967290
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794776064,
+       "val": 20,
+       "stock": 16
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794776168,
+       "val": 121,
+       "stock": 105
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794776172,
+       "val": 73,
+       "stock": 81
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794776180,
+       "val": 80,
+       "stock": 144
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794776184,
+       "val": 89,
+       "stock": 73
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794776188,
+       "val": 45,
+       "stock": 53
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794776196,
+       "val": 48,
+       "stock": 80
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794777384,
+       "val": 4294967287,
+       "count": 4,
+       "stride": 4
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "rec_hfr_gop",
+   "name": "3K 120p Test: GOP",
+   "group": "REC MODES",
+   "desc": "Smear test: keyframe every 24 frames in FHD/3K 100/120p",
+   "probe": {
+    "kind": "dram32",
+    "addr": 4794773324
+   },
+   "choices": [
+    {
+     "label": "STOCK (48/60)",
+     "probe_val": 3145728,
+     "ops": []
+    },
+    {
+     "label": "24 FRAMES [TEST]",
+     "probe_val": 1572864,
+     "ops": [
+      {
+       "kind": "dram32",
+       "addr": 4794773324,
+       "val": 1572864,
+       "stock": 3145728
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794782664,
+       "val": 1572864,
+       "stock": 3932160
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794786400,
+       "val": 1572864,
+       "stock": 3932160
+      },
+      {
+       "kind": "dram32",
+       "addr": 4794777060,
+       "val": 1572864,
+       "stock": 3145728
+      }
+     ]
+    }
+   ]
+  },
+  {
    "id": "rec_sensor_lab",
    "name": "IMX410 Sensor Lab [EXP]",
    "group": "SENSOR LAB",

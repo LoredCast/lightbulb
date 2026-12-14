@@ -78,7 +78,7 @@ static void test_sha256() {
 
 static void test_catalog() {
   auto& c = builtin_catalog();
-  CHECK(c.patches.size() == 23);
+  CHECK(c.patches.size() == 27);
   CHECK(c.find("tdnr_wght_max") && c.find("tdnr_wght_max")->choices.size() == 2);  // B25: code, not eep_fix
   CHECK(!c.find("b2r_hpf"));     // MMIO @0x16220970 cannot be written over USB (already OFF in V-Log)
   CHECK(!c.find("tdnr_wght"));   // EEPROM mirror @0x10F883E7E removed
@@ -93,8 +93,8 @@ static void test_catalog() {
         ++ops;
         if (op.stock) ++with_stock;
       }
-  CHECK(ops == 752);
-  CHECK(with_stock == 714);
+  CHECK(ops == 808);
+  CHECK(with_stock == 758);
 }
 
 static void test_guardrails() {
@@ -178,7 +178,7 @@ static void test_apply_parity() {
       std::printf("  parity mismatch for %s\n", g["selections"].dump().c_str());
     }
   }
-  CHECK(cases == 43);
+  CHECK(cases == 47);
   CHECK(mismatched == 0);
 }
 
@@ -189,7 +189,7 @@ static void test_status_and_restore() {
   CHECK(st->pre.ok);
   CHECK(st->boot_hook_armed == false);  // sitea stock
   CHECK(!st->os_running);
-  CHECK(st->patch_states.size() == 23);
+  CHECK(st->patch_states.size() == 27);
   CHECK(st->patch_states["rec_cs6k"] == 0);
 
   auto rep = cam.apply({{"rec_cs6k", 1}, {"tdnr_alpha", 1}}, false);

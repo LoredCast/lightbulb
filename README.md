@@ -191,7 +191,7 @@ They add up: each mode you pick is added to the MOV list. Menu texts belong to a
 | 2K Open Gate | 1920×1280, 50/60p | Not tested |
 | XPan sensor baseline | 4K, 48p | Not tested. For comparison |
 
-**Smearing in 3K CinemaScope 120p:** on fast motion such as a quick pan, the picture smears and only recovers at the next keyframe, and it is in the recorded file. Spreading the picture over 3 encoder pipes and loosening the rate control (the *3 pipes* mode) has not fixed it yet. Slow scenes look clean. The most likely cause is that the mode still uses the 1080p encoder settings, including what looks like a motion search window sized for 1920-pixel frames. Causes and the next tests: [3K 120p smearing](research/notes/s5ii_3k120_smearing.md).
+**Smearing in 3K CinemaScope 120p:** on fast motion such as a quick pan, the picture smears and only recovers at the next keyframe, and it is in the recorded file. Spreading the picture over 3 encoder pipes and loosening the rate control (the *3 pipes* mode) has not fixed it yet. Slow scenes look clean. The most likely cause is that the mode still uses the 1080p encoder settings, including what looks like a motion search window sized for 1920-pixel frames. Four test patches under Experimental (*3K 120p Test: Search, Refs, Bits, GOP*) copy the matching 4K settings, one group each. Causes and the test order: [3K 120p smearing](research/notes/s5ii_3k120_smearing.md).
 
 **Playing the 100/120p modes on a computer:** 3K at 120p is too much for most computers to decode in software, and a player that falls behind smears the picture as well. Turn on hardware decoding before judging a clip: in VLC, *Tools → Preferences → Input / Codecs → Hardware-accelerated decoding*, or `mpv --hwdec=auto`.
 

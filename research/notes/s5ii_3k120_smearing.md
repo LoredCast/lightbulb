@@ -48,15 +48,26 @@ The meanings of +0x028, +0x0F4, +0x208 and +0x27C are inferred from how they cha
 
 ## Next tests
 
+Each group is an on/off patch under Experimental in Camera Patches and in Studio. They can be combined, and they work together with either 3K CinemaScope mode:
+
+| Patch | What it writes in the four FHD 100/120p tables |
+|---|---|
+| `rec_hfr_search`, *3K 120p Test: Search* | +0x028..+0x034 = 40/40/60/60 |
+| `rec_hfr_refs`, *3K 120p Test: Refs* | +0x208 = 6, +0x27C = 0x00010004 |
+| `rec_hfr_weights`, *3K 120p Test: Bits* | +0x084 = -15, +0x08C = 20, +0x0F4..+0x110 = 121/73/80/89/45/48, +0x5B4..+0x5C0 = -9 |
+| `rec_hfr_gop`, *3K 120p Test: GOP* | +0x470 = 0x00180000: keyframe every 24 frames (0.2 s) |
+
+Stock Full HD 100/120p uses the same tables, so it changes too while a test is on.
+
 Use the same scene and the same quick pan for every take, at 119.88p, and keep the files.
 
-1. Control: stock FHD 120p with the same pan. If it smears too, the 1080p HFR profile itself is the limit.
-2. `3k_scope_hfr_3p` plus +0x028..+0x034 = 40/40/60/60 in the four FHD HFR tables.
-3. Test 2 plus +0x27C = 0x00010004 and +0x208 = 6.
-4. Test 3 plus the remaining 4K values: +0x084 = -15, +0x08C = 20, +0x0F4..+0x110, +0x5B4..+0x5C0 = -9.
-5. Any of the above plus +0x470 = 0x00180000 (keyframe every 24 frames, 0.2 s). This doesn't remove the smear, but it shortens it. It costs bits.
+1. Control: stock FHD 120p with every test off. If it smears too, the 1080p HFR profile itself is the limit.
+2. `3k_scope_hfr_3p` plus *Search*.
+3. Test 2 plus *Refs*.
+4. Test 3 plus *Bits*.
+5. Any of the above plus *GOP*. This doesn't remove the smear, but it shortens it. It costs bits.
 
-Change one group at a time from a clean start, because the encoder layout is only read when the mode is set up. For each take, record the frame sizes and types:
+Switch tests from a clean start, because the encoder layout is only read when the mode is set up. For each take, record the frame sizes and types:
 
 ```bash
 ffprobe -v error -select_streams v:0 -show_entries frame=key_frame,pict_type,pkt_size -of csv=p=0 TAKE.MOV > TAKE_frames.csv

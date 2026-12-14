@@ -2,8 +2,8 @@
   "schema": "lightbulb-test-plan-v1",
   "plan_version": "1.0.0",
   "catalog_counts": {
-    "patches": 23,
-    "patch_variants": 42,
+    "patches": 27,
+    "patch_variants": 46,
     "modes": 31,
     "declared_conflict_pairs": 45
   },
@@ -927,14 +927,14 @@
     {
       "id": "PE-PATCH-rec_6k_og_br-c1",
       "kind": "patch_effect",
-      "title": "6K Open Gate Bitrate: 300M HIGH (+50%)",
+      "title": "6K Open Gate Bitrate: 300M 3-PIPE [TEST]",
       "setup_group": "sd_v90_high_bitrate",
       "preserves_order": false,
       "target": {
         "type": "patch",
         "patch_id": "rec_6k_og_br",
         "choice": 1,
-        "choice_label": "300M HIGH (+50%)"
+        "choice_label": "300M 3-PIPE [TEST]"
       },
       "prerequisites": [
         "Camera running FW 3.7 with Lightbulb OS loaded",
@@ -966,7 +966,7 @@
         "visual_artifacts",
         "audio_sync"
       ],
-      "claim_boundary": "6K Open Gate Bitrate (300M HIGH (+50%)) on tested body/FW and listed media only"
+      "claim_boundary": "6K Open Gate Bitrate (300M 3-PIPE [TEST]) on tested body/FW and listed media only"
     },
     {
       "id": "PE-PATCH-rec_6k_og_br-c2",
@@ -1059,14 +1059,14 @@
     {
       "id": "PE-PATCH-rec_384k_og_br-c1",
       "kind": "patch_effect",
-      "title": "3.84K Open Gate 200M: 200M HQ (4.0x!)",
+      "title": "3.84K Open Gate 200M: 200M [GETS ~96M]",
       "setup_group": "sd_v30_standard",
       "preserves_order": false,
       "target": {
         "type": "patch",
         "patch_id": "rec_384k_og_br",
         "choice": 1,
-        "choice_label": "200M HQ (4.0x!)"
+        "choice_label": "200M [GETS ~96M]"
       },
       "prerequisites": [
         "Camera running FW 3.7 with Lightbulb OS loaded",
@@ -1098,19 +1098,19 @@
         "visual_artifacts",
         "audio_sync"
       ],
-      "claim_boundary": "3.84K Open Gate 200M (200M HQ (4.0x!)) on tested body/FW and listed media only"
+      "claim_boundary": "3.84K Open Gate 200M (200M [GETS ~96M]) on tested body/FW and listed media only"
     },
     {
       "id": "PE-PATCH-rec_384k_og_br-c2",
       "kind": "patch_effect",
-      "title": "3.84K Open Gate 200M: 150M MED (3.0x)",
+      "title": "3.84K Open Gate 200M: 150M [GETS ~96M]",
       "setup_group": "sd_v30_standard",
       "preserves_order": false,
       "target": {
         "type": "patch",
         "patch_id": "rec_384k_og_br",
         "choice": 2,
-        "choice_label": "150M MED (3.0x)"
+        "choice_label": "150M [GETS ~96M]"
       },
       "prerequisites": [
         "Camera running FW 3.7 with Lightbulb OS loaded",
@@ -1142,7 +1142,7 @@
         "visual_artifacts",
         "audio_sync"
       ],
-      "claim_boundary": "3.84K Open Gate 200M (150M MED (3.0x)) on tested body/FW and listed media only"
+      "claim_boundary": "3.84K Open Gate 200M (150M [GETS ~96M]) on tested body/FW and listed media only"
     },
     {
       "id": "PE-PATCH-rec_384k_og_br-c3",
@@ -1191,14 +1191,14 @@
     {
       "id": "PE-PATCH-rec_59k_br-c1",
       "kind": "patch_effect",
-      "title": "5.9K / CS6K Bitrate: 300M HIGH (+50%)",
+      "title": "5.9K / CS6K Bitrate: 300M [NOT WORKING]",
       "setup_group": "sd_v90_high_bitrate",
       "preserves_order": false,
       "target": {
         "type": "patch",
         "patch_id": "rec_59k_br",
         "choice": 1,
-        "choice_label": "300M HIGH (+50%)"
+        "choice_label": "300M [NOT WORKING]"
       },
       "prerequisites": [
         "Camera running FW 3.7 with Lightbulb OS loaded",
@@ -1230,7 +1230,7 @@
         "visual_artifacts",
         "audio_sync"
       ],
-      "claim_boundary": "5.9K / CS6K Bitrate (300M HIGH (+50%)) on tested body/FW and listed media only"
+      "claim_boundary": "5.9K / CS6K Bitrate (300M [NOT WORKING]) on tested body/FW and listed media only"
     },
     {
       "id": "PE-PATCH-rec_59k_br-c2",
@@ -1279,14 +1279,14 @@
     {
       "id": "PE-PATCH-rec_6k_dci_br-c1",
       "kind": "patch_effect",
-      "title": "6K 17:9 DCI Bitrate: 300M HIGH (+50%)",
+      "title": "6K 17:9 DCI Bitrate: 300M [NOT WORKING]",
       "setup_group": "sd_v90_high_bitrate",
       "preserves_order": false,
       "target": {
         "type": "patch",
         "patch_id": "rec_6k_dci_br",
         "choice": 1,
-        "choice_label": "300M HIGH (+50%)"
+        "choice_label": "300M [NOT WORKING]"
       },
       "prerequisites": [
         "Camera running FW 3.7 with Lightbulb OS loaded",
@@ -1318,7 +1318,7 @@
         "visual_artifacts",
         "audio_sync"
       ],
-      "claim_boundary": "6K 17:9 DCI Bitrate (300M HIGH (+50%)) on tested body/FW and listed media only"
+      "claim_boundary": "6K 17:9 DCI Bitrate (300M [NOT WORKING]) on tested body/FW and listed media only"
     },
     {
       "id": "PE-PATCH-rec_6k_dci_br-c2",
@@ -1411,14 +1411,14 @@
     {
       "id": "PE-PATCH-rec_4k24_br-c2",
       "kind": "patch_effect",
-      "title": "4K/C4K 24-30p Bitrate: 300M MAX (2.0x)",
+      "title": "4K/C4K 24-30p Bitrate: 300M [NOT WORKING]",
       "setup_group": "sd_v90_high_bitrate",
       "preserves_order": false,
       "target": {
         "type": "patch",
         "patch_id": "rec_4k24_br",
         "choice": 2,
-        "choice_label": "300M MAX (2.0x)"
+        "choice_label": "300M [NOT WORKING]"
       },
       "prerequisites": [
         "Camera running FW 3.7 with Lightbulb OS loaded",
@@ -1450,19 +1450,19 @@
         "visual_artifacts",
         "audio_sync"
       ],
-      "claim_boundary": "4K/C4K 24-30p Bitrate (300M MAX (2.0x)) on tested body/FW and listed media only"
+      "claim_boundary": "4K/C4K 24-30p Bitrate (300M [NOT WORKING]) on tested body/FW and listed media only"
     },
     {
       "id": "PE-PATCH-rec_4k60_br-c1",
       "kind": "patch_effect",
-      "title": "4K/C4K 48-60p Bitrate: 300M HIGH (+50%)",
+      "title": "4K/C4K 48-60p Bitrate: 300M [NOT WORKING]",
       "setup_group": "sd_v90_high_bitrate",
       "preserves_order": false,
       "target": {
         "type": "patch",
         "patch_id": "rec_4k60_br",
         "choice": 1,
-        "choice_label": "300M HIGH (+50%)"
+        "choice_label": "300M [NOT WORKING]"
       },
       "prerequisites": [
         "Camera running FW 3.7 with Lightbulb OS loaded",
@@ -1494,7 +1494,7 @@
         "visual_artifacts",
         "audio_sync"
       ],
-      "claim_boundary": "4K/C4K 48-60p Bitrate (300M HIGH (+50%)) on tested body/FW and listed media only"
+      "claim_boundary": "4K/C4K 48-60p Bitrate (300M [NOT WORKING]) on tested body/FW and listed media only"
     },
     {
       "id": "PE-PATCH-rec_300m_turbo-c1",
@@ -1582,6 +1582,178 @@
         "audio_sync"
       ],
       "claim_boundary": "5.9K/6K Time Limit (NO LIMIT (LIKE 4K)) on tested body/FW and listed media only"
+    },
+    {
+      "id": "PE-PATCH-rec_hfr_search-c1",
+      "kind": "patch_effect",
+      "title": "3K 120p Test: Search: 4K RANGE [TEST]",
+      "setup_group": "sd_v30_standard",
+      "preserves_order": false,
+      "target": {
+        "type": "patch",
+        "patch_id": "rec_hfr_search",
+        "choice": 1,
+        "choice_label": "4K RANGE [TEST]"
+      },
+      "prerequisites": [
+        "Camera running FW 3.7 with Lightbulb OS loaded",
+        "Verified stock baseline before apply",
+        "Appropriate rated SD/SSD media for target bitrate"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "apply_selection",
+        "verify_active_settings",
+        "record_clip",
+        "verify_clip_evidence",
+        "manual_checks",
+        "return_to_stock",
+        "verify_stock_take"
+      ],
+      "expected": {
+        "readback_matches": true,
+        "clip_required": true,
+        "full_decode_for_promotion": true,
+        "ffprobe": {
+          "min_duration_s": 3.0
+        },
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "geometry",
+        "visual_artifacts",
+        "audio_sync"
+      ],
+      "claim_boundary": "3K 120p Test: Search (4K RANGE [TEST]) on tested body/FW and listed media only"
+    },
+    {
+      "id": "PE-PATCH-rec_hfr_refs-c1",
+      "kind": "patch_effect",
+      "title": "3K 120p Test: Refs: 4K REFS [TEST]",
+      "setup_group": "sd_v30_standard",
+      "preserves_order": false,
+      "target": {
+        "type": "patch",
+        "patch_id": "rec_hfr_refs",
+        "choice": 1,
+        "choice_label": "4K REFS [TEST]"
+      },
+      "prerequisites": [
+        "Camera running FW 3.7 with Lightbulb OS loaded",
+        "Verified stock baseline before apply",
+        "Appropriate rated SD/SSD media for target bitrate"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "apply_selection",
+        "verify_active_settings",
+        "record_clip",
+        "verify_clip_evidence",
+        "manual_checks",
+        "return_to_stock",
+        "verify_stock_take"
+      ],
+      "expected": {
+        "readback_matches": true,
+        "clip_required": true,
+        "full_decode_for_promotion": true,
+        "ffprobe": {
+          "min_duration_s": 3.0
+        },
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "geometry",
+        "visual_artifacts",
+        "audio_sync"
+      ],
+      "claim_boundary": "3K 120p Test: Refs (4K REFS [TEST]) on tested body/FW and listed media only"
+    },
+    {
+      "id": "PE-PATCH-rec_hfr_weights-c1",
+      "kind": "patch_effect",
+      "title": "3K 120p Test: Bits: 4K WEIGHTS [TEST]",
+      "setup_group": "sd_v30_standard",
+      "preserves_order": false,
+      "target": {
+        "type": "patch",
+        "patch_id": "rec_hfr_weights",
+        "choice": 1,
+        "choice_label": "4K WEIGHTS [TEST]"
+      },
+      "prerequisites": [
+        "Camera running FW 3.7 with Lightbulb OS loaded",
+        "Verified stock baseline before apply",
+        "Appropriate rated SD/SSD media for target bitrate"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "apply_selection",
+        "verify_active_settings",
+        "record_clip",
+        "verify_clip_evidence",
+        "manual_checks",
+        "return_to_stock",
+        "verify_stock_take"
+      ],
+      "expected": {
+        "readback_matches": true,
+        "clip_required": true,
+        "full_decode_for_promotion": true,
+        "ffprobe": {
+          "min_duration_s": 3.0
+        },
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "geometry",
+        "visual_artifacts",
+        "audio_sync"
+      ],
+      "claim_boundary": "3K 120p Test: Bits (4K WEIGHTS [TEST]) on tested body/FW and listed media only"
+    },
+    {
+      "id": "PE-PATCH-rec_hfr_gop-c1",
+      "kind": "patch_effect",
+      "title": "3K 120p Test: GOP: 24 FRAMES [TEST]",
+      "setup_group": "sd_v30_standard",
+      "preserves_order": false,
+      "target": {
+        "type": "patch",
+        "patch_id": "rec_hfr_gop",
+        "choice": 1,
+        "choice_label": "24 FRAMES [TEST]"
+      },
+      "prerequisites": [
+        "Camera running FW 3.7 with Lightbulb OS loaded",
+        "Verified stock baseline before apply",
+        "Appropriate rated SD/SSD media for target bitrate"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "apply_selection",
+        "verify_active_settings",
+        "record_clip",
+        "verify_clip_evidence",
+        "manual_checks",
+        "return_to_stock",
+        "verify_stock_take"
+      ],
+      "expected": {
+        "readback_matches": true,
+        "clip_required": true,
+        "full_decode_for_promotion": true,
+        "ffprobe": {
+          "min_duration_s": 3.0
+        },
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "geometry",
+        "visual_artifacts",
+        "audio_sync"
+      ],
+      "claim_boundary": "3K 120p Test: GOP (24 FRAMES [TEST]) on tested body/FW and listed media only"
     },
     {
       "id": "PE-PATCH-rec_sensor_lab-c1",
@@ -2342,7 +2514,7 @@
         "ffprobe": {
           "width": 2880,
           "height": 1152,
-          "min_bitrate_mbps": 65.0,
+          "min_bitrate_mbps": 97.5,
           "min_duration_s": 4.0
         },
         "stock_restored": true
@@ -2386,8 +2558,8 @@
         "full_decode_for_promotion": true,
         "ffprobe": {
           "width": 2880,
-          "height": 384,
-          "min_bitrate_mbps": 65.0,
+          "height": 1152,
+          "min_bitrate_mbps": 130.0,
           "min_duration_s": 4.0
         },
         "stock_restored": true
