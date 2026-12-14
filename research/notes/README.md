@@ -10,6 +10,7 @@ disassembly they refer to are in `../firmware/`.
 | `s5ii_11f2_payloads.md` | S5 II `0x0011F2xx` OSAL Event Payload Schemas |
 | [Recording checks](s5ii_recording_2026-12-12.md) | Bayer geometry, clip quality, menu resources and LogC3 conversion |
 | `s5ii_afon_passthrough.md` | AF-ON hold, camera passthrough and LCD recovery |
+| [3K 120p smearing](s5ii_3k120_smearing.md) | Why 3K CinemaScope 100/120p smears on fast motion: rate-control table families, keyframe interval, next tests |
 | `s5ii_allintra_test_plan.md` | S5 II stock-mode All-Intra acceptance test plan |
 | `s5ii_dfs_api_map.md` | S5 II — RTOS DFS API Map (M5 SD I/O) |
 | `s5ii_dfs_opcode_table.md` | S5 II — Complete RTOS DFS Opcode & Wrapper Table (M5 SD I/O) |
