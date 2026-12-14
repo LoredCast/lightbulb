@@ -1,5 +1,6 @@
 # Pushing to the `nightly` branch (or running manually) builds, tests and publishes a
-# prerelease containing both Lightbulb OS (BULB.TXT) and Lightbulb Studio (Linux, Windows, macOS, Android):
+# prerelease containing both Lightbulb OS (BULB.TXT) and Lightbulb Studio (Linux, Windows, Android;
+# macOS is added by macos.yml when its build finishes):
 #   nightly-1.6.2.N  (picked up automatically by nightly Studio builds for BULB.TXT updates)
 name: Nightly
 on:
@@ -65,7 +66,7 @@ jobs:
           Nightly prerelease from \`nightly\` (\`${GITHUB_SHA::7}\`). **Not for recordings that matter.**
 
           - **Lightbulb OS:** \`v${OS_VER}\` (\`BULB.TXT\`)
-          - **Lightbulb Studio:** \`${STUDIO_VER}\` (Linux, Windows, macOS, Android — downloads nightly \`BULB.TXT\` builds automatically, and still offers newer stable Studio releases)
+          - **Lightbulb Studio:** \`${STUDIO_VER}\` (Linux, Windows, Android, and macOS once its build finishes — downloads nightly \`BULB.TXT\` builds automatically, and still offers newer stable Studio releases)
           EOF
           )
           gh release create "$TAG" files/* \

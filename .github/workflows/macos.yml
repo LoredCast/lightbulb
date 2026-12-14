@@ -1,0 +1,78 @@
+# Lightbulb Studio for macOS (Apple Silicon), apart from the other builds: GitHub's Mac runners
+# can queue for a long time, so nightlies and releases are published without waiting for it.
+# On `nightly` and on studio-v* tags the zip is added to the matching release once that exists.
+name: macOS
+on:
+  push:
+    branches: [main, nightly]
+    tags: ['studio-v*']
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Studio (macOS)
+    runs-on: macos-latest   # Apple Silicon
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install ninja gnu-sed
+      - name: Version
+        id: v
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
+          case "$GITHUB_REF" in
+            refs/heads/nightly)
+              # Same number as the Nightly run of this commit, so the zip matches its prerelease
+              n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?head_sha=$GITHUB_SHA&event=push" \
+                    -q '.workflow_runs[0].run_number')
+              [ -n "$n" ] || { echo "::error::No Nightly run for $GITHUB_SHA"; exit 1; }
+              out=$(scripts/nightly_version.sh "$n"); echo "$out"
+              os=$(printf %s "$out" | sed -n 's/.*, Lightbulb OS \([0-9.]*\)$/\1/p')
+              echo "tag=nightly-$os" >> "$GITHUB_OUTPUT"
+              echo "nightly=ON" >> "$GITHUB_OUTPUT" ;;
+            refs/tags/studio-v*)
+              echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+              echo "nightly=OFF" >> "$GITHUB_OUTPUT" ;;
+            *) echo "nightly=OFF" >> "$GITHUB_OUTPUT" ;;
+          esac
+      # SDL3 and libusb are built from source into the program, so the app needs nothing from Homebrew.
+      - run: |
+          cmake -S studio -B studio/build/mac -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON \
+            -DLB_NIGHTLY=${{ steps.v.outputs.nightly }}
+          cmake --build studio/build/mac
+      - run: studio/build/mac/lb_core_tests
+      - name: App
+        run: studio/packaging/macos/build_app.sh studio/build/mac
+      - uses: actions/upload-artifact@v7
+        with: { name: studio-macos, path: studio/build/mac/lightbulb-studio-macos-arm64.zip, if-no-files-found: error }
+
+  attach:
+    name: Add to the release
+    needs: build
+    if: needs.build.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: studio-macos, path: files }
+      - name: Wait for the release, then upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          for i in $(seq 1 80); do
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && break
+            echo "Waiting for release $TAG ($i)"; sleep 60
+          done
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          gh release upload "$TAG" files/lightbulb-studio-macos-arm64.zip --repo "$GITHUB_REPOSITORY" --clobber

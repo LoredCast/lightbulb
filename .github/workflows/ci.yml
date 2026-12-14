@@ -107,30 +107,6 @@ jobs:
             studio/build/win/lightbulb-studio-setup.exe
             studio/build/win/lightbulb-studio.exe
 
-  studio-macos:
-    name: Studio (macOS)
-    runs-on: macos-latest   # Apple Silicon
-    timeout-minutes: 30
-    # New job: a failure here doesn't hold back the other builds or a release until it has run green.
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v7
-      - name: Nightly version
-        if: inputs.nightly != ''
-        run: scripts/nightly_version.sh "${{ inputs.nightly }}"
-      - run: brew install ninja
-      # SDL3 and libusb are built from source into the program, so the app needs nothing from Homebrew.
-      - run: |
-          cmake -S studio -B studio/build/mac -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON \
-            -DLB_NIGHTLY=${{ inputs.nightly != '' && 'ON' || 'OFF' }}
-          cmake --build studio/build/mac
-      - run: studio/build/mac/lb_core_tests
-      - name: App
-        run: studio/packaging/macos/build_app.sh studio/build/mac
-      - uses: actions/upload-artifact@v7
-        with: { name: studio-macos, path: studio/build/mac/lightbulb-studio-macos-arm64.zip, if-no-files-found: error }
-
   studio-android:
     name: Studio (Android)
     runs-on: ubuntu-24.04
