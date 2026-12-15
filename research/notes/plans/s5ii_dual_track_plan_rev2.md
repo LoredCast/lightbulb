@@ -1,7 +1,7 @@
 # DC-S5 II Dual-Track Plan — Revision 2 (Reviewed)
 
 **Target:** Panasonic Lumix DC-S5 II (`MC8223`), stock firmware 3.7  
-**Basis:** [`s5iiresearch/s5ii_firmware_research.md`](../../docs/s5ii_firmware_research.md) through Step 30, [`psm_mode_table.tsv`](../tables/psm_mode_table.tsv), [`psm_mode_send.md`](psm_mode_send.md), [`nwa_icc_header.md`](nwa_icc_header.md)  
+**Basis:** [`s5iiresearch/s5ii_firmware_research.md`](../../../docs/s5ii_firmware_research.md) through Step 30, [`psm_mode_table.tsv`](../../tables/psm_mode_table.tsv), [`psm_mode_send.md`](../ipc/psm_mode_send.md), [`nwa_icc_header.md`](../ipc/nwa_icc_header.md)  
 **Status:** Reviewed revision of Kimi's rev2. Planning only; no new camera writes.
 
 ## 0. Review Notes
@@ -232,7 +232,7 @@ No global `MC8223X` model swap, no allmenu replacement; volatile as of now.
 
 ## 4. Track 2 — Lantern / Doom
 
-See [`s5ii_doom_plan.md`](../../doom/s5ii_doom_plan.md) for the gated execution plan.
+See [`s5ii_doom_plan.md`](../../../doom/s5ii_doom_plan.md) for the gated execution plan.
 
 Unchanged and gated.
 

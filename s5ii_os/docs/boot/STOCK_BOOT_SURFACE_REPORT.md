@@ -88,7 +88,7 @@ Confidence tags: **proven** = directly read from the cited file/address;
   behavior).
 - `NEON_DUMPS_NOTES.md` Batch 8/9 (`dfs` and daemon
   audit).
-- [`s5ii_dfs_opcode_table.md`](../../../research/notes/s5ii_dfs_opcode_table.md) (DFS wrapper
+- [`s5ii_dfs_opcode_table.md`](../../../research/notes/storage/s5ii_dfs_opcode_table.md) (DFS wrapper
   signatures).
 - [`RTOS_CODEC_GATE_REPORT.md`](../codec/RTOS_CODEC_GATE_REPORT.md) and
   [`evidence/codec_parity_gate_2026-11-28.md`](../../../research/evidence/codec_parity_gate_2026-11-28.md)

@@ -19,7 +19,7 @@ This document is a **read-only, documentation-only comparative analysis**.
    - `s5-unlocker/docs/index.html`
    - `s5-unlocker/mac-cli/s5_59k_branch.c`
 2. [`s5ii_os/RTOS_CODEC_GATE_REPORT.md`](../codec/RTOS_CODEC_GATE_REPORT.md)
-3. [`psm_mode_send.md`](../../../research/notes/psm_mode_send.md)
+3. [`psm_mode_send.md`](../../../research/notes/ipc/psm_mode_send.md)
 4. [`psm_mode_table.tsv`](../../../research/tables/psm_mode_table.tsv)
 5. `MC8223_allmenu.xml` and `MC8223X_allmenu.xml`
 6. [`s5ii_os/RECOVERY.md`](../status/RECOVERY.md)
@@ -116,7 +116,7 @@ All four preconditions held simultaneously on `MC801` FW 2.9 **`[PROVEN]`**:
 
 ### 3.1 Exact Reconciliation of Linux `psm` vs Menu XMLs (`[PROVEN]`)
 
-Direct cross-verification of [`psm_mode_table.tsv`](../../../research/tables/psm_mode_table.tsv), [`psm_mode_send.md`](../../../research/notes/psm_mode_send.md), `MC8223_allmenu.xml`, and `MC8223X_allmenu.xml` establishes the exact Linux-side counts:
+Direct cross-verification of [`psm_mode_table.tsv`](../../../research/tables/psm_mode_table.tsv), [`psm_mode_send.md`](../../../research/notes/ipc/psm_mode_send.md), `MC8223_allmenu.xml`, and `MC8223X_allmenu.xml` establishes the exact Linux-side counts:
 
 | Artifact | Total Modes / Nodes | Breakdown | Status |
 |---|---|---|---|

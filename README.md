@@ -98,7 +98,7 @@ Lightbulb Studio (Linux, Windows, Android; macOS untested):
 | Direct 12-Bit (SSD) | Every bit, uncompressed: the sensor data goes to the SSD as it is | 6K, 5K and 4K at 24p on the SSD |
 | Fast 10-Bit / 8-Bit Log (SSD) | Log-encoded RAW, smaller than Direct 12-Bit | Experimental: below 24p so far |
 
-LL12 preserves the top 12 bits of each 16-bit tap sample. File size depends on the scene. The 2984×1992 test frame compressed to 1.99 MB. See the [clip checks, readout evidence and LogC3 conversion](research/notes/s5ii_recording_2026-12-12.md).
+LL12 preserves the top 12 bits of each 16-bit tap sample. File size depends on the scene. The 2984×1992 test frame compressed to 1.99 MB. See the [clip checks, readout evidence and LogC3 conversion](research/notes/recording/s5ii_recording_2026-12-12.md).
 
 *Sensor Tap* picks how the picture is read: **3K Binned** (2984 px wide, the default and the fastest), **6K → 3K Oversampled** (2976 px from the full 6K readout, sharper, slower to encode) and **6K Full Readout** (5952 px). With 6K Full Readout, *Crop* also offers **5K 2.39:1** (5120×2144), **4K DCI** (4096×2160) and **4K 2.39:1** (4096×1712), all 1:1 sensor pixels.
 
@@ -210,7 +210,7 @@ They add up: each mode you pick is added to the MOV list. Menu texts belong to a
 | 2K Open Gate | 1920×1280, 50/60p | Not tested |
 | XPan sensor baseline | 4K, 48p | Not tested. For comparison |
 
-**Smearing in 3K CinemaScope 120p:** on fast motion such as a quick pan, the picture smears and only recovers at the next keyframe, and it is in the recorded file. Spreading the picture over 3 encoder pipes and loosening the rate control (the *3 pipes* mode) has not fixed it yet. Slow scenes look clean. The most likely cause is that the mode still uses the 1080p encoder settings, including what looks like a motion search window sized for 1920-pixel frames. Four test patches under Experimental (*3K 120p Test: Search, Refs, Bits, GOP*) copy the matching 4K settings, one group each. Causes and the test order: [3K 120p smearing](research/notes/s5ii_3k120_smearing.md).
+**Smearing in 3K CinemaScope 120p:** on fast motion such as a quick pan, the picture smears and only recovers at the next keyframe, and it is in the recorded file. Spreading the picture over 3 encoder pipes and loosening the rate control (the *3 pipes* mode) has not fixed it yet. Slow scenes look clean. The most likely cause is that the mode still uses the 1080p encoder settings, including what looks like a motion search window sized for 1920-pixel frames. Four test patches under Experimental (*3K 120p Test: Search, Refs, Bits, GOP*) copy the matching 4K settings, one group each. Causes and the test order: [3K 120p smearing](research/notes/recording/s5ii_3k120_smearing.md).
 
 **Playing the 100/120p modes on a computer:** 3K at 120p is too much for most computers to decode in software, and a player that falls behind smears the picture as well. Turn on hardware decoding before judging a clip: in VLC, *Tools → Preferences → Input / Codecs → Hardware-accelerated decoding*, or `mpv --hwdec=auto`.
 

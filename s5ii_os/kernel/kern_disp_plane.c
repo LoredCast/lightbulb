@@ -21,7 +21,7 @@
  *     keep changing, Lightbulb gives the screen back to GR0 instead of fighting.
  * Firmware calls run in the OSAL context (kern_broker_osal_poll_once). The shell side only
  * renders and posts a buffer index. GR0 is repainted before it is shown again.
- * Evidence and addresses: research/notes/s5ii_plane15_stable_display.md.
+ * Evidence and addresses: research/notes/display/s5ii_plane15_stable_display.md.
  */
 
 #include <stdint.h>

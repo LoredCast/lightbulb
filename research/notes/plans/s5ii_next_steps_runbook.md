@@ -4,7 +4,7 @@
 **State:** Through Step 15 plus the new `SensorCtrl` dumps  
 **Mode:** Strictly read-only until an arbitrary high-DRAM write has been proven
 
-This runbook continues from [`s5ii_firmware_research.md`](../../docs/s5ii_firmware_research.md) and the dual-track plan in [`s5ii_dual_track_plan.md`](s5ii_dual_track_plan.md).
+This runbook continues from [`s5ii_firmware_research.md`](../../../docs/s5ii_firmware_research.md) and the dual-track plan in [`s5ii_dual_track_plan.md`](s5ii_dual_track_plan.md).
 
 ---
 

@@ -165,7 +165,7 @@ _Static_assert((LANTERN_DISP_PLANE_BASE & 0xFFFUL) == 0UL, "plane buffers must b
 #define S5II_DISP_VOTE_HIDE_GR1_GR2  0xF3U
 
 /* Display plane 0x15 (GR2), the firmware's full-screen image layer (FW 3.7, research 2026-12-12,
- * research/notes/s5ii_plane15_stable_display.md). The stock routine 0x11F053C90 shows an image on
+ * research/notes/display/s5ii_plane15_stable_display.md). The stock routine 0x11F053C90 shows an image on
  * it: descriptor {disp, 0x15, buffer (VA + 12 GiB), pitch, x 0, y 0, 960, 640, 0} for the LCD
  * (disp 0), votes slot 9 |= 4 and calls the high-level set-descriptor 0x11CE30720(desc, 0). The
  * plane is ARGB8888 (the stock screenshot reads it as B,G,R,A bytes) and is scanned out at its

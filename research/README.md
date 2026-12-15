@@ -12,7 +12,7 @@ Everything learned about the S5 II (firmware 3.7) so far.
 |---|---|
 | [`../docs/`](../docs/) | Main studies: memory map, key addresses, boot, timing, camera control |
 | [`../s5ii_os/docs/`](../s5ii_os/docs/README.md) | Reports by topic: RAW, codecs, boot, live recording tests |
-| `notes/` | Early analysis: display, files, tasks, plans |
+| [`notes/`](notes/README.md) | Analysis notes by topic: recording, display, input, tasks, SD access, plans; each marked current, done or open |
 | `camera/` | RAW and image-processing experiments, stages A to B16, with scripts |
 | `evidence/` | Measurements taken from the camera |
 | `tables/` | Decoded lists of video modes and addresses |

@@ -65,7 +65,7 @@ assembly preserves even Bayer phase. The DMA pair buffers and CPU output
 occupy 36,569,088 and 35,553,280 bytes within the 71 MiB frame pool.
 The encoder and SSD writer run after restoring the four channels.
 The virtual GPT/USB 2 test reconstructs a synthetic 96-column overlap
-and decodes both LL12 frames pixel for pixel. The [camera test](../../s5ii_os/docs/raw/USB_SSD_RAW_PIPE.md#camera-test)
+and decodes both LL12 frames pixel for pixel. The [camera test](../../../s5ii_os/docs/raw/USB_SSD_RAW_PIPE.md#camera-test)
 checks storage independently of capture.
 
 The returned SENDUAL.BIN (CRC32 234B47DA) contains two 3072×3968
@@ -205,7 +205,7 @@ can change independently between captures.
 
 ### Using the conversion
 
-See [My Photo Style setup](../../studio/README.md#v-log-to-logc3).
+See [My Photo Style setup](../../../studio/README.md#v-log-to-logc3).
 In Studio choose **SD card → Save LUT to card**. The resulting file matches
 the standalone generator byte for byte. The RAW player's **LogC3** view
 is a separate preview using the camera matrix, AWG3 and the same curve.

@@ -141,7 +141,7 @@ Exit and switching the setting off release the plane. For camera passthrough, Li
 
 In LBLOG5 on 2026-12-12, the LCD ran for about 120 s (1,359 flips and zero vote repairs). After the first hide, the mask returned to 0x7. All six subsequent returns stayed on shared GR0 because the toggle discarded the plane request. The user saw changed parts of the menu briefly over live view.
 
-In the later 706032-byte session in LBLOG8, all six returns used shared GR0. The LCD mask was 0x03 at the last return. The first ordinary return now starts variant 0 for the session even when the boot screen used GR0. The shell holds commits while drawing the full Home or tool frame, then starts the plane. A failed restart repaints all three GR0 buffers. Explicit opt-outs, lost planes and experimental variants stay off on return. See [AF-ON passthrough](s5ii_afon_passthrough.md).
+In the later 706032-byte session in LBLOG8, all six returns used shared GR0. The LCD mask was 0x03 at the last return. The first ordinary return now starts variant 0 for the session even when the boot screen used GR0. The shell holds commits while drawing the full Home or tool frame, then starts the plane. A failed restart repaints all three GR0 buffers. Explicit opt-outs, lost planes and experimental variants stay off on return. See [AF-ON passthrough](../input/s5ii_afon_passthrough.md).
 
 On the LCD, enable variant 0 with DISP in Display Probe and press Q. Hold AF-ON to hide, release, then hold again. Check the stock HUD while hidden and the complete menu immediately on return, then leave it idle for several seconds. Repeat with a tool open. Each successful return should log `PLANE: ON` before `OS: VISIBLE`.
 

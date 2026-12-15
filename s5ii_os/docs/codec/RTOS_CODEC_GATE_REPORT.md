@@ -143,7 +143,7 @@ artifact.
 ### 2.1 Linux `psm` → `nwa` (the `cmd=0x0002` path)
 
 This is the “videoquality set” path already established in
-[`psm_mode_send.md`](../../../research/notes/psm_mode_send.md) and
+[`psm_mode_send.md`](../../../research/notes/ipc/psm_mode_send.md) and
 [`evidence/codec_parity_gate_2026-11-28.md`](../../../research/evidence/codec_parity_gate_2026-11-28.md).
 
 | Stage | Address / object | Evidence | Confidence |

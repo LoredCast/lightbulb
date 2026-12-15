@@ -2,7 +2,7 @@
 
 **Target:** Panasonic Lumix DC-S5 II (`MC8223`), stock firmware 3.7  
 **Prepared:** November 24, 2026  
-**Status:** Planning document based on research through Step 16 of [`s5ii_firmware_research.md`](../../docs/s5ii_firmware_research.md), including the verified `op 0x76` scratch write/restoration  
+**Status:** Planning document based on research through Step 16 of [`s5ii_firmware_research.md`](../../../docs/s5ii_firmware_research.md), including the verified `op 0x76` scratch write/restoration  
 **Superseded by:** [`s5ii_dual_track_plan_rev2.md`](s5ii_dual_track_plan_rev2.md) (reviewed November 25, 2026)
 
 ## 1. Program Goals
@@ -35,7 +35,7 @@ Goal 1 may uncover simple dormant-feature patches. Goal 2 supplies the code-exec
 
 | Area | Confirmed progress | Principal artifacts |
 |---|---|---|
-| Service USB | `04DA:2370` works on FW 3.7 using PLAYBACK + AF ON; protocol and endpoint handling are implemented | [`s5ii_usb_check.py`](../../s5ii_usb_check.py) |
+| Service USB | `04DA:2370` works on FW 3.7 using PLAYBACK + AF ON; protocol and endpoint handling are implemented | [`s5ii_usb_check.py`](../../../s5ii_usb_check.py) |
 | Legacy memory reads | `0x5C` reads low 32-bit memory at approximately 373 KiB/s | Boot SRAM dumps |
 | High-DRAM reads | `op 0x75` reads EL1 DRAM using `VA = 0x1_0000_0000 + 2 * index`; sustained, retry-safe dumping is approximately 306–372 B/s | `s5ii_usb_check.py --peek75/--dump75` |
 | Address mapping | EL1 RTOS entry matched the SRAM copy byte-for-byte; cached LPDDR4 VA maps to `PA 0x4_0000_0000+` | `s5ii_08400000_64k.bin` |
@@ -416,4 +416,4 @@ A firmware-specific runtime loads AArch64 modules from SD, provides stable displ
 
 ## 9. References
 
-The detailed evidence and live-address inventory remain in [`s5ii_firmware_research.md`](../../docs/s5ii_firmware_research.md).
+The detailed evidence and live-address inventory remain in [`s5ii_firmware_research.md`](../../../docs/s5ii_firmware_research.md).

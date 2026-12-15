@@ -1,10 +1,6 @@
+# Research program (Part II of the OS design)
 
-
----
-
-# Part II — Research Program (the whole plan)
-
-This section binds the OS to the research goals. K-gates build the platform; the program below is what the platform is for.
+Part II of [the Lightbulb OS design](s5ii_lantern_os_design.md). It binds the OS to the research goals. K-gates build the platform; the program below is what the platform is for.
 
 ## II.1 Program goals and tracks
 
@@ -23,7 +19,7 @@ This section binds the OS to the research goals. K-gates build the platform; the
 HDMI RAW as a side path → document hardware-limited closures → optional
 bitrate/encoder tuning. If the All-Intra/ProRes gate is unpatchable, close Track
 B as model-gated and go directly to Track C. Full sequence and pass conditions:
-[`research/evidence/codec_unlock_gap_2026-11-28.md`](../../research/evidence/codec_unlock_gap_2026-11-28.md).
+[`research/evidence/codec_unlock_gap_2026-11-28.md`](../../evidence/codec_unlock_gap_2026-11-28.md).
 
 ## II.2 Baseline closures (do first, cheap, unblocks later work)
 

@@ -12,7 +12,7 @@ No firmware modification is involved.
 > `0x9108`/`0x9402`/`0x9403`/`0x9409` vendor properties.
 >
 > **Current choice is USB PTP only.** The reviewed dual-track plan is
-> [`s5ii_dual_track_plan_rev2.md`](s5ii_dual_track_plan_rev2.md); its Phase D2
+> [`s5ii_dual_track_plan_rev2.md`](../plans/s5ii_dual_track_plan_rev2.md); its Phase D2
 > is the USB variant. Phase D1 (Wi-Fi) is faster but requires lifting the
 > USB-only constraint.
 
