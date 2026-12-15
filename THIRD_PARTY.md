@@ -19,6 +19,8 @@ Downloaded while building, not stored here:
 | [Freedoom](https://freedoom.github.io/) (game data, for tests) | BSD-3-Clause |
 
 Earlier projects this research learned from (no code included):
+
+[Magix Lumix](https://www.eoshd.com/comments/topic/90652-magic-lumix-panasonic-s9-s5-ii-gx80-officially-hacked/) Thanks for the inspiration of getting it started and showing that it is possible!
 [lumix-fullframe-reverse](https://github.com/ShaoCI-Hz/lumix-fullframe-reverse),
 [lumix-g97-reverse](https://github.com/HNGSeries/lumix-g97-reverse),
 [s5-unlocker](https://github.com/rileydeacon/s5-unlocker).
