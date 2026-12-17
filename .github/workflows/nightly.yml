@@ -50,6 +50,10 @@ jobs:
     runs-on: ubuntu-24.04
     permissions: { contents: write }
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v8
         with:
           path: files
@@ -69,6 +73,11 @@ jobs:
           - **Lightbulb Studio:** \`${STUDIO_VER}\` (Linux, Windows, Android, and macOS once its build finishes — downloads nightly \`BULB.TXT\` builds automatically, and still offers newer stable Studio releases)
           EOF
           )
+          # The changes since the last release, from CHANGELOG.md.
+          changes=$(awk '/^## Unreleased/{f=1;next} /^## /{f=0} f' CHANGELOG.md | sed '/./,$!d')
+          if [ -n "$changes" ]; then
+            notes="$notes"$'\n\n'"## Changes"$'\n\n'"$changes"
+          fi
           gh release create "$TAG" files/* \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \

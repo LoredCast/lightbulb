@@ -2,13 +2,18 @@
 
 ## Unreleased
 
+Fixes for the open issues. Built and tested offline only; camera tests are still needed (see `s5ii_os/docs/status/RECORDING_VALIDATION.md`).
+
+- **Frame rate (#9):** Studio estimates the source frame rate from the RAW timestamps for playback and Auto export, including older clips. The OS uses the same estimate in recording reports and later split files.
+- **Colour (#14):** CinemaDNG exports include Standard Light A and D65 colour matrices, so tungsten footage converts correctly.
+- **PDAF stripes (#15):** Studio repairs the phase-detection rows from the crop position on full-readout clips, in bright, dark and daylight scenes.
+- **Anamorphic (#16):** press **D** in the RAW player for a 1.6× de-squeezed preview. Exports keep their original pixels.
+- **SSD recovery (#10):** SSD RAW recordings on a contiguous file save a playable part every 5 seconds. When a later write fails, Lightbulb keeps the complete frames and writes the first storage error to the recording report. Fragmented files close faster.
+- **Direct Movie (#8):** waits for queued writes before seeking or closing.
+- **6K Direct speed (#12):** full-readout crops find the sensor edge from several rows and use the fast copy at odd byte offsets.
+- **Settings (#13):** Studio and the OS agree on settings version 11 and on which patch choice wins. The OS reads saved settings back. On a card without a `DATA` folder the camera saves and loads `BULBCFG.TXT` in the card root; installing from Studio creates `DATA` and copies those settings into it. **Settings → Background Test** helps isolate freezes during stock recording.
+- Studio explains how to leave normal USB mode (#6). Updated warnings cover the 6K bitrate, FHD All-I and Direct Movie.
 - Removed the experimental LogC3 Photo Style, LUT export and RAW preview. Existing LUT files and saved camera presets are unchanged.
-- Studio estimates the source frame rate from RAW timestamps for playback and Auto export, including older clips. The OS uses the same estimate in recording reports and later split files.
-- CinemaDNG exports now include Standard Light A and D65 color matrices. Studio uses the crop position to repair phase-detection rows on known full-readout clips. Press **D** for a 1.6× anamorphic preview.
-- Sequential SSD RAW recordings periodically save a playable prefix on contiguous files. When a later write fails, Lightbulb attempts to keep complete frames and includes the first storage error in the recording report. Fragmented files now close with batched allocation table updates.
-- Direct Movie waits for queued writes before seeking or closing. Full-readout crops sample multiple rows to find the sensor edge and use a fast copy at odd byte offsets.
-- Studio and the OS now agree on settings version 11 and patch precedence. The OS reads back saved settings. On a card without a `DATA` folder the camera saves and loads `BULBCFG.TXT` in the card root, and installing from Studio creates `DATA` and copies those settings into it. **Settings → Background Test** helps isolate freezes during stock recording.
-- Studio explains how to switch out of normal USB mode. Updated recording warnings cover 6K bitrate, FHD All-I and Direct Movie.
 
 ## Studio 2.6.0, OS 1.9
 
