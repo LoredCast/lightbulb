@@ -11,6 +11,12 @@ For the short version, read the repository `../../README.md`,
 
 ---
 
+## ui — camera screen and overlays
+
+| File | Purpose |
+| :--- | :--- |
+| `LIVE_HUD.md` | Live HUD shooting overlay on plane 0x15: look, controls, settings, readout status, tests |
+
 ## status — current summaries
 
 | File | Purpose |

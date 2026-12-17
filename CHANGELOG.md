@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+**Live HUD**
+- New default camera screen: Lightbulb keeps display plane 0x15 while hidden and draws a transparent shooting overlay over live view instead of handing the LCD back to the stock HUD. Live view is untouched (centre pixels are transparent); GR0 and GR1 stay hidden.
+- New HUD typeface: three anti-aliased (2-bit coverage) bitmap faces cut from Barlow Semi Condensed (SIL OFL 1.1) — 40 px SemiBold display values, 28 px SemiBold titles/tile values, 20 px Medium labels (`tools/gen_hud_font.py` → `include/lantern_hud_font.h`, `LUI_FONT_HUD_*`). Glyph edges blend through 26 private palette entries installed by the plane 0x15 palette loader (`include/lantern_hud_aa.h`); the Lightbulb menu keeps Inter.
+- Bottom exposure strip in the style of a minimal camera HUD: mode letter, 13-tick exposure ruler with amber value tag, aperture, shutter, ISO (with amber `AUTO` tag), white balance and hairline dividers, drawn over a 50% black scrim. Top strip: focus mode, remaining stills, photo style, battery, remaining time and card state. Optional 3×3 grid and centre AF frame.
+- Pull-down control centre on `UP`: `QUICK CONTROLS` (Overlay Grid, AF Frame, HUD Details + read-only style/focus/WB), `EXPOSURE` (readouts + EV gauge), `CAMERA STATUS` (storage/battery/Lightbulb info). `LEFT`/`RIGHT` switch pages, `UP`/`DOWN` select tiles, `SET` toggles, `Q`/`DISP` closes. Only those navigation bits are consumed while open; shutter, AF-ON, REC and the rest still pass to the camera. Closed HUD consumes only `UP`.
+- Starts in Live HUD by default when Stable Display is available; hold AF-ON for the Lightbulb menu. *Settings → Live HUD* toggles it (`live_hud=1`, config version 12). Falls back to stock Camera Passthrough with the yellow ready dot if the plane cannot start.
+- Chinese localization: control-centre titles, tiles, values, status rows and footers switch to 简体中文 through a 68-glyph Noto Sans SC anti-aliased subset (`include/lantern_hud_zh_font.h`, UTF-8 rendering + measurement). `Settings → HUD Language` selects `Auto` / `English` / `Chinese` (`hud_lang=0/1/2`, config v13); `Auto` safely probes the camera language ID (`0x1_2117_86F0`, 2 = Simplified Chinese).
+- Live readouts: ISO (`kern_inst_camera_iso`) and V-Log / named My Photo Style (`kern_inst_photo_style`, safe UI-state reader). The other readouts use sample layout values until their state readers are mapped. No new firmware hooks, RAM only.
+- Pull-down performance (host measurement in the doc): opening the sheet dirties 361 of 480 source rows, page switch 283; plane conversion of 360 rows ≈ 1 ms on host x86_64, HUD draw ≈ 23 us closed / 63 us open; idle 1 Hz redraws submit zero dirty rows. Details: [`s5ii_os/docs/ui/LIVE_HUD.md`](s5ii_os/docs/ui/LIVE_HUD.md).
+
 ## Studio 2.6.0, OS 1.9
 
 **6K RAW to a USB-C SSD** (experimental)

@@ -29,6 +29,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include "lantern_internal.h"
+#include "lantern_hud_aa.h"
 #include "s5ii_clut_opaque.h"
 
 #define PL_DISP          0U       /* the LCD */
@@ -134,6 +135,12 @@ static void pal_load(void)
     for (int i = 0; i < 256; i++) {
         uint32_t c = g_pal[i];
         g_pal[i] = (c & 0xFF00FF00U) | ((c >> 16) & 0xFFU) | ((c & 0xFFU) << 16);
+    }
+    /* Live HUD anti-alias entries (coverages 1/3 and 2/3) in free private-CTLUT slots. */
+    for (size_t i = 0; i < sizeof(g_lhud_aa_palette) / sizeof(g_lhud_aa_palette[0]); i++) {
+        const lhud_aa_entry_t *e = &g_lhud_aa_palette[i];
+        g_pal[e->idx] = ((uint32_t)e->a << 24) | ((uint32_t)e->b << 16) |
+                        ((uint32_t)e->g << 8) | (uint32_t)e->r;
     }
     if (g_variant & PL_VAR_ALPHA_INV)
         for (int i = 0; i < 256; i++)

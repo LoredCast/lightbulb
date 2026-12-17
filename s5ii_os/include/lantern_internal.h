@@ -107,6 +107,7 @@ void     kern_disp_draw_text(int x, int y, const char *s, uint8_t fg, uint8_t bg
 void     kern_disp_draw_text_ex(int x, int y, const char *s, uint8_t fg, uint8_t bg, int sx, int sy);
 int      kern_disp_ui_measure(const char *s, uint8_t font_id);
 void     kern_disp_ui_text(int x, int y, const char *s, uint8_t fg, uint8_t font_id);
+void     kern_disp_hud_text(int x, int y, const char *s, uint8_t fg, uint8_t font_id, uint8_t bg);
 void     kern_disp_ui_text_right(int rx, int y, const char *s, uint8_t fg, uint8_t font_id);
 void     kern_disp_ui_icon(int x, int y, uint8_t icon_id, uint8_t fg);
 void     kern_disp_anti_clear_tick(void);
@@ -138,6 +139,24 @@ void     kern_input_set_chord_mode(uint8_t mode);
 void     kern_input_set_toggle_mode(uint8_t mode);
 void     kern_input_set_suppress(bool suppress);
 bool     kern_input_get_suppress(void);
+/* Bits kept away from the camera while keys pass through (Live HUD navigation). */
+void     kern_input_set_consume(uint32_t bank0_mask, uint32_t bank1_mask, uint32_t bank2_mask);
+
+/* ---------- Live HUD shooting overlay (kernel/kern_live_hud.c) ---------- */
+void     kern_live_hud_enter(void);
+void     kern_live_hud_exit(void);
+void     kern_live_hud_tick(void);
+void     kern_live_hud_render(void);
+bool     kern_live_hud_active(void);
+bool     kern_live_hud_control_open(void);
+uint8_t  kern_live_hud_page(void);
+uint8_t  kern_live_hud_selection(void);
+bool     kern_live_hud_grid_on(void);
+bool     kern_live_hud_af_frame_on(void);
+void     kern_live_hud_get_state(lantern_live_hud_state_t *out);
+void     kern_live_hud_set_state(const lantern_live_hud_state_t *st);
+void     kern_live_hud_set_lang(int lang);   /* test override: -1 auto, 0 EN, 1 ZH */
+bool     kern_inst_photo_style(char *out, size_t cap);
 void     kern_input_install_btn_boot_hook(void);
 bool     kern_input_btn_boot_hook_armed(void);
 /* Raw k19 button banks (0 = keys, 1 = dials/switches, 2 = joystick/AF-ON) and the REC button. */

@@ -4,6 +4,14 @@ The program that runs on the camera, the USB tools, and the research reports for
 
 Current stage: B25, Lightbulb OS v1.9. It has 27 patches and 31 extra recording modes, and blocks writes to the settings the camera can save permanently. It records RAW video to the SD card or a USB-C SSD: 12-bit lossless S5RAW 2 ([spec](docs/raw/S5RAW2_SPECS.md)), 3K 2.39:1 at 24p on the card, full 3:2 3K Open Gate at 24p on the SSD, and uncompressed 12-bit up to full-width 6K CinemaScope (5952×2496) at 24p on the SSD. *SSD Recording* also sends the camera's own movies to the SSD ([SSD notes](docs/raw/SLOT2_SSD.md)). The menu starts in the Monochrome theme, with the new proportional UI font.
 
+On the camera screen, **Live HUD** replaces the stock status bars with a transparent shooting overlay on plane 0x15 (live view stays visible): a dark/amber exposure strip, top status strip, optional guides and a pull-down control centre (`UP`). It is on by default; hold AF-ON to switch between it and the Lightbulb menu. The HUD is available in English and 简体中文 (`Settings → HUD Language → Auto / English / Chinese`). ISO and V-Log / named My Photo Style are live readouts; the other fields are layout values until their state readers are mapped. See [docs/ui/LIVE_HUD.md](docs/ui/LIVE_HUD.md).
+
+| Live HUD | Quick Controls (`UP`) |
+| :--- | :--- |
+| ![Live HUD over live view](docs/screenshots/live_hud.png) | ![Live HUD Quick Controls](docs/screenshots/live_hud_controls.png) |
+| **中文 Live HUD** | **中文快捷控制** |
+| ![中文 Live HUD](docs/screenshots/live_hud_zh.png) | ![中文快捷控制](docs/screenshots/live_hud_controls_zh.png) |
+
 ![Lightbulb OS home menu](docs/screenshots/home.png)
 
 For the overall status, start with the [main README](../README.md). The research logs B1 to B24 are listed in [research](../research/README.md).
@@ -12,7 +20,7 @@ For the overall status, start with the [main README](../README.md). The research
 
 | Path | Contents |
 | :--- | :--- |
-| `kernel/` | The core of Lightbulb OS: tasks, display, input, scanner, measuring tools, patches (`kern_patches.c`), recording modes (`kern_modes.c`) |
+| `kernel/` | The core of Lightbulb OS: tasks, display, input, Live HUD overlay (`kern_live_hud.c`), scanner, measuring tools, patches (`kern_patches.c`), recording modes (`kern_modes.c`) |
 | `modules/` | Modules it can load: RAW video, SSD recording, Doom, inspector, settings, workbench, display probe, scanner |
 | `include/` | Headers and the service table |
 | `runtime/` | AArch64 start code (`crt0`) and `lantern_libc` |

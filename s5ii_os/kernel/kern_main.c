@@ -494,6 +494,32 @@ void kern_os_set_visible(bool visible)
         /* The camera's own GR0 drawing must be visible again while hidden. */
         g_own_resume = kern_disp_own_requested();
         if (g_own_resume) (void)kern_disp_own_set(false);
+
+        /* Live HUD: keep the private plane 0x15 on the LCD and draw our own transparent shooting
+         * interface over live view instead of handing the screen back to the stock HUD.  The
+         * stock camera keeps running and receives every key except the HUD navigation keys. */
+        if (g_settings.live_hud && g_settings.stable_display && !g_own_resume &&
+            kern_disp_plane_variant(-1) == 0 && kern_input_is_hooked()) {
+            (void)kern_broker_disp_hide_gr1();
+            kern_input_set_suppress(false);
+            kern_live_hud_enter();
+            int hrc = 0;
+            if (!kern_disp_plane_active()) {
+                if (kern_disp_plane_requested()) (void)kern_disp_plane_set(false);
+                hrc = kern_disp_plane_set(true);
+            }
+            if (hrc == 0 && kern_disp_plane_active()) {
+                g_first_return = false;
+                lantern_log_printf("OS: HIDDEN -> Live HUD (plane 0x15, UP opens controls)\n");
+                return;
+            }
+            /* Plane failed (output changed / lost): fall back to stock Camera Passthrough. */
+            kern_live_hud_exit();
+            if (!g_settings.hide_gr1) (void)kern_broker_disp_restore_gr1();
+            g_settings.stable_display = 0U;
+            lantern_log_printf("OS: Live HUD start failed rc=%d, using Camera Passthrough\n", hrc);
+        }
+
         /* On the first ordinary return GR0 can be cleared or voted off by AF.
          * Use a private frame for this session without changing the saved preference.
          * A lost plane, a manual opt-out or a test variant must still escape to GR0. */
@@ -516,6 +542,12 @@ void kern_os_set_visible(bool visible)
                            kern_toggle_hotkey_label(g_settings.toggle_hotkey));
     } else {
         /* Switch back to Lightbulb OS UI */
+        if (kern_live_hud_active()) {
+            kern_live_hud_exit();
+            g_plane_resume = false;
+            if (!g_settings.hide_gr1) (void)kern_broker_disp_restore_gr1();
+            lantern_log_printf("OS: Live HUD off -> Lightbulb OS UI\n");
+        }
         kern_input_set_suppress((g_param0 & LANTERN_PARAM_NO_SUPPRESS) == 0UL);
         if (g_settings.hide_gr1)
             (void)kern_broker_disp_hide_gr1();
@@ -551,7 +583,7 @@ int kern_settings_save_sd(void)
 {
     char *buf = g_cfg_buf;
     int n = snprintf(buf, CFG_BUF_BYTES,
-        "version=11\n"
+        "version=13\n"
         "audio_enabled=%u\n"
         "speaker_vol=%u\n"
         "hide_gr1=%u\n"
@@ -581,7 +613,9 @@ int kern_settings_save_sd(void)
         "raw_iso_camera=%u\n"
         "rec_bank=%u\n"
         "rec_mask=%u\n"
-        "stable_display=%u\n",
+        "stable_display=%u\n"
+        "live_hud=%u\n"
+        "hud_lang=%u\n",
         (unsigned)g_settings.audio_enabled,
         (unsigned)g_settings.speaker_vol,
         (unsigned)g_settings.hide_gr1,
@@ -611,7 +645,9 @@ int kern_settings_save_sd(void)
         (unsigned)g_settings.raw_iso_camera,
         (unsigned)g_settings.rec_bank,
         (unsigned)g_settings.rec_mask,
-        (unsigned)g_settings.stable_display);
+        (unsigned)g_settings.stable_display,
+        (unsigned)g_settings.live_hud,
+        (unsigned)g_settings.hud_lang);
     if (n <= 0 || (size_t)n >= CFG_BUF_BYTES) return -1;
 
     /* Dynamically persist every registered built-in & SD-loaded patch choice */
@@ -732,6 +768,8 @@ int kern_settings_load_sd(void)
             (void)v; (void)cfg_ver;
 #endif
         }
+        else if (strcmp(k, "live_hud") == 0)                 s.live_hud                 = v ? 1U : 0U;
+        else if (strcmp(k, "hud_lang") == 0)                 s.hud_lang                 = (uint8_t)v;
     }
     uint32_t t0 = kern_time_ms();
     uint32_t problems0 = kern_patches_problem_count();
@@ -790,6 +828,8 @@ int kern_apply_settings(const lantern_settings_t *next)
 
     bool gr1_changed  = (s.hide_gr1 != g_settings.hide_gr1);
     s.stable_display  = s.stable_display ? 1U : 0U;
+    s.live_hud        = s.live_hud ? 1U : 0U;
+    if (s.hud_lang >= LHUD_LANG_COUNT) s.hud_lang = LHUD_LANG_AUTO;
     bool plane_chg    = (s.stable_display != g_settings.stable_display);
     bool floor_chg    = (s.tdnr_all_floor != g_settings.tdnr_all_floor);
     bool tdnr_changed = (s.tdnr_preset != g_settings.tdnr_preset);
@@ -1589,8 +1629,14 @@ bool kern_step_once(void)
     }
 
     if (!g_os_visible) {
-        /* Fallback when no LCD commits have arrived. */
-        kern_disp_ready_dot();
+        if (kern_live_hud_active()) {
+            kern_live_hud_tick();
+            kern_broker_disp_keep_gr1_hidden();
+            kern_disp_plane_tick(kern_disp_get_backbuf());
+        } else {
+            /* Fallback when no LCD commits have arrived. */
+            kern_disp_ready_dot();
+        }
         update_status_page();
         return !g_shutdown_req;
     }
@@ -1696,9 +1742,12 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     g_settings.wad_keep_cached   = 1U; /* Fast relaunch by default */
 #ifndef LANTERN_HOST_TEST
     g_settings.stable_display    = 1U; /* plane 0x15 stable display: zero GR0/live-view flicker on LCD */
+    g_settings.live_hud          = 1U; /* default camera screen: Live HUD on plane 0x15 */
 #else
     g_settings.stable_display    = 0U;
+    g_settings.live_hud          = 0U; /* host tests enable it explicitly */
 #endif
+    g_settings.hud_lang          = LHUD_LANG_AUTO;
     g_settings.auto_shutdown_min = 0U;
     g_settings.bg_mode           = LBG_SOLID_BLACK;   /* 0x01 100% opaque black default! */
     g_settings.accent_override   = LACCENT_DEFAULT;
@@ -1827,7 +1876,12 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
         snprintf(note, sizeof(note), "Saved patch failed: %s", kern_patches_last_note());
         home_ui_set_banner(note, kern_get_theme()->err);
     }
-    if (start_hidden) {
+    /* Default camera screen: start straight in the Live HUD (Live HUD + Stable Display on),
+     * unless a recipe/auto-launch parameter asks for the menu flows. */
+    bool auto_hud = !start_hidden && g_settings.live_hud && g_settings.stable_display &&
+                    (param0 & (LANTERN_PARAM_AUTORECIPE | LANTERN_PARAM_AUTOLAUNCH_WB |
+                               LANTERN_PARAM_AUTOLAUNCH_DM)) == 0UL;
+    if (start_hidden || auto_hud) {
         kern_os_set_visible(false);
     } else {
 #ifndef LANTERN_HOST_TEST
@@ -1860,6 +1914,7 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
 
 void lantern_kernel_teardown_common(bool is_bg_task)
 {
+    if (kern_live_hud_active()) kern_live_hud_exit();
     lantern_log_printf("KERN: ordered teardown starting, SSD mounted=%u host=%u\n",
                        (unsigned)kern_ssd_rtos_mounted(), (unsigned)kern_xhci_is_up());
     kern_log_flush_sd(true);

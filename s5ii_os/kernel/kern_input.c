@@ -16,6 +16,8 @@ static volatile uint32_t  g_ev_head = 0;
 static volatile uint32_t  g_ev_tail = 0;
 
 static uint32_t g_held_mask        = 0;
+/* k19 bits masked out of the camera packet while still queued for Lightbulb (Live HUD). */
+static volatile uint32_t g_consume_bank[3];
 
 /* The REC button: a bit in one of the three k19 button banks. Bank 0 bit 0x800 is the old guess;
  * Settings > REC Button learns the real one (kern_input_learn_rec_*), kept in BULBCFG.TXT. */
@@ -183,8 +185,9 @@ static void process_banks(uint32_t now_ms)
     bool rec_now = ((g_rec_bank == 0U ? b0 : g_rec_bank == 1U ? b1 : b2) & g_rec_mask) != 0U;
 
     /* When OS is hidden (Camera Passthrough Mode), do NOT queue camera presses into
-     * Lightbulb OS's UI queue; just keep prev masks synced. */
-    if (!kern_os_is_visible()) {
+     * Lightbulb OS's UI queue; just keep prev masks synced.  The Live HUD overlay is the
+     * exception: it keeps running while hidden and consumes its navigation keys. */
+    if (!kern_os_is_visible() && !kern_live_hud_active()) {
         /* Do not carry a pending Q hold or Home chord into the resumed tool. */
         g_q_held = g_chord_latched = g_home_chord = false;
         g_prev_banks[0] = b0; g_prev_banks[1] = b1; g_prev_banks[2] = b2;
@@ -284,7 +287,7 @@ __attribute__((unused)) static void census_note(uint32_t src, uint32_t event_id)
 
 static void input_reset_shared(void)
 {
-    for (int i = 0; i < 3; i++) { g_bank_now[i] = 0; g_prev_banks[i] = 0; }
+    for (int i = 0; i < 3; i++) { g_bank_now[i] = 0; g_prev_banks[i] = 0; g_consume_bank[i] = 0; }
     g_rec_prev = false;
     g_afon_blocked = false;
     g_learn_state = 0U;
@@ -358,16 +361,32 @@ uint32_t kern_input_census(lantern_input_census_t *out, uint32_t cap)
 
 /* Keep AF-ON routed to the same owner through release. Otherwise showing the
  * menu mid-hold swallows the camera's release, and hiding leaks a held button.
- * Other keys follow the current suppression policy immediately. */
-static uint32_t note_keys(const uint32_t cur[3], bool suppress, uint32_t now_ms)
+ * Other keys follow the current suppression policy immediately; while keys pass
+ * through, g_consume_bank drops the Live HUD's own navigation bits from the
+ * camera packet. */
+static void note_keys(const uint32_t cur[3], bool suppress, uint32_t now_ms, uint32_t keep[3])
 {
     bool was_down = (g_bank_now[2] & AFON_BIT) != 0;
     if (!was_down) g_afon_blocked = suppress;
-    uint32_t pass = suppress ? 0U : 0xffffffffU;
-    if (g_afon_blocked) pass &= ~AFON_BIT;
-    else pass |= AFON_BIT;
+    if (suppress) {
+        keep[0] = 0U;
+        keep[1] = (g_rec_bank == 1U) ? ~g_rec_mask : 0xffffffffU;
+        keep[2] = 0U;
+    } else {
+        keep[0] = ~__atomic_load_n(&g_consume_bank[0], __ATOMIC_ACQUIRE);
+        keep[1] = ~__atomic_load_n(&g_consume_bank[1], __ATOMIC_ACQUIRE);
+        keep[2] = ~__atomic_load_n(&g_consume_bank[2], __ATOMIC_ACQUIRE);
+    }
+    if (g_afon_blocked) keep[2] &= ~AFON_BIT;
+    else                keep[2] |= AFON_BIT;
     banks_note(cur, now_ms);
-    return pass;
+}
+
+void kern_input_set_consume(uint32_t bank0_mask, uint32_t bank1_mask, uint32_t bank2_mask)
+{
+    __atomic_store_n(&g_consume_bank[0], bank0_mask, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_consume_bank[1], bank1_mask, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_consume_bank[2], bank2_mask & ~AFON_BIT, __ATOMIC_RELEASE);
 }
 
 #ifndef LANTERN_HOST_TEST
@@ -394,6 +413,7 @@ static uint32_t lantern_tsk4302_hook(const uint32_t *msg)
     bool is_k19 = false;
     volatile uint32_t *p = NULL;
     uint32_t saved[12];
+    uint32_t keep[3] = { 0xffffffffU, 0xffffffffU, 0xffffffffU };
 
     if (g_hook_active && msg) {
         uint32_t src_tsk  = msg[1];
@@ -417,14 +437,15 @@ static uint32_t lantern_tsk4302_hook(const uint32_t *msg)
             g_cam_b1_held = cur_b1;
             g_cam_b2_held = cur_b2;
             const uint32_t cur[3] = { cur_b0, cur_b1, cur_b2 };
-            uint32_t keep2 = note_keys(cur, suppress, packet_ms);
+            note_keys(cur, suppress, packet_ms, keep);
             __asm__ volatile("dmb ishst" ::: "memory");
             __atomic_fetch_add(&g_k19_hits, 1, __ATOMIC_RELAXED);
-            if (suppress || keep2 != 0xffffffffU) {
-                uint32_t keep1 = (suppress && g_rec_bank == 1U) ? ~g_rec_mask : 0xffffffffU;
-                for (int i = suppress ? 0 : 8; i < 12; i++) {
+            bool need_mask = (keep[0] != 0xffffffffU) || (keep[1] != 0xffffffffU) ||
+                             (keep[2] != 0xffffffffU);
+            if (need_mask) {
+                for (int i = 0; i < 12; i++) {
                     saved[i] = p[i];
-                    uint32_t mask = i < 4 ? 0U : i < 8 ? keep1 : keep2;
+                    uint32_t mask = keep[i >> 2];
                     if (mask != 0xffffffffU) p[i] = saved[i] & mask;
                 }
                 __asm__ volatile("dmb ishst" ::: "memory");
@@ -440,7 +461,7 @@ static uint32_t lantern_tsk4302_hook(const uint32_t *msg)
     uint32_t rc = orig(msg);
 
     if (masked) {
-        for (int i = suppress ? 0 : 8; i < 12; i++)
+        for (int i = 0; i < 12; i++)
             p[i] = saved[i];
         __asm__ volatile("dmb ishst" ::: "memory");
         __atomic_fetch_add(&g_suppressed, 1, __ATOMIC_RELAXED);
@@ -619,7 +640,18 @@ void kern_input_poll_hw(void) { if (g_host_hooked) process_banks(kern_time_ms())
 uint32_t kern_input_host_banks(uint32_t b0, uint32_t b1, uint32_t b2)
 {
     const uint32_t cur[3] = { b0, b1, b2 };
-    return g_host_hooked ? note_keys(cur, g_host_suppress, kern_time_ms()) : 0xffffffffU;
+    uint32_t keep[3] = { 0xffffffffU, 0xffffffffU, 0xffffffffU };
+    if (!g_host_hooked) return 0xffffffffU;
+    note_keys(cur, g_host_suppress, kern_time_ms(), keep);
+    return keep[2];
+}
+uint32_t kern_input_host_keep_bank(uint32_t bank, uint32_t b0, uint32_t b1, uint32_t b2)
+{
+    const uint32_t cur[3] = { b0, b1, b2 };
+    uint32_t keep[3] = { 0xffffffffU, 0xffffffffU, 0xffffffffU };
+    if (bank > 2U || !g_host_hooked) return 0xffffffffU;
+    note_keys(cur, g_host_suppress, kern_time_ms(), keep);
+    return keep[bank];
 }
 bool kern_input_is_hooked(void) { return g_host_hooked; }
 void kern_input_set_suppress(bool suppress) { g_host_suppress = suppress; }

@@ -26,15 +26,17 @@
 #include <stdio.h>
 #include "lantern_mod.h"
 
-#define SET_ID_COUNT     20  /* setting ids (switch cases below) */
-#define SET_ROW_COUNT    20
+#define SET_ID_COUNT     22  /* setting ids (switch cases below) */
+#define SET_ROW_COUNT    22
 #define SET_ID_REC       17
 #define SET_ID_STABLE    18
 #define SET_ID_LOGC      19
+#define SET_ID_LIVEHUD   20
+#define SET_ID_HUDLANG   21
 #define SET_VISIBLE_ROWS  6
 
 /* Display order: camera behaviour, then looks, then Doom, then system/config. */
-static const int k_order[SET_ROW_COUNT] = { 2, 7, 17, 9, 13, 3, 4, 5, 6, 8, 15, 0, 1, 10, 11, 12, 14, SET_ID_LOGC, 18, 16 };
+static const int k_order[SET_ROW_COUNT] = { 2, 7, 17, 9, 13, 3, 4, 5, 6, 8, 15, 0, 1, 10, 11, 12, 14, SET_ID_HUDLANG, SET_ID_LIVEHUD, SET_ID_LOGC, 18, 16 };
 
 static const lantern_svc_table_t *g_svc = NULL;
 static mod_status_t g_status = MOD_IDLE;
@@ -264,6 +266,14 @@ static void settings_format_val(const lantern_settings_t *s, int row, char *buf,
             if (s->rec_bank == 0U && s->rec_mask == 0x800U) snprintf(buf, cap, "Learn (SET)");
             else snprintf(buf, cap, "B%u %08X", (unsigned)s->rec_bank, (unsigned)s->rec_mask);
             break;
+        case SET_ID_LIVEHUD:
+            snprintf(buf, cap, "%s", s->live_hud ? "ON" : "Off");
+            break;
+        case SET_ID_HUDLANG: {
+            static const char *const ln[LHUD_LANG_COUNT] = { "Auto", "English", "Chinese" };
+            snprintf(buf, cap, "%s", ln[s->hud_lang < LHUD_LANG_COUNT ? s->hud_lang : 0]);
+            break;
+        }
         default: buf[0] = '\0'; break;
     }
 }
@@ -316,6 +326,12 @@ static void settings_adjust(int row, int dir)
         case SET_ID_REC:
             learn_start();
             return;
+        case SET_ID_LIVEHUD:
+            s.live_hud = s.live_hud ? 0U : 1U;
+            break;
+        case SET_ID_HUDLANG:
+            s.hud_lang = (uint8_t)((s.hud_lang + LHUD_LANG_COUNT + (dir > 0 ? 1 : -1)) % LHUD_LANG_COUNT);
+            break;
         case 16:
             if (g_svc->settings_save_sd) {
                 int rc = g_svc->settings_save_sd();
@@ -502,6 +518,8 @@ static void settings_render(void)
         "REC Button",
         "Stable Display",
         "LogC3 Style",
+        "Live HUD",
+        "HUD Language",
     };
 
     /* 6 Spacious Rows (y=66..414, 58px pitch, zero borders on unselected items) */

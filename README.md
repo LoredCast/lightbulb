@@ -41,6 +41,7 @@ Software and research notes for the **Panasonic Lumix S5 II** (DC-S5M2), firmwar
 | Normal movies straight to the SSD (*Direct Movie*) | Works in short tests: four 6K Open Gate takes (3 to 7.5 s, about 200 Mbps) were written only to the SSD and play cleanly. Three earlier tries failed and left unfinished `.mvd`/`.mdt` files on the card |
 | Copy each movie from the card to the SSD (*Movie Mirror*) | Doesn't work yet: the copies were cancelled |
 | Hide the menu with AF-ON and come back (Stable Display) | Works |
+| Live HUD camera screen on plane 0x15 (transparent overlay over live view), English / 中文 | Works in host test; ISO and V-Log / My Photo Style names are live, other readouts are layout values for now ([LIVE_HUD.md](s5ii_os/docs/ui/LIVE_HUD.md)) |
 | Stays installed after a battery pull | Later |
 
 More detail: [research notes](research/README.md).
@@ -48,8 +49,9 @@ More detail: [research notes](research/README.md).
 ## Features
 
 Lightbulb OS (on the camera):
-- Hold **AF-ON for 0.5 seconds** to hide the menu. A yellow dot at the left of live view means Lightbulb is still running. Release and hold again to return. On the first return, Lightbulb tries Stable Display for this session so camera redraws can’t erase the menu. You can turn it off under Settings without changing the saved preference. You can change the shortcut in Settings.
+- **Live HUD** (default camera screen): hold **AF-ON for 0.5 seconds** to switch between the custom shooting overlay and the Lightbulb menu. Live view stays visible; only the top status strip, the dark/amber exposure strip (`M | 0.0 ruler | f/2.8 | 1/60 | ISO 400 | AWB`), optional guides and a pull-down control centre are drawn over it. `UP` opens the control centre (`LEFT`/`RIGHT` pages, `UP`/`DOWN` tiles, `SET` toggles guides/details, `Q`/`DISP` closes); every other key still goes to the stock camera. Turn it off under *Settings → Live HUD*. `Settings → HUD Language` selects `Auto` / `English` / `Chinese` (auto follows the camera language ID); the Chinese UI uses a 68-glyph Noto Sans SC subset ([简体中文截图](s5ii_os/docs/screenshots/live_hud_zh.png)). ISO and V-Log / named My Photo Style are read live; other readouts are layout values for now. If Live HUD or Stable Display is unavailable, hiding falls back to Camera Passthrough with the yellow dot at the left of live view.
 - New menu look: a clean proportional font, bigger rows and the tabs under the title
+- Live HUD screens: [shooting screen](s5ii_os/docs/screenshots/live_hud.png), [Quick Controls](s5ii_os/docs/screenshots/live_hud_controls.png), [Exposure](s5ii_os/docs/screenshots/live_hud_exposure.png), [Camera Status](s5ii_os/docs/screenshots/live_hud_status.png)
 - RAW video to the SD card or a USB-C SSD: 12-bit lossless S5RAW 2, with sound, a live view with timecode, histogram and frame lines, and a card speed test
 - *Direct 12-Bit (SSD)*: uncompressed 12-bit RAW from the full 6K readout, up to 5952 px wide at 24p, plus an SSD speed test
 - *SSD Recording* on the Home screen: mount and unmount a USB-C SSD, *Direct Movie* (the camera's own MOV/MP4 straight to the SSD), *Movie Mirror* (not working yet), a 3-frame SSD write test

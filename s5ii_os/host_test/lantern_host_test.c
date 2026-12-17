@@ -49,6 +49,7 @@ extern uint32_t mod_inspector_samples(void);
 extern bool     mod_inspector_has_diff(void);
 extern uint32_t mod_doom_last_frames(void);
 extern uint32_t mod_doom_last_tics(void);
+extern uint32_t kern_input_host_keep_bank(uint32_t bank, uint32_t b0, uint32_t b1, uint32_t b2);
 
 typedef struct { uint64_t addr; uint32_t val; } mmio_entry_t;
 typedef struct { uint32_t reg;  uint32_t val; int rc; } crus_entry_t;
@@ -1870,6 +1871,82 @@ int main(int argc, char **argv)
     CHECK(kern_module_status(3) == MOD_IDLE, "Settings returned cleanly to Home");
 
     /* ======================================================================
+     * STEP 1C2: Live HUD shooting overlay (default camera screen)
+     * ====================================================================== */
+    printf("\n--- Step 1C2: Live HUD ---\n");
+    {
+        static uint32_t lcd_hud[LANTERN_DISP_PLANE_W * LANTERN_DISP_PLANE_H];
+        kern_disp_plane_host_buffer(lcd_hud);
+        lantern_settings_t hs = *kern_get_settings();
+        hs.stable_display = 1U;
+        hs.live_hud = 1U;
+        CHECK(kern_apply_settings(&hs) == 0 && kern_disp_plane_requested() && kern_disp_plane_active(),
+              "Live HUD: plane 0x15 active before switching to the camera screen");
+        uint32_t commits0 = kern_disp_commit_count();
+        kern_os_set_visible(false);
+        CHECK(!kern_os_is_visible() && kern_live_hud_active() && kern_disp_plane_active(),
+              "Live HUD: hiding Lightbulb enters the custom camera screen on plane 0x15");
+        CHECK(kern_disp_commit_count() > commits0, "Live HUD: first frame committed");
+        const uint8_t *fb = kern_disp_get_backbuf();
+        CHECK(fb[240 * S5II_PORT2_WIN_W + 360] == LCOL_TRANSP,
+              "Live HUD: live view centre is transparent (live view untouched)");
+        CHECK(count_nonblack_pixels(fb) > 1500 && count_nonblack_pixels(fb) < 140000,
+              "Live HUD: only the HUD strips/scrims/guides draw pixels");
+        CHECK(kern_get_settings()->hud_lang == LHUD_LANG_AUTO, "Live HUD: default language is Auto");
+        {
+            static uint8_t en_fb[S5II_PORT2_WIN_W * S5II_PORT2_WIN_H];
+            tap_btn(LBTN_UP);   /* open the control centre: its labels are localized */
+            memcpy(en_fb, fb, sizeof(en_fb));
+            lantern_settings_t zc = *kern_get_settings();
+            zc.hud_lang = LHUD_LANG_ZH;
+            CHECK(kern_apply_settings(&zc) == 0, "Live HUD: Chinese language setting accepted");
+            kern_live_hud_render();
+            CHECK(memcmp(en_fb, fb, sizeof(en_fb)) != 0 &&
+                  kern_disp_ui_measure("快捷控制", LUI_FONT_HUD_MID) > 60 &&
+                  kern_disp_ui_measure("ISO 自动", LUI_FONT_HUD_SM) > 50,
+                  "Live HUD: Chinese language renders localized UTF-8 strings");
+            zc.hud_lang = LHUD_LANG_AUTO;
+            (void)kern_apply_settings(&zc);
+            kern_live_hud_render();
+            tap_btn(LBTN_Q);    /* close again before the key tests below */
+        }
+        CHECK(kern_input_get_suppress() == false, "Live HUD: camera receives shutter/AF/other keys");
+        CHECK((kern_input_host_keep_bank(0, 0, 0, 0) & 0x04U) == 0U &&
+              (kern_input_host_keep_bank(0, 0, 0, 0) & 0x01U) != 0U,
+              "Live HUD: UP is consumed to open controls, LEFT passes to camera");
+        tap_btn(LBTN_UP);
+        CHECK(kern_live_hud_control_open() && kern_live_hud_page() == 0,
+              "Live HUD: UP opens the pull-down control centre");
+        CHECK((kern_input_host_keep_bank(0, 0, 0, 0) & 0x0FU) == 0U &&
+              (kern_input_host_keep_bank(0, 0, 0, 0) & 0x100U) != 0U,
+              "Live HUD: nav keys are consumed while open, shutter still passes");
+        tap_btn(LBTN_RIGHT);
+        CHECK(kern_live_hud_page() == 1, "Live HUD: RIGHT -> Exposure page");
+        tap_btn(LBTN_RIGHT);
+        CHECK(kern_live_hud_page() == 2, "Live HUD: RIGHT -> Camera Status page");
+        tap_btn(LBTN_LEFT);
+        tap_btn(LBTN_LEFT);
+        CHECK(kern_live_hud_page() == 0, "Live HUD: LEFT wraps back to Quick Controls");
+        CHECK(kern_live_hud_grid_on(), "Live HUD: overlay grid is on by default");
+        tap_btn(LBTN_SET);
+        CHECK(!kern_live_hud_grid_on(), "Live HUD: SET toggles the overlay grid");
+        tap_btn(LBTN_SET);
+        CHECK(kern_live_hud_grid_on(), "Live HUD: SET toggles the overlay grid back on");
+        tap_btn(LBTN_Q);
+        CHECK(kern_live_hud_active() && !kern_live_hud_control_open(),
+              "Live HUD: Q closes the control centre, camera screen stays");
+        kern_live_hud_set_state(NULL);
+        kern_os_set_visible(true);
+        CHECK(kern_os_is_visible() && !kern_live_hud_active(), "Live HUD: toggle returns to Lightbulb OS");
+        hs = *kern_get_settings();
+        hs.live_hud = 0U;
+        hs.stable_display = 0U;
+        (void)kern_apply_settings(&hs);
+        kern_disp_plane_host_buffer(NULL);
+        CHECK(!kern_disp_plane_requested(), "Live HUD: test restores plane-off defaults");
+    }
+
+    /* ======================================================================
      * STEP 1D: On-Camera Recipe Runner & Passive Frame Probe (v0.3)
      * ====================================================================== */
     printf("\n--- Step 1D: On-Camera Recipe Runner & Passive Frame Probe ---\n");
@@ -3284,6 +3361,54 @@ int main(int argc, char **argv)
             kern_step_once();
             dump_fb("tour_ssd");
             tap_btn(LBTN_Q);
+        }
+        {   /* Live HUD shooting screen and its three control-centre pages */
+            static uint32_t hud_lcd[LANTERN_DISP_PLANE_W * LANTERN_DISP_PLANE_H];
+            kern_disp_plane_host_buffer(hud_lcd);
+            lantern_settings_t hc = *kern_get_settings();
+            hc.stable_display = 1U;
+            hc.live_hud = 1U;
+            (void)kern_apply_settings(&hc);
+            lantern_live_hud_state_t hst;
+            memset(&hst, 0, sizeof(hst));
+            strcpy(hst.mode, "M"); strcpy(hst.lens, "f/2.8"); strcpy(hst.shutter, "1/60");
+            strcpy(hst.iso, "400"); strcpy(hst.wb, "AWB"); strcpy(hst.focus, "AF-C");
+            strcpy(hst.style, "STD"); strcpy(hst.shots, "3999"); strcpy(hst.remaining, "4m43s");
+            hst.ev_x10 = 0; hst.battery_pct = 80U; hst.card_present = 1U;
+            kern_live_hud_set_state(&hst);
+            kern_os_set_visible(false);
+            dump_fb("tour_hud_main");
+            tap_btn(LBTN_UP);
+            dump_fb("tour_hud_cc1");
+            tap_btn(LBTN_RIGHT);
+            dump_fb("tour_hud_cc2");
+            tap_btn(LBTN_RIGHT);
+            dump_fb("tour_hud_cc3");
+            tap_btn(LBTN_Q);
+            {   /* Chinese localization views */
+                lantern_settings_t zc = *kern_get_settings();
+                zc.hud_lang = LHUD_LANG_ZH;
+                (void)kern_apply_settings(&zc);
+                kern_live_hud_render();
+                dump_fb("tour_hud_zh_main");
+                tap_btn(LBTN_UP);
+                dump_fb("tour_hud_zh_cc1");
+                tap_btn(LBTN_RIGHT);
+                dump_fb("tour_hud_zh_cc2");
+                tap_btn(LBTN_RIGHT);
+                dump_fb("tour_hud_zh_cc3");
+                tap_btn(LBTN_Q);
+            }
+            kern_live_hud_set_state(NULL);
+            kern_os_set_visible(true);
+            hc = *kern_get_settings();
+            hc.stable_display = 0U;
+            hc.live_hud = 0U;
+            hc.hud_lang = LHUD_LANG_AUTO;
+            (void)kern_apply_settings(&hc);
+            kern_disp_plane_host_buffer(NULL);
+            home_ui_init();
+            kern_step_once();
         }
         for (size_t i = 0; i < sizeof(k_tour_on) / sizeof(k_tour_on[0]); i++)
             (void)kern_patches_set_by_id(k_tour_on[i], 0U);

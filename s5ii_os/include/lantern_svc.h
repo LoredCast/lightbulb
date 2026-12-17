@@ -186,7 +186,41 @@ typedef struct {
     uint32_t rec_mask;                /* one bit; 0x800 in bank 0 until learned */
     uint8_t  stable_display;          /* 1 = Lightbulb on display plane 0x15 (kern_disp_plane.c) */
     uint8_t  raw_tap;                 /* s5rv_tap_t: 0=BINNED (SRO0), 1=1x1 FULL (SEN) */
+    uint8_t  live_hud;                /* 1 = camera passthrough draws the Live HUD on plane 0x15 */
+    uint8_t  hud_lang;                /* lantern_hud_lang_t: 0 auto, 1 English, 2 Chinese */
 } lantern_settings_t;
+
+typedef enum {
+    LHUD_LANG_AUTO = 0,   /* follow the camera language ID when readable, else English */
+    LHUD_LANG_EN   = 1,
+    LHUD_LANG_ZH   = 2,
+    LHUD_LANG_COUNT = 3,
+} lantern_hud_lang_t;
+
+/* Live HUD shooting overlay (kernel/kern_live_hud.c).  Strings are already formatted for the
+ * 720x480 UI font; the camera provider fills them from readouts, the host test can inject a
+ * complete state. */
+typedef struct {
+    char     mode[6];          /* "M", "P", "S", "A", ... */
+    char     lens[12];         /* "f/2.8" */
+    char     shutter[12];      /* "1/60" or "250" */
+    char     iso[10];          /* "400" (value only) */
+    char     wb[8];            /* "AWB" */
+    char     focus[8];         /* "AF-C" */
+    char     style[20];        /* "STD", "V-LOG", ... */
+    char     shots[10];        /* stills remaining, e.g. "3999" */
+    char     remaining[12];    /* clip time remaining, e.g. "4m43s" */
+    int16_t  ev_x10;           /* exposure meter value x10, -30..+30 */
+    uint8_t  iso_auto;         /* 1 = show amber AUTO tag by ISO */
+    uint8_t  battery_pct;      /* 0..100, 0xFF = unknown */
+    uint8_t  card_present;     /* 1 = card ready */
+    uint8_t  recording;        /* 1 = REC indicator / timer */
+    uint32_t rec_ms;           /* elapsed recording time */
+    uint8_t  grid;             /* 1 = 3x3 guide grid */
+    uint8_t  safe_frame;       /* 1 = centre AF frame corners */
+    uint8_t  details;          /* 1 = full top strip */
+    uint8_t  _pad;
+} lantern_live_hud_state_t;
 
 #define LRAW_ISO_CAMERA 0xFFU         /* lantern_raw_rec_cfg_t.iso_model: read the camera's ISO */
 
@@ -837,6 +871,10 @@ typedef struct lantern_svc_table {
 /* Studio proportional UI font & crisp pixel icon IDs */
 #define LUI_FONT_LG     0U  /* 20px Inter SemiBold: headers & spacious menu rows */
 #define LUI_FONT_SM     1U  /* 16px Inter Medium: compact RAW rows, tabs, sub-bars, footers */
+/* Live HUD display faces (Barlow Semi Condensed, lantern_hud_font.h). */
+#define LUI_FONT_HUD_BIG 2U /* 40px SemiBold: exposure values, mode, panel values */
+#define LUI_FONT_HUD_MID 3U /* 28px SemiBold: panel titles, tile values, EV readout */
+#define LUI_FONT_HUD_SM  4U /* 20px Medium: labels, top strip, footers, status rows */
 
 #define LUI_ICON_PTR    0U  /* ► 6x10 active selection pointer */
 #define LUI_ICON_DOT    1U  /* ● 8x8 recording status dot */

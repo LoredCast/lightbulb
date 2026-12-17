@@ -100,3 +100,9 @@ Chronological summary. Detailed evidence and verifiers are in the matching
 3. CNR/DGE explicit skip control and safe volatile patch.
 4. Is there any normal-mode execution route that survives the stock boot?
 5. Is a persistent boot hook worth it?
+
+## Live HUD (2026-12-18)
+
+- Lightbulb keeps display plane 0x15 active in Camera Passthrough and draws a transparent Live HUD over live view (host test: centre pixels transparent, only top/bottom strips and guides drawn; [docs/ui/LIVE_HUD.md](../s5ii_os/docs/ui/LIVE_HUD.md)).
+- Control centre navigation bits are consumed through per-bank keep masks in the TSK4302 input hook; shutter/AF-ON/REC pass through. No new firmware hooks; ISO remains the only live camera readout (0x1_15CA_5EAC), other exposure fields are [UNKNOWN] layout values for now.
+

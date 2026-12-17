@@ -21,6 +21,9 @@
 #include "lantern_internal.h"
 #include "lantern_font8x8.h"
 #include "lantern_ui_font.h"
+#include "lantern_hud_font.h"
+#include "lantern_hud_zh_font.h"
+#include "lantern_hud_aa.h"
 
 #define FB_BYTES ((size_t)S5II_PORT2_WIN_W * S5II_PORT2_WIN_H)
 #define PREV_FB_OFFSET 0x00060000UL /* 384 KiB offset inside 1 MiB region */
@@ -166,11 +169,89 @@ void kern_disp_draw_text(int x, int y, const char *s, uint8_t fg, uint8_t bg, in
     kern_disp_draw_text_ex(x, y, s, fg, bg, scale, scale);
 }
 
+static const lui_glyph_meta_t *ui_font_meta(uint8_t font_id)
+{
+    switch (font_id) {
+        case LUI_FONT_SM:      return g_lui_meta_sm;
+        case LUI_FONT_HUD_BIG: return g_lhud_meta_big;
+        case LUI_FONT_HUD_MID: return g_lhud_meta_mid;
+        case LUI_FONT_HUD_SM:  return g_lhud_meta_sm;
+        default:               return g_lui_meta_lg;
+    }
+}
+
+static int ui_font_height(uint8_t font_id)
+{
+    switch (font_id) {
+        case LUI_FONT_SM:      return (int)LUI_FONT_SM_H;
+        case LUI_FONT_HUD_BIG: return (int)LHUD_FONT_BIG_H;
+        case LUI_FONT_HUD_MID: return (int)LHUD_FONT_MID_H;
+        case LUI_FONT_HUD_SM:  return (int)LHUD_FONT_SM_H;
+        default:               return (int)LUI_FONT_LG_H;
+    }
+}
+
+/* Minimal UTF-8 decoder for the Live HUD strings (ASCII + CJK subset). */
+static uint32_t hud_utf8_next(const unsigned char **pp)
+{
+    const unsigned char *p = *pp;
+    unsigned c = *p++;
+    if (c < 0x80U) { *pp = p; return c; }
+    if ((c & 0xE0U) == 0xC0U && p[0] && (p[0] & 0xC0U) == 0x80U) {
+        *pp = p + 1;
+        return ((uint32_t)(c & 0x1FU) << 6) | (uint32_t)(p[0] & 0x3FU);
+    }
+    if ((c & 0xF0U) == 0xE0U && p[0] && p[1] && (p[0] & 0xC0U) == 0x80U && (p[1] & 0xC0U) == 0x80U) {
+        *pp = p + 2;
+        return ((uint32_t)(c & 0x0FU) << 12) | ((uint32_t)(p[0] & 0x3FU) << 6) | (uint32_t)(p[1] & 0x3FU);
+    }
+    if ((c & 0xF8U) == 0xF0U && p[0] && p[1] && p[2] &&
+        (p[0] & 0xC0U) == 0x80U && (p[1] & 0xC0U) == 0x80U && (p[2] & 0xC0U) == 0x80U) {
+        *pp = p + 3;
+        return ((uint32_t)(c & 0x07U) << 18) | ((uint32_t)(p[0] & 0x3FU) << 12) |
+               ((uint32_t)(p[1] & 0x3FU) << 6) | (uint32_t)(p[2] & 0x3FU);
+    }
+    *pp = p;
+    return '?';
+}
+
+static const lhud_zh_meta_t *hud_zh_find(uint8_t font_id, uint32_t cp)
+{
+    if (cp > 0xFFFFU) return NULL;
+    const lhud_zh_meta_t *tab;
+    if (font_id == LUI_FONT_HUD_SM)       tab = g_lhud_zh_sm_meta;
+    else if (font_id == LUI_FONT_HUD_MID) tab = g_lhud_zh_mid_meta;
+    else return NULL;
+    uint32_t lo = 0U, hi = LHUD_ZH_COUNT;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) >> 1;
+        if ((uint32_t)tab[mid].cp < cp) lo = mid + 1U;
+        else hi = mid;
+    }
+    if (lo < LHUD_ZH_COUNT && (uint32_t)tab[lo].cp == cp) return &tab[lo];
+    return NULL;
+}
+
 int kern_disp_ui_measure(const char *s, uint8_t font_id)
 {
     if (!s) return 0;
-    const lui_glyph_meta_t *meta = (font_id == LUI_FONT_SM) ? g_lui_meta_sm : g_lui_meta_lg;
+    const lui_glyph_meta_t *meta = ui_font_meta(font_id);
     int w = 0;
+    if (font_id >= LUI_FONT_HUD_BIG) {
+        const unsigned char *p = (const unsigned char *)s;
+        while (*p) {
+            uint32_t cp = hud_utf8_next(&p);
+            if (cp == '\n') break;
+            if (cp < 0x80U) {
+                if (cp < 0x20U || cp > 0x7EU) cp = '?';
+                w += (int)meta[cp - 0x20U].advance;
+            } else {
+                const lhud_zh_meta_t *z = hud_zh_find(font_id, cp);
+                w += z ? (int)z->advance : 8;
+            }
+        }
+        return w;
+    }
     while (*s) {
         unsigned char ch = (unsigned char)*s++;
         if (ch == '\n') break;
@@ -180,12 +261,118 @@ int kern_disp_ui_measure(const char *s, uint8_t font_id)
     return w;
 }
 
+/* Live HUD anti-aliased glyph colour mapping: (foreground, background context) -> palette
+ * indices for coverage level 3 (full), 2 (2/3) and 1 (1/3).  Level 0 leaves the background
+ * pixel (scrim, panel or tile) untouched. */
+static bool hud_aa_colors(uint8_t fg, uint8_t bg, uint8_t *full, uint8_t *c1, uint8_t *c2)
+{
+    uint8_t role;
+    if (fg == LCOL_WHITE || fg == LCOL_OFFWHITE) role = 0U;
+    else if (fg == LCOL_YELLOW) role = 1U;
+    else if (fg == LCOL_DIM_GRAY) role = 2U;
+    else if (fg == LCOL_RED) role = 3U;
+    else if (fg == LCOL_GREEN) role = 4U;
+    else return false;
+
+    *full = (role == 0U) ? LCOL_WHITE : fg;
+    switch (bg) {
+        case LHUD_BG_SCRIM50:
+            if (role == 0U) { *c1 = LHUD_AA_SCRIM_WHITE_1; *c2 = LHUD_AA_SCRIM_WHITE_2; return true; }
+            if (role == 1U) { *c1 = LHUD_AA_SCRIM_GOLD_1;  *c2 = LHUD_AA_SCRIM_GOLD_2;  return true; }
+            return false;
+        case LHUD_BG_PANEL70:
+            if (role == 0U) { *c1 = LHUD_AA_PANEL_WHITE_1; *c2 = LHUD_AA_PANEL_WHITE_2; return true; }
+            if (role == 1U) { *c1 = LHUD_AA_PANEL_GOLD_1;  *c2 = LHUD_AA_PANEL_GOLD_2;  return true; }
+            if (role == 2U) { *c1 = LHUD_AA_PANEL_DIM_1;   *c2 = LHUD_AA_PANEL_DIM_2;   return true; }
+            if (role == 3U) { *c1 = LHUD_AA_PANEL_RED_1;   *c2 = LHUD_AA_PANEL_RED_2;   return true; }
+            if (role == 4U) { *c1 = LHUD_AA_PANEL_GREEN_1; *c2 = LHUD_AA_PANEL_GREEN_2; return true; }
+            return false;
+        case LHUD_BG_TILE:
+            if (role == 0U) { *c1 = LHUD_AA_TILE_WHITE_1; *c2 = LHUD_AA_TILE_WHITE_2; return true; }
+            if (role == 1U) { *c1 = LHUD_AA_TILE_GOLD_1;  *c2 = LHUD_AA_TILE_GOLD_2;  return true; }
+            if (role == 2U) { *c1 = LHUD_AA_TILE_DIM_1;   *c2 = LHUD_AA_TILE_DIM_2;   return true; }
+            return false;
+        case LHUD_BG_TILE_SEL:
+            if (role == 0U) { *c1 = LHUD_AA_TILE_SEL_WHITE_1; *c2 = LHUD_AA_TILE_SEL_WHITE_2; return true; }
+            if (role == 1U) { *c1 = LHUD_AA_TILE_SEL_GOLD_1;  *c2 = LHUD_AA_TILE_SEL_GOLD_2;  return true; }
+            if (role == 2U) { *c1 = LHUD_AA_TILE_SEL_DIM_1;   *c2 = LHUD_AA_TILE_SEL_DIM_2;   return true; }
+            return false;
+        default:
+            return false;
+    }
+}
+
+void kern_disp_hud_text(int x, int y, const char *s, uint8_t fg, uint8_t font_id, uint8_t bg)
+{
+    if (!g_backbuf || !s) return;
+    const lui_glyph_meta_t *meta = ui_font_meta(font_id);
+    int gh = ui_font_height(font_id);
+    uint8_t full = fg, c1 = fg, c2 = fg;
+    bool aa = hud_aa_colors(fg, bg, &full, &c1, &c2);
+    int cx = x;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t cp = hud_utf8_next(&p);
+        if (cp == '\n') {
+            cx = x;
+            y += gh + 4;
+            continue;
+        }
+        int xoff, gw, adv, gh_glyph = gh;
+        const uint64_t *rows;
+        if (cp < 0x80U) {
+            if (cp < 0x20U || cp > 0x7EU) cp = '?';
+            uint32_t idx = cp - 0x20U;
+            const lui_glyph_meta_t m = meta[idx];
+            xoff = (int)m.xoff; gw = (int)m.width; adv = (int)m.advance;
+            rows = (font_id == LUI_FONT_HUD_BIG) ? g_lhud_bits_big[idx] :
+                   (font_id == LUI_FONT_HUD_MID) ? g_lhud_bits_mid[idx] :
+                                                   g_lhud_bits_sm[idx];
+        } else {
+            const lhud_zh_meta_t *z = hud_zh_find(font_id, cp);
+            if (!z) continue;
+            uint32_t zi = 0U;
+            if (font_id == LUI_FONT_HUD_SM) {
+                zi = (uint32_t)(z - g_lhud_zh_sm_meta);
+                rows = g_lhud_zh_sm_bits[zi];
+                gh_glyph = (int)LHUD_ZH_SM_H;
+            } else if (font_id == LUI_FONT_HUD_MID) {
+                zi = (uint32_t)(z - g_lhud_zh_mid_meta);
+                rows = g_lhud_zh_mid_bits[zi];
+                gh_glyph = (int)LHUD_ZH_MID_H;
+            } else {
+                continue;   /* no CJK glyphs in the display value face */
+            }
+            xoff = (int)z->xoff; gw = (int)z->width; adv = (int)z->advance;
+        }
+        int gx0 = cx + xoff;
+        for (int r = 0; r < gh_glyph; r++) {
+            int py = y + r;
+            if (py < 0 || py >= S5II_PORT2_WIN_H) continue;
+            uint64_t bits = rows[r];
+            if (!bits) continue;
+            uint8_t *dst = g_backbuf + (size_t)py * S5II_PORT2_WIN_W;
+            for (int c = 0; c < gw; c++) {
+                uint32_t lvl = (uint32_t)((bits >> (62 - 2 * c)) & 3ULL);
+                if (lvl == 0U) continue;
+                int px = gx0 + c;
+                if (px < 0 || px >= S5II_PORT2_WIN_W) continue;
+                dst[px] = !aa ? fg : (lvl == 3U ? full : lvl == 2U ? c2 : c1);
+            }
+        }
+        cx += adv;
+    }
+}
+
 void kern_disp_ui_text(int x, int y, const char *s, uint8_t fg, uint8_t font_id)
 {
     if (!g_backbuf || !s) return;
-    bool sm = (font_id == LUI_FONT_SM);
-    const lui_glyph_meta_t *meta = sm ? g_lui_meta_sm : g_lui_meta_lg;
-    int gh = sm ? (int)LUI_FONT_SM_H : (int)LUI_FONT_LG_H;
+    if (font_id >= LUI_FONT_HUD_BIG) {
+        kern_disp_hud_text(x, y, s, fg, font_id, LHUD_BG_SCRIM50);
+        return;
+    }
+    const lui_glyph_meta_t *meta = ui_font_meta(font_id);
+    int gh = ui_font_height(font_id);
     int cx = x;
     while (*s) {
         unsigned char ch = (unsigned char)*s++;
@@ -197,7 +384,7 @@ void kern_disp_ui_text(int x, int y, const char *s, uint8_t fg, uint8_t font_id)
         if (ch < 0x20U || ch > 0x7EU) ch = '?';
         uint32_t idx = (uint32_t)(ch - 0x20U);
         const lui_glyph_meta_t m = meta[idx];
-        const uint32_t *rows = sm ? g_lui_bits_sm[idx] : g_lui_bits_lg[idx];
+        const uint32_t *rows = (font_id == LUI_FONT_SM) ? g_lui_bits_sm[idx] : g_lui_bits_lg[idx];
         int gx0 = cx + (int)m.xoff;
         for (int r = 0; r < gh; r++) {
             int py = y + r;

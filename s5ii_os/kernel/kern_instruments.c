@@ -2367,6 +2367,35 @@ uint32_t kern_inst_camera_iso(void)
     return a;
 }
 
+/* Current Photo Style name when it can be read safely (FW 3.7 UI state):
+ * UI + 0xE0C is the active style ID (10 = V-Log, 0x24..0x2D = My Photo Style slots 0..9,
+ * whose 46-byte UTF-16LE names live at UI + 0x51D0 + 46*slot). Built-in styles other than
+ * V-Log still return false until their ID->name table is mapped. */
+bool kern_inst_photo_style(char *out, size_t cap)
+{
+    if (!out || cap < 2U) return false;
+    uint8_t active = 0;
+    if (!style_read(S5II_UI_CONFIG_VA + 0xe0cU, &active, 1U)) return false;
+    if (active == 10U) {
+        snprintf(out, cap, "VLOG");
+        return true;
+    }
+    if (active >= 0x24U && active <= 0x2dU) {
+        uint8_t name[46];
+        if (!style_read(S5II_UI_CONFIG_VA + 0x51d0U + 46U * (uint32_t)(active - 0x24U),
+                        name, sizeof(name))) return false;
+        size_t n = 0;
+        for (size_t i = 0; i < 22U && n + 1U < cap; i++) {
+            unsigned ch = name[2U * i];
+            if (ch == 0U) break;
+            out[n++] = (ch >= 0x20U && ch < 0x7FU) ? (char)ch : '?';
+        }
+        out[n] = '\0';
+        if (n > 0U) return true;
+    }
+    return false;
+}
+
 int kern_inst_memsnap(uint32_t iso_label, lantern_memsnap_result_t *out, lantern_progress_cb_t cb, void *ctx)
 {
     lantern_memsnap_result_t res;
