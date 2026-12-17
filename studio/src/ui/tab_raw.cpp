@@ -1261,7 +1261,7 @@ void App::draw_raw_fullscreen() {
     if (!controls && !touch) ImGui::SetMouseCursor(ImGuiMouseCursor_None);
 
     // Picture: fit to the screen, then zoom (wheel, pinch, double-tap) and pan (drag while zoomed).
-    float aspect = static_cast<float>(raw_gl_h_) / static_cast<float>(raw_gl_w_);
+    float aspect = float(raw_gl_h_) / (float(raw_gl_w_) * (raw_desqueeze_ ? 1.6f : 1.f));
     float fit_w = as.x, fit_h = fit_w * aspect;
     if (fit_h > as.y) { fit_h = as.y; fit_w = fit_h / aspect; }
     // Zoom 1 = fit; the limit is 16 screen pixels per sensor pixel (at least 8x the fit).
@@ -1386,8 +1386,8 @@ void App::draw_raw_fullscreen() {
       if (raw_fs_zoom_ > 1.001f)
         std::snprintf(zoom_s, sizeof zoom_s, "   %d%%%s", zoom_pct,
                       raw_gl_w_ < info.width ? (raw_playing_ ? " (half res while playing)" : " (loading full res)") : "");
-      std::snprintf(meta, sizeof meta, "%ux%u   %s   %s   %.2f fps%s", info.width, info.height, info.codec_name.c_str(),
-                    raw_view_mode_ == 2 ? "LogC3" : raw_view_mode_ == 1 ? "V-Log" : "LUT", info.fps_measured, zoom_s);
+      std::snprintf(meta, sizeof meta, "%ux%u   %s   %s%s   %.2f fps%s", info.width, info.height, info.codec_name.c_str(),
+                    raw_view_mode_ == 1 ? "V-Log" : "LUT", raw_desqueeze_ ? " 1.6x" : "", info.fps_measured, zoom_s);
       ImGui::PushFont(fonts().mono, size::Small);
       float mx = tx + nw + 14 * sc;
       if (text_right - mx > 60 * sc) {
@@ -1581,8 +1581,10 @@ void App::tab_raw() {
       raw_trim_out_ = max_idx;
     } else if (ImGui::IsKeyPressed(ImGuiKey_F, false)) {
       raw_fullscreen_ = !raw_fullscreen_;
+    } else if (ImGui::IsKeyPressed(ImGuiKey_D, false)) {
+      raw_desqueeze_ = !raw_desqueeze_;
     } else if (ImGui::IsKeyPressed(ImGuiKey_L, false)) {
-      raw_view_mode_ = (raw_view_mode_ + 1) % 3;
+      raw_view_mode_ = (raw_view_mode_ + 1) % 2;
       raw_look_dirty_ = true;
     } else if (ImGui::IsKeyPressed(ImGuiKey_M, false)) {
       raw_audio_muted_ = !raw_audio_muted_;
@@ -1781,7 +1783,7 @@ void App::tab_raw() {
     // On a phone it stays compact so the panels below are in reach.
     if (raw_gl_tex_ != 0 && raw_gl_w_ > 0 && raw_gl_h_ > 0) {
       float avail_w = ImGui::GetContentRegionAvail().x;
-      float aspect = static_cast<float>(raw_gl_h_) / static_cast<float>(raw_gl_w_);
+      float aspect = float(raw_gl_h_) / (float(raw_gl_w_) * (raw_desqueeze_ ? 1.6f : 1.f));
       float img_w = avail_w;
       float img_h = img_w * aspect;
       float max_h = 490 * sc;
@@ -2027,12 +2029,13 @@ void App::tab_raw() {
                                     132 * sc, 212 * sc);
     auto view_ctl = [&] {
       StripCell view_cells[3] = {
-          {"LUT",   view_w * .26f, raw_view_mode_ == 0, false, "Rec.709 filmic preview LUT (L)"},
-          {"V-Log", view_w * .34f, raw_view_mode_ == 1, false, "Flat Panasonic V-Log view (L)"},
-          {"LogC3", view_w * .40f, raw_view_mode_ == 2, false, "LogC3 / AWG3 EI 800 preview only (L)"},
+          {"LUT",   view_w * .28f, raw_view_mode_ == 0, false, "Rec.709 filmic preview LUT (L)"},
+          {"V-Log", view_w * .37f, raw_view_mode_ == 1, false, "Flat Panasonic V-Log view (L)"},
+          {"1.6x", view_w * .35f, raw_desqueeze_, false, "Anamorphic de-squeeze, preview only (D)"},
       };
       int vm = draw_control_strip("##view_mode", view_cells, 3, ctrl_h, sc);
-      if (vm >= 0 && vm < 3 && raw_view_mode_ != vm) {
+      if (vm == 2) raw_desqueeze_ = !raw_desqueeze_;
+      if (vm >= 0 && vm < 2 && raw_view_mode_ != vm) {
         raw_view_mode_ = vm;
         raw_look_dirty_ = true;
       }

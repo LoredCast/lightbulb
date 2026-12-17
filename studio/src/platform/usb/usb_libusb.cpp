@@ -183,9 +183,12 @@ Result<std::unique_ptr<UsbPipe>> open_s5_usb() {
   ssize_t n = libusb_get_device_list(*ctx, &list);
   if (n < 0) return err("Could not list USB devices: " + usb_err(int(n)));
   libusb_device* found = nullptr;
+  bool normal_usb = false;
   for (ssize_t i = 0; i < n; ++i) {
     libusb_device_descriptor d{};
-    if (libusb_get_device_descriptor(list[i], &d) == 0 && d.idVendor == s5::VID && d.idProduct == s5::PID) {
+    if (libusb_get_device_descriptor(list[i], &d) != 0 || d.idVendor != s5::VID) continue;
+    if (d.idProduct == 0x2372) normal_usb = true;
+    if (d.idProduct == s5::PID) {
       found = list[i];
       break;
     }
@@ -193,6 +196,9 @@ Result<std::unique_ptr<UsbPipe>> open_s5_usb() {
   libusb_device_handle* h = nullptr;
   int rc = found ? libusb_open(found, &h) : LIBUSB_ERROR_NOT_FOUND;
   libusb_free_device_list(list, 1);
+  if (!found && normal_usb)
+    return err("The camera is in normal USB mode (04DA:2372). Switch it off, hold Playback and AF-ON, "
+               "then switch it on. Service mode shows a translucent message. Use 04DA:2370 for WinUSB on Windows.");
   if (!found)
     return err("Camera not found (04DA:2370). Connect it by USB and start it in service mode.");
   if (rc != 0) {

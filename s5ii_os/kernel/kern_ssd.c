@@ -513,7 +513,19 @@ int kern_ssd_wait(size_t *written)
             deferred_plane = false;
         }
 #endif
-        while (kern_ssd_busy()) kern_sleep_ms(1);
+        /* A timeout here cannot safely return the active DMA buffer to the
+         * encoder. Record the stalled job once while the transport retries. */
+        uint32_t wait_start = kern_time_ms();
+        bool reported = false;
+        while (kern_ssd_busy()) {
+            if (!reported && kern_time_ms() - wait_start >= 2000U) {
+                lantern_log_printf("SSD: writer stalled req=%u ack=%u bytes=%u\n",
+                                   (unsigned)g_rtos_job_req, (unsigned)g_rtos_job_ack,
+                                   (unsigned)g_rtos_job_bytes);
+                reported = true;
+            }
+            kern_sleep_ms(1);
+        }
         g_rtos_pending = false;
         if (written) *written = g_rtos_last_written;
         return g_rtos_last_rc;
@@ -550,6 +562,7 @@ int kern_ssd_open(uint32_t clip)
 {
     if (kern_ssd_rtos_mounted()) {
         if (g_rtos_opened || clip > 999U) return -22;
+        kern_msc_trace_reset();
         kern_msc_timing_reset();
         memset(&plane_timing, 0, sizeof(plane_timing));
         int rc = kern_exfat_open_clip(clip);

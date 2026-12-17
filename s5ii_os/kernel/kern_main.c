@@ -511,7 +511,8 @@ void kern_os_set_visible(bool visible)
         kern_disp_clear_port2_transparent();
         kern_input_set_suppress(false);
         (void)kern_broker_disp_restore_gr1();
-        kern_disp_ready_start();
+        if (!(g_settings.background_diag & LBG_NO_DOT)) kern_disp_ready_start();
+        else lantern_log_printf("DISP: background dot disabled\n");
         lantern_log_printf("OS: HIDDEN -> Camera Passthrough (toggle=%s)\n",
                            kern_toggle_hotkey_label(g_settings.toggle_hotkey));
     } else {
@@ -545,7 +546,8 @@ void kern_os_set_visible(bool visible)
 }
 
 #define CFG_BUF_BYTES 8192U /* 20 settings + 64 patches of up to 32 characters fit twice */
-static char g_cfg_buf[CFG_BUF_BYTES];
+static char g_cfg_buf[CFG_BUF_BYTES] __attribute__((aligned(64)));
+static char g_cfg_verify[CFG_BUF_BYTES] __attribute__((aligned(64)));
 
 int kern_settings_save_sd(void)
 {
@@ -581,7 +583,8 @@ int kern_settings_save_sd(void)
         "raw_iso_camera=%u\n"
         "rec_bank=%u\n"
         "rec_mask=%u\n"
-        "stable_display=%u\n",
+        "stable_display=%u\n"
+        "background_diag=%u\n",
         (unsigned)g_settings.audio_enabled,
         (unsigned)g_settings.speaker_vol,
         (unsigned)g_settings.hide_gr1,
@@ -611,7 +614,7 @@ int kern_settings_save_sd(void)
         (unsigned)g_settings.raw_iso_camera,
         (unsigned)g_settings.rec_bank,
         (unsigned)g_settings.rec_mask,
-        (unsigned)g_settings.stable_display);
+        (unsigned)g_settings.stable_display, (unsigned)g_settings.background_diag);
     if (n <= 0 || (size_t)n >= CFG_BUF_BYTES) return -1;
 
     /* Dynamically persist every registered built-in & SD-loaded patch choice */
@@ -621,13 +624,34 @@ int kern_settings_save_sd(void)
         if (!pt || !pt->id[0]) continue;
         int add = snprintf(buf + n, CFG_BUF_BYTES - (size_t)n,
                            "patch.%s=%u\n", pt->id, (unsigned)pt->cur_choice);
-        if (add > 0 && (size_t)(n + add) < CFG_BUF_BYTES) n += add;
+        if (add <= 0 || (size_t)add >= CFG_BUF_BYTES - (size_t)n) return -28;
+        n += add;
     }
 
+    /* The camera cannot create folders. On a card without DATA, save to
+     * the root, which kern_settings_load_sd reads when DATA has no file.
+     * Never write the root copy while a DATA copy exists: it would be
+     * shadowed at the next boot. */
     char actual[128];
-    int rc = kern_broker_file_write(LANTERN_CFG_SD_PATH, buf, (size_t)n, actual, sizeof(actual));
+    const char *path = LANTERN_CFG_SD_PATH;
+    int rc = kern_broker_file_write(path, buf, (size_t)n, actual, sizeof(actual));
+    if (rc) {
+        size_t probe = 0;
+        if (kern_broker_file_read(LANTERN_CFG_SD_PATH, g_cfg_verify, sizeof(g_cfg_verify), &probe) != 0) {
+            path = LANTERN_CFG_ROOT_PATH;
+            lantern_log_printf("CFG: no DATA folder, saving to the card root\n");
+            rc = kern_broker_file_write(path, buf, (size_t)n, actual, sizeof(actual));
+        }
+    }
+    if (!rc) {
+        size_t got = 0;
+        rc = kern_broker_file_read(path, g_cfg_verify, sizeof(g_cfg_verify), &got);
+        if (!rc && (got != (size_t)n || memcmp(buf, g_cfg_verify, got))) rc = -5;
+        if (rc) lantern_log_printf("CFG: readback failed rc=%d bytes=%u expected=%u\n",
+                                   rc, (unsigned)got, (unsigned)n);
+    }
     lantern_log_printf("CFG: save '%s' rc=%d (%d B, patches=%u)\n",
-                       LANTERN_CFG_SD_PATH, rc, n, (unsigned)np);
+                       path, rc, n, (unsigned)np);
     return rc;
 }
 
@@ -645,17 +669,26 @@ int kern_settings_load_sd(void)
 {
     char *buf = g_cfg_buf;
     size_t got = 0;
-    int rc = kern_broker_file_read(LANTERN_CFG_SD_PATH, buf, CFG_BUF_BYTES - 1U, &got);
-    if (rc != 0 || got == 0U)
+    const char *path = LANTERN_CFG_SD_PATH;
+    int rc = kern_broker_file_read(path, buf, CFG_BUF_BYTES - 1U, &got);
+    if (rc != 0) {
+        /* Cards without a DATA folder keep the file in the root. */
+        path = LANTERN_CFG_ROOT_PATH;
+        got = 0;
+        rc = kern_broker_file_read(path, buf, CFG_BUF_BYTES - 1U, &got);
+    }
+    if (rc != 0 || !got || got >= CFG_BUF_BYTES - 1U) {
+        lantern_log_printf("CFG: cannot load settings rc=%d bytes=%u\n", rc, (unsigned)got);
         return -1;
+    }
     buf[got] = '\0';
 
     lantern_settings_t s = g_settings;
     uint32_t cfg_ver = 0U;
     /* Defer dynamic patch.<id> applications until after settings apply */
-    static char    dyn_ids[LANTERN_MAX_PATCHES][24];
+    static uint8_t dyn_idx[LANTERN_MAX_PATCHES];
     static uint8_t dyn_vals[LANTERN_MAX_PATCHES];
-    uint32_t dyn_n = 0;
+    uint32_t dyn_n = 0, unknown = 0;
 
     char *p = buf;
     while (*p) {
@@ -669,18 +702,18 @@ int kern_settings_load_sd(void)
         const char *k = line;
         uint32_t v = parse_u32_simple(eq + 1);
         if (strncmp(k, "patch.", 6U) == 0) {
-            if (dyn_n < LANTERN_MAX_PATCHES) {
-                snprintf(dyn_ids[dyn_n], sizeof(dyn_ids[dyn_n]), "%s", k + 6);
-                dyn_vals[dyn_n] = (uint8_t)v;
-                dyn_n++;
+            int idx = kern_patches_find_by_id(k + 6);
+            if (idx < 0 || v > 255U) {
+                ++unknown;
+                continue;
             }
-            if      (strcmp(k + 6, "tdnr_wght") == 0)      s.tdnr_preset              = (uint8_t)v;
-            else if (strcmp(k + 6, "tdnr_alpha") == 0)     s.patch_tdnr_alpha_bypass  = v ? 1U : 0U;
-            else if (strcmp(k + 6, "r2y_ynr") == 0)        s.patch_r2y_ynr_off        = v ? 1U : 0U;
-            else if (strcmp(k + 6, "r2y_edge") == 0)       s.patch_r2y_edge_off       = v ? 1U : 0U;
-            else if (strcmp(k + 6, "r2y_edgenr_cnr") == 0) s.patch_r2y_edgenr_cnr_off = v ? 1U : 0U;
-            else if (strcmp(k + 6, "cnr_otf_c") == 0)      s.patch_cnr_otf_c_off      = v ? 1U : 0U;
-            else if (strcmp(k + 6, "b2r_hpf") == 0)        s.patch_b2r_hpf_off        = v ? 1U : 0U;
+            /* Unknown and duplicate keys must never crowd out later choices. */
+            uint32_t j = 0;
+            while (j < dyn_n && dyn_idx[j] != (uint32_t)idx) ++j;
+            if (j == LANTERN_MAX_PATCHES) return -28;
+            if (j == dyn_n) ++dyn_n;
+            dyn_idx[j] = (uint8_t)idx;
+            dyn_vals[j] = (uint8_t)v;
         }
         else if (strcmp(k, "version") == 0)                  cfg_ver                  = v;
         else if (strcmp(k, "audio_enabled") == 0)            s.audio_enabled            = v ? 1U : 0U;
@@ -725,6 +758,7 @@ int kern_settings_load_sd(void)
         else if (strcmp(k, "wad_keep_cached") == 0)          s.wad_keep_cached          = v ? 1U : 0U;
         else if (strcmp(k, "auto_shutdown_min") == 0)        s.auto_shutdown_min        = (uint8_t)v;
         else if (strcmp(k, "show_experimental") == 0)        s.show_experimental        = v ? 1U : 0U;
+        else if (strcmp(k, "background_diag") == 0) s.background_diag = v <= 3U ? (uint8_t)v : 0U;
         else if (strcmp(k, "stable_display") == 0) {
 #ifndef LANTERN_HOST_TEST
             if (cfg_ver >= 10U) s.stable_display = v ? 1U : 0U;
@@ -733,23 +767,29 @@ int kern_settings_load_sd(void)
 #endif
         }
     }
+    /* Modern patch.* choices override their legacy spellings in either
+     * file order. Apply only the final value, including explicit Stock. */
+    for (uint32_t i = 0; i < dyn_n; ++i) {
+        const char *id = kern_patches_get(dyn_idx[i])->id;
+        uint8_t v = dyn_vals[i];
+        if      (!strcmp(id, "tdnr_wght"))      s.tdnr_preset = v;
+        else if (!strcmp(id, "tdnr_alpha"))     s.patch_tdnr_alpha_bypass = !!v;
+        else if (!strcmp(id, "r2y_ynr"))        s.patch_r2y_ynr_off = !!v;
+        else if (!strcmp(id, "r2y_edge"))       s.patch_r2y_edge_off = !!v;
+        else if (!strcmp(id, "r2y_edgenr_cnr")) s.patch_r2y_edgenr_cnr_off = !!v;
+        else if (!strcmp(id, "cnr_otf_c"))      s.patch_cnr_otf_c_off = !!v;
+        else if (!strcmp(id, "b2r_hpf"))        s.patch_b2r_hpf_off = !!v;
+    }
     uint32_t t0 = kern_time_ms();
     uint32_t problems0 = kern_patches_problem_count();
     int arc = kern_apply_settings(&s);
-    uint32_t unknown = 0;
     for (uint32_t i = 0; i < dyn_n; i++) {
-        int idx = kern_patches_find_by_id(dyn_ids[i]);
-        if (idx < 0) {
-            lantern_log_printf("CFG: patch.%s is not in this version; ignored\n", dyn_ids[i]);
-            unknown++;
-            continue;
-        }
-        if (dyn_vals[i] == 0U && kern_patches_get((uint32_t)idx)->cur_choice == 0U) continue;
-        (void)kern_patches_set_choice((uint32_t)idx, dyn_vals[i]);
+        if (kern_patches_get(dyn_idx[i])->cur_choice == dyn_vals[i]) continue;
+        (void)kern_patches_set_choice(dyn_idx[i], dyn_vals[i]);
     }
     uint32_t problems = kern_patches_problem_count() - problems0;
     lantern_log_printf("CFG: loaded '%s' (%u B, dyn_patches=%u, unknown=%u, problems=%u) in %u ms\n",
-                       LANTERN_CFG_SD_PATH, (unsigned)got, (unsigned)dyn_n, (unsigned)unknown,
+                       path, (unsigned)got, (unsigned)dyn_n, (unsigned)unknown,
                        (unsigned)problems, (unsigned)(kern_time_ms() - t0));
     if (problems != 0U)
         lantern_log_printf("CFG: last patch problem: %s\n", kern_patches_last_note());
@@ -780,6 +820,7 @@ int kern_apply_settings(const lantern_settings_t *next)
         if (!s5r2 || (a && !auto_ok)) s.raw_codec = 0x80U | S5RV_CODEC_S5R2_LL12;
     }
     if (s.raw_crop >= S5RV_CROP_COUNT) s.raw_crop = S5RV_CROP_FULL;
+    if (s.background_diag > 3U) s.background_diag = 0;
     if (s.raw_tap >= S5RV_TAP_COUNT) s.raw_tap = S5RV_TAP_SRO0_BIN;
     if (s.raw_mode >= S5RV_REC_COUNT) s.raw_mode = S5RV_REC_STREAM;
     s.raw_hud &= LRAW_HUD_DEFAULT;
@@ -1009,10 +1050,6 @@ static void build_module_svc_table(lantern_svc_table_t *t, uint32_t mask, uint32
         t->job_find  = kern_inst_job_find;
     }
     if (mask & LANTERN_SVC_SETTINGS) {
-        t->logc_style       = kern_inst_logc_style;
-        t->logc_menu        = kern_inst_logc_menu;
-        t->logc_patch       = kern_inst_logc_patch;
-        t->logc_internal    = kern_inst_logc_internal_set;
         t->capture_raw_tap_1x1_1frame = kern_inst_raw_tap_1x1_1frame;
         t->settings_apply   = kern_apply_settings;
         t->get_isp_status   = kern_get_isp_status;
@@ -1549,7 +1586,8 @@ void kern_log_flush_sd(bool force)
 bool kern_step_once(void)
 {
     g_heartbeat++;
-    kern_log_flush_sd(false);
+    if (g_os_visible || !(g_settings.background_diag & LBG_DEFER_LOG))
+        kern_log_flush_sd(false);
     kern_input_poll_hw();
     poll_usb_rig_cmd();
 
@@ -1581,7 +1619,6 @@ bool kern_step_once(void)
     }
 
     if (kern_movie_active()) kern_movie_tick();
-    if (!(g_heartbeat & 15U)) kern_inst_logc_tick();
 
     /* v0.6: Keep active volatile ISP MMIO overrides enforced if pq_drv refreshes */
     if ((g_heartbeat & 0x03U) == 0U && kern_active_patch_count() > 0U) {
@@ -1590,7 +1627,7 @@ bool kern_step_once(void)
 
     if (!g_os_visible) {
         /* Fallback when no LCD commits have arrived. */
-        kern_disp_ready_dot();
+        if (!(g_settings.background_diag & LBG_NO_DOT)) kern_disp_ready_dot();
         update_status_page();
         return !g_shutdown_req;
     }
@@ -1870,8 +1907,6 @@ void lantern_kernel_teardown_common(bool is_bg_task)
     kern_ssd_shutdown();
     lantern_log_printf("EXIT: storage released, restoring camera settings\n");
     kern_log_flush_sd(true);
-    kern_inst_logc_internal_set(false);
-    kern_inst_logc_patch(0);
     kern_broker_file_close_all();
     if (!g_keep_for_rec && !g_settings.tdnr_keep_on_exit) {
         kern_isp_restore_all_stock();

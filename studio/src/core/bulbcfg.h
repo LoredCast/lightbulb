@@ -11,7 +11,7 @@
 
 namespace lb {
 
-constexpr int kBulbCfgVersion = 9;
+constexpr int kBulbCfgVersion = 11;
 
 struct BulbConfig {
   bool exists = false;

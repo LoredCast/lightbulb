@@ -518,16 +518,19 @@ static uint16_t orig_dfs_avinfo(uint64_t fh, void *info_out)
 { (void)fh; (void)info_out; return 0xA401U; /* stock rejects non-table handles! */ }
 #endif
 
-static void dm_process_one(const dmov_req_t *req)
+static void dm_process_one(const dmov_req_t *req, uint32_t tail)
 {
     int rc = 0;
     dm_lock();
+    bool first = dm.av_pos == 0;
     if (!dm.opened || !kern_ssd_rtos_mounted()) {
         rc = -19;
+    } else if (dm.state == DM_ERROR) {
+        rc = -5;
     } else if (req->size > 0U) {
         uintptr_t cur = (uintptr_t)req->buf;
-        if (req->ring_end > req->ring_start && cur >= req->ring_start && cur < req->ring_end &&
-            cur + req->size > req->ring_end) {
+        if (req->ring_start && req->ring_end > req->ring_start && cur >= req->ring_start && cur < req->ring_end &&
+            req->size > req->ring_end - cur) {
             size_t n1 = (size_t)(req->ring_end - cur);
             size_t n2 = req->size - n1;
             rc = kern_exfat_movie_write_at(dm.av_pos, (const void *)cur, n1);
@@ -549,7 +552,13 @@ static void dm_process_one(const dmov_req_t *req)
             snprintf(dm.status, sizeof(dm.status), "Direct SSD write failed (%d)", rc);
         }
     }
+    /* A seek or close waiting on q_tail must never overtake the actual
+     * media write. Retire before calling back so callbacks may re-enter. */
+    __atomic_store_n(&dm.q_tail, tail + 1U, __ATOMIC_RELEASE);
     dm_unlock();
+    if (rc || first)
+        lantern_log_printf("DMOV: AvWrite done slot=%u size=%u rc=%d\n",
+                           (unsigned)tail, (unsigned)req->size, rc);
     if (req->cb) {
         dmov_av_res_t res;
         res.stream_ctx = req->stream_ctx;
@@ -560,20 +569,23 @@ static void dm_process_one(const dmov_req_t *req)
     }
 }
 
-static void dm_drain_queue(void)
+static bool dm_drain_queue(void)
 {
     for (uint32_t spins = 0U; spins < 30000U; ++spins) {
         uint32_t h = __atomic_load_n(&dm.q_head, __ATOMIC_ACQUIRE);
         uint32_t t = __atomic_load_n(&dm.q_tail, __ATOMIC_ACQUIRE);
-        if (h == t) return;
+        if (h == t) return true;
 #ifdef LANTERN_HOST_TEST
         dmov_req_t req = dm.q[t % DMOV_Q_CAP];
-        __atomic_store_n(&dm.q_tail, t + 1U, __ATOMIC_RELEASE);
-        dm_process_one(&req);
+        dm_process_one(&req, t);
 #else
         kern_sleep_ms(1);
 #endif
     }
+    lantern_log_printf("DMOV: drain timeout head=%u tail=%u\n",
+                       (unsigned)__atomic_load_n(&dm.q_head, __ATOMIC_ACQUIRE),
+                       (unsigned)__atomic_load_n(&dm.q_tail, __ATOMIC_ACQUIRE));
+    return false;
 }
 
 #ifdef LANTERN_HOST_TEST
@@ -616,8 +628,7 @@ static void dm_worker_entry(int32_t stacd, void *exinf)
         uint32_t t = __atomic_load_n(&dm.q_tail, __ATOMIC_ACQUIRE);
         if (t != h) {
             dmov_req_t req = dm.q[t % DMOV_Q_CAP];
-            __atomic_store_n(&dm.q_tail, t + 1U, __ATOMIC_RELEASE);
-            dm_process_one(&req);
+            dm_process_one(&req, t);
             continue;
         }
         if (__atomic_load_n(&dm.worker_stop, __ATOMIC_ACQUIRE)) break;
@@ -749,6 +760,7 @@ uint16_t kern_movie_hook_dfs_avstart(uint64_t fh, void *ring_info, uint32_t swap
 
 static uint16_t dm_enqueue_avwrite(void (*cb)(void *), void *stream_ctx, const void *cur_buf, uint32_t size)
 {
+    if (size && !cur_buf) return 0xA401U;
     /* Wait if the 16-slot async ring is momentarily full. */
     for (uint32_t wait = 0U; wait < 5000U; ++wait) {
         uint32_t h = __atomic_load_n(&dm.q_head, __ATOMIC_ACQUIRE);
@@ -758,6 +770,15 @@ static uint16_t dm_enqueue_avwrite(void (*cb)(void *), void *stream_ctx, const v
             slot->buf        = (const uint8_t *)cur_buf;
             slot->ring_start = stream_ctx ? *(const uint64_t *)((const uint8_t *)stream_ctx + 0x18U) : 0ULL;
             slot->ring_end   = stream_ctx ? *(const uint64_t *)((const uint8_t *)stream_ctx + 0x20U) : 0ULL;
+            /* A single callback owns at most one revolution. Refuse an
+             * impossible extent before touching memory past the second span. */
+            uintptr_t cur = (uintptr_t)cur_buf;
+            if (slot->ring_start && cur >= slot->ring_start && cur < slot->ring_end &&
+                size > slot->ring_end - slot->ring_start) {
+                lantern_log_printf("DMOV: invalid AvWrite size=%u ring=%lu\n",
+                    (unsigned)size, (unsigned long)(slot->ring_end - slot->ring_start));
+                return 0xA401U;
+            }
             slot->size       = size;
             slot->cb         = cb;
             slot->stream_ctx = stream_ctx;
@@ -813,20 +834,21 @@ uint16_t kern_movie_hook_dfs_avseek(uint64_t fh, int64_t offset, uint16_t whence
 {
     if (fh != DIRECT_FH_AV && fh != DIRECT_FH_WR && fh != DIRECT_FH_RD)
         return orig_dfs_avseek(fh, offset, whence, flag, opt);
-    dm_drain_queue();
+    if (!dm_drain_queue()) return 0xA401U;
     return kern_movie_hook_dfs_seek(fh, offset, whence, flag, opt);
 }
 
 uint16_t kern_movie_hook_dfs_avclose(uint64_t fh, void *opt)
 {
     if (fh != DIRECT_FH_AV) return orig_dfs_avclose(fh, opt);
-    dm_drain_queue();
+    if (!dm_drain_queue()) return 0xA401U;
     dm_lock();
+    bool failed = dm.state == DM_ERROR;
     if (dm.state == DM_STREAMING) dm.state = DM_AV_CLOSED;
     lantern_log_printf("DMOV: AvClose (av_calls=%u bytes=%llu)\n",
                        (unsigned)dm.av_calls, (unsigned long long)dm.written_bytes);
     dm_unlock();
-    return 0U;
+    return failed ? 0xA401U : 0U;
 }
 
 uint16_t kern_movie_hook_dfs_avinfo(uint64_t fh, void *info_out)
@@ -891,7 +913,7 @@ uint16_t kern_movie_hook_dfs_close(uint64_t fh, void *opt)
 {
     if (fh == DIRECT_FH_RD) return 0U;
     if (fh == DIRECT_FH_WR) {
-        dm_drain_queue();
+        if (!dm_drain_queue()) return 0xA401U;
         dm_lock();
         int rc = dm_try_commit_locked();
         if (rc == -11) {
@@ -992,7 +1014,7 @@ uint16_t kern_movie_hook_dfs_rename(uint64_t vol, const char *old_path, const ch
 {
     if (dm.armed && path_might_be_dcim(old_path) && new_path &&
         (path_eq_ci(old_path, dm.path_open) || path_eq_ci(old_path, dm.path_final))) {
-        dm_drain_queue();
+        if (!dm_drain_queue()) return 0xA401U;
         dm_lock();
         if (dm.state != DM_OFF && dm.state != DM_ARMED &&
             (path_eq_ci(old_path, dm.path_open) || path_eq_ci(old_path, dm.path_final))) {
@@ -1157,7 +1179,7 @@ uint16_t kern_movie_hook_dfs_combine(uint64_t vol, const char *path1, const char
     if (dm.armed && dm.opened && path1 && path2 &&
         (path_eq_ci(path1, dm.path_open) || path_eq_ci(path1, dm.path_final) ||
          path_eq_ci(path2, dm.path_open) || path_eq_ci(path2, dm.path_final))) {
-        dm_drain_queue();
+        if (!dm_drain_queue()) return 0xA401U;
         dm_lock();
         bool m1 = dm.opened && (path_eq_ci(path1, dm.path_open) || path_eq_ci(path1, dm.path_final));
         bool m2 = dm.opened && (path_eq_ci(path2, dm.path_open) || path_eq_ci(path2, dm.path_final));
@@ -1236,7 +1258,7 @@ uint16_t kern_movie_hook_dfs_delete(uint64_t vol, const char *path, uint8_t f0, 
 {
     if (dm.armed && dm.opened && path_might_be_dcim(path) &&
         (path_eq_ci(path, dm.path_open) || path_eq_ci(path, dm.path_final))) {
-        dm_drain_queue();
+        if (!dm_drain_queue()) return 0xA401U;
         dm_lock();
         if (dm.opened && (path_eq_ci(path, dm.path_open) || path_eq_ci(path, dm.path_final))) {
             lantern_log_printf("DMOV: Delete active %s\n", path);
@@ -1255,7 +1277,7 @@ uint16_t kern_movie_hook_dfs_trunc(uint64_t vol, const char *path, uint64_t new_
 {
     if (dm.armed && path_might_be_dcim(path) &&
         (path_eq_ci(path, dm.path_open) || path_eq_ci(path, dm.path_final))) {
-        dm_drain_queue();
+        if (!dm_drain_queue()) return 0xA401U;
         dm_lock();
         if (dm.state != DM_OFF && dm.state != DM_ARMED &&
             (path_eq_ci(path, dm.path_open) || path_eq_ci(path, dm.path_final))) {

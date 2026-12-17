@@ -126,7 +126,8 @@ class App {
   Clock::time_point raw_last_step_{};
   float raw_exposure_ev_ = 0.0f;
   int raw_wb_preset_ = 0;      // 0=Daylight, 1=Tungsten, 2=Auto
-  int raw_view_mode_ = 0;      // 0=LUT (Rec.709), 1=V-Log, 2=LogC3
+  bool raw_desqueeze_ = false;  // 1.6x preview only
+  int raw_view_mode_ = 0;      // 0=LUT (Rec.709), 1=V-Log
   bool raw_look_dirty_ = false;
   std::string raw_last_seen_newest_;  // auto-select newly recorded clip on card rescan
   bool raw_export_audio_ = true;      // write <STEM>.wav next to the DNGs
@@ -169,7 +170,6 @@ class App {
   bool user_scan_ = false;  // a scan the user asked for (Rescan) is running; background scans don't count
   Clock::time_point last_scan_{};
   std::optional<DeployReport> last_deploy_;
-  std::string logc3_saved_on_;
   std::string ejected_label_;
 
   // Camera

@@ -60,7 +60,7 @@ static struct {
     int             write_error;
     bool            frame_open;
     uint64_t        frame_hdr_off;
-    uint64_t        plane_end;       /* Last acknowledged whole SEN frame. */
+    uint64_t        frame_end;       /* Last acknowledged whole RAW frame. */
     uint64_t        published;
     uint32_t        publish_ms;
 } g_ef;
@@ -81,8 +81,9 @@ static struct {
  * misaligned header into device-mapped xHCI memory. This cached workspace
  * has exclusive cache lines and uses the bulk driver's DMA maintenance. */
 static uint8_t meta[65536] __attribute__((aligned(64)));
-static int publish_clip(void);
+static int publish_clip(uint64_t bytes);
 static int checkpoint(void);
+static int publish_prefix(uint64_t bytes);
 
 static inline uint16_t rd_le16(const uint8_t *p)
 {
@@ -145,25 +146,39 @@ static int read_fat_next(uint32_t cl, uint32_t *next_out)
     return 0;
 }
 
-static int write_fat_entry(uint32_t cl, uint32_t val)
+/* Read-modify-write each extent in sector batches. The first and last
+ * sectors may also contain entries owned by other files or earlier runs. */
+static int write_fat_chain(void)
 {
-    uint32_t max_cl = g_ef.info.cluster_count + 1U;
-    if (cl < 2U || cl > max_cl) return -22;
-    uint32_t ents_per_sec = g_ef.bps / 4U;
-    uint64_t sec_idx = (uint64_t)cl / ents_per_sec;
-    uint32_t off     = (cl % ents_per_sec) * 4U;
-    if (sec_idx >= g_ef.info.fat_sectors) return -22;
-
-    uint8_t *buf = meta;
-    uint8_t nfats = g_ef.info.num_fats ? g_ef.info.num_fats : 1U;
-    if (nfats > 2U) nfats = 2U;
-    for (uint8_t f = 0U; f < nfats; f++) {
-        uint64_t lba = g_ef.info.fat_lba + (uint64_t)f * g_ef.info.fat_sectors + sec_idx;
-        int rc = kern_msc_read(lba, 1U, buf);
-        if (rc != 0) return rc;
-        wr_le32(buf + off, val);
-        rc = kern_msc_write(lba, 1U, buf);
-        if (rc != 0) return rc;
+    uint32_t per = g_ef.bps / 4U;
+    uint32_t copies = g_ef.info.num_fats;
+    if (!per || !copies || copies > 2U) return -22;
+    for (uint32_t e = 0; e < g_ef.nextents; ++e) {
+        uint32_t cl = g_ef.ext[e].start, count = g_ef.ext[e].count;
+        if (cl < 2U || !count || (uint64_t)cl + count > (uint64_t)g_ef.info.cluster_count + 2U)
+            return -22;
+    }
+    for (uint32_t f = 0; f < copies; ++f) {
+        uint64_t base = g_ef.info.fat_lba + (uint64_t)f * g_ef.info.fat_sectors;
+        for (uint32_t e = 0; e < g_ef.nextents; ++e) {
+            uint32_t cl = g_ef.ext[e].start, left = g_ef.ext[e].count;
+            uint32_t link = e + 1U < g_ef.nextents ? g_ef.ext[e + 1U].start : 0xFFFFFFFFU;
+            while (left) {
+                uint32_t sec = cl / per, first = cl % per;
+                uint32_t take = sizeof(meta) / 4U - first;
+                if (take > left) take = left;
+                uint32_t nsec = (first + take + per - 1U) / per;
+                if ((uint64_t)sec + nsec > g_ef.info.fat_sectors) return -22;
+                int rc = kern_msc_read(base + sec, nsec, meta);
+                if (rc) return rc;
+                for (uint32_t j = 0; j < take; ++j)
+                    wr_le32(meta + (first + j) * 4U, j + 1U < left ? cl + j + 1U : link);
+                rc = kern_msc_write(base + sec, nsec, meta);
+                if (rc) return rc;
+                cl += take;
+                left -= take;
+            }
+        }
     }
     return 0;
 }
@@ -659,8 +674,9 @@ scan_done:
     g_ef.sec_used       = 0U;
     g_ef.frame_open     = false;
     g_ef.frame_hdr_off  = 0ULL;
-    g_ef.plane_end      = 0ULL;
+    g_ef.frame_end      = 0ULL;
     g_ef.published      = 0ULL;
+    g_ef.publish_ms     = kern_time_ms();
     g_ef.write_error    = 0;
     g_ef.clip_open      = true;
     return 0;
@@ -1096,15 +1112,34 @@ int kern_exfat_write(const void *buf, size_t len)
     return rc;
 }
 
+void kern_exfat_fail_raw(int rc)
+{
+    if (g_ef.clip_open && !g_ef.movie && !g_ef.write_error) g_ef.write_error = rc;
+}
+
+/* Called with exclusive ownership of the writer, either inside the
+ * plane job or between sequential submissions. The live cursor may be
+ * several MB into the next frame. Never expose those bytes in the root. */
+int kern_exfat_ack_frame(uint64_t end)
+{
+    if (!g_ef.clip_open || g_ef.movie || g_ef.frame_open || g_ef.write_error ||
+        !end || end <= g_ef.frame_end || end > g_ef.file_size) return -22;
+    g_ef.frame_end = end;
+    if (end > g_ef.flushed_bytes || g_ef.nextents != 1 ||
+        kern_time_ms() - g_ef.publish_ms < 5000U) return 0;
+    int rc = publish_prefix(end);
+    if (rc) g_ef.write_error = rc;
+    return rc;
+}
+
 /* One aligned write per complete frame. Never issue a sub-sector
  * memcpy from the device-mapped alias or publish an incomplete bank. */
 int kern_exfat_write_planes(const void *buf, size_t len)
 {
     if (!g_ef.clip_open || g_ef.movie || g_ef.frame_open || g_ef.sec_used ||
-        g_ef.file_size != g_ef.plane_end || !len || (len & 4095U)) return -22;
+        g_ef.file_size != g_ef.frame_end || !len || (len & 4095U)) return -22;
     int rc = kern_exfat_write(buf, len);
-    if (!rc) g_ef.plane_end = g_ef.file_size;
-    return rc;
+    return rc ? rc : kern_exfat_ack_frame(g_ef.file_size);
 }
 
 int kern_exfat_frame_begin(void)
@@ -1156,6 +1191,7 @@ int kern_exfat_frame_end(const void *hdr32)
     }
 
     g_ef.frame_open = false;
+    g_ef.frame_end = g_ef.file_size;
     /* Expose the first complete wide frame before stop, then refresh
      * every 5 s to minimize SYNCHRONIZE CACHE overhead on USB 2.0 HS. */
     if (g_ef.nextents == 1 && (!g_ef.published || kern_time_ms() - g_ef.publish_ms >= 5000U))
@@ -1218,11 +1254,13 @@ int kern_exfat_close_clip(void)
         g_ef.sec_used = g_ef.file_size > g_ef.flushed_bytes ?
             (uint32_t)(g_ef.file_size - g_ef.flushed_bytes) : 0;
     }
-    if (g_ef.write_error && !partial && !g_ef.published) {
-        /* Native planes have an aligned complete-frame boundary. Other
-         * sequential streams still discard a failed uncommitted clip. */
-        g_ef.file_size = g_ef.plane_end;
-        g_ef.sec_used = 0;
+    if (g_ef.write_error && !partial) {
+        /* A later slot may contain half a frame even after a checkpoint.
+         * Trim to the most recent acknowledged boundary before returning
+         * unused clusters. Movies and benchmarks have no RAW boundary. */
+        g_ef.file_size = g_ef.frame_end;
+        g_ef.sec_used = g_ef.file_size > g_ef.flushed_bytes ?
+            (uint32_t)(g_ef.file_size - g_ef.flushed_bytes) : 0U;
     }
     /* 1. Flush any partial tail sector */
     if (g_ef.sec_used > 0U) {
@@ -1242,23 +1280,11 @@ int kern_exfat_close_clip(void)
     /* 2. Return any unused pre-allocated trailing clusters to the Allocation Bitmap */
     if (!rc) rc = release_unused_tail_clusters();
 
-    /* 3. If fragmented (> 1 extent), commit the FAT chain across all FAT copies */
-    bool contiguous = (g_ef.nextents <= 1U);
-    if (rc == 0 && !contiguous) {
-        for (uint32_t e = 0U; e < g_ef.nextents && rc == 0; e++) {
-            for (uint32_t k = 0U; k < g_ef.ext[e].count && rc == 0; k++) {
-                uint32_t cl = g_ef.ext[e].start + k;
-                uint32_t next_cl = 0xFFFFFFFFU;
-                if (k + 1U < g_ef.ext[e].count) next_cl = cl + 1U;
-                else if (e + 1U < g_ef.nextents) next_cl = g_ef.ext[e + 1U].start;
-                rc = write_fat_entry(cl, next_cl);
-            }
-        }
-    }
+    if (!rc && g_ef.nextents > 1U) rc = write_fat_chain();
 
     /* A failed first transfer has no complete bytes. Return reservations,
      * sync the bitmap and leave the directory unchanged. */
-    if (!rc) rc = g_ef.file_size ? publish_clip() : kern_msc_sync_cache();
+    if (!rc) rc = g_ef.file_size ? publish_clip(g_ef.file_size) : kern_msc_sync_cache();
     if (!rc) rc = g_ef.write_error;
     if (rc == 0 && partial) rc = -5;
     if (rc == 0 && g_ef.movie && g_ef.file_size > 0ULL && g_ef.nextents <= EXFAT_MAX_EXTENTS) {
@@ -1275,7 +1301,7 @@ int kern_exfat_close_clip(void)
     return rc;
 }
 
-static int publish_clip(void)
+static int publish_clip(uint64_t bytes)
 {
     int rc = kern_msc_sync_cache();
     bool contiguous = g_ef.nextents <= 1;
@@ -1284,7 +1310,7 @@ static int publish_clip(void)
         uint8_t es[96];
         memset(es, 0, sizeof(es));
         size_t flen = strlen(g_ef.clip_name);
-        uint32_t first_cl = (g_ef.nextents > 0U && g_ef.file_size > 0ULL) ? g_ef.ext[0].start : 0U;
+        uint32_t first_cl = (g_ef.nextents > 0U && bytes > 0ULL) ? g_ef.ext[0].start : 0U;
 
         /* Entry 0: 0x85 File Directory Entry */
         es[0] = 0x85U;
@@ -1302,9 +1328,9 @@ static int publish_clip(void)
         e1[1] = (first_cl != 0U && contiguous) ? 0x03U : 0x01U; /* AllocationPossible | NoFatChain */
         e1[3] = (uint8_t)flen;
         wr_le16(e1 + 4, exfat_name_hash(g_ef.clip_name, flen));
-        wr_le64(e1 + 8,  g_ef.file_size); /* ValidDataLength */
+        wr_le64(e1 + 8,  bytes); /* ValidDataLength */
         wr_le32(e1 + 20, first_cl);       /* FirstCluster */
-        wr_le64(e1 + 24, g_ef.file_size); /* DataLength */
+        wr_le64(e1 + 24, bytes); /* DataLength */
 
         /* Entry 2: 0xC1 File Name (UTF-16LE) */
         uint8_t *e2 = es + 64;
@@ -1347,9 +1373,14 @@ static int checkpoint(void)
         rc = kern_msc_write(cluster_to_lba(g_ef.cur_cl) + g_ef.cur_sec_in_cl, 1, g_ef.sec_buf);
         if (rc) return rc;
     }
-    int rc = publish_clip();
+    return publish_prefix(g_ef.file_size);
+}
+
+static int publish_prefix(uint64_t bytes)
+{
+    int rc = publish_clip(bytes);
     if (!rc) {
-        g_ef.published = g_ef.file_size;
+        g_ef.published = bytes;
         g_ef.publish_ms = kern_time_ms();
     }
     return rc;

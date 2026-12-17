@@ -513,7 +513,9 @@ static int osal_do_file_write(const char *path, const void *src, size_t bytes,
     uint64_t fh = 0;
     const char *used_path = path;
     uint16_t rc = dfs_open(vol_a, &fh, used_path, 1, 3, NULL);
-    if (rc != 0) {
+    /* Boot reads configuration from DATA only. A successful root fallback
+     * would silently leave a different set of patches active next boot. */
+    if (rc != 0 && strcmp(path, LANTERN_CFG_SD_PATH) != 0) {
         const char *slash = strrchr(path, '\\');
         if (slash && slash != path) {
             used_path = slash;

@@ -293,10 +293,9 @@ lb_fast_copy_w4_a64:
     .size lb_fast_copy_w4_a64, . - lb_fast_copy_w4_a64
 
 /*
- * Non-temporal pure-integer copy (STNP) for cold-DDR staging ring writes (HW12P).
- * Eliminates Read-For-Ownership cache traffic and L2 eviction on Cortex-A53.
- * Aligns dst to 8 B, then runs 64 B LDP/STNP bursts even when src is 2/4/6 mod 8
- * (the exact SEN dual-pipe left/right seam alignments!) using 1-cycle EXTR shifts.
+ * Aligned pure-integer copy (STP) for cold-DDR staging ring writes (HW12P).
+ * Aligns dst to 8 B, then runs 64 B LDP/STP bursts for every source byte alignment
+ * using EXTR shifts, including odd offsets from packed 12-bit crops.
  * Strictly aligned loads & stores, zero FP/NEON, zero LSE, x0..x13 only.
  * void lb_fast_copy_nt_a64(void *dst, const void *src, size_t nbytes);
  */
@@ -383,7 +382,19 @@ lb_fast_copy_nt_a64:
     b.eq    .Lnt_shift16
     cmp     x3, #6
     b.eq    .Lnt_shift48
-    b       .Lnt_b1_tail
+    cmp     x3, #1
+    b.eq    .Lnt_shift8
+    cmp     x3, #3
+    b.eq    .Lnt_shift24
+    cmp     x3, #5
+    b.eq    .Lnt_shift40
+    NT_COPY_EXTR 56
+.Lnt_shift8:
+    NT_COPY_EXTR 8
+.Lnt_shift24:
+    NT_COPY_EXTR 24
+.Lnt_shift40:
+    NT_COPY_EXTR 40
 
 .Lnt_shift16:
     NT_COPY_EXTR 16

@@ -186,7 +186,11 @@ typedef struct {
     uint32_t rec_mask;                /* one bit; 0x800 in bank 0 until learned */
     uint8_t  stable_display;          /* 1 = Lightbulb on display plane 0x15 (kern_disp_plane.c) */
     uint8_t  raw_tap;                 /* s5rv_tap_t: 0=BINNED (SRO0), 1=1x1 FULL (SEN) */
+    uint8_t  background_diag;         /* bit 0 skips ready dot, bit 1 defers periodic SD logging */
 } lantern_settings_t;
+
+#define LBG_NO_DOT 1U
+#define LBG_DEFER_LOG 2U
 
 #define LRAW_ISO_CAMERA 0xFFU         /* lantern_raw_rec_cfg_t.iso_model: read the camera's ISO */
 
@@ -697,21 +701,6 @@ typedef struct {
     uint8_t     _pad[3];
 } lantern_health_t;
 
-/* Stock My Photo Style registration in the currently selected settings bank.
- * A match describes the saved routing only. It cannot certify LUT contents. */
-typedef struct {
-    uint16_t matching, needs_base, stacked;  /* bit 0 = My Photo Style 1 */
-    uint8_t imported, selected;             /* selected = 1..10, or 0 */
-} lantern_logc_style_t;
-
-typedef struct {
-    lantern_logc_style_t saved;
-    uint16_t full, eligible; /* single matching layer at 100%, patchable slot */
-    uint8_t patched, alternate, loaded;
-    uint8_t internal_on, meta_on, vlog_active, isp_loaded;
-    uint32_t isp_hits;       /* number of matching stock LUT cache loads */
-} lantern_logc_menu_t;
-
 typedef struct lantern_svc_table {
     uint16_t abi_major;      /* A1: LANTERN_SVC_ABI_MAJOR (0) */
     uint16_t abi_minor;      /* A1: LANTERN_SVC_ABI_MINOR (4) */
@@ -818,13 +807,8 @@ typedef struct lantern_svc_table {
     void     (*disp_plane_status)(lantern_disp_plane_status_t *out);
     int      (*disp_plane_variant)(int v);   /* v < 0 reads it */
 
-    /* LANTERN_SVC_SETTINGS, ABI 0.12. Read-only stock Photo Style check. */
-    bool     (*logc_style)(lantern_logc_style_t *out);
-    /* ABI 0.13. Slot 1..10 enables a session label. Zero restores it. */
-    bool     (*logc_menu)(lantern_logc_menu_t *out);
-    bool     (*logc_patch)(unsigned slot);
-    /* ABI 0.14. Session-only replacement of stock Sample LUT3. */
-    bool     (*logc_internal)(bool enable);
+    /* Preserve service offsets after retiring the four Photo Style callbacks. */
+    void     (*reserved_photo_style[4])(void);
     /* ABI 0.14. Sequential SEN pair diagnostic -> SENPAIRS.TXT and SENxx.BIN */
     int      (*capture_raw_tap_1x1_1frame)(lantern_raw_tap_result_t *out);
     /* LANTERN_SVC_DISP: Studio proportional bitmap typography & pixel icons */

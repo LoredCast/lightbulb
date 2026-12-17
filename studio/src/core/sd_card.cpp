@@ -14,9 +14,9 @@
 #include <sys/stat.h>
 #endif
 
+#include "core/bulbcfg.h"
 #include "core/card_io.h"
 #include "core/log.h"
-#include "core/logc3.h"
 #include "core/sha256.h"
 
 namespace lb {
@@ -473,39 +473,6 @@ Status write_file_safely(const fs::path& dst, std::span<const unsigned char> byt
   return replace_with_verified(dst, bytes, sha, backup_name, nullptr, nullptr, nullptr);
 }
 
-Status save_logc3_lut(const fs::path& root) {
-  std::error_code ec;
-  auto* backend = card_backend(root);
-  if (root.empty() || (backend ? !backend->stat(root.generic_string()).dir : !fs::is_directory(root, ec)))
-    return err("Card folder unavailable. Rescan the card.");
-  std::ostringstream cube;
-  cube.imbue(std::locale::classic());
-  cube << "#LUMIXPHOTOSTYLE VLOG\nLUT_3D_SIZE 33\n" << std::fixed << std::setprecision(6);
-  for (int b = 0; b <= 32; ++b)
-    for (int g = 0; g <= 32; ++g)
-      for (int r = 0; r <= 32; ++r) {
-        auto v = logc3::from_vlog({r / 32., g / 32., b / 32.});
-        cube << v[0] << ' ' << v[1] << ' ' << v[2] << '\n';
-      }
-  auto text = cube.str();
-  auto bytes = std::span(reinterpret_cast<const unsigned char*>(text.data()), text.size());
-  const auto path = root / "VLOGC3.cube";
-  const auto sha = Sha256::hex_of(bytes);
-  // A photographer may already have a different file under this name.
-  if (backend ? backend->stat(path.generic_string()).exists : fs::exists(path, ec)) {
-    if (backend) {
-      auto old = backend->read(path.generic_string(), bytes.size() + 1);
-      if (old && Sha256::hex_of(*old) == sha) return {};
-    } else if (verify_on_card(path, sha, bytes.size())) return {};
-    return err("VLOGC3.cube already exists with different contents. Rename it before saving.");
-  }
-  if (ec) return err("Cannot check VLOGC3.cube on this card.");
-  const auto tmp = root / "VLOGC3.NEW";
-  if ((backend ? backend->stat(tmp.generic_string()).exists : fs::exists(tmp, ec)) || ec)
-    return err("Cannot safely create VLOGC3.NEW on this card.");
-  return replace_with_verified(path, bytes, sha, "VLOGC3.BAK", nullptr, nullptr, nullptr);
-}
-
 // Look at names in one DCF directory once per desktop install. Never
 // open camera media or scan DCIM in the card discovery loop. The camera
 // treats this as an editable suggestion and refuses existing files.
@@ -568,6 +535,29 @@ static void suggest_movie_name(const fs::path& root, std::string& confirmed) {
     confirmed = hint.substr(0,21);
 }
 
+// The camera cannot create folders. Without DATA it saves its settings and
+// logs to the card root, so give every installed card a DATA folder. Camera
+// settings already saved in the root are copied in so they stay in effect.
+static std::string ensure_data_folder(const fs::path& sd_root) {
+  std::error_code ec;
+  const fs::path data = sd_root / "DATA";
+  auto* be = card_backend(sd_root);
+  if (be ? be->stat(data.generic_string()).dir : fs::is_directory(data, ec)) return {};
+  auto cfg = read_bulbcfg(sd_root);
+  if (!cfg) return "Could not read the camera settings: " + cfg.error();
+  if (!cfg->exists && !be) {
+    fs::create_directories(data, ec);
+    return ec ? "Could not create the DATA folder: " + ec.message() : "Created the DATA folder for settings and logs.";
+  }
+  // A card backend creates folders only by writing a file into them.
+  std::string text = cfg->exists ? cfg->raw : render_bulbcfg({});
+  std::vector<unsigned char> bytes(text.begin(), text.end());
+  if (auto s = write_file_safely(data / "BULBCFG.TXT", bytes, "BULBCFG.BAK"); !s)
+    return "Could not create the DATA folder: " + s.error();
+  return cfg->exists ? "Created the DATA folder and copied the camera's saved settings into it."
+                     : "Created the DATA folder for settings and logs.";
+}
+
 Result<DeployReport> deploy_bulb(const fs::path& src, const fs::path& sd_root, const Progress& progress) {
   std::error_code ec;
   auto* be = card_backend(sd_root);
@@ -586,6 +576,7 @@ Result<DeployReport> deploy_bulb(const fs::path& src, const fs::path& sd_root, c
   rep.sha256 = sha;
   auto s = replace_with_verified(rep.dst, *bytes, sha, "BULB.BAK", progress, &rep.replaced_existing, &rep.backup);
   if (!s) return err(s.error());
+  rep.data_note = ensure_data_folder(sd_root);
   if (!be) {
     try { suggest_movie_name(sd_root, rep.movie_hint); }
     catch (const fs::filesystem_error&) { /* Optional, can also edit on camera. */ }

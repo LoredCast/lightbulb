@@ -316,6 +316,8 @@ def os_header(cells, modes):
     for m, st in zip(modes, start):
         rows = [len(r) for r in m["rows"]]
         name = m["name"].replace("All-Intra", "All-I").replace(" Mbps", "M").replace("ProRes 422 and 422 HQ", "ProRes 422/HQ").replace("CinemaScope", "Scope")
+        if m["id"] == "alli_fhd_200":
+            name = "All-I FHD 200M (avoid 25/50p)"
         if len(name) > 31:
             name = name.replace(" (12-bit sensor)", ", 12-bit").replace("4K, C4K, 3.3K", "all sizes").replace("Full HD", "FHD")
         assert len(name) <= 31 and len(m["id"]) <= 23, name

@@ -249,7 +249,7 @@ void App::prepare_demo_assets() {
   if (!fs::exists(sd / "DATA" / "CRASH00.TXT", ec))
     std::ofstream(sd / "DATA" / "CRASH00.TXT") << "BG-OSAL demo crash log\nstage1 rc=0x0000 bytes=1572864\n";
   if (!fs::exists(sd / "DATA" / "BULBCFG.TXT", ec))
-    std::ofstream(sd / "DATA" / "BULBCFG.TXT") << "version=9\nkeep_boot_hook=1\npatch.rec_cs6k=1\n";
+    std::ofstream(sd / "DATA" / "BULBCFG.TXT") << "version=" << kBulbCfgVersion << "\nkeep_boot_hook=1\npatch.rec_cs6k=1\n";
   if (std::find(settings_.manual_sd_paths.begin(), settings_.manual_sd_paths.end(), sd.string()) ==
       settings_.manual_sd_paths.end())
     settings_.manual_sd_paths.insert(settings_.manual_sd_paths.begin(), sd.string());
@@ -1439,7 +1439,6 @@ void App::scan_cards(bool quiet) {
               if (cards[i].vol.mount != cards_[i].vol.mount ||
                   cards[i].vol.mount_id != cards_[i].vol.mount_id) { changed = true; break; }
           }
-          if (changed) logc3_saved_on_.clear();
           std::string newly_inserted_cam;
           for (const auto& nc : cards) {
             std::string m = nc.vol.mount.string();
@@ -1645,7 +1644,6 @@ void App::eject() {
     if (!demo) LB_TRY(platform::eject_volume(vol));
     forget_hashes();
     ctx.post([this, label = vol.label] {
-      logc3_saved_on_.clear();
       ejected_label_ = label;
       last_deploy_.reset();
       scan_cards(true);

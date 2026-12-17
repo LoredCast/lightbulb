@@ -241,7 +241,8 @@ int host_hal_file_write(const char *path, const void *src, size_t bytes,
     dfs_to_host_path(path, hp, sizeof(hp));
     const char *used = path;
     FILE *fp = fopen(hp, "wb");
-    if (!fp) {
+    /* Like kern_broker.c: the settings file never falls back to the root. */
+    if (!fp && strcmp(path, LANTERN_CFG_SD_PATH) != 0) {
         const char *slash = strrchr(path, '\\');
         if (slash && slash != path) {
             used = slash;
@@ -538,6 +539,15 @@ static bool copy_bayer_pair(const void *src, unsigned y, unsigned width, uint16_
     return false;
 }
 
+static unsigned dm_callbacks, dm_callback_error;
+static void check_movie_callback(void *arg)
+{
+    struct { void *ctx; uint16_t err, pad; uint32_t wrote; } res;
+    memcpy(&res, arg, sizeof(res));
+    ++dm_callbacks;
+    if (!res.ctx || res.err || res.wrote != 9437184U) ++dm_callback_error;
+}
+
 static void test_movie_mirror(const char *sd_dir, uint8_t *rdir)
 {
     char path[512], tmp[512];
@@ -676,10 +686,6 @@ static void test_movie_mirror(const char *sd_dir, uint8_t *rdir)
      * -> Open(.mdt) -> Seek+Write(header backfill + tail) -> GetPos/GetFileSize
      * -> Close -> Rename(.mdt -> .MP4) -> post-record read-only Open/Read/Close. */
     {
-        static uint32_t g_dm_cb_bytes = 0, g_dm_cb_errs = 0;
-        g_dm_cb_bytes = 0; g_dm_cb_errs = 0;
-        typedef struct { void *ctx; uint16_t err; uint16_t pad; uint32_t wrote; } dm_cb_res_t;
-        /* Local non-capturing callback helper via static fn not needed; inline check below */
         uint8_t *ring = (uint8_t *)malloc(1024U * 1024U);
         uint8_t *rdback = (uint8_t *)malloc(size);
         CHECK(ring && rdback, "Direct Movie host ring + readback alloc");
@@ -765,7 +771,7 @@ static void test_movie_mirror(const char *sd_dir, uint8_t *rdir)
             {
                 const uint32_t cl_sz = kern_exfat_cluster_bytes();
                 const size_t mvd_sz = (size_t)cl_sz + 8192U; /* forces cluster pad! */
-                const size_t mdt_sz = 90000U;
+                const size_t mdt_sz = 9437184U; /* All-I first AvWrite from #8 */
                 uint8_t *mvd = (uint8_t *)calloc(1, mvd_sz);
                 uint8_t *mdt = (uint8_t *)malloc(mdt_sz);
                 CHECK(mvd && mdt && cl_sz >= 4096U, "Combine test buffers allocated");
@@ -802,10 +808,26 @@ static void test_movie_mirror(const char *sd_dir, uint8_t *rdir)
                     uint64_t av2 = 0, rd2 = 0;
                     uint32_t attr2 = 0;
                     uint64_t sctx2[5] = {0};
-                    bool ok_cb = (kern_movie_hook_dfs_avopen(0x99ULL, &av2, "\\DCIM\\160_PANA\\PS529200.mdt", 1, 1, NULL) == 0) &&
-                                 (kern_movie_hook_dfs_avstart(av2, NULL, 0) == 0) &&
-                                 (kern_movie_hook_dfs_avwrite_async7(0x99ULL, av2, NULL, sctx2, mdt, (uint32_t)mdt_sz, 0) == 0);
-                    kern_movie_direct_host_pump();
+                    dm_callbacks = dm_callback_error = 0;
+                    sctx2[3] = (uintptr_t)mdt;
+                    sctx2[4] = (uintptr_t)mdt + mdt_sz;
+                    /* Wrap 9 MiB at a non-sector boundary. Close immediately,
+                     * with the last callback still queued. */
+                    const size_t wrap = 4099;
+                    uint8_t *rotated = malloc(mdt_sz);
+                    if (rotated) {
+                        memcpy(rotated + wrap, mdt, mdt_sz - wrap);
+                        memcpy(rotated, mdt + mdt_sz - wrap, wrap);
+                        sctx2[3] = (uintptr_t)rotated;
+                        sctx2[4] = (uintptr_t)rotated + mdt_sz;
+                    }
+                    bool ok_cb = rotated &&
+                                 (kern_movie_hook_dfs_avopen(0x99ULL, &av2, "\\DCIM\\160_PANA\\PS529200.mdt", 1, 1, NULL) == 0) &&
+                                 (kern_movie_hook_dfs_avstart(av2, NULL, 1082130432U) == 0) &&
+                                 (kern_movie_hook_dfs_avwrite_async7(0x99ULL, av2, NULL, sctx2, rotated + wrap,
+                                                                   (uint32_t)mdt_sz + 1U, 0) == 0xA401U) &&
+                                 (kern_movie_hook_dfs_avwrite_async7(0x99ULL, av2, check_movie_callback, sctx2,
+                                                                   rotated + wrap, (uint32_t)mdt_sz, 0) == 0);
                     ok_cb &= (kern_movie_hook_dfs_avclose(av2, NULL) == 0) &&
                              (kern_movie_hook_dfs_combine(0x99ULL, "\\DCIM\\160_PANA\\PS529200.mvd",
                                                           "\\DCIM\\160_PANA\\PS529200.mdt", 0, NULL) == 0) &&
@@ -835,6 +857,8 @@ static void test_movie_mirror(const char *sd_dir, uint8_t *rdir)
                                 (new_free == free_sz + pad_exp) &&
                                 (memcmp(comb + mvd_sz + pad_exp, mdt, mdt_sz) == 0);
                     }
+                    CHECK(dm_callbacks == 1 && !dm_callback_error, "Direct Movie: one callback for a wrapped 9 MiB write before close");
+                    free(rotated);
                     CHECK(ok_cb, "Direct Movie SSD .mvd+.mdt DFS_Combine cluster-aligned co64+free prepend and exact mdat readback");
                     free(comb);
                     kern_movie_direct_host_set_mvd(NULL, 0);
@@ -891,7 +915,7 @@ static void test_movie_mirror(const char *sd_dir, uint8_t *rdir)
 
             kern_movie_direct_disarm();
             CHECK(!kern_movie_direct_active(), "Direct Movie SSD disarms cleanly");
-            (void)g_dm_cb_bytes; (void)g_dm_cb_errs;
+
         }
         free(ring);
         free(rdback);
@@ -1176,96 +1200,6 @@ int main(int argc, char **argv)
             mrc = kern_inst_memsnap(4000U, &ms, NULL, NULL);
             CHECK(mrc == 0 && ms.index == 1U && strstr(ms.detail, "MEMSN01 ISO 4000") != NULL,
                   "MEM SNAP: the next snapshot takes the next free number");
-            kern_inst_memsnap_set_test(NULL, 0, NULL, 0, 0, 0);
-            free(img);
-        }
-    }
-
-    /* The stock style selector, registered preset banks and LUT Library live
-     * in separate pages. Only materialize the pages touched by this fixture. */
-    {
-        const uintptr_t va = S5II_SETTINGS_SHADOW_VA;
-        const size_t size = S5II_UI_CONFIG_VA - va + 0x20000;
-        uint8_t *img = calloc(1, size);
-        lantern_logc_style_t style;
-        CHECK(img && !kern_inst_logc_style(&style), "LogC3: unavailable without camera data");
-        if (img) {
-            uint8_t *ui = img + (S5II_UI_CONFIG_VA - va);
-            uint8_t *lib = ui + 0x114bc;
-            for (unsigned i = 0; i < 41; ++i) {
-                lib[i*0x308] = (uint8_t)i;
-                lib[i*0x308+4] = (uint8_t)i;
-            }
-            lib[6] = 10;
-            lib[0x308+6] = 47;
-            ui[0xe0c] = 0x27;
-            img[0xf610+3] = 10;
-            img[0x1011d+3] = 1;
-            img[0x10133+3] = 1;
-            kern_inst_memsnap_set_test(NULL, 0, img, va, size, 0);
-            CHECK(kern_inst_logc_style(&style) && !style.imported && !style.matching && style.selected == 4,
-                  "LogC3: ARRI 709 alone is not a conversion");
-            uint8_t *name = lib + 10*0x308 + 8;
-            const char *filename = "VLOGC3.cube";
-            for (unsigned i = 0; filename[i]; ++i) name[i*2] = (uint8_t)filename[i];
-            img[0x10133+3] = 10;
-            img[0x1011d+1] = 1;
-            img[0x10133+1] = 10;
-            img[0x1011d+7] = img[0x10128+7] = 1;
-            img[0x10133+7] = 10;
-            img[0x10133+9] = 10; /* disabled */
-            img[0x10133+8] = 255;
-            img[0x1011d+8] = 1;
-            CHECK(kern_inst_logc_style(&style) && style.imported == 1 && style.matching == 8 &&
-                  style.needs_base == 2 && style.stacked == 128,
-                  "LogC3: saved slots distinguish V-Log, wrong base, stacked and disabled LUTs");
-            lantern_logc_menu_t menu;
-            uint8_t *title = ui + 0x51d0 + 46*3;
-            const char *stock = "MY PHOTO STYLE 4";
-            for (unsigned j = 0; stock[j]; ++j) title[2*j] = (uint8_t)stock[j];
-            uint8_t *flag = ui + 0x4f01 + 0x27;
-            lib[10*0x308+6] = 10;
-            img[0x101d0+6] = 99;
-            CHECK(!kern_inst_logc_patch(4), "LogC3: refuse reduced strength");
-            img[0x101d0+6] = 100;
-            title[0] = 'X';
-            CHECK(!kern_inst_logc_patch(4) && title[0] == 'X', "LogC3: preserve custom name");
-            title[0] = 'M';
-            uint32_t before = s5rv_crc32(img, 0x106400);
-            CHECK(!kern_inst_logc_patch(2) && !kern_inst_logc_patch(11) && kern_inst_logc_patch(4) &&
-                  *flag == 1 && title[0] == 'L' && title[10] == ' ' && title[12] == 'L' &&
-                  kern_inst_logc_menu(&menu) && menu.patched == 4 && menu.full == 8 && !menu.loaded,
-                  "LogC3: session menu patch exposes only the verified preset");
-            ui[0x1bc6] = 1;
-            ui[0x1bc8] = 10;
-            ui[0x1c8a] = 100;
-            CHECK(kern_inst_logc_menu(&menu) && menu.loaded && kern_inst_logc_patch(0) &&
-                  title[0] == 'M' && !*flag && before == s5rv_crc32(img, 0x106400),
-                  "LogC3: check live routing, undo and preserve settings shadow");
-            CHECK(kern_inst_logc_patch(4), "LogC3: allow reapply");
-            img[0x101d0+6] = 50;
-            kern_inst_logc_tick();
-            CHECK(title[0] == 'M' && !*flag, "LogC3: auto-remove after preset changes");
-            img[0x101d0+6] = 100;
-            *flag = 1;
-            CHECK(kern_inst_logc_patch(4), "LogC3: label already enabled slot");
-            title[0] = 'Y';
-            kern_inst_logc_tick();
-            CHECK(title[0] == 'Y' && *flag && kern_inst_logc_menu(&menu) && !menu.patched,
-                  "LogC3: leave subsequent camera edits intact");
-            name[22] = '2';
-            CHECK(kern_inst_logc_style(&style) && !style.imported && !style.matching,
-                  "LogC3: ignore a longer filename sharing the prefix");
-            name[22] = 0;
-            img[S5II_STYLE_BANK_FLAGS_VA - va] = ui[0x5d11] = 1;
-            ui[0xe0c] = 10;
-            img[0xf9ef+9] = 10;
-            img[0x10180+9] = 1;
-            img[0x10196+9] = 10;
-            CHECK(kern_inst_logc_style(&style) && style.matching == 512 && !style.selected,
-                  "LogC3: alternate settings bank, second LUT layer, slot ten");
-            kern_inst_memsnap_set_test(NULL, 0, img, va, size, S5II_SETTINGS_SHADOW_VA + 0x10000);
-            CHECK(!kern_inst_logc_style(&style) && !style.matching, "LogC3: reject missing settings page");
             kern_inst_memsnap_set_test(NULL, 0, NULL, 0, 0, 0);
             free(img);
         }
@@ -1842,17 +1776,6 @@ int main(int argc, char **argv)
      * ====================================================================== */
     printf("\n--- Step 1C: Settings Page ---\n");
     CHECK(kern_launch_module(3) == 0, "Settings launched cleanly");
-    {
-        lantern_settings_t before = *kern_get_settings();
-        for (int i = 0; i < 3; ++i) tap_btn(LBTN_UP);
-        tap_btn(LBTN_SET); /* LogC3 Style */
-        tap_btn(LBTN_SET); /* refresh */
-        tap_btn(LBTN_Q);
-        CHECK(kern_module_status(3) == MOD_RUNNING &&
-              !memcmp(&before, kern_get_settings(), sizeof(before)),
-              "LogC3: open, refresh and return to Settings without changing preferences");
-        for (int i = 0; i < 3; ++i) tap_btn(LBTN_DOWN);
-    }
     /* Camera rows first, look rows next, Doom rows last (Row 0 = Camera OSD,
      * Row 4 = Font, Row 5 = Theme, Row 11 = Doom Volume). */
     tap_btn(LBTN_SET);  /* row 0: Camera OSD -> shown */
@@ -2248,6 +2171,54 @@ int main(int argc, char **argv)
               kern_get_settings()->toggle_hotkey == LTOGGLE_DISP_Q &&
               kern_get_settings()->patch_tdnr_alpha_bypass == 1,
               "v0.5: \\DATA\\BULBCFG.TXT reloaded all theme/bg/accent/hotkey/3DNR settings cleanly");
+        {
+            char mixed[2048];
+            size_t used = 0;
+            for (unsigned j = 0; j < 66; ++j)
+                used += snprintf(mixed + used, sizeof(mixed) - used, "patch.old%u=1\n", j);
+            used += snprintf(mixed + used, sizeof(mixed) - used,
+                "patch.tdnr_alpha=1\npatch.tdnr_alpha=0\npatch_tdnr_alpha_bypass=1\nbackground_diag=3\n");
+            CHECK(!kern_broker_file_write(LANTERN_CFG_SD_PATH, mixed, used, NULL, 0) &&
+                  !kern_settings_load_sd() && !kern_get_settings()->patch_tdnr_alpha_bypass &&
+                  kern_get_settings()->background_diag == 3 && !kern_settings_save_sd(),
+                  "Settings: unknown and legacy keys cannot override a current Stock choice");
+        }
+        {
+            /* A card without a DATA folder (the camera cannot create one):
+             * save and load use the root file. Once DATA exists it wins
+             * and the root copy is left alone. */
+            char saved_root[sizeof(g_sd_root)], tmpl[] = "/tmp/lb_nodata_XXXXXX", rootf[300], dataf[300];
+            memcpy(saved_root, g_sd_root, sizeof(saved_root));
+            bool ok = mkdtemp(tmpl) != NULL;
+            if (ok) snprintf(g_sd_root, sizeof(g_sd_root), "%s", tmpl);
+            snprintf(rootf, sizeof(rootf), "%s/BULBCFG.TXT", tmpl);
+            snprintf(dataf, sizeof(dataf), "%s/DATA/BULBCFG.TXT", tmpl);
+            lantern_settings_t c = *kern_get_settings();
+            c.background_diag = 1;
+            kern_apply_settings(&c);
+            struct stat st;
+            ok = ok && kern_settings_save_sd() == 0 && stat(rootf, &st) == 0 && stat(dataf, &st) != 0;
+            c.background_diag = 0;
+            kern_apply_settings(&c);
+            ok = ok && kern_settings_load_sd() == 0 && kern_get_settings()->background_diag == 1;
+            CHECK(ok, "Settings: a card without DATA saves to and loads from the root");
+
+            char datad[300];
+            snprintf(datad, sizeof(datad), "%s/DATA", tmpl);
+            off_t root_size = stat(rootf, &st) == 0 ? st.st_size : -1;
+            c = *kern_get_settings();
+            c.background_diag = 2;
+            kern_apply_settings(&c);
+            ok = mkdir(datad, 0755) == 0 && kern_settings_save_sd() == 0 && stat(dataf, &st) == 0;
+            bool root_kept = stat(rootf, &st) == 0 && st.st_size == root_size;
+            c.background_diag = 0;
+            kern_apply_settings(&c);
+            ok = ok && root_kept && kern_settings_load_sd() == 0 && kern_get_settings()->background_diag == 2;
+            CHECK(ok, "Settings: once DATA exists it is used first and the root copy is not rewritten");
+            c.background_diag = 0;
+            kern_apply_settings(&c);
+            memcpy(g_sd_root, saved_root, sizeof(g_sd_root));
+        }
         /* Reset alpha back to stock before Step 1H preset test */
         reset_cfg.patch_tdnr_alpha_bypass = 0;
         kern_apply_settings(&reset_cfg);
@@ -2964,6 +2935,17 @@ int main(int argc, char **argv)
         kern_disp_ready_dot();
         kern_disp_ready_frame(base, gr);
         CHECK(fb[dot] == LCOL_TRANSP, "Toggle: no ready dot over the visible UI");
+        lantern_settings_t diag = *kern_get_settings();
+        diag.background_diag = LBG_NO_DOT | LBG_DEFER_LOG;
+        kern_apply_settings(&diag);
+        kern_os_set_visible(false);
+        kern_disp_clear(LCOL_TRANSP);
+        kern_disp_ready_frame(base, gr);
+        kern_disp_ready_dot();
+        CHECK(fb[dot] == LCOL_TRANSP && kern_input_is_hooked(), "Background Test suppresses the dot while keeping native input");
+        kern_os_set_visible(true);
+        diag.background_diag = 0;
+        kern_apply_settings(&diag);
         home_ui_render();
         kern_input_host_banks(0, 0, AFON);
         host_hal_advance_ms(499);
@@ -3575,89 +3557,6 @@ int main(int argc, char **argv)
             lb_ssd_host_detach();
 
             /* ================================================================
-             * STEP 5A: Session LogC3 LUT selection and ISP cache
-             * ================================================================ */
-            printf("\n--- Step 5A: Session LogC3 LUT ---\n");
-            {
-                uint8_t *lut_tmp = (uint8_t *)malloc(0x34A60U);
-                CHECK(lut_tmp != NULL, "LogC3: allocate 33x33x33 LUT buffer");
-                if (lut_tmp) {
-                    kern_inst_logc_build_lut33(lut_tmp);
-                    uint32_t lut_base = (uint32_t)lut_tmp[0x10] | ((uint32_t)lut_tmp[0x11] << 8) |
-                                        ((uint32_t)lut_tmp[0x12] << 16) | ((uint32_t)lut_tmp[0x13] << 24);
-                    const uint16_t *rgb = (const uint16_t *)(lut_tmp + 0x14);
-                    /* V-Log 0% scene black is at code 0.125 = index 4/32 -> ARRI LogC3 0.092809 (~6082) */
-                    size_t b_idx = (4U * 33U * 33U + 4U * 33U + 4U) * 3U;
-                    uint16_t blk_r = rgb[b_idx], blk_g = rgb[b_idx + 1U], blk_b = rgb[b_idx + 2U];
-                    size_t w_idx = (32U * 33U * 33U + 32U * 33U + 32U) * 3U;
-                    uint16_t wht_r = rgb[w_idx], wht_g = rgb[w_idx + 1U], wht_b = rgb[w_idx + 2U];
-                    bool mono_gray = true;
-                    uint16_t prev_g = 0;
-                    for (unsigned i = 0; i < 33U; i++) {
-                        size_t idx = (i * 33U * 33U + i * 33U + i) * 3U;
-                        uint16_t r = rgb[idx], g = rgb[idx + 1U], b = rgb[idx + 2U];
-                        int dg1 = (int)r - (int)g, dg2 = (int)b - (int)g;
-                        if (dg1 < -16 || dg1 > 16 || dg2 < -16 || dg2 > 16) mono_gray = false;
-                        if (i > 0U && g < prev_g) mono_gray = false;
-                        prev_g = g;
-                    }
-                    /* buf[0]=0, buf[1]=33 -> ldrh==0x2100 static/ROM guard in 0x11D227E30 */
-                    CHECK(lut_tmp[0] == 0U && lut_tmp[1] == 33U && lut_base == 10U &&
-                          blk_r >= 6065U && blk_r <= 6100U && blk_r == blk_g && blk_g == blk_b &&
-                          wht_r >= 58000U && wht_r == wht_g && wht_g == wht_b && mono_gray,
-                          "LogC3: 3D LUT static 0x2100 header, V-Log 0% black (6082), neutral monotonic gray ramp");
-                    free(lut_tmp);
-                }
-
-                const uint64_t base = S5II_UI_CONFIG_VA & ~0xfffULL;
-                static uint8_t img[0x14000];
-                uint8_t *ui = img + (S5II_UI_CONFIG_VA - base);
-                uint8_t *row = ui + 0x114bc + 4*0x308;
-                row[0] = row[4] = 4;
-                for (unsigned j = 0; j < 11; j++) row[8+2*j] = "Sample LUT3"[j];
-                ui[0xe0c] = 10;
-                kern_inst_memsnap_set_test(NULL, 0, img, base, sizeof(img), 0);
-                uint64_t ref1 = 0x11EA7E0F0ULL, ref2 = ref1;
-                uint32_t map[] = {0x51000400,0x39000020,0xb900005f,0xd65f03c0,
-                                  0x39000020,0x52800040,0xb9000040,0xd65f03c0};
-                uint8_t cache[60] = {0};
-                kern_inst_logc_set_host_targets(&ref1, &ref2, map, cache);
-                map[2]++;
-                CHECK(!kern_inst_logc_internal_set(true) && row[8] == 'S' && ref1 == 0x11EA7E0F0ULL,
-                      "LogC3: mapper mismatch fails closed");
-                map[2]--;
-                row[8] = 'X';
-                CHECK(!kern_inst_logc_internal_set(true) && row[8] == 'X',
-                      "LogC3: refuse a modified Sample LUT3 entry");
-                row[8] = 'S';
-                ui[0x1bc6] = 1;
-                ui[0x1bc8] = 4;
-                CHECK(!kern_inst_logc_internal_set(true), "LogC3: refuse a slot already in use");
-                ui[0x1bc6] = 0;
-                CHECK(kern_inst_logc_internal_set(true) && kern_inst_logc_internal_active() &&
-                      ref1 == (uintptr_t)kern_inst_logc_lut_buf() && ref2 == ref1 &&
-                      row[6] == 10 && row[8] == 'L' && map[0] == 0x7100101f &&
-                      !kern_inst_logc_lut_loaded(), "LogC3: expose slot without claiming a live conversion");
-                ui[0x1bc6] = 1;
-                ui[0x1c8a] = 100;
-                cache[0] = cache[8] = cache[16] = cache[24] = cache[54] = 1;
-                cache[26] = 3;
-                kern_inst_logc_tick();
-                CHECK(!kern_inst_logc_lut_loaded(), "LogC3: selected slot with stale ISP data stays unconfirmed");
-                memcpy(cache+32, &ref1, 8);
-                kern_inst_logc_tick();
-                CHECK(kern_inst_logc_lut_loaded(), "LogC3: confirm matching stock cache pointer and strength");
-                ui[0x1bc6] = 0;
-                kern_inst_logc_tick();
-                CHECK(!kern_inst_logc_lut_loaded() && kern_inst_logc_internal_set(false) &&
-                      ref1 == 0x11EA7E0F0ULL && ref1 == ref2 && row[6] == 0 && row[8] == 'S' &&
-                      map[0] == 0x51000400 && map[6] == 0xb9000040,
-                      "LogC3: restore the stock sample, name, base and mapper");
-                kern_inst_logc_set_host_targets(NULL, NULL, NULL, NULL);
-                kern_inst_memsnap_set_test(NULL, 0U, NULL, 0ULL, 0U, 0ULL);
-            }
-
-            /* ================================================================
              * STEP 5B: SEN pair diagnostic
              *          alongside Binned Tap (SRO0_P2M0/1)
              * ================================================================ */
@@ -3785,6 +3684,17 @@ int main(int argc, char **argv)
                 memset(full, 0xa5, 8960U * height);
                 CHECK(!kern_raw_check_packed(full, width, height, 8960, &flat_rows, &zero_rows) &&
                       flat_rows == height, "6K: sentinel-only raster rejected");
+                {
+                    /* 3024 useful pixels, clamped tail. Poison one of the
+                     * sampled rows so its final two pixels disagree. */
+                    memset(full, 0, 96U * 4608U);
+                    for (unsigned y = 0; y < 96; ++y)
+                        full[y * 4608U + 3024U * 3 / 2 - 1] = 0x40;
+                    full[32U * 4608U + 4607] = 0x80;
+                    CHECK(kern_raw_host_right_valid(full, 96) == 3024, "SEN: one noisy row cannot expose clamped padding");
+                    for (unsigned y = 0; y < 96; ++y) full[y * 4608U + 4607] = 0x80;
+                    CHECK(kern_raw_host_right_valid(full, 96) == 3072, "SEN: preserve genuine full right edges");
+                }
                 const char *replay = getenv("LB_RAW1X1");
                 uint8_t *packed = NULL;
                 if (replay && *replay) {
@@ -3975,7 +3885,8 @@ int main(int argc, char **argv)
                             char path[512];
                             snprintf(path,sizeof(path),"%s/DATA/RAW%03u.TXT",sd_dir,cid);
                             char *txt = host_read_text(path);
-                            CHECK(txt && strstr(txt,"SRO_BANKS=3") && strstr(txt,"SRO_QUEUE_FULL=0"),
+                            CHECK(txt && strstr(txt,"SRO_BANKS=3") && strstr(txt,"SRO_QUEUE_FULL=0") &&
+                                  strstr(txt,"FIRST_ERROR=0\n") && strstr(txt,"PHASE=OK\n"),
                                   "Binned open gate wraps the three-bank queue without reusing a held frame");
                             free(txt);
                             CHECK(!kern_ssd_test_clip(mdetail, sizeof(mdetail)) && strstr(mdetail, "READBACK OK") &&
@@ -3996,6 +3907,55 @@ int main(int argc, char **argv)
                             CHECK(rdir[224] == 0x85 && committed == 128 && valid_bytes == 128 &&
                                   kern_ssd_open(997) == -17,
                                   "RTOS SSD: truncate incomplete frame and protect existing clip");
+                            /* Last frame ends inside a successfully acknowledged slot.
+                             * A later slot fails after a newer frame, before the next checkpoint. */
+                            uint8_t *payload = full;
+                            for (unsigned k = 0; k < 32768; ++k) payload[k] = (uint8_t)(k * 17U);
+                            bool recovery = !kern_ssd_open(995) && !kern_ssd_submit(payload, 16384) &&
+                                            !kern_ssd_wait(NULL) && kern_exfat_ack_frame(16385) == -22;
+                            host_hal_advance_ms(5100);
+                            recovery &= !kern_exfat_ack_frame(15003);
+                            memcpy(&committed, rdir + 320 + 32 + 24, 8);
+                            CHECK(recovery && committed == 15003, "Sequential checkpoint excludes next-frame bytes");
+                            recovery &= !kern_ssd_submit(payload + 16384, 16384) && !kern_ssd_wait(NULL) &&
+                                        !kern_exfat_ack_frame(32017);
+                            lb_ssd_host_fail_write(1);
+                            recovery &= !kern_ssd_submit(payload, 16384) && kern_ssd_wait(NULL) == -5 &&
+                                        kern_ssd_close() == -5;
+                            CHECK(recovery && !kern_exfat_verify_clip(32017, s5rv_crc32(payload, 32017)),
+                                  "Sequential error: preserve the last whole frame beyond the checkpoint, including a partial sector");
+                            char trace[512];
+                            kern_msc_trace_report(trace, sizeof(trace));
+                            CHECK(strstr(trace, "FIRST_ERROR=-5") && strstr(trace, "CSW=1"),
+                                  "Sequential error keeps failing SCSI status after cleanup");
+                            /* Interleave occupied clusters and force a multi-sector FAT update. */
+                            for (uint32_t cl = 137; cl < cl_count; cl += 137) {
+                                uint32_t bit = cl - 2U;
+                                if (bm[bit / 8] & (1U << (bit % 8))) continue;
+                                bm[bit / 8] |= 1U << (bit % 8);
+                                fat[cl] = 0xFFFFFFFFU;
+                            }
+                            bool chain = !kern_exfat_open_clip(994) &&
+                                         !kern_exfat_write(full, 6U * 1024U * 1024U) &&
+                                         !kern_exfat_close_clip();
+                            uint32_t head = 0;
+                            memcpy(&head, rdir + 416 + 32 + 20, 4);
+                            chain &= rdir[416] == 0x85 && !(rdir[416 + 33] & 2U);
+                            bool gap = false;
+                            for (unsigned j = 0; chain && j < 192; ++j) {
+                                if (head < 4U || head > cl_count + 1U || !(head % 137U)) {
+                                    chain = false;
+                                    break;
+                                }
+                                uint32_t next = fat[head];
+                                if (j < 191U && next != head + 1U) {
+                                    gap = true;
+                                    chain &= fat[head + 1U] == 0xFFFFFFFFU;
+                                }
+                                head = next;
+                            }
+                            CHECK(chain && gap && head == 0xFFFFFFFFU && fat[root_cl] == 0xFFFFFFFFU,
+                                  "Fragmented FAT chain links 192 clusters and preserves neighboring entries");
                         }
                         if (hs) {
                             CHECK(lb_ssd_host_max_command() == 65536U,
@@ -4045,12 +4005,15 @@ int main(int argc, char **argv)
                              * retry, no reuse of the held bank, only one committed
                              * frame in the directory. Use small sector-aligned spans. */
                             size_t bytes = 4096U + 4U * 9216U;
-                            CHECK(!kern_ssd_open(996) &&
+                            CHECK(!kern_ssd_open(996), "Native HW12P: open for checkpoint test");
+                            host_hal_advance_ms(5010);
+                            CHECK(
                                   kern_ssd_submit_planes(full, 4095U, 4U*9216U) == -22 &&
                                   kern_ssd_submit_planes(full+LANTERN_FRAME_POOL_SIZE-4096U, 4096U, 4U*9216U) == -22 &&
                                   !kern_ssd_submit_planes(full, 4096U, 4U*9216U) &&
                                   kern_ssd_submit_planes(full, 4096U, 4U*9216U) == -22 &&
                                   !kern_ssd_wait(NULL), "Native HW12P: protect in-flight slot and bound DMA");
+                            CHECK(rdir[128] == 0x85, "Native HW12P: checkpoint visible before close");
                             lb_ssd_host_fail_write(1);
                             CHECK(!kern_ssd_submit_planes(full, 4096U, 4U*9216U) &&
                                   kern_ssd_wait(NULL) == -5 && kern_ssd_close() == -5,

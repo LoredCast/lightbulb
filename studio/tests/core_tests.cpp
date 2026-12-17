@@ -20,7 +20,6 @@
 #include "core/guardrails.h"
 #include "core/jobs.h"
 #include "core/log.h"
-#include "core/logc3.h"
 #include "core/modes.h"
 #include "core/mock_transport.h"
 #include "core/native_boot.h"
@@ -28,6 +27,7 @@
 #include "core/lj92.h"
 #include "core/raw_dng.h"
 #include "s5rv_planes.h"
+#include "s5rv_cadence.h"
 #include "core/virtual_dng.h"
 #include "s5raw2_codec.h"
 #include "core/shutdown.h"
@@ -494,7 +494,7 @@ static void test_bulbcfg() {
   auto c = read_bulbcfg(t.p);
   CHECK(c.ok() && c->exists);
   CHECK(c->values["patch.rec_cs6k"] == 2);
-  CHECK(read_file(t.p / "DATA" / "BULBCFG.TXT").rfind("version=9\n", 0) == 0);
+  CHECK(read_file(t.p / "DATA" / "BULBCFG.TXT").rfind("version=11\n", 0) == 0);
   // Merge keeps unrelated keys and writes a backup of the previous file.
   CHECK(write_bulbcfg(t.p, {{"patch.tdnr_alpha", 1}}).ok());
   c = read_bulbcfg(t.p);
@@ -503,6 +503,11 @@ static void test_bulbcfg() {
   CHECK(!fs::exists(t.p / "DATA" / "BULBCFG.NEW"));
   auto parsed = parse_bulbcfg("version=9\nfoo = 3\nbar=abc\n# comment\n");
   CHECK(parsed.values.size() == 1 && parsed.values["foo"] == 3 && parsed.ignored_lines.size() == 2);
+
+  auto legacy = parse_bulbcfg("patch.tdnr_alpha=0\npatch_tdnr_alpha_bypass=1\npatch_r2y_edge_off=1\n");
+  CHECK(legacy.values.at("patch.tdnr_alpha") == 0 && legacy.values.at("patch.r2y_edge") == 1);
+  CHECK(!legacy.values.count("patch_tdnr_alpha_bypass") && !legacy.values.count("patch_r2y_edge_off"));
+  CHECK(write_bulbcfg(t.p, {{"stable_display", 1}, {"background_diag", 2}}).ok());
 
   // OS edits the card while Studio has its own USB choices. An SD save must
   // detect newer patch choices and retain unrelated OS settings.
@@ -518,9 +523,22 @@ static void test_bulbcfg() {
   CHECK(write_bulbcfg(t.p, {{"raw_iso", 800}}).ok());
   CHECK(write_bulbcfg(t.p, draft.values(), {}, &*os).ok());
   auto updated = read_bulbcfg(t.p);
+  CHECK(updated->values.at("stable_display") == 1 && updated->values.at("background_diag") == 2);
   CHECK(updated->values.at("raw_iso") == 800 && updated->values.at("tdnr_keep_on_exit") == 0 &&
         updated->values.at("patch.3k_scope_hfr_3p") == 0 && CardPatchChoices::from(*updated) == draft);
   CHECK(CardPatchChoices::from({}).modes.empty() && !CardPatchChoices::from({}).keep_on_exit);
+
+  // The camera saves to the root on a card without DATA. Studio reads that
+  // copy, and its next save goes to DATA, which then wins on both sides.
+  TempDir r;
+  write_file(r.p / "BULBCFG.TXT", "version=11\npatch.r2y_edge=1\n");
+  auto rooted = read_bulbcfg(r.p);
+  CHECK(rooted.ok() && rooted->exists && rooted->path == r.p / "BULBCFG.TXT" &&
+        rooted->values.at("patch.r2y_edge") == 1);
+  CHECK(write_bulbcfg(r.p, {{"raw_iso", 800}}).ok());
+  rooted = read_bulbcfg(r.p);
+  CHECK(rooted->path == r.p / "DATA" / "BULBCFG.TXT" && rooted->values.at("patch.r2y_edge") == 1 &&
+        rooted->values.at("raw_iso") == 800);
 }
 
 static void test_deploy() {
@@ -568,36 +586,24 @@ static void test_deploy() {
   CHECK(!deploy_bulb(src, t.p / "nope", nullptr).ok());
   CHECK(!deploy_bulb(t.p / "missing.txt", sd, nullptr).ok());
 
-  CHECK(!save_logc3_lut(t.p / "removed").ok());
-  CHECK(!fs::exists(t.p / "removed"));
-  const auto cube = sd / "VLOGC3.cube";
-  write_file(cube, "own LUT");
-  CHECK(!save_logc3_lut(sd).ok() && fs::file_size(cube) == 7);
-  fs::remove(cube);
-  write_file(sd / "VLOGC3.NEW", "user file");
-  CHECK(!save_logc3_lut(sd).ok() && fs::file_size(sd / "VLOGC3.NEW") == 9);
-  fs::remove(sd / "VLOGC3.NEW");
-  CHECK(save_logc3_lut(sd).ok() && save_logc3_lut(sd).ok());
-  CHECK(fs::file_size(cube) == 970336 && !fs::exists(sd / "VLOGC3.NEW"));
-  // Byte-for-byte match with tools/vlog_to_logc3.py, including grid order and rounding.
-  auto lut_sha = sha256_file(cube);
-  CHECK(lut_sha && *lut_sha == "93566760fd9823b0faa840c230065e6965ba0b33b77809dd8dd918dc6664cd50");
-  std::ifstream input(cube);
-  std::string line;
-  std::getline(input, line);
-  CHECK(line == "#LUMIXPHOTOSTYLE VLOG");
-  std::getline(input, line);
-  CHECK(line == "LUT_3D_SIZE 33");
-  int count = 0;
-  while (std::getline(input, line)) {
-    if (count == 4 * (33*33 + 33 + 1)) CHECK(line == "0.092809 0.092809 0.092809");
-    ++count;
-  }
-  CHECK(count == 33 * 33 * 33);
-  for (double channel : logc3::from_vlog({.423311, .423311, .423311}))
-    CHECK(std::abs(channel - .391007) < .0001);
   auto card = inspect_card({sd, "sd", "", "", true, false});
   CHECK(card.has_bulb && card.has_dcim && card.bulb_sha256.size() == 64);
+
+  // A card without DATA gets the folder, and settings the camera saved in
+  // the root are copied in. A second install leaves both alone.
+  fs::path bare = t.p / "bare";
+  fs::create_directories(bare);
+  rep = deploy_bulb(src, bare, nullptr);
+  CHECK(rep.ok() && fs::is_directory(bare / "DATA") && !fs::exists(bare / "DATA/BULBCFG.TXT") &&
+        !rep->data_note.empty());
+  fs::path rooted = t.p / "rooted";
+  fs::create_directories(rooted);
+  write_file(rooted / "BULBCFG.TXT", "version=11\nbackground_diag=1\n");
+  rep = deploy_bulb(src, rooted, nullptr);
+  CHECK(rep.ok() && read_file(rooted / "DATA/BULBCFG.TXT") == "version=11\nbackground_diag=1\n");
+  CHECK(fs::exists(rooted / "BULBCFG.TXT"));
+  rep = deploy_bulb(src, rooted, nullptr);
+  CHECK(rep.ok() && rep->data_note.empty());
 }
 
 static void test_sd_logs() {
@@ -926,11 +932,21 @@ static void test_document_card() {
     auto r = lb::deploy_bulb(td.p / "BULB.TXT", "/saf/1", nullptr);
     CHECK(r.ok() && r->replaced_existing && text("BULB.TXT") == "new build" && text("BULB.BAK") == "old build");
     CHECK(!b.stat("/saf/1/BULB.NEW").exists);
-    CHECK(lb::save_logc3_lut("/saf/1").ok() && lb::save_logc3_lut("/saf/1").ok());
-    CHECK(text("VLOGC3.cube").size() == 970336 && text("BULB.TXT") == "new build");
-    CHECK(!b.stat("/saf/1/VLOGC3.NEW").exists);
+    // The camera cannot create folders: an install always leaves DATA behind.
+    CHECK(text("DATA/BULBCFG.TXT") == "version=11\n" && !r->data_note.empty());
   }
   b.rename_works = true;
+  {
+    // Settings the camera saved in the root of a card without DATA move in.
+    put("old build");
+    std::string cam = "version=11\npatch.r2y_edge=1\n";
+    b.files["/saf/1/BULBCFG.TXT"] = {cam.begin(), cam.end()};
+    CHECK(lb::read_bulbcfg("/saf/1")->values.at("patch.r2y_edge") == 1);
+    auto r = lb::deploy_bulb(td.p / "BULB.TXT", "/saf/1", nullptr);
+    CHECK(r.ok() && text("DATA/BULBCFG.TXT") == cam && text("BULBCFG.TXT") == cam);
+    r = lb::deploy_bulb(td.p / "BULB.TXT", "/saf/1", nullptr);
+    CHECK(r.ok() && r->data_note.empty());
+  }
   put("old build");
   b.corrupt = true;
   CHECK(!lb::deploy_bulb(td.p / "BULB.TXT", "/saf/1", nullptr).ok() && text("BULB.TXT") == "old build");
@@ -1864,7 +1880,7 @@ static void test_raw_dng() {
   CHECK(fs::is_regular_file(exp->out_dir / "RAW007_000001.dng"));
   CHECK(fs::is_regular_file(exp->out_dir / "manifest.json"));
 
-  // Verify CinemaDNG 1.4 TIFF structure (34 strictly ascending tags incl. FrameRate 51044)
+  // Verify CinemaDNG 1.4 TIFF structure (36 strictly ascending tags incl. FrameRate 51044)
   std::string dng = read_file(exp->out_dir / "RAW007_000000.dng");
   CHECK(dng.size() > N * 2 + 400);
   CHECK(dng[0] == 'I' && dng[1] == 'I' && static_cast<uint8_t>(dng[2]) == 42);
@@ -1879,14 +1895,15 @@ static void test_raw_dng() {
   };
   uint32_t ifd_off = u32at(4);
   uint16_t ntags = u16at(ifd_off);
-  CHECK(ntags == 34);
+  CHECK(ntags == 36);
   uint16_t prev_tag = 0;
   bool has_framerate = false, has_cm1 = false, has_cm2 = false, has_active_area = false;
   bool has_tc = false, has_reel = false;
-  uint32_t white = 0, illum1 = 0;
+  uint32_t white = 0, illum1 = 0, illum2 = 0;
   for (uint16_t t = 0; t < ntags; ++t) {
     uint16_t tag = u16at(ifd_off + 2 + t * 12);
     if (tag == 50717) white = u32at(ifd_off + 2 + t * 12 + 8);
+    if (tag == 50779) illum2 = u16at(ifd_off + 2 + t * 12 + 8);
     if (tag == 50778) illum1 = u16at(ifd_off + 2 + t * 12 + 8);
     if (tag == 51043) has_tc = true;
     if (tag == 51081) has_reel = true;
@@ -1897,13 +1914,21 @@ static void test_raw_dng() {
       uint32_t voff = u32at(ifd_off + 2 + t * 12 + 8);
       CHECK(u32at(voff) == 24 && u32at(voff + 4) == 1);
     }
+    if (tag == 50721 || tag == 50722) {
+      size_t entry = ifd_off + 2 + t * 12;
+      CHECK(u16at(entry + 2) == 10 && u32at(entry + 4) == 9);
+      size_t offset = u32at(entry + 8);
+      CHECK(u32at(offset) == (tag == 50721 ? 13022U : 10308U));
+      CHECK(int32_t(u32at(offset + 8)) == (tag == 50721 ? -8170 : -4206));
+      for (int j = 0; j < 9; ++j) CHECK(u32at(offset + 8 * j + 4) == 10000);
+    }
     if (tag == 50721) has_cm1 = true;
     if (tag == 50722) has_cm2 = true;
     if (tag == 50829) has_active_area = true;
   }
-  // One D65 colour matrix (the DC-S5M2's), white at the sensor's clip point, timecode and reel name.
-  CHECK(has_framerate && has_cm1 && !has_cm2 && has_active_area);
-  CHECK(white == 63984 && illum1 == 21);
+  // Standard A and D65 colour matrices, white at the sensor's clip point, timecode and reel name.
+  CHECK(has_framerate && has_cm1 && has_cm2 && has_active_area);
+  CHECK(white == 63984 && illum1 == 17 && illum2 == 21);
   CHECK(has_tc && has_reel);
   CHECK(dng.find("Panasonic") != std::string::npos);
   CHECK(dng.find("DC-S5M2") != std::string::npos);
@@ -1925,11 +1950,6 @@ static void test_raw_dng() {
       CHECK(hsum == prev.width * prev.height);
 
       // Verify V-Log view mode lifts shadows to Panasonic V-Log 0.125 floor (>= 31/255) and differs from LUT
-      for (bool full_res : {false, true}) {
-        std::vector<uint16_t> gray(W * H, 512 + 2048);
-        auto lc = demosaic_bayer_preview(gray.data(), W, H, 512, 0, 0, 2, 2, 65535, full_res);
-        CHECK(!lc.rgba.empty() && lc.rgba[0] == 100 && lc.rgba[1] == 100 && lc.rgba[2] == 100);
-      }
       auto prev_vlog = demosaic_bayer_preview(f1->data(), W, H, 512, 0, 0.5f, 2, 1);
       CHECK(prev_vlog.width == prev.width && prev_vlog.height == prev.height);
       CHECK(prev_vlog.rgba[0] >= 31 && prev_vlog.rgba[1] >= 31 && prev_vlog.rgba[2] >= 31);
@@ -1951,6 +1971,38 @@ static void test_raw_dng() {
             same = same && ff.rgba[(size_t(y) * W + x) * 4 + c] == fh.rgba[(size_t(y / 2) * (W / 2) + x / 2) * 4 + c];
       CHECK(same);
     }
+  }
+
+  // Wrong 24/1 header, 25p or NTSC cadence, polling jitter, and missed slots.
+  for (uint32_t period : {960000U, 1001000U, 1000000U, 800800U}) {
+    std::vector<uint8_t> bin(clip.begin(), clip.begin() + 64);
+    auto set = [&](size_t off, uint32_t v) {
+      for (int j = 0; j < 4; ++j) bin[off+j] = uint8_t(v >> (8*j));
+    };
+    set(48, period == 1000000 ? 25 : 24);
+    set(52, 1);
+    set(60, test_crc32(bin.data(), 60));
+    for (unsigned f = 0; f <= 240; ++f) {
+      size_t off = bin.size();
+      push_u32(bin, 0x52463553U); push_u32(bin, f);
+      push_u64(bin, uint64_t(period) * (f + f/7) + (f % 3) * 12000);
+      push_u32(bin, uint32_t(hw12p_bytes.size())); push_u32(bin, 0);
+      push_u32(bin, 0); push_u32(bin, test_crc32(bin.data() + off, 28));
+      bin.insert(bin.end(), hw12p_bytes.begin(), hw12p_bytes.end());
+    }
+    auto path = sd.p / "RAW089.BIN";
+    write_file(path, std::string(reinterpret_cast<const char*>(bin.data()), bin.size()));
+    auto c = inspect_s5rv_clip_detailed(path);
+    auto expected = snap_cinema_fps(24000000. / period);
+    CHECK(c && c->info.fps_num == expected.first && c->info.fps_den == expected.second);
+    CHECK(c && c->info.sensor_hz == 24000000. / period);
+    CHECK(c && c->info.fps_measured < 24000000. / period);
+  }
+  {
+    s5rv_cadence_t slow{};
+    uint32_t num = 50, den = 1;
+    for (int j = 0; j < 200; ++j) s5rv_cadence_add(&slow, 960000, 24000000);
+    CHECK(!s5rv_cadence_resolve(&slow, 24000000, &num, &den) && num == 50);
   }
 
   // 6) A dropped frame (one 24p period missing between frames 1 and 2) is filled with the
@@ -3231,6 +3283,22 @@ void test_pdaf_row_correction() {
         non_b_exact = false;
       }
     }
+  }
+  // Negative blue offset, explicit binned/oversampled exclusions and a
+  // tagged full-width crop whose first PDAF site falls on the top edge.
+  for (int tap : {0, 1, 3}) {
+    std::vector<uint16_t> dark(W * H, blk + 150);
+    for (unsigned y = 5; y < H; y += 12)
+      for (unsigned x = 1; x < W; x += 2) dark[y * W + x] = blk + 120;
+    CHECK(lb::s5rv_correct_pdaf_rows(dark.data(), W, H, blk, 0, tap << 4) == (tap ? -1 : 5));
+    CHECK(dark[W * 5 + 1] == (tap ? blk + 120 : blk + 150));
+  }
+  std::vector<uint16_t> scope(5952 * 2496, blk + 12);
+  for (int offset : {-4, 0, 8, 100}) {
+    for (unsigned y = 1; y < 2496; y += 12)
+      for (unsigned x = 1; x < 5952; x += 2) scope[y * 5952 + x] = blk + 12 + offset;
+    CHECK(lb::s5rv_correct_pdaf_rows(scope.data(), 5952, 2496, blk, 0, 2U << 4) == 1);
+    CHECK(scope[5953] == blk + 12 && scope[13 * 5952 + 1] == blk + 12);
   }
   CHECK(non_b_exact && max_err_b <= 1);
 }

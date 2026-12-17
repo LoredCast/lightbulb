@@ -1,7 +1,7 @@
 # S5 II recording tests and firmware evidence
 
 MC8223 FW 3.7. The evidence below separates camera files from host tests.
-The latest build includes experimental RTOS SSD writes and a session LUT.
+The build tested here included experimental RTOS SSD writes and a session LUT.
 
 ## What reached the Bayer recorder
 
@@ -111,7 +111,9 @@ cannot recover discarded detail.
   entries differing only in raster, then only in codec, at the display
   resource lookup downstream of row selection.
 
-## LogC3
+## LogC3 experiment (retired)
+
+These observations describe the removed implementation. The recorded tone curve was never verified.
 
 `PS529187.MOV` carries the ARRI LogC3 label. The corresponding session
 reported zero ISP injections. The tag alone cannot verify a conversion.
@@ -203,17 +205,8 @@ slots that use LUTs. The December 3 snapshot has slots 4, 9 and 10 in the
 primary bank. Treat it as historical. Library indices and user settings
 can change independently between captures.
 
-### Using the conversion
+### Historical conversion measurements
 
-See [My Photo Style setup](../../../studio/README.md#v-log-to-logc3).
-In Studio choose **SD card → Save LUT to card**. The resulting file matches
-the standalone generator byte for byte. The RAW player's **LogC3** view
-is a separate preview using the camera matrix, AWG3 and the same curve.
-It does not change CinemaDNG exports.
-
-To generate it outside Studio, run `make -C s5ii_os logc3-lut`. Import
-`build/VLOGC3.cube` through LUT Library, select Real Time LUT and use the
-V-Log base at full strength. Test with a gray card and color chart.
 The 33³ table applies inverse V-Log, V-Gamut to XYZ, XYZ to AWG3, then the
 LogC3 exposure curve at EI 800. Encoded values outside 0–1 are clipped,
 and interpolation can affect saturated colors. Black maps to 0.09281

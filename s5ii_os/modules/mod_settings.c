@@ -30,11 +30,11 @@
 #define SET_ROW_COUNT    20
 #define SET_ID_REC       17
 #define SET_ID_STABLE    18
-#define SET_ID_LOGC      19
+#define SET_ID_BACKGROUND 19
 #define SET_VISIBLE_ROWS  6
 
 /* Display order: camera behaviour, then looks, then Doom, then system/config. */
-static const int k_order[SET_ROW_COUNT] = { 2, 7, 17, 9, 13, 3, 4, 5, 6, 8, 15, 0, 1, 10, 11, 12, 14, SET_ID_LOGC, 18, 16 };
+static const int k_order[SET_ROW_COUNT] = { 2, 7, 17, 9, 13, 3, 4, 5, 6, 8, 15, 0, 1, 10, 11, 12, 14, SET_ID_BACKGROUND, 18, 16 };
 
 static const lantern_svc_table_t *g_svc = NULL;
 static mod_status_t g_status = MOD_IDLE;
@@ -50,129 +50,6 @@ static uint32_t     g_learn_banks[3];
 static int          g_learn_found   = 0;      /* kern state: 1 waiting, 2 found */
 static uint8_t      g_learn_bank    = 0;
 static uint32_t     g_learn_mask    = 0;
-
-/* Only RIGHT requests an explicit session change to the stock menu. */
-static bool g_style_open, g_style_valid;
-static uint32_t g_style_time;
-static lantern_logc_menu_t g_style;
-static bool g_style_failed;
-
-static void style_kv(int y, const char *label, const char *val, uint8_t vcol, const lantern_theme_t *th)
-{
-    g_svc->disp_ui_text(24, y, label, th->fg_dim, LUI_FONT_SM);
-    g_svc->disp_ui_text_right(696, y, val, vcol, LUI_FONT_SM);
-}
-
-static void style_slots(int y, const char *label, unsigned mask, uint8_t colour, const lantern_theme_t *th)
-{
-    char val[32];
-    size_t n = 0;
-    val[0] = '\0';
-    if (!mask) {
-        snprintf(val, sizeof(val), "None");
-    } else {
-        for (unsigned i = 0; i < 10; ++i)
-            if (mask & (1U << i))
-                n += (size_t)snprintf(val + n, sizeof(val) - n, "%s%u", n ? " " : "", i + 1);
-    }
-    style_kv(y, label, val, colour, th);
-}
-
-static void style_refresh(bool force)
-{
-    uint32_t now = g_svc->time_ms();
-    if (!force && now - g_style_time < 1000U) return;
-    g_style_time = now;
-    lantern_logc_menu_t menu = {0};
-    bool valid = g_svc->logc_menu && g_svc->logc_menu(&menu);
-    lantern_logc_style_t s = menu.saved;
-    if (!force && valid == g_style_valid && !memcmp(&menu, &g_style, sizeof(menu))) return;
-    g_style = menu;
-    g_style_valid = valid;
-    const lantern_theme_t *th = g_svc->get_theme();
-    g_svc->disp_clear(th->bg);
-    g_svc->disp_fill_rect(0, 0, 720, 48, th->header_bg);
-    g_svc->disp_fill_rect(0, 48, 720, 1, th->border);
-    g_svc->disp_ui_text(24, 12, "LOGC3 LUT  /  PHOTO STYLE", LCOL_WHITE, LUI_FONT_LG);
-    g_svc->disp_ui_text_right(696, 15, menu.internal_on ? "ACTIVE" : "READY",
-                              menu.internal_on ? th->ok : th->fg_dim, LUI_FONT_SM);
-    if (valid) {
-        char val[44];
-        style_kv(64, "Session LUT", menu.internal_on ? "Sample LUT3 replaced" : "Off",
-                 menu.internal_on ? th->ok : th->fg_dim, th);
-        if (menu.loaded)
-            snprintf(val, sizeof(val), "Slot %u  VLOGC3 100%%", (unsigned)s.selected);
-        else if (s.selected)
-            snprintf(val, sizeof(val), "My Photo Style %u", (unsigned)s.selected);
-        else
-            snprintf(val, sizeof(val), "%s", menu.vlog_active ? "V-Log" : "Other");
-        style_kv(100, menu.loaded ? "Loaded" : (s.selected ? "Selected" : "Camera Style"),
-                 val, menu.loaded ? th->ok : th->fg, th);
-        if (menu.internal_on) {
-            style_kv(136, "ISP Cache", menu.isp_loaded ? "LogC3 LUT at 100%" : "No match yet",
-                     menu.isp_loaded ? th->ok : th->warn, th);
-            style_kv(172, "MOV Tags", "Camera defaults", th->fg, th);
-            style_kv(208, "Bayer RAW", "Unchanged", th->fg_dim, th);
-        } else {
-            snprintf(val, sizeof(val), "%u entries", (unsigned)s.imported);
-            style_kv(136, "LUT Library", val, s.imported ? th->fg : th->fg_dim, th);
-            style_slots(172, "V-Log + LUT Slots", s.matching, s.matching ? th->ok : th->fg_dim, th);
-            style_slots(208, "Needs V-Log Base", s.needs_base, s.needs_base ? th->warn : th->fg_dim, th);
-        }
-    } else {
-        g_svc->disp_ui_text(24, 72, "Camera settings unavailable", th->fg, LUI_FONT_LG);
-        g_svc->disp_ui_text(24, 110, "Use the camera menu to check the Photo Style slot.", th->fg_dim, LUI_FONT_SM);
-    }
-    g_svc->disp_fill_rect(24, 248, 672, 1, th->border);
-    if (menu.internal_on) {
-        g_svc->disp_ui_text(24, 266, "Photo Style > Real Time LUT", LCOL_WHITE, LUI_FONT_LG);
-        g_svc->disp_ui_text(24, 304, "V-Log + LogC3 LUT (Sample LUT3) at 100%", th->fg, LUI_FONT_SM);
-        g_svc->disp_ui_text(24, 334, "Deselect the LUT before pressing DISP or exiting.", th->fg_dim, LUI_FONT_SM);
-    } else if (!valid || !s.imported) {
-        g_svc->disp_ui_text(24, 266, "DISP replaces Sample LUT3 for this session.", LCOL_WHITE, LUI_FONT_SM);
-        g_svc->disp_ui_text(24, 298, "For a saved style, import VLOGC3.cube", th->fg, LUI_FONT_SM);
-        g_svc->disp_ui_text(24, 328, "and assign it in My Photo Style with V-Log.", th->fg_dim, LUI_FONT_SM);
-    } else if (!s.matching) {
-        g_svc->disp_ui_text(24, 266, "In Photo Style, use a spare slot.", LCOL_WHITE, LUI_FONT_SM);
-        g_svc->disp_ui_text(24, 298, "Base V-Log, one LUT at 100% strength.", th->fg, LUI_FONT_SM);
-        g_svc->disp_ui_text(24, 328, "Save with the default slot name.", th->fg_dim, LUI_FONT_SM);
-    } else if (menu.patched) {
-        char label[44];
-        snprintf(label, sizeof(label), "Slot %u   LogC3 LUT  (session)", (unsigned)menu.patched);
-        g_svc->disp_ui_text(24, 266, label, th->ok, LUI_FONT_LG);
-        g_svc->disp_ui_text(24, 304, "Select it in the Photo Style menu.", th->fg, LUI_FONT_SM);
-        g_svc->disp_ui_text(24, 334, "Reopen this page to verify Loaded status.", th->fg_dim, LUI_FONT_SM);
-    } else if (!menu.full) {
-        g_svc->disp_ui_text(24, 266, "Check LUT strength and import.", th->warn, LUI_FONT_SM);
-        g_svc->disp_ui_text(24, 298, "Use one LogC3 LUT with the VLOG tag.", th->fg, LUI_FONT_SM);
-        g_svc->disp_ui_text(24, 328, "Save the slot at 100% strength.", th->fg_dim, LUI_FONT_SM);
-    } else if (!menu.eligible || (menu.eligible & (menu.eligible-1))) {
-        style_slots(266, "100% Strength Slots", menu.full, th->ok, th);
-        g_svc->disp_ui_text(24, 304, "Select a saved slot in Photo Style.", th->fg, LUI_FONT_SM);
-        g_svc->disp_ui_text(24, 334, "Patch requires one default slot name.", th->fg_dim, LUI_FONT_SM);
-    } else {
-        style_slots(266, "Ready to Label Slot", menu.eligible, th->ok, th);
-        g_svc->disp_ui_text(24, 304, "RIGHT shows LogC3 LUT in Photo Style for this session.", th->fg, LUI_FONT_SM);
-        g_svc->disp_ui_text(24, 334, "Q returns without changing the slot.", th->fg_dim, LUI_FONT_SM);
-    }
-    g_svc->disp_ui_text(24, 392, g_style_failed ? "Patch refused (anchor/state). Press SET to recheck." :
-                        "Transform: V-Log / V-Gamut -> LogC3 EI800 / AWG3",
-                        g_style_failed ? th->warn : th->fg_dim, LUI_FONT_SM);
-    g_svc->disp_fill_rect(0, 432, 720, 48, th->header_bg);
-    g_svc->disp_fill_rect(0, 432, 720, 1, th->border);
-    {
-        int x = 24, ty = 446;
-        const char *k1 = menu.patched ? "RIGHT" : "DISP";
-        const char *d1 = menu.patched ? "Undo Slot" : "Session LUT";
-        g_svc->disp_ui_text(x, ty, k1, th->fg, LUI_FONT_SM); x += g_svc->disp_ui_measure(k1, LUI_FONT_SM) + 7;
-        g_svc->disp_ui_text(x, ty, d1, th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure(d1, LUI_FONT_SM) + 22;
-        g_svc->disp_ui_text(x, ty, "SET", th->fg, LUI_FONT_SM); x += g_svc->disp_ui_measure("SET", LUI_FONT_SM) + 7;
-        g_svc->disp_ui_text(x, ty, "Refresh", th->fg_dim, LUI_FONT_SM); x += g_svc->disp_ui_measure("Refresh", LUI_FONT_SM) + 22;
-        g_svc->disp_ui_text(x, ty, "Q", th->fg, LUI_FONT_SM); x += g_svc->disp_ui_measure("Q", LUI_FONT_SM) + 7;
-        g_svc->disp_ui_text(x, ty, "Back", th->fg_dim, LUI_FONT_SM);
-    }
-    g_svc->disp_commit();
-}
 
 static void learn_start(void);
 
@@ -240,12 +117,9 @@ static void settings_format_val(const lantern_settings_t *s, int row, char *buf,
         case 16:
             snprintf(buf, cap, "%s", g_save_msg);
             break;
-        case SET_ID_LOGC: {
-            lantern_logc_menu_t lm = {0};
-            if (g_svc->logc_menu && g_svc->logc_menu(&lm) && lm.internal_on)
-                snprintf(buf, cap, "ON (Internal)");
-            else
-                snprintf(buf, cap, "Check (SET)");
+        case SET_ID_BACKGROUND: {
+            static const char *const modes[] = { "Normal", "No dot", "Defer SD log", "Both off" };
+            snprintf(buf, cap, "%s", modes[s->background_diag & 3U]);
             break;
         }
         case SET_ID_STABLE: {
@@ -300,6 +174,9 @@ static void settings_adjust(int row, int dir)
             break;
         case 15:
             s.show_experimental = s.show_experimental ? 0U : 1U;
+            break;
+        case SET_ID_BACKGROUND:
+            s.background_diag = (uint8_t)((s.background_diag + (dir > 0 ? 1U : 3U)) & 3U);
             break;
         case SET_ID_STABLE: {
             if (!s.stable_display && g_svc->disp_plane_status && g_svc->disp_plane_set) {
@@ -501,7 +378,7 @@ static void settings_render(void)
         "Config File",
         "REC Button",
         "Stable Display",
-        "LogC3 Style",
+        "Background Test",
     };
 
     /* 6 Spacious Rows (y=66..414, 58px pitch, zero borders on unselected items) */
@@ -573,7 +450,6 @@ static int settings_start(const lantern_svc_table_t *svc)
         g_status = MOD_FAILED;
         return -1;
     }
-    g_style_open = false;
     g_sel    = 0;
     g_scroll = 0;
     g_learning = false;
@@ -588,38 +464,6 @@ static bool settings_tick(void)
 {
     if (!g_svc || g_status != MOD_RUNNING)
         return false;
-
-    if (g_style_open) {
-        lantern_input_ev_t key;
-        bool force = false;
-        while (g_svc->input_poll && g_svc->input_poll(&key)) {
-            if (!key.pressed) continue;
-            if (key.btn == LBTN_Q || key.btn == LBTN_LEFT) {
-                g_style_open = false;
-                settings_render();
-                return true;
-            }
-            if (key.btn == LBTN_SET || key.btn == LBTN_JOY_PRESS) {
-                g_style_failed = false;
-                force = true;
-            }
-            if (key.btn == LBTN_DISP && !g_style.patched && g_svc->logc_internal && !force) {
-                g_style_failed = !g_svc->logc_internal(!g_style.internal_on);
-                force = true;
-            }
-            if (key.btn == LBTN_RIGHT && !g_style.internal_on && g_style_valid && g_svc->logc_patch && !force) {
-                unsigned mask = g_style.eligible;
-                if (g_style.patched || (mask && !(mask & (mask-1)))) {
-                    unsigned slot = 0;
-                    if (!g_style.patched) while (mask) { ++slot; mask >>= 1; }
-                    g_style_failed = !g_svc->logc_patch(slot);
-                    force = true;
-                }
-            }
-        }
-        style_refresh(force);
-        return true;
-    }
 
     if (g_learning) {
         if (learn_tick() && !g_learning) settings_render();
@@ -640,17 +484,11 @@ static bool settings_tick(void)
                 g_sel = (g_sel + 1) % SET_ROW_COUNT;
                 break;
             case LBTN_LEFT:
-                if (k_order[g_sel] != SET_ID_REC && k_order[g_sel] != SET_ID_LOGC) settings_adjust(k_order[g_sel], -1);
+                if (k_order[g_sel] != SET_ID_REC) settings_adjust(k_order[g_sel], -1);
                 break;
             case LBTN_RIGHT:
             case LBTN_SET:
             case LBTN_JOY_PRESS:
-                if (k_order[g_sel] == SET_ID_LOGC) {
-                    g_style_failed = false;
-                    g_style_open = true;
-                    style_refresh(true);
-                    return true;
-                }
                 settings_adjust(k_order[g_sel], +1);
                 break;
             case LBTN_Q:

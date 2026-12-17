@@ -209,18 +209,6 @@ int      kern_inst_capture_regsnap(const char *label, uint32_t *out_job_id, uint
 int      kern_inst_capture_regdiff(uint32_t base_id, uint32_t follow_id, lantern_regdiff_t *out_diff);
 void     kern_inst_timing_sample(lantern_timing_sample_t *out);
 int      kern_inst_frame_probe(lantern_frame_probe_t *out);
-bool kern_inst_logc_menu(lantern_logc_menu_t *out);
-bool kern_inst_logc_patch(unsigned slot);
-bool kern_inst_logc_internal_set(bool enable);
-bool kern_inst_logc_internal_active(void);
-bool kern_inst_logc_lut_loaded(void);
-void kern_inst_logc_build_lut33(uint8_t *buf);
-void kern_inst_logc_tick(void);
-bool kern_inst_logc_style(lantern_logc_style_t *out);
-#ifdef LANTERN_HOST_TEST
-void kern_inst_logc_set_host_targets(uint64_t *ref1, uint64_t *ref2, uint32_t *map, uint8_t *cache);
-const uint8_t *kern_inst_logc_lut_buf(void);
-#endif
 uint64_t kern_usb_log_cursor(void);
 const char *kern_usb_log_summary(uint64_t start, char *out, size_t cap);
 int      kern_raw_sensor_info(uint32_t *width, uint32_t *height, uint32_t *binning);
@@ -476,6 +464,11 @@ int      kern_movie_commit(uint64_t expected_bytes);
 void     kern_exfat_abort_movie(void);
 int      kern_exfat_open_clip(uint32_t clip_idx);
 int      kern_exfat_write(const void *buf, size_t len);
+void     kern_exfat_fail_raw(int rc);
+int      kern_exfat_ack_frame(uint64_t end);
+#ifdef LANTERN_HOST_TEST
+unsigned kern_raw_host_right_valid(const uint8_t *right, unsigned height);
+#endif
 int      kern_exfat_write_planes(const void *buf, size_t len);
 int      kern_exfat_frame_begin(void);
 int      kern_exfat_frame_end(const void *hdr32);

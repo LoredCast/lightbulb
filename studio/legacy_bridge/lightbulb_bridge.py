@@ -552,12 +552,12 @@ def build_patch_catalog() -> List[Dict[str, Any]]:
             "id": "rec_6k_og_br",
             "name": "6K Open Gate Bitrate",
             "group": "REC MODES",
-            "desc": "6K Open Gate, all fps: 300M on 3 pipes (untested), 150M, 100M",
+            "desc": "6K Open Gate at 23.98p reached about 200 Mbps with the 300M setting.",
             "probe": {"kind": "dram32", "addr": 0x11DD087C0},
             "choices": [
                 {"label": "STOCK (200M)", "probe_val": HEVC_BR_200M, "ops": []},
                 {
-                    "label": "300M 3-PIPE [TEST]",
+                    "label": "300M [GETS ~200M]",
                     "probe_val": HEVC_BR_300M,
                     "ops": _og6k_300m_3pipe_ops(),
                 },

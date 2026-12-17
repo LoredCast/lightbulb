@@ -62,6 +62,20 @@ BulbConfig parse_bulbcfg(const std::string& text) {
       c.ignored_lines.push_back(line);
     }
   }
+  // The OS accepts older spellings. Resolve them before rendering the
+  // patch switches so switching a patch off cannot resurrect its old key.
+  static constexpr std::pair<const char*, const char*> aliases[] = {
+      {"tdnr_preset", "patch.tdnr_wght"}, {"patch_tdnr_alpha_bypass", "patch.tdnr_alpha"},
+      {"patch_r2y_ynr_off", "patch.r2y_ynr"}, {"patch_r2y_edge_off", "patch.r2y_edge"},
+      {"patch_r2y_edgenr_cnr_off", "patch.r2y_edgenr_cnr"},
+      {"patch_cnr_otf_c_off", "patch.cnr_otf_c"}, {"patch_b2r_hpf_off", "patch.b2r_hpf"},
+  };
+  for (auto [old, key] : aliases) {
+    auto it = c.values.find(old);
+    if (it == c.values.end()) continue;
+    c.values.try_emplace(key, it->second);
+    c.values.erase(it);
+  }
   return c;
 }
 
@@ -72,39 +86,42 @@ std::string render_bulbcfg(const std::map<std::string, long long>& values) {
   return out;
 }
 
-Result<BulbConfig> read_bulbcfg(const fs::path& sd_root) {
-  fs::path p = sd_root / "DATA" / "BULBCFG.TXT";
+namespace {
+// Reads one candidate file. A missing file is not an error.
+Result<BulbConfig> read_cfg_file(const fs::path& p) {
+  BulbConfig c;
+  c.path = p;
   std::error_code ec;
   if (auto* b = card_backend(p)) {
-    BulbConfig c;
-    auto e = b->stat(p.generic_string());
-    if (!e.exists) {
-      fs::path alt = sd_root / "BULBCFG.TXT";
-      auto e2 = b->stat(alt.generic_string());
-      if (e2.exists) { p = alt; e = e2; }
+    if (!b->stat(p.generic_string()).exists) return c;
+    auto r = b->read(p.generic_string(), 1024 * 1024);
+    if (!r) return err(r.error());
+    c = parse_bulbcfg(std::string(r->begin(), r->end()));
+  } else {
+    if (!fs::is_regular_file(p, ec)) {
+      if (ec && ec != std::errc::no_such_file_or_directory) return err("Cannot check " + p.string());
+      return c;
     }
-    if (e.exists) {
-      auto r = b->read(p.generic_string(), 1024 * 1024);
-      if (!r) return err(r.error());
-      c = parse_bulbcfg(std::string(r->begin(), r->end()));
-      c.exists = true;
-    }
-    c.path = p;
-    return c;
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return err("Cannot open " + p.string());
+    std::stringstream ss;
+    ss << f.rdbuf();
+    c = parse_bulbcfg(ss.str());
   }
-  if (!fs::is_regular_file(p, ec)) {
-    if (ec && ec != std::errc::no_such_file_or_directory) return err("Cannot check " + p.string());
-    BulbConfig c;
-    c.path = p;
-    return c;
-  }
-  std::ifstream f(p, std::ios::binary);
-  if (!f) return err("Cannot open " + p.string());
-  std::stringstream ss;
-  ss << f.rdbuf();
-  auto c = parse_bulbcfg(ss.str());
   c.exists = true;
   c.path = p;
+  return c;
+}
+}  // namespace
+
+// Same order as the camera: DATA/BULBCFG.TXT, else the root copy that the
+// camera saves on a card without a DATA folder (it cannot create folders).
+// Saving always writes DATA, which then takes precedence on both sides.
+Result<BulbConfig> read_bulbcfg(const fs::path& sd_root) {
+  auto c = read_cfg_file(sd_root / "DATA" / "BULBCFG.TXT");
+  if (!c || c->exists) return c;
+  auto root = read_cfg_file(sd_root / "BULBCFG.TXT");
+  if (!root || root->exists) return root;
   return c;
 }
 

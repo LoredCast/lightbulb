@@ -28,6 +28,7 @@
 #include "lantern_internal.h"
 #include "lantern_raw.h"
 #include "s5raw2_codec.h"
+#include "s5rv_cadence.h"
 
 /* The recorder task owns this queue. Only band zero and the sensor wait
  * run on that task. Worker tasks must never submit or retire writes. */
@@ -2149,6 +2150,7 @@ static void raw_audrec_cb(const int16_t *pcm_s16, uint32_t frames, uint32_t samp
 struct async_writer {
     int      fd;
     uint8_t *slot[AW_SLOTS_MAX];
+    uint64_t frame_end[AW_SLOTS_MAX]; /* last whole frame ending in each pending slot */
     uint32_t nslots;
     size_t   slot_cap;
     size_t   wr_len;
@@ -2267,12 +2269,25 @@ int kern_raw_host_auto_step(const uint16_t *src, unsigned w, unsigned h, uint8_t
 }
 #endif
 
+/* Publish only after the writer acknowledges the slot containing the
+ * last byte. A frame can span many slots and a slot can span many frames. */
+static void aw_mark_frame(async_writer_t *aw, uint64_t end)
+{
+    if (aw->fd != RAW_SSD_FD || !kern_ssd_rtos_mounted()) return;
+    if (aw->wr_len) aw->frame_end[aw->wr_idx] = end;
+    else if (aw->queued) aw->frame_end[(aw->wr_idx + aw->nslots - 1U) % aw->nslots] = end;
+    else if (!aw->io_err) aw->io_err = kern_exfat_ack_frame(end);
+}
+
 static void aw_complete(async_writer_t *aw, int rc, size_t wrote)
 {
     uint64_t elapsed = lantern_cntvct() - aw->submit_ticks;
     aw->async_inflight = false;
     aw->total_written += wrote;
     if (!rc && wrote != aw->slot_cap) rc = -5;
+    uint64_t end = aw->frame_end[aw->rd_idx];
+    aw->frame_end[aw->rd_idx] = 0;
+    if (!rc && end) rc = kern_exfat_ack_frame(end);
     if (!rc && elapsed) {
         aw->slot_ticks = aw->slot_ticks ? (aw->slot_ticks * 3 + elapsed) / 4 : elapsed;
         ++aw->completed_slots;
@@ -2399,7 +2414,8 @@ static int aw_finish(async_writer_t *aw)
 {
     (void)aw_finish_plane(aw);
     aw_pump(aw);
-    while ((aw->async_inflight || aw->queued > 0U) && aw->io_err == 0) {
+    /* A producer error cannot release a buffer still owned by the worker. */
+    while (aw->async_inflight || (aw->queued > 0U && !aw->io_err)) {
         if (aw_wait_one(aw) != 0) break;
     }
     if (aw->io_err == 0 && aw->wr_len > 0U) {
@@ -2417,6 +2433,9 @@ static int aw_finish(async_writer_t *aw)
         if (w1 > w0) aw->sd_wait_ticks += (w1 - w0);
         aw->total_written += wrote;
         if (!rc && wrote != aw->wr_len) rc = -5;
+        if (!rc && aw->frame_end[aw->wr_idx])
+            rc = kern_exfat_ack_frame(aw->frame_end[aw->wr_idx]);
+        aw->frame_end[aw->wr_idx] = 0;
         aw->wr_len = 0U;
         if (rc != 0 && aw->io_err == 0) aw->io_err = rc;
     }
@@ -3067,6 +3086,8 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
         if (pos < cap && cfg->usb_ssd && kern_ssd_rtos_mounted()) {
             int n = kern_ssd_plane_report(g_raw_txt + pos, cap - pos);
             if (n > 0) pos += (size_t)n;
+            n = pos < cap ? kern_msc_trace_report(g_raw_txt + pos, cap - pos) : 0;
+            if (n > 0) pos += (size_t)n;
             n = pos < cap ? kern_msc_timing_report(g_raw_txt + pos, cap - pos) : 0;
             if (n > 0) pos += (size_t)n;
         }
@@ -3437,23 +3458,35 @@ static unsigned sen_scan_left_skip(const uint8_t *left, unsigned sen_h)
 
 static unsigned sen_scan_right_valid(const uint8_t *right, unsigned sen_h)
 {
-    unsigned last_diff = 0U;
+    /* A single noisy row can make clamped padding look like 3072
+     * valid pixels. Use the median edge, ignoring featureless rows. */
+    unsigned edge_pos[16], count = 0;
     unsigned step = (sen_h > 256U) ? ((sen_h - 128U) / 16U) : 4U;
     for (unsigned s = 0; s < 16U; ++s) {
         unsigned y = 32U + s * step;
         if (y >= sen_h) break;
         const uint8_t *row = right + (size_t)y * SEN_STEP;
         uint16_t edge = sen_packed_px(row, SEN_W - 1U);
-        if (sen_packed_px(row, SEN_W - 2U) != edge) return SEN_W;
-        for (unsigned x = SEN_W - 2U; x > last_diff; --x) {
-            if (sen_packed_px(row, x) != edge) {
-                last_diff = x;
-                break;
-            }
+        unsigned x = SEN_W - 2U;
+        while (x && sen_packed_px(row, x) == edge) --x;
+        if (!x) continue;
+        unsigned valid = x == SEN_W - 2U ? SEN_W : (x + 1U) & ~1U;
+        unsigned j = count++;
+        while (j && edge_pos[j-1] > valid) {
+            edge_pos[j] = edge_pos[j-1];
+            --j;
         }
+        edge_pos[j] = valid;
     }
-    return (last_diff + 1U) & ~1U;
+    return count ? edge_pos[(count-1U)/2U] : 0U;
 }
+
+#ifdef LANTERN_HOST_TEST
+unsigned kern_raw_host_right_valid(const uint8_t *right, unsigned height)
+{
+    return sen_scan_right_valid(right, height);
+}
+#endif
 
 static bool sen_dual_layout_ex(const uint8_t *raw, unsigned sen_h, sen_dual_t *s, unsigned expected)
 {
@@ -4213,6 +4246,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     uint32_t overruns   = 0;
     const uint64_t period_ticks = sensor_hz_x100 ? (S5II_CNTVCT_HZ * 100ULL) / sensor_hz_x100
                                                  : S5II_CNTVCT_HZ / 24ULL;
+    s5rv_cadence_t cadence = {0};
     uint64_t first_frame_ticks = 0;
     uint64_t seg_first_ticks   = 0;
     uint64_t seg_first_bytes   = 0;
@@ -4315,6 +4349,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             if (frames > 0U) dropped += frames_skipped(last_frame_ticks, t_done, period_ticks);
             bank_ticks[frames] = t_done;
             if (frames == 0U) { first_frame_ticks = t_done; seg_first_ticks = t_done; }
+            if (frames) s5rv_cadence_add(&cadence, t_done - last_frame_ticks, S5II_CNTVCT_HZ);
             last_frame_ticks = t_done;
             frames++;
             seg_frames++;
@@ -4631,6 +4666,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 break;
             }
             logical_bytes += sizeof(s5rv_frame_hdr_t) + plen;
+            if (!planes && !striped) aw_mark_frame(&aw, logical_bytes);
             if (audio_started) logical_bytes += aud_drain(&aw, &ad, false);
             aw_pump(&aw);
             const uint64_t t_app = lantern_cntvct();
@@ -4752,6 +4788,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 seg_first_ticks = t_done;
                 seg_first_bytes = logical_bytes;
             }
+            if (frames) s5rv_cadence_add(&cadence, t_done - last_frame_ticks, S5II_CNTVCT_HZ);
             last_frame_ticks = t_done;
             frames++;
             seg_frames++;
@@ -4804,6 +4841,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 logical_bytes += sizeof(seg_end);
 
                 int s_frc = aw_finish(&aw);
+                if (s_frc && fd == RAW_SSD_FD && kern_ssd_rtos_mounted()) kern_exfat_fail_raw(s_frc);
                 int s_crc = clip_close(fd);
                 total_all_bytes += aw.total_written;
 
@@ -4818,6 +4856,11 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 g_txt_auto_q       = q_top >= 0 ? 1U : 0U;
                 memcpy(g_txt_q_frames, q_frames, sizeof(q_frames));
                 seg_audio_chunks0  = ad.chunks;
+                if (s5rv_cadence_resolve(&cadence, S5II_CNTVCT_HZ, &fps_num, &fps_den)) {
+                    fhdr.fps_num = fps_num;
+                    fhdr.fps_den = fps_den;
+                    sensor_hz_x100 = (fps_num * 100U + fps_den / 2U) / fps_den;
+                }
                 write_clip_sidecar_txt(txt_req, res.clip_path, cfg,
                                        res.width_px, res.height_lines,
                                        seg_frames, dropped, seg_ms, seg_fps10,
@@ -5079,6 +5122,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             logical_bytes += sizeof(ehdr);
         }
         frc = aw_finish(&aw);
+        if (frc && fd == RAW_SSD_FD && kern_ssd_rtos_mounted()) kern_exfat_fail_raw(frc);
         int crc = clip_close(fd);
         if (frc == 0 && crc != 0) frc = crc;
         total_all_bytes += aw.total_written;
@@ -5117,6 +5161,11 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     uint64_t total_ticks = (t_rec_end > t_rec_start) ? (t_rec_end - t_rec_start) : 1ULL;
     uint64_t cap_ticks   = (frames >= 2U && last_frame_ticks > first_frame_ticks)
                                ? (last_frame_ticks - first_frame_ticks) : total_ticks;
+    if (s5rv_cadence_resolve(&cadence, S5II_CNTVCT_HZ, &fps_num, &fps_den))
+        sensor_hz_x100 = (fps_num * 100U + fps_den / 2U) / fps_den;
+    res.fps_num = fps_num;
+    res.fps_den = fps_den;
+    res.sensor_hz_x100 = sensor_hz_x100;
     res.frames_recorded = frames;
     res.frames_dropped  = dropped;
     res.duration_ms     = (uint32_t)(total_ticks / S5II_TICKS_PER_MS);

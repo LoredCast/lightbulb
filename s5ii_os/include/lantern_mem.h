@@ -21,6 +21,7 @@
 #endif
 #define LANTERN_SD_BIN_NAME          "\\BULB.TXT"
 #define LANTERN_CFG_SD_PATH          "\\DATA\\BULBCFG.TXT"
+#define LANTERN_CFG_ROOT_PATH        "\\BULBCFG.TXT" /* only on cards without a DATA folder */
 #define LANTERN_LOADER_MAGIC_U32     0xD2805A0BU /* first word of lantern_loader_payload.bin */
 
 /* Proven idle video ring outer bounds */
@@ -330,8 +331,6 @@ _Static_assert((LANTERN_DISP_PLANE_BASE & 0xFFFUL) == 0UL, "plane buffers must b
 #define S5II_USB_HOST_ROLE_VA        0x10FA4B840UL
 #define S5II_USB_HOST_PREV_VA        0x10FA4B844UL
 #define S5II_UI_CONFIG_VA            0x11608CBE0UL
-#define S5II_SETTINGS_SHADOW_VA      0x10F810000UL
-#define S5II_STYLE_BANK_FLAGS_VA     0x115D9B156UL
 #define S5II_USB_CONFIG_VA           S5II_UI_CONFIG_VA
 #define S5II_USB_SETTING_VA          (S5II_USB_CONFIG_VA + 0x6BF5UL)
 #define S5II_USB_SAVED_SETTING_VA    0x10F820DC1UL  /* settings shadow, read only */

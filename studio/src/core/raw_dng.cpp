@@ -1,11 +1,11 @@
 // Direct Internal Bayer RAW (S5RV v1) decoder, DaVinci Resolve CinemaDNG 1.4
 // exporter, and user-friendly SD card write speed report parser.
 #include "core/raw_dng.h"
-#include "core/logc3.h"
 #include "core/card_io.h"
 #include "core/lj92.h"
 #include "s5raw2_codec.h"
 #include "s5rv_planes.h"
+#include "s5rv_cadence.h"
 
 #include <algorithm>
 #include <array>
@@ -572,6 +572,7 @@ Result<ClipWalk> walk_clip(const fs::path& clip_path, bool keep_frames,
   }
 
   uint64_t pos = 64;
+  s5rv_cadence_t cadence{};
   uint64_t first_ticks = 0, last_ticks = 0, prev_ticks = 0;
   uint8_t rec[32];
   while (pos + 32 <= fsz) {
@@ -618,6 +619,7 @@ Result<ClipWalk> walk_clip(const fs::path& clip_path, bool keep_frames,
     }
     uint64_t ticks = rd_u64(rec + 8);
     if (info.frame_count == 0) first_ticks = ticks;
+    else s5rv_cadence_add(&cadence, ticks - prev_ticks, info.cntvct_hz);
     last_ticks = ticks;
     info.frame_count++;
     const auto flags = rd_u16(rec + 26);
@@ -655,6 +657,8 @@ Result<ClipWalk> walk_clip(const fs::path& clip_path, bool keep_frames,
     double dt = static_cast<double>(last_ticks - first_ticks) / static_cast<double>(info.cntvct_hz);
     if (dt > 0.0) info.fps_measured = static_cast<double>(info.frame_count - 1) / dt;
   }
+  if (s5rv_cadence_resolve(&cadence, info.cntvct_hz, &hdr_fps_num, &hdr_fps_den))
+    info.sensor_hz = static_cast<double>(hdr_fps_num) / hdr_fps_den;
   if (hdr_fps_num > 0 && hdr_fps_den > 0) {
     info.fps_num = static_cast<int32_t>(hdr_fps_num);
     info.fps_den = static_cast<int32_t>(hdr_fps_den);
@@ -1431,6 +1435,8 @@ constexpr uint32_t kSensorClip12 = 3999U;
 
 // Panasonic DC-S5M2 XYZ(D65) -> camera matrix x 10000, as used by LibRaw/dcraw (Adobe's D65 matrix):
 // https://github.com/LibRaw/LibRaw/blob/master/src/tables/colordata.cpp
+// Standard Light A calibration for DC-S5M2, dnglab rawler/data/cameras/panasonic/s5m2.toml (#14).
+constexpr int32_t kS5M2XyzToCamA[9] = {13022, -8170, 1348, -3478, 10901, 2974, 31, 471, 7057};
 constexpr int32_t kS5M2XyzToCam[9] = {10308, -4206, -783, -4088, 12102, 2229, -125, 1051, 5912};
 
 using M3 = std::array<double, 9>;
@@ -1747,8 +1753,11 @@ std::vector<uint8_t> cinemadng_header(const DngLayout& L) {
   }
   {
     std::vector<std::pair<int32_t, int32_t>> cm;
-    for (int i = 0; i < 9; ++i) cm.push_back({kS5M2XyzToCam[i], 10000});
-    put_rational(50721, 10, cm);                         // ColorMatrix1 (D65)
+    for (auto v : kS5M2XyzToCamA) cm.push_back({v, 10000});
+    put_rational(50721, 10, cm);  // ColorMatrix1 (Standard Light A)
+    cm.clear();
+    for (auto v : kS5M2XyzToCam) cm.push_back({v, 10000});
+    put_rational(50722, 10, cm);  // ColorMatrix2 (D65)
   }
   {
     // AsShotNeutral is the camera-space colour of white: 1/gain per channel (G = 1).
@@ -1761,7 +1770,8 @@ std::vector<uint8_t> cinemadng_header(const DngLayout& L) {
                             {neutral(L.wb_gain_b > 0 ? L.wb_gain_b : day.second), 10000}});  // AsShotNeutral
   }
   put_rational(50730, 10, {{0, 100}});    // BaselineExposure = 0.0 EV
-  put_u16(50778, 21);                     // CalibrationIlluminant1 = D65
+  put_u16(50778, 17);  // Standard Light A
+  put_u16(50779, 21);  // D65
   {
     std::vector<uint8_t> aa; wr_u32(aa, 0); wr_u32(aa, 0); wr_u32(aa, L.height); wr_u32(aa, L.width);
     put_blob(50829, 4, 4, aa);                           // ActiveArea [T, L, B, R]
@@ -2086,7 +2096,7 @@ Result<RawClipDetail> inspect_s5rv_clip_detailed(const fs::path& clip_path) {
 }
 
 int s5rv_correct_pdaf_rows(uint16_t* px, uint32_t width, uint32_t height,
-                           uint16_t black_level, uint8_t cfa_phase) {
+                           uint16_t black_level, uint8_t cfa_phase, uint32_t file_flags) {
   if (!px || width < 64 || height < 48 || (width & 1U) || (height & 1U)) return -1;
   const auto cfa = cfa_pattern_bytes(cfa_phase);
   uint32_t b_row = 1, b_col = 1;
@@ -2094,76 +2104,51 @@ int s5rv_correct_pdaf_rows(uint16_t* px, uint32_t width, uint32_t height,
     if (cfa[k] == 2U) { b_row = k >> 1; b_col = k & 1U; break; }
   }
 
-  /* Measure signed relative Blue excess on all 6 candidate 12-row phases.
-   * On unbinned Sony IMX410 SEN readout, exactly one phase (e.g. y%12==5) has
-   * clear/shielded PDAF photodiodes on Blue sites (~+1.1x..+2.0x over clean
-   * neighbors), while the other 5 phases sit near 0.0 (or slightly negative at
-   * y+/-2 because their neighbor is the PDAF row). */
-  const uint32_t x_lo = 16U + b_col;
-  const uint32_t x_hi = (width > 160U) ? (width - 144U) : (width - 16U);
-  if (x_hi <= x_lo + 16U) return -1;
-  const uint32_t y_lo = 24U;
-  const uint32_t y_hi = height - 24U;
-  if (y_hi <= y_lo + 24U) return -1;
-
-  const uint32_t rows_per_phase = (y_hi - y_lo) / 12U;
-  const uint32_t cols_avail = (x_hi - x_lo) / 2U;
-  const uint32_t target_samples = 2048U;
-  const uint64_t total_pairs = static_cast<uint64_t>(rows_per_phase) * cols_avail;
-  uint32_t col_step = 2U;
-  if (total_pairs > target_samples) {
-    uint32_t mult = static_cast<uint32_t>((total_pairs + target_samples - 1ULL) / target_samples);
-    col_step = std::max(2U, mult * 2U);
-  }
-
-  const uint32_t blk = black_level;
-  const uint32_t min_ref = blk + 128U;  /* >= 8 DN above black in 12-bit */
-  const uint32_t max_ref = 58000U;
-  float med[6] = {};
-  size_t cnt[6] = {};
-  std::vector<float> buf;
-  buf.reserve(target_samples + 64U);
-
-  for (uint32_t p = 0; p < 6U; ++p) {
-    buf.clear();
-    const uint32_t y_mod = 2U * p + b_row;
-    uint32_t y0 = y_lo + ((y_mod + 12U - (y_lo % 12U)) % 12U);
-    for (uint32_t y = y0; y < y_hi; y += 12U) {
-      const uint16_t* row_c = px + static_cast<size_t>(y) * width;
-      const uint16_t* row_u = px + static_cast<size_t>(y - 2U) * width;
-      const uint16_t* row_d = px + static_cast<size_t>(y + 2U) * width;
-      for (uint32_t x = x_lo; x < x_hi; x += col_step) {
-        const uint32_t ref = (static_cast<uint32_t>(row_u[x]) + static_cast<uint32_t>(row_d[x])) >> 1;
-        if (ref <= min_ref || ref >= max_ref) continue;
-        const float denom = static_cast<float>(ref - blk);
-        buf.push_back((static_cast<float>(row_c[x]) - static_cast<float>(ref)) / denom);
+  // The recorder centers the 1x1 window on 3968 active rows. The
+  // downsampler in kern_raw_rec.c skips absolute Blue row 5 mod 12.
+  // Never infer this geometry from a legacy file's dimensions alone.
+  const unsigned tap = (file_flags & kS5rvFlagTapMask) >> kS5rvFlagTapShift;
+  if (tap == 1 || tap == 3) return -1;
+  const bool centered = tap == 2 && cfa_phase == 0 &&
+      ((width == 5952 && (height == 3968 || height == 3348 || height == 2496)) ||
+       (width == 5120 && height == 2144) ||
+       (width == 4096 && (height == 2160 || height == 1712)) ||
+       (width == 1920 && height == 1080));
+  uint32_t y_mod;
+  if (centered) {
+    y_mod = (5U + 12U - ((3968U - height) / 2U) % 12U) % 12U;
+  } else {
+    // Legacy files lack geometry. Compare mean Blue signal over all rows
+    // of each phase against the median. Accept dark and negative offsets,
+    // but leave ambiguous periodic detail alone.
+    double mean[6]{};
+    unsigned count[6]{};
+    for (uint32_t y = b_row + 12; y + 12 < height; y += 2) {
+      unsigned p = (y % 12) / 2;
+      for (uint32_t x = b_col + 8; x + 8 < width; x += 8) {
+        mean[p] += px[size_t(y) * width + x];
+        ++count[p];
       }
     }
-    cnt[p] = buf.size();
-    if (cnt[p] >= 32U) {
-      const size_t mid = cnt[p] / 2U;
-      std::nth_element(buf.begin(), buf.begin() + mid, buf.end());
-      med[p] = buf[mid];
+    std::array<double, 6> sorted{};
+    for (unsigned p = 0; p < 6; ++p) {
+      if (count[p] < 32) return -1;
+      sorted[p] = mean[p] = mean[p] / count[p] - black_level;
     }
-  }
-
-  int best_p = -1;
-  float best_v = 0.0f;
-  for (uint32_t p = 0; p < 6U; ++p) {
-    if (cnt[p] >= 32U && med[p] > best_v) {
-      best_v = med[p];
-      best_p = static_cast<int>(p);
+    std::sort(sorted.begin(), sorted.end());
+    double mid = (sorted[2] + sorted[3]) * .5;
+    double best = 0, next = 0;
+    y_mod = 0;
+    for (unsigned p = 0; p < 6; ++p) {
+      double excess = std::abs(mean[p] - mid);
+      if (excess > best) {
+        next = best;
+        best = excess;
+        y_mod = 2 * p + b_row;
+      } else next = std::max(next, excess);
     }
+    if (best < std::max(16., .08 * std::abs(mid)) || best < 3 * next) return -1;
   }
-  if (best_p < 0 || best_v <= 0.25f) return -1;
-
-  float second_pos = 0.0f;
-  for (int p = 0; p < 6; ++p) {
-    if (p != best_p && cnt[p] >= 32U && med[p] > second_pos) second_pos = med[p];
-  }
-  if (second_pos >= 0.08f) return -1;
-
-  const uint32_t y_mod = static_cast<uint32_t>(best_p) * 2U + b_row;
   for (uint32_t y = y_mod; y < height; y += 12U) {
     uint16_t* row_c = px + static_cast<size_t>(y) * width;
     if (y >= 2U && y + 2U < height) {
@@ -2205,7 +2190,7 @@ Result<std::vector<uint16_t>> decode_s5rv_frame_at(const RawClipDetail& clip, si
                                  clip.info.width, clip.info.height, clip.info.file_flags, curve_out);
   if (pix) {
     (void)s5rv_correct_pdaf_rows(pix->data(), clip.info.width, clip.info.height,
-                                 clip.info.black_level, clip.info.cfa_phase);
+                                 clip.info.black_level, clip.info.cfa_phase, clip.info.file_flags);
   }
   return pix;
 }
@@ -2304,19 +2289,12 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
     return t;
   }();
 
-  static const auto logc_lut = [] {
-    std::array<uint8_t, 4096> t{};
-    for (size_t i = 0; i < t.size(); ++i)
-      t[i] = static_cast<uint8_t>(logc3::encode(i * 5.76 / 4095.) * 255. + .5);
-    return t;
-  }();
-  const auto& tone_lut = view_mode == 2 ? logc_lut : view_mode == 1 ? vlog_lut : srgb_lut;
+  const auto& tone_lut = view_mode == 1 ? vlog_lut : srgb_lut;
 
   // Convert the same white-balanced camera RGB to each view’s corresponding primaries.
   static const M3 k709 = cam_to_rgb(rgb_to_xyz(0.640, 0.330, 0.300, 0.600, 0.150, 0.060));
   static const M3 kVGamut = cam_to_rgb(rgb_to_xyz(0.730, 0.280, 0.165, 0.840, 0.100, -0.030));
-  static const M3 kAWG3 = cam_to_rgb(logc3::awg3_to_xyz);
-  const M3& cm = view_mode == 2 ? kAWG3 : view_mode == 1 ? kVGamut : k709;
+  const M3& cm = view_mode == 1 ? kVGamut : k709;
   const float m00 = float(cm[0]), m01 = float(cm[1]), m02 = float(cm[2]);
   const float m10 = float(cm[3]), m11 = float(cm[4]), m12 = float(cm[5]);
   const float m20 = float(cm[6]), m21 = float(cm[7]), m22 = float(cm[8]);
@@ -2615,7 +2593,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     auto pix = decode_s5rv_payload(fcodec, payload.data(), payload.size(),
                                    info->width, info->height, info->file_flags, &fcurve);
     if (!pix) return err(pix.error());
-    (void)s5rv_correct_pdaf_rows(pix->data(), info->width, info->height, info->black_level, info->cfa_phase);
+    (void)s5rv_correct_pdaf_rows(pix->data(), info->width, info->height, info->black_level, info->cfa_phase, info->file_flags);
     if (deband) s5rv_deband(pix->data(), fcurve, info->width, info->height, deband_threads);
     if (antialias != kAntiAliasOff)
       s5rv_antialias(pix->data(), fcurve, info->width, info->height, info->black_level, info->cfa_phase,

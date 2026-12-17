@@ -731,61 +731,6 @@ void kern_disp_clear_port2_transparent(void)
 #endif
 }
 
-/* Draw the badge below the ready dot while the ISP cache matches the
- * session LUT at full strength. Draw only over
- * LCOL_TRANSP pixels so stock Panasonic menus and icons are never obscured. */
-static void ready_logc3_badge(volatile uint8_t *base, size_t pitch)
-{
-    static const char k_tag[] = "LogC3 LUT";
-    const int x0 = 8, y0 = 252, bw = 88, bh = 14;
-    volatile uint8_t *origin = base + (size_t)y0 * pitch + (size_t)x0;
-#ifndef LANTERN_HOST_TEST
-    for (int y = 0; y < bh; y++) {
-        volatile uint8_t *r = origin + (size_t)y * pitch;
-        __asm__ volatile("dc civac, %0" :: "r"(r) : "memory");
-        __asm__ volatile("dc civac, %0" :: "r"(r + 64) : "memory");
-    }
-    __asm__ volatile("dsb sy" ::: "memory");
-#endif
-    for (int y = 0; y < bh; y++) {
-        volatile uint8_t *row = origin + (size_t)y * pitch;
-        bool changed = false;
-        for (int x = 0; x < bw; x++) {
-            if (row[x] != LCOL_TRANSP) continue;
-            uint8_t col;
-            if (y == 0 || y == bh - 1 || x == 0 || x == bw - 1) {
-                col = LCOL_YELLOW;
-            } else {
-                col = LCOL_SHADE70;
-                int tx = x - 4, ty = y - 3;
-                if (tx >= 0 && tx < 80 && ty >= 0 && ty < 8) {
-                    int ci = tx >> 3;
-                    int bx = 7 - (tx & 7);
-                    uint8_t ch = (uint8_t)k_tag[ci];
-                    if (ch >= 0x20U && ch <= 0x7EU) {
-                        uint8_t bits = g_lantern_font8x8[ch - 0x20U][ty];
-                        if ((bits >> bx) & 1U)
-                            col = (ci < 5) ? LCOL_YELLOW : LCOL_WHITE;
-                    }
-                }
-            }
-            row[x] = col;
-            changed = true;
-        }
-#ifndef LANTERN_HOST_TEST
-        if (changed) {
-            __asm__ volatile("dc cvac, %0" :: "r"(row) : "memory");
-            __asm__ volatile("dc cvac, %0" :: "r"(row + 64) : "memory");
-        }
-#else
-        (void)changed;
-#endif
-    }
-#ifndef LANTERN_HOST_TEST
-    __asm__ volatile("dsb sy" ::: "memory");
-#endif
-}
-
 /* Stock 720x480 CLUT8 surface. These squared half-pixel thresholds
  * reproduce coverage of a radius 7.75 circle centered between samples,
  * rounded to transparent, half gold or solid yellow. Each span fits one
@@ -817,9 +762,6 @@ static void ready_dot(volatile uint8_t *base, size_t pitch)
 #ifndef LANTERN_HOST_TEST
     __asm__ volatile("dsb sy" ::: "memory");
 #endif
-    if (kern_inst_logc_lut_loaded()) {
-        ready_logc3_badge(base, pitch);
-    }
 }
 
 #define DOT_ON   1U

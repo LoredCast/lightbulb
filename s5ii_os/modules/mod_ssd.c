@@ -81,8 +81,8 @@ static void draw(void)
         svc->disp_ui_text(22, 152, instructions, t->fg, LUI_FONT_SM);
         svc->disp_ui_text(22, 188, "2. Press camera REC to write MOV / MP4 straight to SSD.", t->fg, LUI_FONT_SM);
         svc->disp_ui_text(22, 224, "3. Stop REC, return here, confirm saved, then unmount SSD.", t->fg, LUI_FONT_SM);
-        svc->disp_ui_text(22, 266, "Filename is detected automatically from DCIM. No SD movie bytes.", t->fg_dim, LUI_FONT_SM);
-        svc->disp_ui_text(22, 298, "Leaving this screen or Exit to Stock OS removes hooks cleanly.", t->fg_dim, LUI_FONT_SM);
+        svc->disp_ui_text(22, 266, "Keep the SD card inserted for movie metadata.", t->fg_dim, LUI_FONT_SM);
+        svc->disp_ui_text(22, 298, "Test with stock HEVC first. All-I and 48p can stall.", t->fg_dim, LUI_FONT_SM);
     } else {
         const char *labels[ROWS] = {
             mounted ? "Unmount USB SSD" : "Mount USB SSD",

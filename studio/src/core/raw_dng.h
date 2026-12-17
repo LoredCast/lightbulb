@@ -276,7 +276,7 @@ Status write_wav_s16(const std::filesystem::path& path, const int16_t* samples, 
 
 // Fast 2x2 Bayer superpixel demosaic -> RGBA8 preview + 64-bin luma histogram.
 // wb_preset: 0=Daylight (D65), 1=Tungsten (3200K), 2=Auto Gray-World.
-// view_mode: 0=Rec.709 LUT (filmic sRGB), 1=Panasonic V-Log, 2=LogC3 / AWG3 EI 800.
+// view_mode: 0=Rec.709 LUT (filmic sRGB), 1=Panasonic V-Log.
 // white_level: the decoded clip point (s5rv_white_level), 0 = the sensor's.
 // full_res: one RGB pixel per sensor pixel (bilinear from the 3x3 Bayer neighbourhood) for
 // inspecting focus and noise; same colour, slower (several threads).
@@ -308,11 +308,11 @@ void s5rv_deband(uint16_t* pixels, uint32_t curve, uint32_t width, uint32_t heig
 
 // Unbinned 1x1 SEN readout (Sony IMX410) includes raw on-sensor PDAF pixels on the Blue
 // channel of one row out of every 12 (normally hidden by hardware SRO DPC on 2x2 binned taps).
-// Detects that unique 12-row Blue phase automatically (no-op on SRO/binned or non-PDAF frames)
+// Uses the centered crop for tagged 1x1 clips, detects the phase for legacy clips,
 // and interpolates only those Blue sites from clean vertical same-color neighbors (y-2, y+2).
 // Returns detected row phase 0..11, or -1 if no PDAF rows were present.
 int s5rv_correct_pdaf_rows(uint16_t* pixels, uint32_t width, uint32_t height,
-                           uint16_t black_level, uint8_t cfa_phase);
+                           uint16_t black_level, uint8_t cfa_phase, uint32_t file_flags = 0);
 
 // Anti-alias (an export option). The S5 II has no optical low-pass filter and its 2x2 binned
 // readout keeps detail up to the Bayer limit: finer detail folds back as stair-stepped

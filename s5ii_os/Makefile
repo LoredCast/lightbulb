@@ -420,12 +420,6 @@ $(BUILD)/ssd-session.sh: linux/ssd-session.sh | $(BUILD)/a64
 	sh -n $<
 	cp $< $@
 
-.PHONY: logc3-lut
-logc3-lut: $(BUILD)/VLOGC3.cube
-
-$(BUILD)/VLOGC3.cube: tools/vlog_to_logc3.py | $(BUILD)/a64
-	python3 $< $@
-
 $(BUILD)/lb-ssd: linux/lb_ssd.c include/lb_ssd.h include/lantern_mem.h include/lantern_raw.h | $(BUILD)/a64
 	$(CLANG) --target=aarch64-linux-gnu -ffreestanding -fno-stack-protector -static \
 	    -nostdlib -fuse-ld=lld -O2 -Iinclude -mstrict-align -Wl,-e,_start $< -o $@

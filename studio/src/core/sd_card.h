@@ -48,6 +48,7 @@ struct DeployReport {
   bool replaced_existing = false;
   std::filesystem::path backup;  // previous BULB.TXT kept here
   std::string movie_hint;
+  std::string data_note;  // what was done about the DATA folder, if anything
 };
 
 // Copies BULB.TXT onto the card:
@@ -61,9 +62,6 @@ Result<DeployReport> deploy_bulb(const std::filesystem::path& src, const std::fi
 // Small-file version of the same procedure (used for BULBCFG.TXT).
 Status write_file_safely(const std::filesystem::path& dst, std::span<const unsigned char> bytes,
                          const std::string& backup_name);
-
-// Save an independent Real Time LUT to the selected card without changing the OS.
-Status save_logc3_lut(const std::filesystem::path& sd_root);
 
 struct LogFile {
   std::filesystem::path path;

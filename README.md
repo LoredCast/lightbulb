@@ -53,7 +53,6 @@ Lightbulb OS (on the camera):
 - RAW video to the SD card or a USB-C SSD: 12-bit lossless S5RAW 2, with sound, a live view with timecode, histogram and frame lines, and a card speed test
 - *Direct 12-Bit (SSD)*: uncompressed 12-bit RAW from the full 6K readout, up to 5952 px wide at 24p, plus an SSD speed test
 - *SSD Recording* on the Home screen: mount and unmount a USB-C SSD, *Direct Movie* (the camera's own MOV/MP4 straight to the SSD), *Movie Mirror* (not working yet), a 3-frame SSD write test
-- *LogC3 Style* in Settings: try a V-Log to LogC3 look on the camera ([how](studio/README.md#v-log-to-logc3))
 - Patches, recording modes and settings saved on the SD card and loaded at start
 - Experimental tab for everything not tested yet
 - Live view of the sensor mode and image processing
@@ -98,7 +97,7 @@ Lightbulb Studio (Linux, Windows, Android; macOS untested):
 | Direct 12-Bit (SSD) | Every bit, uncompressed: the sensor data goes to the SSD as it is | 6K, 5K and 4K at 24p on the SSD |
 | Fast 10-Bit / 8-Bit Log (SSD) | Log-encoded RAW, smaller than Direct 12-Bit | Experimental: below 24p so far |
 
-LL12 preserves the top 12 bits of each 16-bit tap sample. File size depends on the scene. The 2984×1992 test frame compressed to 1.99 MB. See the [clip checks, readout evidence and LogC3 conversion](research/notes/recording/s5ii_recording_2026-12-12.md).
+LL12 preserves the top 12 bits of each 16-bit tap sample. File size depends on the scene. The 2984×1992 test frame compressed to 1.99 MB. See the [clip checks and readout evidence](research/notes/recording/s5ii_recording_2026-12-12.md).
 
 *Sensor Tap* picks how the picture is read: **3K Binned** (2984 px wide, the default and the fastest), **6K → 3K Oversampled** (2976 px from the full 6K readout, sharper, slower to encode) and **6K Full Readout** (5952 px). With 6K Full Readout, *Crop* also offers **5K 2.39:1** (5120×2144), **4K DCI** (4096×2160) and **4K 2.39:1** (4096×1712), all 1:1 sensor pixels.
 

@@ -1083,9 +1083,9 @@ static void register_builtin_patches(void)
     /* 13) 6K Open Gate Custom HEVC Bitrate (GUI-synced!) */
     p = reg_patch(
         "rec_6k_og_br", "6K Open Gate Bitrate",
-        "6K Open Gate, all fps: 300M on 3 pipes (untested), 150M, 100M",
+        "6K Open Gate at 23.98p reached about 200 Mbps with the 300M setting.",
         LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (200M)");
-    c = add_choice(p, "300M 3-PIPE [TEST]");
+    c = add_choice(p, "300M [GETS ~200M]");
     add_6k_og_300m_3pipe(c);
     c = add_choice(p, "150M BALANCED (-25%)");
     add_hevc_br(c, 0x11DD087C0UL, 0x11DC3F808UL, 0x10FA510E4UL, S5II_HEVC_BR_150M_LO32, 0U,   144000000U, 150000U, 150U);
