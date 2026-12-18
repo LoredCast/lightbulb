@@ -30,6 +30,29 @@ The December 18 card contained 237 RAW reports with a sensor mode, all mode 1. I
 
 The trace resolves each bounded drive slot through `0x11EAB4C30` and each dispatch through `0x11EADA6B0`. It validates the descriptor address against the fixed mode table. The recorder still requires a stable full-resolution live path. No sensor setting is forced. The Sensor Lab stock choice means no override. It does not report the active mode.
 
+### December 18 · Standby drive choice on FW 3.7
+
+Nightly 1.9.0.22's trace from the affected camera (Creative Video M, MOV 6K 3:2 FULL 25p, all patches stock) shows slot 47 (dispatch 7, mode 12, 3032×2012 2×2, 50 Hz) in standby. 104 ms after REC the camera switches to slot 35 (dispatch 1, mode 1, 6064×4040 1×1, 25 Hz). 728 ms after the stop it returns to slot 47. The MOV quality stays `0x0139` throughout. The camera can do the full readout; it chooses not to while idle.
+
+The firmware picks the drive from per-frequency tables of 24-byte entries `{drive id, group, slot, fps, descriptor}`. `0x11d25d4e0` selects the table from a 64-bit key, and the low 16 bits index the entry. In the 25 Hz table (`0x11EAB6928`, 70 entries), the 6K entries (ids 84–100) use slot 35. Ids 114 and 115, appended at entries 68 and 69, use slot 47. In the 29.97/23.98 table, ids 114–117 use slots 46 and 48.
+
+`0x11d259a40` builds the key. At `0x11d259cd0` it replaces the drive id with `0x72` (114) when state byte `+0xC` is set and `+0x8` is clear. `0x11d25b2f0` fills that state:
+
+- `+0x8` means "recording": the caller's flag AND `0x11d375920()`. When it is set, standby is not involved.
+- `+0xC` = (`0x11d375b20()` == 0).
+
+`0x11d375b20` returns:
+
+| Condition | Result |
+| :--- | :--- |
+| run flag 12 set (u32 `0x10FA5D7E0` + 0x30, either check) | 2 |
+| `0x11d363d10()`: settings byte `+0x22`, byte `+0x4F4`, u16 `+0x4FC`, or u16 `0x115D5A5C4` (with two more checks) non-zero | 0 |
+| otherwise | settings byte `0x1172B9820 + 0x110` = `0x1172B9930` |
+
+So the 2× binned standby drive is used when that byte is 0, or when one of the forcing conditions holds. The working camera's snapshots MEMSN00–04 (December 9) hold byte `0x1172B9930` = 2, run flag 12 = 0 and all forcing values 0, with both contexts on slot 34. The November 28 RAM dump holds 0 there, captured in an unknown camera mode. The menu item behind the byte is not identified yet. A reset of Setup/Custom settings did not change the behavior on the affected camera, so the byte may be a setting that reset leaves alone, or one of the forcing conditions applies.
+
+The reports now include `STANDBY_SETTING`, `STANDBY_FLAG12`, `STANDBY_FORCE` (`+0x22`, `+0x4F4`, `+0x4FC`, `0x115D5A5C4`) and `STANDBY_DRIVE` (`FULL`, `FULL_FLAG12`, `BINNED_SETTING0`, `BINNED_FORCED`, `BINNED_IF_A414`). SENTRACE v4 adds the same values to each row. A value from the affected camera decides the next step: name the setting for the user, or, if it cannot be changed in the menus, test writing 2 to the byte from Lightbulb while idle.
+
 ## Exposure keys and scopes in Direct RAW Video
 
 FW 3.7's key table at `0x11E74B298` lists ISO as bank 0 bit 23. Half-press is bit 8 and full shutter is bit 9. The front and rear dials are bank 1 bits 0 to 3. Bank 1 reaches the camera whenever Lightbulb owns the buttons; only a learned REC bit is held back. The first build of this feature narrowed bank 1 to the four dial bits; that is reverted. In the ready view the ISO key also reaches the camera, plus one half-press within 5 s to confirm. During a take, ISO is held back.

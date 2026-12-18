@@ -854,17 +854,53 @@ static sensor_route_t sensor_route(unsigned i)
     return r;
 }
 
+/* Issue 18. FW 3.7 builds the drive key in 0x11d25b2f0 and 0x11d259a40. Outside a take
+ * it swaps in drive 0x72 (2x rate, binned mode 12: slot 47 at 25p, 46 at 29.97p) when
+ * 0x11d375b20() returns 0. That getter returns 2 while run flag 12 (u32 at 0x10FA5D810)
+ * is set, 0 when 0x11d363d10() holds (settings bytes +0x22, +0x4F4, u16 +0x4FC, or
+ * u16 0x115D5A5C4 with further checks), else the setting byte at 0x1172B9930.
+ * Working cameras (MEMSN00..04, Dec 9) hold 2 there, flag 12 clear, all forces 0. */
+typedef struct { uint32_t setting, flag12, f22, f4f4, f4fc, a414; } standby_drive_t;
+
+static uint32_t mmio_byte(uintptr_t a)
+{
+    return (lantern_mmio_read32(a & ~(uintptr_t)3U) >> ((a & 3U)*8U)) & 0xffU;
+}
+
+static standby_drive_t standby_drive(void)
+{
+    const uintptr_t set = 0x1172B9820UL;
+    standby_drive_t s = {
+        mmio_byte(set + 0x110U), lantern_mmio_read32(0x10FA5D7E0UL + 4U*12U),
+        mmio_byte(set + 0x22U), mmio_byte(set + 0x4F4U),
+        lantern_mmio_read32(set + 0x4FCU) & 0xffffU,
+        lantern_mmio_read32(0x115D5A1B0UL + 0x414U) & 0xffffU,
+    };
+    return s;
+}
+
+static const char *standby_verdict(standby_drive_t s)
+{
+    if (s.flag12) return "FULL_FLAG12";
+    if (s.f22 || s.f4f4 || s.f4fc) return "BINNED_FORCED";
+    if (s.a414) return "BINNED_IF_A414";
+    return s.setting ? "FULL" : "BINNED_SETTING0";
+}
+
 size_t kern_sensor_report(char *buf, size_t cap)
 {
     sensor_route_t a = sensor_route(0), b = sensor_route(1);
+    standby_drive_t sd = standby_drive();
     return (size_t)snprintf(buf, cap,
         "MOVIE_FMT=%u\nMOV_QID=0x%04x\nAREA_FLAG=%u\n"
         "DRIVE_A=%u\nDRIVE_A_HZ100=%u\nDISPATCH_A=%d\nREQUEST_MODE_A=%d\n"
         "DRIVE_B=%u\nDRIVE_B_HZ100=%u\nDISPATCH_B=%d\nREQUEST_MODE_B=%d\n"
-        "DISPATCH1_MODE=%d\nDISPATCH7_MODE=%d\n",
+        "DISPATCH1_MODE=%d\nDISPATCH7_MODE=%d\n"
+        "STANDBY_SETTING=%u\nSTANDBY_FLAG12=%u\nSTANDBY_FORCE=%u,%u,%u,%u\nSTANDBY_DRIVE=%s\n",
         movie_format(), movie_quality(), movie_area(),
         a.slot, a.hz100, a.dispatch, a.mode, b.slot, b.hz100, b.dispatch, b.mode,
-        dispatch_mode(1), dispatch_mode(7));
+        dispatch_mode(1), dispatch_mode(7),
+        sd.setting, sd.flag12, sd.f22, sd.f4f4, sd.f4fc, sd.a414, standby_verdict(sd));
 }
 
 typedef struct {
@@ -872,6 +908,7 @@ typedef struct {
     sensor_route_t a, b;
     uint32_t hidden, rec, shutter, format, mov_qid, area;
     int d1, d7;
+    standby_drive_t sb;
 } sensor_sample_t;
 enum { TRACE_CAP = 40 };
 static struct {
@@ -895,7 +932,7 @@ void kern_sensor_trace_tick(void)
     sensor_sample_t sample = {kern_sensor_live(), sensor_route(0), sensor_route(1),
                               !kern_os_is_visible(), kern_input_camera_rec_count(),
                               kern_input_camera_shutter_count(), movie_format(), movie_quality(),
-                              movie_area(), dispatch_mode(1), dispatch_mode(7)};
+                              movie_area(), dispatch_mode(1), dispatch_mode(7), standby_drive()};
     if (trace.count && !memcmp(&trace.changes[trace.count-1].value, &sample, sizeof(sample))) return;
     trace.changes[trace.count].ms = now - trace.start;
     trace.changes[trace.count++].value = sample;
@@ -918,9 +955,9 @@ int kern_sensor_trace_toggle(char *detail, size_t cap)
     char path[64];
     bool any_ready = false, hidden_ready = false;
     size_t n = snprintf(buf, sizeof(buf),
-        "SCHEMA=sentrace-v3\nSTATUS=%s\nDOT=OFF_WHILE_HIDDEN\nSAMPLES=%u\nCHANGES=%u\nFULL=%u\nDURATION_MS=%u\n"
+        "SCHEMA=sentrace-v4\nSTATUS=%s\nDOT=OFF_WHILE_HIDDEN\nSAMPLES=%u\nCHANGES=%u\nFULL=%u\nDURATION_MS=%u\n"
         "ms hidden rec_edges shutter_edges mode active bin crop driveA hz100A driveB hz100B ready "
-        "fmt mov_qid area dispatchA requestA dispatchB requestB d1_mode d7_mode\n",
+        "fmt mov_qid area dispatchA requestA dispatchB requestB d1_mode d7_mode sb_setting sb_flag12 sb_force\n",
         starting ? "ARMED" : "SAVED", trace.samples, trace.count, trace.count == TRACE_CAP, kern_time_ms() - trace.start);
     for (unsigned i = 0; i < trace.count; ++i) {
         sensor_sample_t v = trace.changes[i].value;
@@ -929,11 +966,12 @@ int kern_sensor_trace_toggle(char *detail, size_t cap)
         any_ready |= ready;
         hidden_ready |= ready && v.hidden;
         int len = snprintf(buf+n, sizeof(buf)-n, "%u %u %u %u %d %ux%u %ux%u %ux%u %u %u %u %u %u "
-                           "%u 0x%04x %u %d %d %d %d %d %d\n",
+                           "%u 0x%04x %u %d %d %d %d %d %d %u %u %u,%u,%u,%u\n",
                            trace.changes[i].ms, v.hidden, v.rec, v.shutter, s.mode, s.width, s.height,
                            s.bin & 0xffffU, s.bin >> 16, s.crop_w, s.crop_h, v.a.slot, v.a.hz100,
                            v.b.slot, v.b.hz100, (unsigned)ready, v.format, v.mov_qid, v.area,
-                           v.a.dispatch, v.a.mode, v.b.dispatch, v.b.mode, v.d1, v.d7);
+                           v.a.dispatch, v.a.mode, v.b.dispatch, v.b.mode, v.d1, v.d7,
+                           v.sb.setting, v.sb.flag12, v.sb.f22, v.sb.f4f4, v.sb.f4fc, v.sb.a414);
         if (len <= 0 || (size_t)len >= sizeof(buf)-n) {
             snprintf(detail, cap, "ERR sensor trace too large");
             return -28;

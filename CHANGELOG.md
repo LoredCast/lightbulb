@@ -4,6 +4,10 @@
 
 **Test build for the S5 II on firmware 3.7.** A camera shut down during a 3K Open Gate 50p test. Avoid 50p with the combined 50/60p patch. Use 48p for testing. Back up the card and use expendable footage.
 
+### Changes since nightly 1.9.0.22
+
+- **6K standby readout (#18, diagnostics).** On FW 3.7 the camera can choose a binned live view at twice the frame rate (3032×2012, 50 Hz at 25p) while idle and switch to the full 6K readout only during a take. Sensor Probe, 6K Dual Tap Test and Trace Live Sensor now report the camera setting that makes this choice (`STANDBY_SETTING`, `STANDBY_FLAG12`, `STANDBY_FORCE`, `STANDBY_DRIVE`). Working cameras hold setting 2. This build still does not change any camera setting.
+
 ### Changes since nightly 1.9.0.21
 
 - **RAW controls and monitoring (#19, partial).** Direct RAW Video shows shutter, aperture and ISO. The camera handles exposure dials during a take. Adjust ISO in standby. If the dials stop responding after AF-ON, half-press the shutter once. LEFT toggles the waveform. RIGHT selects false colour in standby. False colour pauses during recording to protect frame time. Standby flags USB 2 and estimates SSD time left alongside the rate. RAW list filtering and a separate standby clipping warning remain open.

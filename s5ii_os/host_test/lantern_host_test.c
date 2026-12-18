@@ -4292,6 +4292,21 @@ int main(int argc, char **argv)
                 host_hal_set_mmio(0x11EADA6C8UL, (uint32_t)sensor + 1U);
                 kern_sensor_report(route_report, sizeof(route_report));
                 CHECK(strstr(route_report, "DISPATCH1_MODE=-1"), "Sensor: reject misaligned dispatch pointers");
+                /* FW 3.7 picks the 2x binned standby drive while the setting byte is 0. */
+                CHECK(strstr(route_report, "STANDBY_SETTING=0\nSTANDBY_FLAG12=0\nSTANDBY_FORCE=0,0,0,0\n"
+                                           "STANDBY_DRIVE=BINNED_SETTING0"),
+                      "Sensor: report names setting 0 as the binned standby cause");
+                host_hal_set_mmio(0x1172B9930UL, 0x0202U);
+                kern_sensor_report(route_report, sizeof(route_report));
+                CHECK(strstr(route_report, "STANDBY_SETTING=2\n") && strstr(route_report, "STANDBY_DRIVE=FULL\n"),
+                      "Sensor: setting 2 keeps the full standby drive, as on working cameras");
+                host_hal_set_mmio(0x1172B9D14UL, 1U);
+                kern_sensor_report(route_report, sizeof(route_report));
+                CHECK(strstr(route_report, "STANDBY_FORCE=0,1,0,0\n") &&
+                      strstr(route_report, "STANDBY_DRIVE=BINNED_FORCED\n"),
+                      "Sensor: a forcing setting overrides setting 2");
+                host_hal_set_mmio(0x1172B9D14UL, 0);
+                host_hal_set_mmio(0x1172B9930UL, 0);
                 host_hal_set_mmio(0x11EADA6C8UL, (uint32_t)sensor);
                 host_hal_set_mmio(0x116091AD8UL, 0);
                 host_hal_set_mmio(0x116092590UL, 0);
