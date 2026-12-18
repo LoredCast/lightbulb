@@ -2,6 +2,31 @@
 
 The issue numbers below refer to [Lightbulb on GitHub](https://github.com/LoredCast/lightbulb/issues). The tests here apply to the current working tree. Host tests use memory-backed storage and cannot reproduce camera scheduling or USB power loss.
 
+## #13 · Freeze during stock recording while hidden
+
+The December 18 support bundle (nightly 1.9.0.22, Studio on Windows) has three sessions. Each ends at `OS: HIDDEN`, because SD logging is deferred during stock takes. Sessions 1 and 2 start with `WARM: resumed via stage-1 warm auto-start`: the camera restarted after the freeze and Lightbulb came back hidden. Patches were on this time (NR, sharpening and TDNR); the first report had them all on stock. On December 15 one session stayed hidden for 119 s without a freeze, so a REC press is the trigger, not passthrough itself. The tester reports a freeze within 1–2 s of REC, sometimes on the first take. After a factory reset of the camera, eight takes worked.
+
+All of Lightbulb's DRAM (image at `0x1_C440_0000`, stacks, heap, frame pool, display buffers) sits in the 180 MiB RTOS↔Linux shared video ring, `0x1_C27E_0000..0x1_CDBE_0000`. It was proven idle in service mode and stays idle on the development camera. If a stock feature passes video through this ring during REC, the image follows the 28 MiB WAD window, which fills in about 1.2 s at 200 Mbps. That matches the timing. A factory reset clears network and streaming settings, which would explain the eight good takes. This is a hypothesis.
+
+`kern_ringwatch.c` tests it. When Lightbulb hides, it writes a marker word every 256 KiB of the WAD window (unless a WAD is cached), the Doom arena (unless Doom ran) and the frame pool (unless a movie mode is armed), and every 16 KiB of the two guard gaps: about 520 words. It reads them through the uncached alias every 20 ms while hidden. The first change is logged as `RING: camera wrote guarded memory ...`. A 48-byte record in the zero cave at `0x1_0F93_7F00`, after the warm stub, survives the warm restart. The next boot then logs `RING: last session ended while hidden` and how many markers changed, with counts of all-FF and zero words. A boot-time fill would show as all-FF or zero; video data would not. On return the original words are restored. A hidden period with REC presses logs `intact` or the change summary.
+
+### December 18 · First guard test (development camera)
+
+Two stock takes to SD while hidden, then a power cycle while hidden, then Direct RAW (RAW381):
+
+| Log | Result |
+| :--- | :--- |
+| LBLOG5 | First change 2215 ms after hide, 1 REC press, at `0x1_CAAA_0000`. On return: 167 of 520 markers changed, `0x1_CAAA_0000..0x1_CD42_0000`, no all-FF, no zero |
+| LBLOG6, boot | `last session ended while hidden`; `after restart: 520 guard words intact`. A warm restart keeps the ring, so the after-restart report works |
+| LBLOG6, second hide | First change 2398 ms after hide at `0x1_CC52_0000`. On return: 68 of 520 changed, `0x1_C336_8000..0x1_CD42_0000`, 4 zero words |
+| LBLOG6, RAW381 | Direct RAW after the return recorded normally |
+
+**The ring is not idle during stock recording.** The camera writes what looks like encoded data into it, from the WAD window to the end of the frame pool. On this camera the writes have so far missed the image, stacks and heap (`0x1_C440_0000..0x1_C540_0000`). The start position moves between takes, as a circular buffer would. How far it fills probably depends on bitrate against card speed. A camera whose buffer reaches the image freezes. This fits #13.
+
+The guard now also covers the dataset, sample ring, export and scanout regions (662 markers) and logs the changed ranges (`RING: changed (N runs): start-end,...`). That maps where the camera writes.
+
+**Consequence.** Lightbulb cannot keep its resident code, stacks and heap in this ring while stock recording runs. The fix is to move them to memory the camera never uses during recording, or to keep Lightbulb visible-only (unloaded) for stock takes. Data in the ring regions (frame pool, WAD cache, datasets) must be treated as lost after a hidden stock take.
+
 ## #18 · 6K selection with 3K live view
 
 The [reported 3032×2012 descriptor and approximately 20 ms intervals](https://github.com/LoredCast/lightbulb/issues/18) fit a 50 Hz binned standby path. A 2976×1984 ISP crop is consistent with that. A 4K scope crop from the full readout and 6K → 3K oversampling both need the unbinned source. The HUD checks the actual sensor, crop, codec and recording destination. The recorder waits up to 300 ms for stable geometry before it touches the tap. It never forces a sensor switch.

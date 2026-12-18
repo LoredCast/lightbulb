@@ -67,6 +67,7 @@ KERN_SRCS := \
     kernel/kern_patches.c \
     kernel/kern_modes.c \
     kernel/kern_textmap.c \
+    kernel/kern_ringwatch.c \
     kernel/kern_main.c \
     shell/home_ui.c \
     modules/lantern_scan.c \
@@ -225,6 +226,9 @@ $(BUILD)/a64/kern_modes.o: kernel/kern_modes.c kernel/kern_modes_data.h kernel/k
 $(BUILD)/a64/kern_textmap.o: kernel/kern_textmap.c kernel/kern_textmap_data.h include/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
 
+$(BUILD)/a64/kern_ringwatch.o: kernel/kern_ringwatch.c include/*.h | $(BUILD)/a64
+	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
+
 $(BUILD)/a64/kern_patches.o: kernel/kern_patches.c include/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
 
@@ -343,6 +347,9 @@ $(BUILD)/host/kern_modes.o: kernel/kern_modes.c kernel/kern_modes_data.h kernel/
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
 $(BUILD)/host/kern_textmap.o: kernel/kern_textmap.c kernel/kern_textmap_data.h include/*.h | $(BUILD)/host
+	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
+
+$(BUILD)/host/kern_ringwatch.o: kernel/kern_ringwatch.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
 $(BUILD)/host/kern_patches.o: kernel/kern_patches.c include/*.h | $(BUILD)/host

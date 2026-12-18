@@ -525,10 +525,12 @@ void kern_os_set_visible(bool visible)
             kern_disp_own_shutdown();
             lantern_log_printf("DISP: background dot disabled, stock commits\n");
         } else kern_disp_ready_start();
+        kern_ringwatch_arm();
         lantern_log_printf("OS: HIDDEN -> Camera Passthrough (toggle=%s)\n",
                            kern_toggle_hotkey_label(g_settings.toggle_hotkey));
     } else {
         /* Switch back to Lightbulb OS UI */
+        kern_ringwatch_disarm();
         kern_input_set_suppress((g_param0 & LANTERN_PARAM_NO_SUPPRESS) == 0UL);
         if (g_settings.hide_gr1)
             (void)kern_broker_disp_hide_gr1();
@@ -1614,6 +1616,7 @@ bool kern_step_once(void)
 {
     g_heartbeat++;
     kern_sensor_trace_tick();
+    if (!g_os_visible) kern_ringwatch_tick();
     /* After stock REC, leave DFS to the camera until the next UI return.
      * A second press does not prove that the file has finished closing. */
     if (g_os_visible || (!(g_settings.background_diag & LBG_DEFER_LOG) &&
@@ -1892,6 +1895,7 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     uint32_t boot_problems0 = kern_patches_problem_count();
     (void)kern_settings_load_sd();
     kern_log_open_sd();
+    kern_ringwatch_boot();
     g_warm_upgrade_pending = false;
     if (g_settings.keep_boot_hook) {
         if (start_hidden) {

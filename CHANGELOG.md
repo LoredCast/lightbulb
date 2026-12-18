@@ -7,6 +7,7 @@
 ### Changes since nightly 1.9.0.22
 
 - **6K standby readout (#18, diagnostics).** On FW 3.7 the camera can choose a binned live view at twice the frame rate (3032×2012, 50 Hz at 25p) while idle and switch to the full 6K readout only during a take. Sensor Probe, 6K Dual Tap Test and Trace Live Sensor now report the camera setting that makes this choice (`STANDBY_SETTING`, `STANDBY_FLAG12`, `STANDBY_FORCE`, `STANDBY_DRIVE`). Working cameras hold setting 2. This build still does not change any camera setting.
+- **Freeze during stock recording (#13, diagnostics).** All of Lightbulb's memory sits in the camera's shared video ring, which is idle in our tests. While Lightbulb is hidden it now places a marker every 256 KiB in ring memory it is not using and checks them every 20 ms. The log names the first overwritten address and the REC presses before it. After a freeze, the next session reports what changed before the restart. On return the original words are put back. On the development camera, stock recording does write into this ring. Each take changed markers from the WAD window to the end of the frame pool. The writes missed Lightbulb's code, stacks and heap there, but they likely reach them on the affected camera. The guard now also covers the dataset, sample, export and display regions and logs the changed address ranges. The markers record what happened but cannot prevent a freeze.
 
 ### Changes since nightly 1.9.0.21
 

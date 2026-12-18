@@ -172,6 +172,15 @@ bool     kern_vote_probe_heal(void);
 uint32_t kern_textmap_set(bool on);
 bool     kern_textmap_on(void);
 void     kern_textmap_heal(void);
+void     kern_ringwatch_boot(void);
+void     kern_ringwatch_arm(void);
+void     kern_ringwatch_tick(void);
+void     kern_ringwatch_disarm(void);
+#ifdef LANTERN_HOST_TEST
+void     kern_ringwatch_host_poke(unsigned i, uint32_t v);
+void     kern_ringwatch_host_wad(bool cached);
+unsigned kern_ringwatch_host_words(void);
+#endif
 /* During a take: samples the learned REC GPIO bit (called from every sleep). */
 void     kern_input_gpio_sample(void);
 /* True while the camera votes GR0 off on the LCD (slot 1 bit 0): it then ignores the

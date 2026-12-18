@@ -3420,6 +3420,58 @@ int main(int argc, char **argv)
             CHECK(kern_textmap_set(false) == 0U, "Text map: boot gives back tags a warm resume kept");
         }
 
+        /* Issue 13: ring guard while hidden. Markers go in, are checked, and come back out. */
+        {
+            static char rlog[262144];
+            kern_ringwatch_host_wad(false);
+            for (unsigned i = 0; i < 700U; ++i) kern_ringwatch_host_poke(i, 0x1000U + i);
+            kern_ringwatch_arm();
+            unsigned words = kern_ringwatch_host_words();
+            host_hal_advance_ms(30);
+            kern_ringwatch_tick();
+            kern_ringwatch_disarm();                       /* no REC, nothing changed: quiet */
+            kern_ringwatch_arm();
+            host_hal_advance_ms(30);
+            kern_ringwatch_host_poke(3, 0xFFFFFFFFU);      /* camera writes the WAD window */
+            kern_ringwatch_tick();
+            kern_ringwatch_host_poke(5, 0U);
+            kern_ringwatch_boot();                         /* freeze: next session reports */
+            kern_ringwatch_arm();
+            host_hal_advance_ms(30);
+            kern_ringwatch_tick();
+            kern_ringwatch_disarm();
+            kern_ringwatch_host_wad(true);                 /* cached WAD is never touched */
+            kern_ringwatch_arm();
+            unsigned words_wad = kern_ringwatch_host_words();
+            kern_ringwatch_disarm();
+            kern_log_flush_sd(true);
+            char seq_txt[8] = { 0 }, lpath[32];
+            size_t sgot = 0, lgot = 0;
+            bool ok = kern_broker_file_read("\\DATA\\LBLOG.SEQ", seq_txt, sizeof(seq_txt) - 1, &sgot) == 0 && sgot > 0;
+            snprintf(lpath, sizeof(lpath), "\\DATA\\LBLOG%c.TXT", ok ? seq_txt[0] : '0');
+            ok = ok && kern_broker_file_read(lpath, rlog, sizeof(rlog) - 1, &lgot) == 0;
+            rlog[lgot] = '\0';
+            CHECK(ok && words >= 400U && words <= 700U && words_wad == words - 112U,
+                  "Ring guard: up to 662 markers, none in a cached WAD");
+            CHECK(ok && strstr(rlog, "RING: camera wrote guarded memory") && strstr(rlog, "(=0xffffffff)") &&
+                  strstr(rlog, "RING: last session ended while hidden") &&
+                  strstr(rlog, "RING: after restart: 2 of ") && strstr(rlog, "all-FF 1, zero 1") &&
+                  strstr(rlog, "RING: first change seen 3") &&
+                  strstr(rlog, "RING: changed (2 runs): 1c28a8000-1c28a8000,1c2928000-1c2928000"),
+                  "Ring guard: an overwrite while hidden is logged and reported after a restart");
+            kern_ringwatch_host_wad(false);
+            for (unsigned i = 0; i < 700U; ++i) kern_ringwatch_host_poke(i, 0x2000U + i);
+            kern_ringwatch_arm();
+            kern_ringwatch_disarm();
+            CHECK(kern_ringwatch_host_words() == words, "Ring guard: same layout on every arm");
+            {
+                extern uint32_t kern_ringwatch_host_peek(unsigned i);
+                bool same = true;
+                for (unsigned i = 0; i < words; ++i) same &= kern_ringwatch_host_peek(i) == 0x2000U + i;
+                CHECK(same, "Ring guard: the original words come back on return");
+            }
+        }
+
         /* REC from GPIO: learned from a ready-view press the hook sees, then read directly
          * during a take that gets no key packets at all (SD takes, RAW369/370). */
         {
