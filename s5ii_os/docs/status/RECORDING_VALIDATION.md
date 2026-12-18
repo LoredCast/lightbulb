@@ -66,6 +66,8 @@ Lightbulb's image, stacks, heap, log, status, command and IPC pages and the disp
 - **Exit:** the cache lines are released before the input hook is removed. The exit's last log lines now reach the card.
 - **Ring guard:** it now also covers the vacated 16 MiB slot at `0x1_C440_0000`, which brings the ring to 722 words. The top-memory markers skip the resident block, leaving 343 words.
 
+**First camera test of the relocated build (development camera).** Lightbulb was hidden for 70 s through a High Resolution shot and four stock video takes. The ring guard saw 651 of 722 words overwritten, `0x1_C27E_8000..0x1_CDBA_0000`, including the slot that used to hold Lightbulb's code. The camera did not freeze. On return the datasets were cleared as designed, and Doom loaded the WAD from the card and ran with sound. Settings saves, the USB SSD (Linux helper and xHCI DMA through the new IPC page), and three RAW takes with audio all worked. So did a power-switch warm restart (the warm stub loads the new address). Releasing the ring's cache lines takes 16 to 19 ms per hide.
+
 ## #18 · 6K selection with 3K live view
 
 The [reported 3032×2012 descriptor and approximately 20 ms intervals](https://github.com/LoredCast/lightbulb/issues/18) fit a 50 Hz binned standby path. A 2976×1984 ISP crop is consistent with that. A 4K scope crop from the full readout and 6K → 3K oversampling both need the unbinned source. The HUD checks the actual sensor, crop, codec and recording destination. The recorder waits up to 300 ms for stable geometry before it touches the tap. It never forces a sensor switch.
