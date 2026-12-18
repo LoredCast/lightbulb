@@ -15,6 +15,8 @@
  */
 
 #include "lb_ssd.h"
+#include "lb_sensor.h"
+#include "lb_raw_monitor.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -23,8 +25,13 @@
 #include "lantern_mod.h"
 #include "lantern_raw.h"
 #include "s5raw2_codec.h"
+extern void home_ui_set_banner(const char *msg, uint8_t color);
 extern void kern_disp_set_force_full(bool full);
 extern uint32_t kern_inst_camera_iso(void);
+extern bool kern_inst_camera_exposure(uint32_t *shutter_x10, uint32_t *av_q8);
+extern void lantern_log_printf(const char *fmt, ...);
+extern void kern_broker_log_votes(const char *tag);
+extern bool kern_broker_lcd_dials_asleep(void);
 extern int kern_raw_sen_dual(char *detail, size_t cap);
 
 static const lantern_svc_table_t *g_svc = NULL;
@@ -40,6 +47,23 @@ static int     g_scroll      = 0;
 enum { VIEW_LIVE, VIEW_SETTINGS };
 static uint8_t  g_view       = VIEW_LIVE;
 static uint32_t g_live_drawn_ms = 0;   /* last standby HUD refresh */
+static uint8_t *g_fb;                  /* 720x480 overlay back buffer */
+static uint32_t g_mon_drawn;           /* monitors on screen after the last draw */
+static bool     g_iso_hint;            /* the stock ISO selector may be open */
+static bool     g_dials_asleep;        /* the camera ignores its dials until a half-press */
+static uint64_t g_take_free_bytes;     /* SSD free space when the take started, 0 = not known */
+
+/* "1h23m left" from free bytes and a rate in MB/s x 10; empty when not known. */
+static void fmt_left(char *o, size_t cap, uint64_t free_bytes, uint32_t mbps_x10)
+{
+    o[0] = '\0';
+    if (!free_bytes || !mbps_x10) return;
+    uint64_t sec = (free_bytes * 10ULL) / ((uint64_t)mbps_x10 * 1000000ULL);
+    uint32_t min = (uint32_t)(sec / 60ULL);
+    if (min >= 6000U) snprintf(o, cap, ">99h left");
+    else if (min >= 60U) snprintf(o, cap, "%uh%02um left", (unsigned)(min / 60U), (unsigned)(min % 60U));
+    else snprintf(o, cap, "%um left", (unsigned)min);
+}
 /* Loaded from / saved to BULBCFG.TXT through the kernel settings (raw_*). */
 static bool g_rec_ssd;
 static uint8_t g_rec_mode    = S5RV_REC_STREAM;
@@ -60,7 +84,7 @@ static uint8_t g_rec_iso     = 12U;                  /* manual: ISO 640 */
 static uint8_t g_hud_item    = 0U;                   /* HUD row: which item L/R points at */
 static bool    g_cfg_dirty   = false;
 static uint8_t g_diag_sel    = 0; /* Index in k_diag_lbl. */
-#define RAW_DIAG_COUNT 8U
+#define RAW_DIAG_COUNT 9U
 
 static const char *const k_hud_item_lbl[LRAW_HUD_COUNT] = {
     "Timecode", "Clip Name", "Audio L/R", "Histogram", "Tech Stats", "Frame Lines",
@@ -77,6 +101,7 @@ static void raw_load_settings(void)
     if (s->raw_crop < S5RV_CROP_COUNT)   g_rec_crop  = s->raw_crop;
     if (s->raw_tap  < S5RV_TAP_COUNT)    g_rec_tap   = s->raw_tap;
     if (s->raw_mode < S5RV_REC_COUNT)    g_rec_mode  = s->raw_mode;
+    if (g_rec_ssd) g_rec_mode = S5RV_REC_STREAM;
     g_rec_audio = s->raw_audio ? 1U : 0U;
     g_rec_split = s->raw_split ? 1U : 0U;
     g_rec_hud   = s->raw_hud & LRAW_HUD_DEFAULT;
@@ -100,7 +125,10 @@ static void raw_save_settings(void)
     s.raw_iso_model = g_rec_iso;
     s.raw_iso_camera = g_rec_iso_cam;
     (void)g_svc->settings_apply(&s);
-    if (g_svc->settings_save_sd) (void)g_svc->settings_save_sd();
+    if (g_svc->settings_save_sd && g_svc->settings_save_sd() != 0) {
+        home_ui_set_banner("RAW settings save failed", LCOL_RED);
+        return;
+    }
     g_cfg_dirty = false;
 }
 
@@ -262,6 +290,333 @@ static void raw_draw_level_bar(int x, int y, int w, int h, uint8_t pct)
     if (fill > y_end) g_svc->disp_fill_rect(x + y_end, y, fill - y_end, h, LCOL_RED);
 }
 
+/* ============================================================================
+ * Waveform and false colour from the RAW green samples (stops below clip).
+ * Both are session-only and use the overlay's transparent picture area.
+ * ============================================================================ */
+#define PIC_TOP 35
+#define PIC_BOT 445 /* first row of the bottom strip */
+
+/* Screen area of the recorded picture, matching the frame lines. */
+static void raw_crop_rect(int *x, int *y, int *w, int *h)
+{
+    *x = 0; *y = 0; *w = 720; *h = 480;
+    switch (g_rec_crop) {
+        case S5RV_CROP_16_9:   *y = 38;  *h = 405; break;
+        case S5RV_CROP_239:    *y = 90;  *h = 301; break;
+        case S5RV_CROP_5K_239: *x = 50;  *y = 110; *w = 620; *h = 260; break;
+        case S5RV_CROP_4K_DCI: *x = 112; *y = 109; *w = 496; *h = 262; break;
+        case S5RV_CROP_4K_239: *x = 112; *y = 136; *w = 496; *h = 208; break;
+        case S5RV_CROP_1080P:
+            *w = g_rec_tap == S5RV_TAP_SEN_1X1 ? 232 : 464;
+            *h = *w * 9 / 16;
+            *x = (720 - *w) / 2; *y = (480 - *h) / 2;
+            break;
+        default: break;
+    }
+}
+
+static void raw_draw_guides(void)
+{
+    if (!(g_rec_hud & LRAW_HUD_GUIDES)) return;
+    if (g_rec_crop == S5RV_CROP_239) {
+        g_svc->disp_fill_rect(0, 90, 720, 1, LCOL_DIM_GRAY);
+        g_svc->disp_fill_rect(0, 390, 720, 1, LCOL_DIM_GRAY);
+    } else if (g_rec_crop == S5RV_CROP_16_9) {
+        g_svc->disp_fill_rect(0, 38, 720, 1, LCOL_DIM_GRAY);
+        g_svc->disp_fill_rect(0, 442, 720, 1, LCOL_DIM_GRAY);
+    } else if (g_rec_crop == S5RV_CROP_5K_239 || g_rec_crop == S5RV_CROP_4K_DCI ||
+               g_rec_crop == S5RV_CROP_4K_239) {
+        int x, y, w, h;
+        raw_crop_rect(&x, &y, &w, &h);
+        g_svc->disp_draw_rect(x, y, w, h, LCOL_DIM_GRAY);
+    }
+}
+
+/* False colour zones in sixteenths of a stop below clip (code - 1).
+ * Studio's views put 18% grey about five stops under clip. */
+static uint8_t false_colour(uint8_t code);
+
+/* Hysteresis: a drawn zone stays while the sample is within 'slack' sixteenths of a
+ * stop of it, so noise at a zone edge does not redraw cells on every pass. Clipping
+ * always shows at once. */
+static bool fc_still(uint16_t drawn, uint8_t code, unsigned slack)
+{
+    if (code == 0U) return drawn == LCOL_RED;
+    unsigned under = code - 1U;
+    switch (drawn) {
+        case LCOL_RED:    return under < slack;
+        case LCOL_ORANGE: return under < 8U + slack;
+        case LCOL_PEACH:  return under + slack >= 60U && under < 68U + slack;
+        case LCOL_GREEN:  return under + slack >= 76U && under < 84U + slack;
+        case LCOL_BLUE:   return under + slack >= 128U;
+        default:          return false;
+    }
+}
+
+static uint8_t false_colour(uint8_t code)
+{
+    if (code == 0U)   return LCOL_RED;            /* clipped */
+    unsigned under = code - 1U;
+    if (under < 8U)   return LCOL_ORANGE;         /* within 1/2 stop of clip */
+    if (under >= 60U && under < 68U) return LCOL_PEACH; /* about 1 stop over grey */
+    if (under >= 76U && under < 84U) return LCOL_GREEN; /* about 18% grey */
+    if (under >= 128U) return LCOL_BLUE;          /* 8+ stops under clip */
+    return LCOL_TRANSP;
+}
+
+#define WAVE_X 12
+#define WAVE_Y 337
+#define WAVE_W (2 * (int)LB_SCOPE_W + 4)
+#define WAVE_H 96  /* 8 px per stop, 12 stops */
+#define FC_UNKNOWN 0x100U
+#define FC_BANDS 6U  /* 8 cell rows per step: about 70 screen rows */
+
+/* What the scopes left on screen, so each step redraws only what changed. */
+static uint16_t g_fc_drawn[LB_SCOPE_H][LB_SCOPE_W];
+static uint8_t  g_scope_step;
+
+static void put_rect(int x0, int y0, int x1, int y1, uint8_t c)
+{
+    if (y0 < PIC_TOP) y0 = PIC_TOP;
+    if (y1 > PIC_BOT) y1 = PIC_BOT;
+    if (x0 < 0) x0 = 0;
+    if (x1 > 720) x1 = 720;
+    for (int y = y0; y < y1 && x1 > x0; ++y)
+        memset(g_fb + (size_t)y * 720U + (size_t)x0, c, (size_t)(x1 - x0));
+}
+
+/* Inside the frame lines, so cells never cover them. */
+static void cell_rect(unsigned gx, unsigned gy, int *x0, int *y0, int *x1, int *y1)
+{
+    int rx, ry, rw, rh;
+    raw_crop_rect(&rx, &ry, &rw, &rh);
+    if (g_rec_crop != S5RV_CROP_FULL) { rx++; ry++; rw -= 2; rh -= 2; }
+    *x0 = rx + (int)(gx * (unsigned)rw / LB_SCOPE_W);
+    *x1 = rx + (int)((gx + 1U) * (unsigned)rw / LB_SCOPE_W);
+    *y0 = ry + (int)(gy * (unsigned)rh / LB_SCOPE_H);
+    *y1 = ry + (int)((gy + 1U) * (unsigned)rh / LB_SCOPE_H);
+}
+
+static bool cell_under_wave(unsigned gx, unsigned gy)
+{
+    int x0, y0, x1, y1;
+    cell_rect(gx, gy, &x0, &y0, &x1, &y1);
+    return x0 < WAVE_X + WAVE_W && x1 > WAVE_X && y0 < WAVE_Y + WAVE_H + 4 && y1 > WAVE_Y;
+}
+
+/* After the picture area was cleared to transparent (a full HUD clear). */
+static void raw_scopes_forget(void)
+{
+    for (unsigned y = 0; y < LB_SCOPE_H; ++y)
+        for (unsigned x = 0; x < LB_SCOPE_W; ++x)
+            g_fc_drawn[y][x] = LCOL_TRANSP;
+    g_mon_drawn = 0U;
+    g_scope_step = 0U;
+}
+
+static void scopes_switch(uint32_t mode)
+{
+    const uint32_t was = g_mon_drawn;
+    if ((was & LB_WAVE) && !(mode & LB_WAVE)) {
+        put_rect(WAVE_X, WAVE_Y, WAVE_X + WAVE_W, WAVE_Y + WAVE_H + 4, LCOL_TRANSP);
+        for (unsigned y = 0; y < LB_SCOPE_H; ++y)
+            for (unsigned x = 0; x < LB_SCOPE_W; ++x)
+                if (cell_under_wave(x, y)) g_fc_drawn[y][x] = LCOL_TRANSP;
+    }
+    if (!(mode & LB_FALSE)) {
+        for (unsigned y = 0; y < LB_SCOPE_H; ++y)
+            for (unsigned x = 0; x < LB_SCOPE_W; ++x) {
+                if (g_fc_drawn[y][x] == LCOL_TRANSP) continue;
+                if (!((mode & LB_WAVE) && cell_under_wave(x, y))) {
+                    int x0, y0, x1, y1;
+                    cell_rect(x, y, &x0, &y0, &x1, &y1);
+                    put_rect(x0, y0, x1, y1, LCOL_TRANSP);
+                }
+                g_fc_drawn[y][x] = LCOL_TRANSP;
+            }
+    }
+    if ((mode & LB_WAVE) && !(was & LB_WAVE))
+        for (unsigned y = 0; y < LB_SCOPE_H; ++y)
+            for (unsigned x = 0; x < LB_SCOPE_W; ++x)
+                if (cell_under_wave(x, y)) g_fc_drawn[y][x] = FC_UNKNOWN;
+    g_mon_drawn = mode;
+    g_scope_step = 0U;
+}
+
+static void scope_wave(const lb_scope_t *sc)
+{
+    const int bx = WAVE_X, by = WAVE_Y, bw = WAVE_W;
+    put_rect(bx, by, bx + bw, by + WAVE_H + 4, LCOL_SHADE70);
+    for (int st = 2; st < 12; st += 2)
+        put_rect(bx + 2, by + 2 + st * 8, bx + bw - 2, by + 3 + st * 8, LCOL_SHADE50);
+    put_rect(bx + 2, by + 2 + 5 * 8, bx + bw - 2, by + 3 + 5 * 8, LCOL_DARKGREEN);
+    put_rect(bx + 2, by + 1, bx + bw - 2, by + 2, LCOL_CRIMSON);
+    if (!sc->valid) {
+        g_svc->disp_ui_text(bx + 8, by + 38, "No RAW sample", LCOL_DIM_GRAY, LUI_FONT_SM);
+        return;
+    }
+    for (unsigned gx = 0; gx < LB_SCOPE_W; ++gx) {
+        uint8_t hits[WAVE_H];
+        memset(hits, 0, sizeof(hits));
+        bool clipped = false;
+        for (unsigned gy = 0; gy < LB_SCOPE_H; ++gy) {
+            unsigned code = sc->under[gy][gx];
+            clipped |= code == 0U;
+            unsigned row = code ? (code - 1U) / 2U : 0U;
+            if (row >= WAVE_H) row = WAVE_H - 1U;
+            if (hits[row] < 255U) hits[row]++;
+        }
+        uint8_t *col = g_fb + (size_t)(by + 2) * 720U + (size_t)(bx + 2 + 2 * (int)gx);
+        for (unsigned r = 0; r < WAVE_H; ++r) {
+            if (!hits[r]) continue;
+            uint8_t c = hits[r] >= 4U ? LCOL_WHITE : hits[r] >= 2U ? LCOL_LTGRAY : LCOL_DIM_GRAY;
+            col[(size_t)r * 720U] = c;
+            col[(size_t)r * 720U + 1U] = c;
+        }
+        if (clipped) col[0] = col[1] = LCOL_RED;
+    }
+    if (sc->preview)
+        g_svc->disp_ui_text_right(bx + bw - 6, by + WAVE_H - 18, "3K preview", LCOL_DIM_GRAY, LUI_FONT_SM);
+}
+
+static void scope_false_band(const lb_scope_t *sc, unsigned band, bool wave_on)
+{
+    const unsigned rows = LB_SCOPE_H / FC_BANDS;
+    for (unsigned gy = band * rows; gy < (band + 1U) * rows; ++gy)
+        for (unsigned gx = 0; gx < LB_SCOPE_W; ++gx) {
+            if (wave_on && cell_under_wave(gx, gy)) continue;
+            uint8_t c = sc->valid ? false_colour(sc->under[gy][gx]) : LCOL_TRANSP;
+            if (g_fc_drawn[gy][gx] == c) continue;
+            if (sc->valid && fc_still(g_fc_drawn[gy][gx], sc->under[gy][gx], 2U)) continue;
+            int x0, y0, x1, y1;
+            cell_rect(gx, gy, &x0, &y0, &x1, &y1);
+            put_rect(x0, y0, x1, y1, c);
+            g_fc_drawn[gy][gx] = c;
+        }
+}
+
+/* One step: the waveform, or a third of the false colour. Returns true
+ * when the latest samples are fully on screen. */
+static bool raw_scopes_step(void)
+{
+    if (!g_fb) { kern_raw_monitor_drawn(); return true; }
+    const uint32_t mode = kern_raw_monitor_mode();
+    const lb_scope_t *sc = kern_raw_monitor_samples();
+    if (mode != g_mon_drawn) scopes_switch(mode);
+    for (;;) {
+        if (g_scope_step == 0U) {
+            g_scope_step = 1U;
+            if (mode & LB_WAVE) { scope_wave(sc); break; }
+        }
+        if (g_scope_step >= 1U && g_scope_step <= FC_BANDS) {
+            unsigned band = g_scope_step - 1U;
+            g_scope_step++;
+            if (mode & LB_FALSE) { scope_false_band(sc, band, (mode & LB_WAVE) != 0U); break; }
+            continue;
+        }
+        break;
+    }
+    if (g_scope_step > FC_BANDS) {
+        g_scope_step = 0U;
+        kern_raw_monitor_drawn();
+        return true;
+    }
+    return false;
+}
+
+static void raw_scopes_all(void)
+{
+    for (unsigned i = 0; i < 1U + FC_BANDS; ++i)
+        if (raw_scopes_step()) break;
+}
+
+/* ============================================================================
+ * The camera's exposure, read from its own state (shutter 1/s x 10, APEX Av x 256).
+ * ============================================================================ */
+static void fmt_shutter(char *o, size_t cap, uint32_t v)
+{
+    if (!v) snprintf(o, cap, "1/--");
+    else if (v >= 13U) snprintf(o, cap, "1/%u", (unsigned)((v + 5U) / 10U));
+    else snprintf(o, cap, "%u\"", (unsigned)((10U + v / 2U) / v));
+}
+
+static void fmt_aperture(char *o, size_t cap, uint32_t av)
+{
+    /* Nominal 1/3-stop f-numbers x 10 from f/1.0 (Av 0). */
+    static const uint16_t f10[] = { 10, 11, 12, 14, 16, 18, 20, 22, 25, 28, 32, 35, 40, 45, 50, 56,
+                                    63, 71, 80, 90, 100, 110, 130, 140, 160, 180, 200, 220, 250,
+                                    290, 320, 360, 400, 450 };
+    if (!av) { snprintf(o, cap, "f/--"); return; }
+    unsigned i = (av * 3U + 128U) / 256U;
+    if (i >= sizeof(f10) / sizeof(f10[0])) i = sizeof(f10) / sizeof(f10[0]) - 1U;
+    unsigned f = f10[i];
+    if (f < 100U) snprintf(o, cap, "f%u.%u", f / 10U, f % 10U);
+    else snprintf(o, cap, "f%u", f / 10U);
+}
+
+static void raw_expo_text(char *o, size_t cap)
+{
+    uint32_t ss = 0, av = 0;
+    (void)kern_inst_camera_exposure(&ss, &av);
+    uint32_t iso = kern_inst_camera_iso();
+    char a[12], b[12];
+    fmt_shutter(a, sizeof(a), ss);
+    fmt_aperture(b, sizeof(b), av);
+    if (iso) snprintf(o, cap, "%s  %s  ISO %u", a, b, (unsigned)iso);
+    else snprintf(o, cap, "%s  %s  ISO Auto", a, b);
+}
+
+/* Log the keys passed to the camera and what the camera then set, at most twice a
+ * second and only on a change: shows whether a dial reached the camera at all. */
+static uint32_t g_expo_logged[LB_EXPO_COUNTS + 5];
+static uint32_t g_expo_log_ms;
+/* Dial steps passed since the camera's shutter or aperture last changed. */
+static uint32_t g_dial_base, g_dial_ss, g_dial_av, g_dial_iso;
+static bool     g_dial_ignored;
+
+static void raw_expo_log(void)
+{
+    uint32_t now = g_svc && g_svc->time_ms ? g_svc->time_ms() : 0U;
+    if (now - g_expo_log_ms < 500U) return;
+    uint32_t v[LB_EXPO_COUNTS + 5];
+    kern_input_exposure_counts(v, &v[LB_EXPO_COUNTS]);
+    (void)kern_inst_camera_exposure(&v[LB_EXPO_COUNTS + 1], &v[LB_EXPO_COUNTS + 2]);
+    v[LB_EXPO_COUNTS + 3] = kern_inst_camera_iso();
+    v[LB_EXPO_COUNTS + 4] = kern_input_exposure_b0_seen();
+    if (!memcmp(v, g_expo_logged, sizeof(v))) return;
+    /* ISO moved: the camera's ISO screen is open under Lightbulb. Say so until a half-press. */
+    if (g_expo_logged[LB_EXPO_COUNTS + 3] && v[LB_EXPO_COUNTS + 3] != g_expo_logged[LB_EXPO_COUNTS + 3])
+        kern_input_iso_hint_touch();
+    memcpy(g_expo_logged, v, sizeof(v));
+    g_expo_log_ms = now;
+    char a[12], b[12];
+    fmt_shutter(a, sizeof(a), v[LB_EXPO_COUNTS + 1]);
+    fmt_aperture(b, sizeof(b), v[LB_EXPO_COUNTS + 2]);
+    lantern_log_printf("EXPO: camera %s %s ISO %u (ss=%u av=%u) | passed iso=%u half=%u front=%u/%u rear=%u/%u bank1=0x%x keys0=0x%x\n",
+                       a, b, (unsigned)v[LB_EXPO_COUNTS + 3], (unsigned)v[LB_EXPO_COUNTS + 1],
+                       (unsigned)v[LB_EXPO_COUNTS + 2], (unsigned)v[0], (unsigned)v[1], (unsigned)v[2],
+                       (unsigned)v[3], (unsigned)v[4], (unsigned)v[5], (unsigned)v[LB_EXPO_COUNTS],
+                       (unsigned)v[LB_EXPO_COUNTS + 4]);
+    /* Four rear dial steps reached the camera and none of shutter, aperture and ISO moved.
+     * (The front dial alone can stop at the lens's widest aperture.) */
+    uint32_t dials = v[4] + v[5];
+    if (v[LB_EXPO_COUNTS + 1] != g_dial_ss || v[LB_EXPO_COUNTS + 2] != g_dial_av ||
+        v[LB_EXPO_COUNTS + 3] != g_dial_iso) {
+        if (g_dial_ignored) lantern_log_printf("EXPO: camera follows the dials again\n");
+        g_dial_ss = v[LB_EXPO_COUNTS + 1];
+        g_dial_av = v[LB_EXPO_COUNTS + 2];
+        g_dial_iso = v[LB_EXPO_COUNTS + 3];
+        g_dial_base = dials;
+        g_dial_ignored = false;
+    } else if (!g_dial_ignored && dials - g_dial_base >= 4U) {
+        g_dial_ignored = true;
+        lantern_log_printf("EXPO: camera ignored %u rear dial steps at %s %s\n",
+                           (unsigned)(dials - g_dial_base), a, b);
+        kern_broker_log_votes("dials ignored");
+    }
+}
+
 static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_clear)
 {
     if (!g_svc) return;
@@ -271,21 +626,8 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
          * Open Gate (FULL) has NO black bars — full 3:2 live view visible edge-to-edge! */
         kern_disp_set_force_full(true);
         g_svc->disp_clear(LCOL_TRANSP);
-        if (hud & LRAW_HUD_GUIDES) {
-            if (g_rec_crop == S5RV_CROP_239) {
-                g_svc->disp_fill_rect(0, 90, 720, 1, LCOL_DIM_GRAY);
-                g_svc->disp_fill_rect(0, 390, 720, 1, LCOL_DIM_GRAY);
-            } else if (g_rec_crop == S5RV_CROP_16_9) {
-                g_svc->disp_fill_rect(0, 38, 720, 1, LCOL_DIM_GRAY);
-                g_svc->disp_fill_rect(0, 442, 720, 1, LCOL_DIM_GRAY);
-            } else if (g_rec_crop == S5RV_CROP_5K_239) {
-                g_svc->disp_draw_rect(50, 110, 620, 260, LCOL_DIM_GRAY);
-            } else if (g_rec_crop == S5RV_CROP_4K_DCI) {
-                g_svc->disp_draw_rect(112, 109, 496, 262, LCOL_DIM_GRAY);
-            } else if (g_rec_crop == S5RV_CROP_4K_239) {
-                g_svc->disp_draw_rect(112, 136, 496, 208, LCOL_DIM_GRAY);
-            }
-        }
+        raw_scopes_forget();
+        raw_draw_guides();
     }
 
     /* Sensor frames missing from the clip so far (late loops and frames that never came). */
@@ -335,6 +677,15 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
         char cbuf[12];
         snprintf(cbuf, sizeof(cbuf), "RAW%03u", (unsigned)(prog->clip_idx % 1000U));
         g_svc->disp_ui_text(x, 7, cbuf, LCOL_OFFWHITE, LUI_FONT_SM);
+        x += g_svc->disp_ui_measure(cbuf, LUI_FONT_SM) + 18;
+    }
+    {
+        /* Shutter, aperture and ISO, where they fit before the audio meters. */
+        char expo[40];
+        raw_expo_text(expo, sizeof(expo));
+        if (x + g_svc->disp_ui_measure(expo, LUI_FONT_SM) <= 412)
+            g_svc->disp_ui_text(x, 7, expo, LCOL_OFFWHITE, LUI_FONT_SM);
+        raw_expo_log();
     }
 
     /* L/R levels (x=420..560), log-dBFS -54..0 dB. */
@@ -360,13 +711,21 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
     g_svc->disp_fill_rect(0, 445, 720, 1, LCOL_SUBTLE);
     g_svc->disp_ui_text(14, 453, "REC Stop", LCOL_WHITE, LUI_FONT_SM);
 
-    char bot[48];
+    char bot[72];
     size_t n = 0;
     bot[0] = '\0';
+    /* Keep a drop warning visible even when the optional fields fill
+     * the strip. Use the existing refresh cadence, with no extra I/O. */
+    if (dropped)
+        n = (size_t)snprintf(bot, sizeof(bot), "DROP %u  ", (unsigned)dropped);
     if (hud & LRAW_HUD_TECH) {
-        n += (size_t)snprintf(bot + n, sizeof(bot) - n, "%u.%u fps   %u.%u MB/s   ",
-                              (unsigned)(fps10 / 10U), (unsigned)(fps10 % 10U),
-                              (unsigned)(mbps10 / 10U), (unsigned)(mbps10 % 10U));
+        n += (size_t)snprintf(bot + n, sizeof(bot) - n, "%u.%u", fps10 / 10U, fps10 % 10U);
+        if (sen_hz && n < sizeof(bot))
+            n += (size_t)snprintf(bot + n, sizeof(bot) - n, "/%up", (sen_hz + 50U) / 100U);
+        else if (n < sizeof(bot))
+            n += (size_t)snprintf(bot + n, sizeof(bot) - n, " fps");
+        if (n < sizeof(bot))
+            n += (size_t)snprintf(bot + n, sizeof(bot) - n, "  %u.%u MB/s  ", mbps10 / 10U, mbps10 % 10U);
     }
     if (g_rec_codec == (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_LL12) && prog && n < sizeof(bot)) {
         n += (size_t)snprintf(bot + n, sizeof(bot) - n, "%s   ",
@@ -383,9 +742,20 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
             n += (size_t)snprintf(bot + n, sizeof(bot) - n, "%u.%u GB",
                                   (unsigned)(mb / 1024U), (unsigned)(((mb % 1024U) * 10U) / 1024U));
         }
+        /* SSD: time left at the rate measured so far in this take. */
+        uint64_t used = prog ? prog->bytes_written : 0ULL;
+        char left[20];
+        fmt_left(left, sizeof(left), g_take_free_bytes > used ? g_take_free_bytes - used : 0ULL, mbps10);
+        if (left[0] && n < sizeof(bot))
+            n += (size_t)snprintf(bot + n, sizeof(bot) - n, "  %s", left);
     }
-    if (dropped > 0U && n < sizeof(bot))
-        (void)snprintf(bot + n, sizeof(bot) - n, "   Drop %u", (unsigned)dropped);
+    int room = (hud & LRAW_HUD_HISTOGRAM) ? 468 : 588;
+    while (g_svc->disp_ui_measure(bot, LUI_FONT_SM) > room) {
+        char *cut = strrchr(bot, ' ');
+        if (!cut) break;
+        while (cut > bot && cut[-1] == ' ') --cut;
+        *cut = '\0';
+    }
     g_svc->disp_ui_text(118, 453, bot, dropped ? LCOL_YELLOW : LCOL_OFFWHITE, LUI_FONT_SM);
 
     /* 16-bin live monochrome true-RAW histogram (x=594..708, y=450..474) */
@@ -405,6 +775,7 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
         }
     }
 
+    /* Scopes are not redrawn here: the recorder gives them their own steps. */
     g_svc->disp_commit();
     if (init_clear) {
         /* Subsequent HUD ticks blit ONLY the 56 dirty HUD rows (< 0.3 ms!) */
@@ -434,69 +805,94 @@ static void raw_draw_live_hud(bool init_clear)
     if (init_clear) {
         kern_disp_set_force_full(true);
         g_svc->disp_clear(LCOL_TRANSP);
-        if (g_rec_hud & LRAW_HUD_GUIDES) {
-            if (g_rec_crop == S5RV_CROP_239) {
-                g_svc->disp_fill_rect(0, 90, 720, 1, LCOL_DIM_GRAY);
-                g_svc->disp_fill_rect(0, 390, 720, 1, LCOL_DIM_GRAY);
-            } else if (g_rec_crop == S5RV_CROP_16_9) {
-                g_svc->disp_fill_rect(0, 38, 720, 1, LCOL_DIM_GRAY);
-                g_svc->disp_fill_rect(0, 442, 720, 1, LCOL_DIM_GRAY);
-            } else if (g_rec_crop == S5RV_CROP_5K_239) {
-                g_svc->disp_draw_rect(50, 110, 620, 260, LCOL_DIM_GRAY);
-            } else if (g_rec_crop == S5RV_CROP_4K_DCI) {
-                g_svc->disp_draw_rect(112, 109, 496, 262, LCOL_DIM_GRAY);
-            } else if (g_rec_crop == S5RV_CROP_4K_239) {
-                g_svc->disp_draw_rect(112, 136, 496, 208, LCOL_DIM_GRAY);
-            }
-        }
+        raw_scopes_forget();
+        raw_draw_guides();
     }
 
+    lb_sensor_t live = kern_sensor_live();
+    bool wrong_sensor = g_rec_tap != S5RV_TAP_SRO0_BIN && !kern_sensor_open_gate(live);
+    const char *why = kern_sensor_config_error(g_rec_tap, g_rec_mode, g_rec_codec & 0x7fU, g_rec_crop, g_rec_ssd);
+    bool blocked = wrong_sensor || why;
     /* Top strip: STBY, then codec, crop and ISO of the next take. */
     g_svc->disp_fill_rect(0, 0, 720, 34, LCOL_SHADE50);
     g_svc->disp_fill_rect(0, 34, 720, 1, LCOL_SUBTLE);
     g_svc->disp_ui_icon(14, 13, LUI_ICON_DOT, LCOL_DIM_GRAY);
-    g_svc->disp_ui_text(28, 7, "STBY", LCOL_OFFWHITE, LUI_FONT_SM);
-    char iso[16];
-    if (g_rec_iso_cam) {
-        uint32_t ci = kern_inst_camera_iso();
-        if (ci) snprintf(iso, sizeof(iso), "ISO %u", (unsigned)ci);
-        else snprintf(iso, sizeof(iso), "ISO Auto");
-    } else if (g_rec_iso) {
-        snprintf(iso, sizeof(iso), "ISO %u", (unsigned)s5r2_iso_of_model(g_rec_iso));
-    } else {
-        snprintf(iso, sizeof(iso), "ISO --");
+    g_svc->disp_ui_text(28, 7, blocked ? "WAIT" : "STBY",
+                        blocked ? LCOL_YELLOW : LCOL_OFFWHITE, LUI_FONT_SM);
+    char expo[40];
+    raw_expo_text(expo, sizeof(expo));
+    g_svc->disp_ui_text(84, 7, expo, g_iso_hint ? LCOL_YELLOW : LCOL_WHITE, LUI_FONT_SM);
+    char iso[32] = "";
+    bool iso_off = false;
+    if (!g_rec_iso_cam && g_rec_iso) {
+        /* Lossy S5RAW 2 codecs quantise to this ISO's noise. If the camera is set to a
+         * different ISO, a lower one shows coarser steps and a higher one wastes space. */
+        const uint8_t c = g_rec_codec & 0x7FU;
+        const bool noise_codec = (g_rec_codec & RAW_CODEC_AUTO) ||
+                                 (c >= S5RV_CODEC_S5R2_HQ && c <= S5RV_CODEC_S5R2_V30);
+        const uint32_t ci = kern_inst_camera_iso();
+        iso_off = noise_codec && ci && s5r2_iso_model_of(ci) != g_rec_iso;
+        if (iso_off)
+            snprintf(iso, sizeof(iso), "Model %u, camera %u", (unsigned)s5r2_iso_of_model(g_rec_iso), (unsigned)ci);
+        else
+            snprintf(iso, sizeof(iso), "Model %u", (unsigned)s5r2_iso_of_model(g_rec_iso));
     }
     char top[72];
     const char *tap_tag = (g_rec_tap == S5RV_TAP_SEN_1X1) ? "6K  " :
                           (g_rec_tap == S5RV_TAP_SEN_3K)  ? "6K->3K  " : "";
-    snprintf(top, sizeof(top), "%s%s%s  %s  %s",
-             g_rec_ssd ? "SSD  " : "",
+    const bool usb2 = g_rec_ssd && kern_ssd_slow_link();
+    snprintf(top, sizeof(top), "%s%s%s  %s%s%s",
+             usb2 ? "USB 2  " : g_rec_ssd ? "SSD  " : "",
              tap_tag,
-             codec_friendly_label(g_rec_codec), crop_short_label(g_rec_crop), iso);
-    g_svc->disp_ui_text_right(706, 7, top, LCOL_WHITE, LUI_FONT_SM);
+             codec_friendly_label(g_rec_codec), crop_short_label(g_rec_crop), iso[0] ? "  " : "", iso);
+    g_svc->disp_ui_text_right(706, 7, top, (usb2 || iso_off) ? LCOL_YELLOW : LCOL_WHITE, LUI_FONT_SM);
 
     /* Bottom strip: the buttons, then the last take (or the card speed the settings need). */
     g_svc->disp_fill_rect(0, 446, 720, 34, LCOL_SHADE50);
     g_svc->disp_fill_rect(0, 445, 720, 1, LCOL_SUBTLE);
-    g_svc->disp_ui_text(14, 453, "REC Record   SET Menu   Q Home", LCOL_OFFWHITE, LUI_FONT_SM);
-    char right[28];
-    uint8_t rcol = LCOL_OFFWHITE;
-    if (g_have_rec && g_rec.stop_reason != 0U) {
-        snprintf(right, sizeof(right), "%s", g_rec.stop_reason == 4U ? "Check Tap (SET)" : "Error (SET)");
-        rcol = LCOL_CRIMSON;
-    } else if (g_have_rec) {
-        const char *bn = strrchr(g_rec.clip_path, g_rec.clip_path[0] == 'S' ? '/' : '\\');
-        if (!bn) bn = strrchr(g_rec.clip_path, '/');
-        bn = bn ? (bn + 1) : g_rec.clip_path;
-        snprintf(right, sizeof(right), "%.6s %uF", bn[0] ? bn : "CLIP", (unsigned)g_rec.frames_recorded);
-        if (g_rec.frames_dropped) rcol = LCOL_YELLOW;
-    } else if (g_rec_mode == S5RV_REC_BURST) {
-        snprintf(right, sizeof(right), "Burst DDR");
+    if (blocked) {
+        char hint[64];
+        if (wrong_sensor) kern_sensor_hint(live, hint, sizeof(hint));
+        else snprintf(hint, sizeof(hint), "%s", why);
+        g_svc->disp_ui_text(14, 453, hint, LCOL_YELLOW, LUI_FONT_SM);
+        g_svc->disp_ui_text_right(706, 453, "SET Menu", LCOL_OFFWHITE, LUI_FONT_SM);
     } else {
-        snprintf(right, sizeof(right), "~%u MB/s", (unsigned)est_mbps_24p(g_rec_codec & 0x7FU, g_rec_crop));
+        const char *keys = g_iso_hint ? "ISO screen open: dials set ISO, half-press closes" :
+                           g_dials_asleep ? "Camera dials asleep: half-press once to wake them" :
+                           "REC Record   SET Menu   Q Home   L/R Scopes";
+        g_svc->disp_ui_text(14, 453, keys, (g_iso_hint || g_dials_asleep) ? LCOL_YELLOW : LCOL_OFFWHITE,
+                            LUI_FONT_SM);
+        char right[28];
+        uint8_t rcol = LCOL_OFFWHITE;
+        if (g_have_rec && g_rec.stop_reason != 0U) {
+            snprintf(right, sizeof(right), "%s", g_rec.stop_reason == 4U ? "Check Tap (SET)" : "Error (SET)");
+            rcol = LCOL_CRIMSON;
+        } else if (g_have_rec) {
+            const char *bn = strrchr(g_rec.clip_path, g_rec.clip_path[0] == 'S' ? '/' : '\\');
+            if (!bn) bn = strrchr(g_rec.clip_path, '/');
+            bn = bn ? (bn + 1) : g_rec.clip_path;
+            snprintf(right, sizeof(right), "%.6s %uF", bn[0] ? bn : "CLIP", (unsigned)g_rec.frames_recorded);
+            if (g_rec.frames_dropped) {
+                snprintf(right, sizeof(right), "%.6s  DROP %u", bn, (unsigned)g_rec.frames_dropped);
+                rcol = LCOL_YELLOW;
+            }
+        } else if (g_rec_mode == S5RV_REC_BURST) {
+            snprintf(right, sizeof(right), "Burst DDR");
+        } else if (g_rec_tap == S5RV_TAP_SEN_3K && g_rec_crop == S5RV_CROP_FULL) {
+            /* RAW349, 359 and 360: 51 ms encodes per frame, 9-12 fps recorded. */
+            snprintf(right, sizeof(right), "OG: about 10 fps");
+            rcol = LCOL_YELLOW;
+        } else {
+            uint32_t est = est_mbps_24p(g_rec_codec & 0x7FU, g_rec_crop);
+            char left[20];
+            fmt_left(left, sizeof(left), (g_rec_ssd && kern_ssd_rtos_mounted()) ? kern_exfat_free_bytes() : 0ULL,
+                     est * 10U);
+            snprintf(right, sizeof(right), left[0] ? "~%u MB/s  %s" : "~%u MB/s%s", (unsigned)est, left);
+        }
+        g_svc->disp_ui_text_right(706, 453, right, rcol, LUI_FONT_SM);
     }
-    g_svc->disp_ui_text_right(706, 453, right, rcol, LUI_FONT_SM);
 
+    raw_scopes_all();
     g_svc->disp_commit();
     if (init_clear) kern_disp_set_force_full(false);
     g_live_drawn_ms = g_svc->time_ms ? g_svc->time_ms() : 0U;
@@ -505,6 +901,11 @@ static void raw_draw_live_hud(bool init_clear)
 static bool raw_rec_progress_cb(const lantern_raw_rec_progress_t *prog, void *ctx)
 {
     (void)ctx;
+    if (kern_raw_monitor_scope_only()) {
+        raw_scopes_step();
+        g_svc->disp_commit();
+        return true;
+    }
     raw_draw_rec_hud(prog, false);
     return true;
 }
@@ -712,8 +1113,13 @@ static void raw_render(void)
         "Audio-In Probe",
         "Linux Dump",
         "6K Dual Tap Test",
+        "Trace Live Sensor",
     };
 
+    lb_sensor_t live = kern_sensor_live();
+    bool wrong_sensor = g_rec_tap != S5RV_TAP_SRO0_BIN && !kern_sensor_open_gate(live);
+    const char *why = kern_sensor_config_error(g_rec_tap, g_rec_mode, g_rec_codec & 0x7fU, g_rec_crop, g_rec_ssd);
+    bool blocked = wrong_sensor || why;
     /* Uniform Spacious Rows (8 visible, y=58..394, 42px pitch, 38px tall, 22pt labels!)
      * Row 0 (● REC READY / Back to Live View) uses the exact same height & font as every row. */
     static const char *const k_labels[ROW_COUNT] = {
@@ -721,7 +1127,7 @@ static void raw_render(void)
         "Mode",
         "USB SSD",
         "Codec",
-        "ISO",
+        "Codec ISO",
         "Crop",
         "Sensor Tap",
         "Audio",
@@ -750,7 +1156,7 @@ static void raw_render(void)
         if (i == ROW_REC) {
             g_svc->disp_ui_icon(32, y + (row_h - 8) / 2, LUI_ICON_DOT, th->err);
             g_svc->disp_ui_text(52, ly,
-                                (g_rec_ssd && kern_ssd_slow_link()) ? "REC READY (USB 2)" : "REC READY",
+                                wrong_sensor ? "CHECK SENSOR" : why ? "CHECK SETUP" : (g_rec_ssd && kern_ssd_slow_link()) ? "REC READY (USB 2)" : "REC READY",
                                 th->err, row_font);
         } else {
             const char *lbl = (i == ROW_BENCH && g_rec_ssd) ? "SSD Speed Test" : k_labels[i];
@@ -818,7 +1224,8 @@ static void raw_render(void)
                 snprintf(val, sizeof(val), "%s",
                          g_rec_tap == S5RV_TAP_SEN_1X1 ? "6K Full Readout" :
                          (g_rec_tap == S5RV_TAP_SEN_3K ? "6K -> 3K Oversampled" : "3K Binned"));
-                if (g_rec_tap == S5RV_TAP_SEN_3K) vcol = th->ok;
+                if (wrong_sensor) vcol = th->warn;
+                else if (g_rec_tap == S5RV_TAP_SEN_3K) vcol = th->ok;
                 break;
             case ROW_AUDIO:
                 snprintf(val, sizeof(val), "%s", g_rec_audio ? "48kHz (In-Clip)" : "Off");
@@ -850,7 +1257,8 @@ static void raw_render(void)
                 break;
             case ROW_DIAG:
                 snprintf(val, sizeof(val), "%s",
-                         (g_diag_sel == 2U && kern_ssd_rtos_mounted()) ? "Unmount USB SSD" : k_diag_lbl[g_diag_sel]);
+                         (g_diag_sel == 2U && kern_ssd_rtos_mounted()) ? "Unmount USB SSD" :
+                         (g_diag_sel == 8U && kern_sensor_trace_active()) ? "Save Sensor Trace" : k_diag_lbl[g_diag_sel]);
                 break;
             case ROW_HOME:
                 break;
@@ -881,9 +1289,16 @@ static void raw_render(void)
     /* Subtle Sub-Bar (y=400..424): latest clip/diag status or helpful tip */
     char stat[76];
     uint8_t scol = th->fg_dim;
-    if (g_last_status_kind == 2U && g_have_diag) {
+    if (g_sel == ROW_ISO) {
+        snprintf(stat, sizeof(stat), "Noise model and DNG metadata only. Set gain on the camera.");
+    } else if ((g_sel == ROW_TAP && g_rec_tap != S5RV_TAP_SRO0_BIN) || (g_sel == ROW_REC && blocked)) {
+        if (why && !wrong_sensor) snprintf(stat, sizeof(stat), "%s", why);
+        else kern_sensor_hint(live, stat, sizeof(stat));
+        scol = blocked ? th->warn : th->fg_dim;
+    } else if (g_last_status_kind == 2U && g_have_diag) {
         snprintf(stat, sizeof(stat), "%.72s", g_diag_msg);
-        scol = (strstr(g_diag_msg, "ERR") || strstr(g_diag_msg, "FAIL")) ? th->err :
+        scol = (g_diag_sel == 7U && !kern_sensor_open_gate(live)) ? th->warn :
+               (strstr(g_diag_msg, "ERR") || strstr(g_diag_msg, "FAIL")) ? th->err :
                (strstr(g_diag_msg, "NO EXACT") || strstr(g_diag_msg, "LOW FPS")) ? th->warn : th->ok;
     } else if (g_last_status_kind == 1U && g_have_rec && g_rec.stop_reason != 0U) {
         snprintf(stat, sizeof(stat), "%.72s", g_rec.detail);
@@ -964,7 +1379,9 @@ static void raw_do_record(void)
     if (!g_svc || !g_svc->capture_raw_record) return;
     raw_save_settings();
     /* Switch immediately to the flicker-free transparent Live-View REC HUD! */
-    raw_draw_rec_hud(NULL, true);
+    if (g_rec_tap == S5RV_TAP_SRO0_BIN || (kern_sensor_open_gate(kern_sensor_live()) &&
+        !kern_sensor_config_error(g_rec_tap, g_rec_mode, g_rec_codec & 0x7fU, g_rec_crop, g_rec_ssd)))
+        raw_draw_rec_hud(NULL, true);
 
     lantern_raw_rec_cfg_t cfg;
     memset(&cfg, 0, sizeof(cfg));
@@ -981,7 +1398,15 @@ static void raw_do_record(void)
     cfg.split_bytes        = g_rec_split ? S5RV_DEFAULT_SPLIT_BYTES : 0ULL;
 
     memset(&g_rec, 0, sizeof(g_rec));
+    /* Dials keep working during the take. The ISO key does not: the
+     * noise-matched codecs and the clip metadata use the ISO at REC. */
+    kern_input_raw_exposure(LB_EXPO_DIALS);
+    g_iso_hint = false;
+    g_dials_asleep = false;
+    g_take_free_bytes = (g_rec_ssd && kern_ssd_rtos_mounted()) ? kern_exfat_free_bytes() : 0ULL;
+    kern_raw_monitor_take(true);
     (void)g_svc->capture_raw_record(&cfg, &g_rec, raw_rec_progress_cb, NULL);
+    kern_raw_monitor_take(false);
     kern_disp_set_force_full(true);
     g_have_rec = true;
     g_last_status_kind = 1U;
@@ -1131,7 +1556,9 @@ static void raw_do_diag(void)
     raw_render();
 
     g_diag_msg[0] = '\0';
-    if (g_diag_sel == 7) {
+    if (g_diag_sel == 8) {
+        (void)kern_sensor_trace_toggle(g_diag_msg, sizeof(g_diag_msg));
+    } else if (g_diag_sel == 7) {
         (void)kern_raw_sen_dual(g_diag_msg, sizeof(g_diag_msg));
         kern_disp_set_force_full(true);
     } else if (g_diag_sel == 0 && g_svc->capture_raw_tap_1frame) {
@@ -1191,7 +1618,12 @@ static int raw_start(const lantern_svc_table_t *svc)
         g_status = MOD_FAILED;
         return -1;
     }
-    g_svc->disp_acquire(NULL, NULL);
+    g_fb = g_svc->disp_acquire(NULL, NULL);
+    raw_scopes_forget();
+    kern_broker_log_votes("RAW start");
+    g_dial_ignored = false;
+    g_dial_base = 0xFFFFFFFFU;   /* first log sets the base */
+    g_dial_ss = g_dial_av = g_dial_iso = 0xFFFFFFFFU;
     g_status = MOD_RUNNING;
     g_show_sd_card = false;
     raw_load_settings();
@@ -1295,6 +1727,7 @@ static void cycle_option(int dir)
 
 static void raw_go_home(void)
 {
+    kern_input_raw_exposure(LB_EXPO_OFF);
     raw_save_settings();
     g_status = g_have_rec ? MOD_RESULT_READY : MOD_IDLE;
 }
@@ -1332,10 +1765,14 @@ static bool raw_tick(void)
             return false;
         }
         if (g_view == VIEW_LIVE) {
-            /* SET, the joystick or DISP opens the settings; other keys do nothing here, so a
-             * bump cannot change what the next take records. */
+            /* SET, the joystick or DISP opens the settings. LEFT and RIGHT
+             * switch the waveform and false colour, as during a take. Other
+             * keys do nothing here, so a bump cannot change the next take. */
             if (btn == LBTN_SET || btn == LBTN_JOY_PRESS || btn == LBTN_DISP) {
                 g_view = VIEW_SETTINGS;
+                dirty = true;
+            } else if (btn == LBTN_LEFT || btn == LBTN_RIGHT) {
+                kern_raw_monitor_toggle(btn == LBTN_LEFT ? LB_WAVE : LB_FALSE);
                 dirty = true;
             }
             continue;
@@ -1377,9 +1814,29 @@ static bool raw_tick(void)
         }
     }
 
+    if (g_status != MOD_RUNNING) return false;
+    kern_input_raw_exposure(g_view == VIEW_LIVE ? LB_EXPO_ISO : LB_EXPO_OFF);
     if (g_view == VIEW_LIVE) {
         uint32_t now = g_svc->time_ms ? g_svc->time_ms() : 0U;
-        if (dirty || now - g_live_drawn_ms >= 1000U) raw_draw_live_hud(dirty);
+        /* While the stock ISO selector may be open, follow the camera's ISO
+         * closely. Monitors refresh about three times a second. */
+        bool iso = kern_input_iso_confirm_ms() != 0U;
+        raw_expo_log();
+        uint32_t period = iso ? 200U : kern_raw_monitor_mode() ? 330U : 500U;
+        if (iso != g_iso_hint) { g_iso_hint = iso; dirty = true; }
+        /* After a passthrough round trip the camera votes its own GR0 off on the LCD
+         * (slot 1 bit 0, set by 0x11EE5BDA0) and ignores the dials; a half-press ends it. */
+        bool asleep = kern_broker_lcd_dials_asleep();
+        if (asleep != g_dials_asleep) {
+            g_dials_asleep = asleep;
+            dirty = true;
+            lantern_log_printf("EXPO: camera dials %s (LCD vote slot 1 bit 0 %s)\n",
+                               asleep ? "asleep" : "awake", asleep ? "off" : "on");
+        }
+        if (dirty || now - g_live_drawn_ms >= period) {
+            kern_raw_monitor_preview(g_rec_tap, g_rec_crop);
+            raw_draw_live_hud(dirty);
+        }
     } else if (dirty) {
         raw_render();
     }
@@ -1388,6 +1845,7 @@ static bool raw_tick(void)
 
 static int raw_request_stop(void)
 {
+    kern_input_raw_exposure(LB_EXPO_OFF);
     raw_save_settings();
     g_status = g_have_rec ? MOD_RESULT_READY : MOD_IDLE;
     return 0;
@@ -1398,6 +1856,8 @@ static const char  *raw_get_summary(void) { return g_summary; }
 
 static void raw_release(void)
 {
+    kern_input_raw_exposure(LB_EXPO_OFF);
+    g_fb = NULL;
     if (g_svc && g_svc->disp_release) g_svc->disp_release();
     g_svc = NULL;
     if (g_status == MOD_RUNNING || g_status == MOD_STOPPING)

@@ -19,9 +19,31 @@ These are the mapped RTOS code/data/BSS/heap/app ranges from
 [`S5II_MEMORY_MAP.md`](../../../docs/S5II_MEMORY_MAP.md). The 4–8 GiB media ring is
 deliberately excluded.
 
+## GUI resources on the camera
+
+For the S5 II on FW 3.7, open **Tools → Workbench → Flow → GUI Resource Dump** and press **SET**. Leave at least 18 MiB free on the card. Do this while idle with SSD recording disarmed. The menu action needs no recipe or USB connection. If automating a capture, use the single recipe line `guidump` instead.
+
+The separate GUI dump starts at the end of `app` and covers `0x11FCD0000` up to but excluding `0x120E00000`. It reads 18,022,400 bytes in five chunks. The first capture produces these files in `DATA` (or the card root if the camera cannot open that directory).
+
+- `GUIDMP00.BIN` contains the data. A continuous run uses one file.
+- `GUIDMP.TXT` lists the address, length, segment, offset, FNV-1a checksum and unreadable page count for each chunk.
+- `GUIDUMP.STATE` tracks progress. A finished run has `complete=1`.
+
+Press **Q** during capture to pause after the current chunk. Press **SET** again on the same row to resume. Keep all segments together, including `GUIDMP01.BIN` and any later continuations. A new capture after completion uses the next free set, starting with `GUI01.TXT`, `GUI01.STATE` and `GUI01_00.BIN`. The regular RTOS files and checkpoint stay in place.
+
+Each 4 KiB page is checked before copying. Unmapped or device pages are filled with zeros to preserve offsets. A warning shows the number skipped. An entirely unreadable range is rejected before opening files. A clean capture should have `holes=0` on all five lines.
+
+Run the verifier from the project root, choosing the manifest shown on the camera.
+
+```bash
+python3 s5ii_os/tools/instruments/rtdump_assemble.py /media/card/LUMIX/DATA /tmp/gui --manifest GUIDMP.TXT
+```
+
+The verifier checks continuity, the completion summary and checksums. In `/tmp/gui.bin`, file offset zero is `0x11FCD0000`. Subtract this base from a resource pointer to locate its bytes. The JSON map reports skipped pages by chunk. See [Recording menu research](../status/MODE_MENU_DISPLAY.md) for the pointer table.
+
 ## On-camera format
 
-- 4 MiB chunks: `\DATA\RTDMP00.BIN` … `\DATA\RTDMP62.BIN`
+- The writer streams 4 MiB chunks into `\DATA\RTDMP00.BIN` and creates further numbered segments on resume.
 - Manifest: `\DATA\RTDMP.TXT`
 - Each manifest line:
   `file=... start=0x... len=0x... range=... fnv=0x...`

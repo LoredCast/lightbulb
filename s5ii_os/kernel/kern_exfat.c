@@ -728,6 +728,12 @@ uint32_t kern_exfat_cluster_bytes(void)
     return g_ef.mounted ? g_ef.cl_bytes : 0U;
 }
 
+/* Free space on the SSD now: clusters a recording has claimed already count as used. */
+uint64_t kern_exfat_free_bytes(void)
+{
+    return g_ef.mounted ? (uint64_t)g_ef.info.free_clusters * (uint64_t)g_ef.cl_bytes : 0ULL;
+}
+
 uint64_t kern_exfat_movie_size(void)
 {
     if (g_ef.mounted && g_ef.clip_open && g_ef.movie) return g_ef.file_size;

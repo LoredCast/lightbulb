@@ -78,10 +78,9 @@ UNCACHED_DELTA = 0x300000000
 
 # Live active IMX410 sensor mode pointer (.bss) & active Rec Quality QIDs (NVRAM + RAM shadow)
 IMX410_ACTIVE_PTR_VA = 0x1172B1220
-ACTIVE_QID_VA = 0x10F81FB78
-ACTIVE_MOV_QID_A_VA = 0x10F81FB7A
-ACTIVE_MOV_QID_B_VA = 0x10F81FB7C
-ACTIVE_MOV_QID_RAM_VA = 0x11609258E
+SAVED_MP4_QID_VA = 0x10F81FB7C
+SAVED_MOV_QID_VA = 0x10F81FB7E
+ACTIVE_MOV_QID_RAM_VA = 0x116092592
 IMX410_PTR_TO_INFO: Dict[int, Tuple[int, str]] = {
     0x11EAD94B0: (0x00, "6064x4040 14b 1x1 (Still)"),
     0x11EAD9570: (0x01, "6064x4040 12b 1x1 (FF 6K 24/30p)"),
@@ -1107,7 +1106,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
             "name": f"PROVEN: 3K Open Gate 48p (2880x1920 FF 2x2 3:2 HEVC!){br_tag}",
             "group": "REC MODES",
             "sensor": "drv=0x07 (3032x2012 12-bit 2x2, ~14.3ms — SILICON-PROVEN RAZOR SHARP 3:2!)",
-            "target_slot": "Appended: 'FF2x2 2880x1920 OG 48p' (0x00B8 4:2:0 HEVC, FULL badge!)",
+            "target_slot": "Appended: 'FF2x2 2880x1920 OG 48p' (0x00B8 4:2:0 HEVC)",
             "desc": "SILICON-PROVEN zero-error 2880x1920 (3:2) 48p 10-bit HEVC! Full sensor W+H, zero seams!",
             "append_qids": [0x00B8] + ([0x00CD] if with_422 else []),
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 30 * 4, "stock": 0x0D, "val": DRV_3K_OG_12B},
@@ -1138,7 +1137,7 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
                 *_tile2_full_ops(TILE_4K_ENTRY, TILE_4K_RECTS, TILE_4K_WH, 2880, 1920, 1440, 1440, rom_cols_va=ROM_SLOT_4K_COLS, rom_rows4_va=ROM_SLOT_4K_ROWS4),
                 *_tile1_2sl_ops(TILE_4K_1T_8R_ENTRY, TILE_4K_1T_8R_RECTS, TILE_4K_1T_WH, 2880, 1920, ROM_SLOT_4K_ROWS8),
                 *_tile1_1sl_ops(TILE_4K_1T_4R_ENTRY, TILE_4K_1T_4R_RECTS, TILE_4K_1T_WH, 2880, 1920, 4, ROM_SLOT_4K_ROWS4),
-                _full_badge_op(),
+                # The stock conditional also serves every genuine APS-C row.
                 *_quality_text(0x11F200830, "3840x2160(16:9),48.00p", 2880, 1920),
             ]),
         },
@@ -1565,8 +1564,7 @@ class _MockBus:
             TDNR_NR10_VA & ~3: (TDNR_NR10_STOCK << 16) | 0xA080,
             IMX410_ACTIVE_PTR_VA: 0x1EADA530,
             IMX410_ACTIVE_PTR_VA + 4: 1,
-            ACTIVE_QID_VA: (0x00B8 << 16) | 0x0013,
-            ACTIVE_MOV_QID_B_VA: 0x00B8,
+            SAVED_MP4_QID_VA: (0x00B8 << 16) | 0x0013,
             ACTIVE_MOV_QID_RAM_VA & ~3: (0x00B8 << 16) | 0x0013,
             HANDLER_VA: HANDLER_STOCK,
             MENU_FULL_BADGE_VA: MENU_FULL_BADGE_STOCK,
@@ -1922,15 +1920,10 @@ def _print_sensor_state(bus: Any) -> None:
         print(f"  Active IMX410 Sensor: drv=0x{drv:02x} ({desc}) [ptr=0x{ptr:09x}]")
     else:
         print(f"  Active IMX410 Sensor: unknown ptr=0x{ptr:09x}")
-    mp4_q = bus.read16(ACTIVE_QID_VA)
-    mov_a = bus.read16(ACTIVE_MOV_QID_A_VA)
-    mov_b = bus.read16(ACTIVE_MOV_QID_B_VA)
+    mp4_q = bus.read16(SAVED_MP4_QID_VA)
+    mov_q = bus.read16(SAVED_MOV_QID_VA)
     ram_m = bus.read16(ACTIVE_MOV_QID_RAM_VA)
-    print(
-        f"  Active QIDs: MP4@0x10F81FB78=0x{mp4_q:04x}  "
-        f"MOV_A@0x10F81FB7A=0x{mov_a:04x}  MOV_B@0x10F81FB7C=0x{mov_b:04x}  "
-        f"RAM@0x11609258E=0x{ram_m:04x}"
-    )
+    print(f"  Saved MP4=0x{mp4_q:04x}  Saved MOV=0x{mov_q:04x}  MOV RAM=0x{ram_m:04x}")
     sample_slots = [
         ("FF_6K[10]", 10), ("FF_6K[34]", 34),
         ("XPAN[18]", 18), ("3K_OG[22]", 22),

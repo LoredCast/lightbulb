@@ -274,6 +274,32 @@ static inline uint8_t gr1_vote_want(uint32_t d)
     return kern_disp_plane_slot19(d, S5II_DISP_VOTE_HIDE_GR1_GR2);
 }
 
+bool kern_broker_lcd_dials_asleep(void)
+{
+    if (g_vote_api != 1) return false;
+    const volatile uint8_t *v = (const volatile uint8_t *)S5II_DISP_LAYER_VOTES_VA;
+    return (v[1] & 0x01U) == 0U;
+}
+
+/* The LCD's layer votes and request masks in one line: compares the camera's display
+ * state when its dials work with the state when it ignores them. */
+void kern_broker_log_votes(const char *tag)
+{
+    if (!disp_vote_api_ok()) return;
+    const volatile uint8_t *v = (const volatile uint8_t *)S5II_DISP_LAYER_VOTES_VA;
+    const volatile uint32_t *req = (const volatile uint32_t *)S5II_DISP_REQ_MASKS_VA;
+    char hex[S5II_DISP_LAYER_SLOTS * 2U + 1U];
+    for (uint32_t i = 0; i < S5II_DISP_LAYER_SLOTS; i++) {
+        static const char k_hex[] = "0123456789abcdef";
+        hex[2U * i] = k_hex[v[i] >> 4];
+        hex[2U * i + 1U] = k_hex[v[i] & 15U];
+    }
+    hex[S5II_DISP_LAYER_SLOTS * 2U] = '\0';
+    lantern_log_printf("DISP: %s votes0=%s req=%x/%x/%x/%x gr1_hidden=%u\n", tag, hex,
+                       (unsigned)req[0], (unsigned)req[1], (unsigned)req[2], (unsigned)req[3],
+                       (unsigned)__atomic_load_n(&g_gr1_hidden, __ATOMIC_ACQUIRE));
+}
+
 uint8_t kern_broker_gr1_slot19_base(void)
 {
     return __atomic_load_n(&g_gr1_by_vote, __ATOMIC_ACQUIRE) ? S5II_DISP_VOTE_HIDE_GR1_GR2
@@ -1535,6 +1561,10 @@ int  kern_broker_disp_hide_gr1(void)    { g_host_gr1_hidden = true;  return 0; }
 int  kern_broker_disp_restore_gr1(void) { g_host_gr1_hidden = false; return 0; }
 void kern_broker_disp_keep_gr1_hidden(void) {}
 bool kern_broker_is_gr1_hidden(void)    { return g_host_gr1_hidden; }
+void kern_broker_log_votes(const char *tag) { (void)tag; }
+static bool g_host_dials_asleep;
+void kern_broker_host_dials_asleep(bool asleep) { g_host_dials_asleep = asleep; }
+bool kern_broker_lcd_dials_asleep(void) { return g_host_dials_asleep; }
 uint8_t kern_broker_gr1_slot19_base(void) { return g_host_gr1_hidden ? S5II_DISP_VOTE_HIDE_GR1_GR2 : S5II_DISP_VOTE_ALLOW_ALL; }
 void kern_broker_osal_kick(void)        { kern_disp_plane_osal_service(); }
 

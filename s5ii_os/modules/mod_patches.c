@@ -20,7 +20,7 @@
 #include "lantern_modes.h"
 
 #define PATCH_VIS_ROWS   5
-#define PATCH_MAX_ROWS   (LANTERN_MAX_PATCHES + 6U)
+#define PATCH_MAX_ROWS   (LANTERN_MAX_PATCHES + 8U)
 
 typedef enum {
     RK_MASTER_PRESET = 0,
@@ -31,6 +31,8 @@ typedef enum {
     RK_EXIT_TO_REC   = 5,
     RK_SAVE_SD       = 6,
     RK_RESTORE_ALL   = 7,
+    RK_TEXT_MAP      = 8,
+    RK_BADGE         = 9,
 } row_kind_t;
 
 typedef struct {
@@ -165,7 +167,7 @@ static void rebuild_rows(void)
 
     uint32_t np = kern_patches_count();
     int matched = 0;
-    for (uint32_t i = 0; i < np && g_row_count < (int)PATCH_MAX_ROWS - 4; i++) {
+    for (uint32_t i = 0; i < np && g_row_count < (int)PATCH_MAX_ROWS - 7; i++) {
         const lantern_patch_t *p = kern_patches_get(i);
         if (!p) continue;
         if (!allow_exp && p->group == LPATCH_GRP_EXPERIMENTAL) continue;
@@ -184,6 +186,10 @@ static void rebuild_rows(void)
     }
     if (g_group == LPATCH_GRP_ALL) {
         g_rows[g_row_count++] = (patch_row_t){ RK_KEEP_ON_EXIT, 0U };
+    }
+    if (g_group == LPATCH_GRP_ALL || g_group == LPATCH_GRP_REC_MODE) {
+        g_rows[g_row_count++] = (patch_row_t){ RK_TEXT_MAP, 0U };
+        g_rows[g_row_count++] = (patch_row_t){ RK_BADGE, 0U };
     }
     g_rows[g_row_count++] = (patch_row_t){ RK_EXIT_TO_REC, 0U };
     g_rows[g_row_count++] = (patch_row_t){ RK_SAVE_SD, 0U };
@@ -237,6 +243,15 @@ static void update_banner_for_selection(void)
             snprintf(g_banner, sizeof(g_banner),
                      "KEEP ACTIVE keeps patches running after unloading Lightbulb OS");
             g_banner_col = LCOL_CYAN;
+            break;
+        case RK_BADGE:
+            snprintf(g_banner, sizeof(g_banner), "3K OG 48p only. Stock APS-C text may remain.");
+            g_banner_col = LCOL_YELLOW;
+            break;
+        case RK_TEXT_MAP:
+            snprintf(g_banner, sizeof(g_banner),
+                     "Test: camera labels show #tags. Photograph menus, then turn off");
+            g_banner_col = LCOL_YELLOW;
             break;
         case RK_EXIT_TO_REC:
             snprintf(g_banner, sizeof(g_banner),
@@ -380,6 +395,16 @@ static void render_patches(void)
             case RK_TDNR_SCOPE:
                 snprintf(label, sizeof(label), "3DNR Scope");
                 snprintf(val, sizeof(val), "%s", s->tdnr_all_floor ? "NR -5..+2" : "NR -5 Only");
+                break;
+            case RK_BADGE:
+                snprintf(label, sizeof(label), "3K 48p Row Badge (test)");
+                snprintf(val, sizeof(val), "%s", kern_badge_on() ? "3K" : "Off");
+                if (kern_badge_on()) vfg = th->warn;
+                break;
+            case RK_TEXT_MAP:
+                snprintf(label, sizeof(label), "Menu Text Map (test)");
+                snprintf(val, sizeof(val), "%s", kern_textmap_on() ? "Tags shown" : "Off");
+                if (kern_textmap_on()) vfg = th->warn;
                 break;
             case RK_KEEP_ON_EXIT:
                 snprintf(label, sizeof(label), "On Exit OS");
@@ -556,6 +581,27 @@ static void adjust_selected_row(int dir)
             g_banner_col = LCOL_CYAN;
             break;
         }
+        case RK_BADGE: {
+            bool on = !kern_badge_on();
+            int rc = kern_badge_set(on);
+            snprintf(g_banner, sizeof(g_banner), "%s",
+                     rc == -1 ? "Enable 3K Open Gate 48p first" :
+                     rc == -2 ? "Check FW and open Rec Quality first" :
+                     rc ? "Badge differs from FW 3.7. Left untouched" :
+                     on ? "3K badge test on. Reopen Rec Quality" : "Stock badge restored");
+            g_banner_col = rc ? LCOL_RED : LCOL_GREEN;
+            g_dirty = true;
+            break;
+        }
+        case RK_TEXT_MAP: {
+            bool on = !kern_textmap_on();
+            uint32_t n = kern_textmap_set(on);
+            snprintf(g_banner, sizeof(g_banner), on ? "%u camera labels tagged: open the camera view"
+                                                    : "%u camera labels given back", (unsigned)n);
+            g_banner_col = on ? LCOL_YELLOW : LCOL_GREEN;
+            g_dirty = true;
+            break;
+        }
         case RK_KEEP_ON_EXIT: {
             lantern_settings_t s = *kern_get_settings();
             sync_settings_from_patches(&s);
@@ -597,6 +643,7 @@ static void adjust_selected_row(int dir)
         }
         case RK_RESTORE_ALL: {
             kern_isp_restore_all_stock();
+            if (kern_textmap_on()) (void)kern_textmap_set(false);
             snprintf(g_banner, sizeof(g_banner), "All camera patches restored to Panasonic stock");
             g_banner_col = LCOL_GREEN;
             break;
@@ -633,7 +680,7 @@ static bool save_if_changed(void)
     sync_settings_from_patches(&s);
     kern_apply_settings(&s);
     int rc = kern_settings_save_sd();
-    lantern_log_printf("PATCHES: changed choices saved on exit (rc=%d)\n", rc);
+    lantern_log_printf("PATCHES: save changed choices on exit (rc=%d)\n", rc);
     if (rc == 0) remember_saved_state();
     else {
         snprintf(g_banner, sizeof(g_banner), "Save failed (rc=%d). Press Q to retry.", rc);

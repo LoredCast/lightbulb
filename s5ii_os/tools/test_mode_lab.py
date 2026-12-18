@@ -15,6 +15,10 @@ import mode_lab as ml
 
 
 class TestModeLab(unittest.TestCase):
+    def test_3k_48_preserves_stock_area_selection(self):
+        ops = ml.build_modes()["3k_og_48p"]["ops"]
+        self.assertNotIn(ml.MENU_FULL_BADGE_VA, [op["addr"] for op in ops])
+
     def test_all_modes_bitrates_and_unified_all_pack_pass_guardrails(self):
         modes = ml.build_modes()
         self.assertEqual(len(modes), 19 + len(ml.ALLI_MODES) + len(ml.PRORES_MODES) + 1)  # + `all` pack (B25: +4 XPan variants; +3K CinemaScope 3 pipes)
@@ -116,6 +120,15 @@ class TestModeLab(unittest.TestCase):
                 self.assertIn((next(iter(drv)), fps_of[q]), now.values(), f"{key}: no sensor timing for 0x{q:x}")
         for row in (ml.TIMING_ROW_2K100, ml.TIMING_ROW_XPAN24, ml.TIMING_ROW_3KOG24):
             self.assertEqual(rows[row][0], 0x02)  # a sensor mode no recording uses
+
+    def test_sensor_mov_quality_slots(self):
+        bus = ml._MockBus()
+        bus.mem[0x10F81FB7C] = (0x013A << 16) | 0x0180
+        bus.mem[0x11609258C] = 0x01380013
+        bus.mem[0x116092590] = 0x013A0138
+        with mock.patch("builtins.print") as output:
+            ml._print_sensor_state(bus)
+        output.assert_any_call("  Saved MP4=0x0180  Saved MOV=0x013a  MOV RAM=0x013a")
 
     def test_mock_sensor_and_verify_nr_pass(self):
         self.assertEqual(ml.cmd_sensor(Namespace(mock=True)), 0)

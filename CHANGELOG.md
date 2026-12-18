@@ -2,18 +2,22 @@
 
 ## Unreleased
 
-Fixes for the open issues. Built and tested offline only; camera tests are still needed (see `s5ii_os/docs/status/RECORDING_VALIDATION.md`).
+**Test build for the S5 II on firmware 3.7.** A camera shut down during a 3K Open Gate 50p test. Avoid 50p with the combined 50/60p patch. Use 48p for testing. Back up the card and use expendable footage.
 
-- **Frame rate (#9):** Studio estimates the source frame rate from the RAW timestamps for playback and Auto export, including older clips. The OS uses the same estimate in recording reports and later split files.
-- **Colour (#14):** CinemaDNG exports include Standard Light A and D65 colour matrices, so tungsten footage converts correctly.
-- **PDAF stripes (#15):** Studio repairs the phase-detection rows from the crop position on full-readout clips, in bright, dark and daylight scenes.
-- **Anamorphic (#16):** press **D** in the RAW player for a 1.6× de-squeezed preview. Exports keep their original pixels.
-- **SSD recovery (#10):** SSD RAW recordings on a contiguous file save a playable part every 5 seconds. When a later write fails, Lightbulb keeps the complete frames and writes the first storage error to the recording report. Fragmented files close faster.
-- **Direct Movie (#8):** waits for queued writes before seeking or closing.
-- **6K Direct speed (#12):** full-readout crops find the sensor edge from several rows and use the fast copy at odd byte offsets.
-- **Settings (#13):** Studio and the OS agree on settings version 11 and on which patch choice wins. The OS reads saved settings back. On a card without a `DATA` folder the camera saves and loads `BULBCFG.TXT` in the card root; installing from Studio creates `DATA` and copies those settings into it. **Settings → Background Test** helps isolate freezes during stock recording.
-- Studio explains how to leave normal USB mode (#6). Updated warnings cover the 6K bitrate, FHD All-I and Direct Movie.
-- Removed the experimental LogC3 Photo Style, LUT export and RAW preview. Existing LUT files and saved camera presets are unchanged.
+### Changes since nightly 1.9.0.21
+
+- **RAW controls and monitoring (#19, partial).** Direct RAW Video shows shutter, aperture and ISO. The camera handles exposure dials during a take. Adjust ISO in standby. If the dials stop responding after AF-ON, half-press the shutter once. LEFT toggles the waveform. RIGHT selects false colour in standby. False colour pauses during recording to protect frame time. Standby flags USB 2 and estimates SSD time left alongside the rate. RAW list filtering and a separate standby clipping warning remain open.
+- **Recording speed (#11, #12).** Oversampled RAW keeps the fast conversion path at odd offsets, splits work into smaller jobs and parallelizes compressed copies. Reports distinguish late sensor polls from overlap failures. Drops are still possible. Previous 6K to 3K Open Gate tests recorded about 9–12 fps. This build needs fresh timing measurements.
+- **Camera Patches and stock recording (#13, partial).** Q clears stale data when replacing a longer settings file. Lightbulb defers routine SD logging after REC or shutter input while hidden. Test two consecutive stock takes and verify saved settings after reboot. The freeze remains under investigation.
+- **6K sensor detection (#18, diagnostics).** The RAW HUD explains incompatible live readouts. Trace Live Sensor, Sensor Probe and 6K Dual Tap Test report the MOV quality, requested sensor drives and active readout. The trace saves a baseline and keeps the stock display in control during recording. This does not force a 6K readout.
+- **Recording controls and sleep.** Short REC presses are latched during encoding. The HUD highlights dropped frames and warns about mismatched codec ISO. The overlay releases the display after sustained loss of both LCD video layers.
+- **Menu research.** Tools → Workbench → Flow → GUI Resource Dump saves or resumes a separate 17.2 MiB capture on the card. Camera Patches → Rec Modes → 3K 48p Row Badge (test) now tries a separate icon for the 3K donor. The original shared 4K artwork stays intact. The stock description and live view can still say APS-C. The new selector needs a camera test.
+
+### Included from earlier nightlies
+
+- Studio added fractional frame-rate estimation (#9), dual-illuminant CinemaDNG matrices (#14), crop-aware PDAF correction (#15) and 1.6× preview de-squeeze with D (#16). USB connection guidance covers #6.
+- SSD recovery checkpoints (#10), Direct Movie queue draining (#8) and the original 6K Direct crop and copy changes (#12) carry over. Recovery and Direct Movie still need repeated hardware tests.
+- The 6K bitrate and FHD All-I warnings (#3) remain. The autofocus requests (#5, #7) have no changes in this build. The experimental LogC3 feature remains removed.
 
 ## Studio 2.6.0, OS 1.9
 

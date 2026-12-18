@@ -60,6 +60,35 @@ bool kern_disp_own_effective(void) { return g_pr.own_effective != 0U; }
 bool kern_disp_own_requested(void) { return g_own_on != 0U; }
 uint8_t *kern_disp_own_buffer(void) { return (uint8_t *)LANTERN_DISP_OWN_BASE; }
 
+
+/* ============================================================================
+ * The 2026-12-18 nightly put a logging jump into the first instruction of the layer-vote
+ * function (0x11CE2F6C0), through a 16-byte stub at S5II_VOTE_PROBE_CAVE_VA. The jump
+ * survives a warm resume when a session ends without its teardown (camera switched off),
+ * and then points into whatever the new image has at that address. Put the stock
+ * instruction back first thing at boot. Lightbulb no longer installs that probe.
+ * ============================================================================ */
+bool kern_vote_probe_heal(void)
+{
+#ifndef LANTERN_HOST_TEST
+    volatile uint32_t *fn = (volatile uint32_t *)S5II_DISP_LAYER_VOTE_VA;
+    int64_t delta = (int64_t)S5II_VOTE_PROBE_CAVE_VA - (int64_t)S5II_DISP_LAYER_VOTE_VA;
+    uint32_t jump = 0x14000000U | (((uint32_t)(delta >> 2)) & 0x03FFFFFFU);
+    if (fn[0] != jump) return false;
+    fn[0] = S5II_DISP_LAYER_VOTE_SIG0;
+    lantern_flush_code_smp(S5II_DISP_LAYER_VOTE_VA, 4);
+    uint64_t end = lantern_cntvct() + 20UL * S5II_TICKS_PER_MS;   /* callers already past the jump */
+    while (lantern_cntvct() < end) {}
+    volatile uint32_t *cave = (volatile uint32_t *)S5II_VOTE_PROBE_CAVE_VA;
+    for (int i = 0; i < 4; i++) cave[i] = 0U;
+    lantern_flush_code_smp(S5II_VOTE_PROBE_CAVE_VA, 16);
+    lantern_log_printf("VOTE: removed a vote probe left by a session that did not exit\n");
+    return true;
+#else
+    return false;
+#endif
+}
+
 #ifndef LANTERN_HOST_TEST
 
 typedef uint64_t (*disp_set_fn)(uint64_t pipe, uint64_t plane, uint64_t arg);

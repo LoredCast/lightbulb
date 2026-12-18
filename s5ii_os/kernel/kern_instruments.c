@@ -766,16 +766,210 @@ bool kern_raw_sensor_covers(unsigned w, unsigned h)
     return sensor_raster(&sw, &sh, &bin) >= 0 && bin == 0x10001U && sw >= w && sh >= h;
 }
 
+/* The selected MOV format and the active live-view path can differ. The
+ * descriptor and crop are RAM reads only, also safe during a mode change. */
+lb_sensor_t kern_sensor_live(void)
+{
+    lb_sensor_t s;
+    s.mode = sensor_raster(&s.width, &s.height, &s.bin);
+    s.crop_w = lantern_mmio_read32(0x1172C1FF8UL);
+    s.crop_h = lantern_mmio_read32(0x1172C1FFCUL);
+    return s;
+}
+
+bool kern_sensor_open_gate(lb_sensor_t s)
+{
+    return s.mode == 1 && s.width == 6064 && s.height == 4040 &&
+           s.bin == 0x10001U && s.crop_w == 5952 && s.crop_h == 3968;
+}
+
+/* FW 3.7 recording configuration. Read the MOV slot only as MOV.
+ * +0x59ae is the AVCHD slot even with the dial set to Creative Video. */
+static uint32_t movie_format(void) { return (lantern_mmio_read32(0x116091AD8UL) >> 16) & 255U; }
+static uint32_t movie_quality(void) { return lantern_mmio_read32(0x116092590UL) >> 16; }
+static uint32_t movie_area(void) { return (lantern_mmio_read32(0x1160924D8UL) >> 16) & 255U; }
+
+void kern_sensor_hint(lb_sensor_t s, char *out, size_t cap)
+{
+    if (kern_sensor_open_gate(s))
+        snprintf(out, cap, "6K live  5952x3968  1x1");
+    else if (s.mode < 0 || !s.width || !s.height)
+        snprintf(out, cap, "No live sensor. Return to movie live view");
+    else if (s.mode == 12 && movie_format() == 6 && movie_quality() >= 0x138U &&
+             movie_quality() <= 0x13bU)
+        snprintf(out, cap, "M12 2x2 live, 6K MOV selected. Run Trace Live Sensor");
+    else if (s.bin == 0x20002U)
+        snprintf(out, cap, "M%d 2x2 live. Use Creative Video, 6K 3:2 FULL", s.mode);
+    else if (s.mode == 1 && s.bin == 0x10001U)
+        snprintf(out, cap, "Crop %ux%u. Set 6K 3:2 FULL, check E-Stab", s.crop_w, s.crop_h);
+    else
+        snprintf(out, cap, "M%d %ux%u. Set Creative Video, 6K 3:2 FULL", s.mode, s.width, s.height);
+}
+
+/* FW 3.7 calls 0x11d25e980 with contexts from the literals at 0x11ce9dfb8
+ * and 0x11cd7d320. 0x11d25c9e0 looks up ctx+0x1c. Keep these observations
+ * independent of the capture gate until we know which follows standby. */
+static uint32_t sensor_drive(unsigned i)
+{
+    return lantern_mmio_read32((i ? 0x1172B7DA8UL : 0x1172B7D58UL) + 0x1cU);
+}
+
+static uint32_t drive_rate(uint32_t slot)
+{
+    if (slot >= 96U) return 0;
+    uint32_t pair = lantern_mmio_read32(0x11EAB8470UL + (slot & ~1U)*2U);
+    uint32_t rate = (pair >> ((slot & 1U)*16U)) & 0xffffU;
+    return rate == 0xffffU ? 0U : rate;
+}
+
+/* Resolve the two stock drive requests separately from the active descriptor.
+ * Read only the fixed tables. Never dereference a pointer from a dispatch entry. */
+typedef struct {
+    uint32_t slot, hz100;
+    int dispatch, mode;
+} sensor_route_t;
+
+static int dispatch_mode(unsigned id)
+{
+    if (id >= 25U) return -1;
+    uintptr_t entry = 0x11EADA6B0UL + 16UL * id;
+    if (read_mmio64_pair(entry) != id) return -1;
+    uint64_t delta = read_mmio64_pair(entry + 8U) - S5II_IMX410_MODES_BASE_VA;
+    if (delta >= S5II_IMX410_MODE_COUNT * S5II_IMX410_MODE_STRIDE ||
+        delta % S5II_IMX410_MODE_STRIDE) return -1;
+    return (int)(delta / S5II_IMX410_MODE_STRIDE);
+}
+
+static sensor_route_t sensor_route(unsigned i)
+{
+    uint32_t slot = sensor_drive(i);
+    sensor_route_t r = {slot, drive_rate(slot), -1, -1};
+    if (slot < 96U) {
+        uint32_t d = lantern_mmio_read32(0x11EAB4C30UL + 4UL * slot);
+        if (d < 25U) {
+            r.dispatch = (int)d;
+            r.mode = dispatch_mode(d);
+        }
+    }
+    return r;
+}
+
+size_t kern_sensor_report(char *buf, size_t cap)
+{
+    sensor_route_t a = sensor_route(0), b = sensor_route(1);
+    return (size_t)snprintf(buf, cap,
+        "MOVIE_FMT=%u\nMOV_QID=0x%04x\nAREA_FLAG=%u\n"
+        "DRIVE_A=%u\nDRIVE_A_HZ100=%u\nDISPATCH_A=%d\nREQUEST_MODE_A=%d\n"
+        "DRIVE_B=%u\nDRIVE_B_HZ100=%u\nDISPATCH_B=%d\nREQUEST_MODE_B=%d\n"
+        "DISPATCH1_MODE=%d\nDISPATCH7_MODE=%d\n",
+        movie_format(), movie_quality(), movie_area(),
+        a.slot, a.hz100, a.dispatch, a.mode, b.slot, b.hz100, b.dispatch, b.mode,
+        dispatch_mode(1), dispatch_mode(7));
+}
+
+typedef struct {
+    lb_sensor_t live;
+    sensor_route_t a, b;
+    uint32_t hidden, rec, shutter, format, mov_qid, area;
+    int d1, d7;
+} sensor_sample_t;
+enum { TRACE_CAP = 40 };
+static struct {
+    bool active;
+    unsigned count, samples;
+    uint32_t start, last;
+    struct { uint32_t ms; sensor_sample_t value; } changes[TRACE_CAP];
+} trace;
+
+bool kern_sensor_trace_active(void) { return trace.active; }
+
+/* Shell context only. Keep the first transition and stop at capacity.
+ * Never call the file broker from the stock recording path. */
+void kern_sensor_trace_tick(void)
+{
+    if (!trace.active || trace.count == TRACE_CAP) return;
+    uint32_t now = kern_time_ms();
+    if (trace.samples && now - trace.last < 100U) return;
+    trace.last = now;
+    ++trace.samples;
+    sensor_sample_t sample = {kern_sensor_live(), sensor_route(0), sensor_route(1),
+                              !kern_os_is_visible(), kern_input_camera_rec_count(),
+                              kern_input_camera_shutter_count(), movie_format(), movie_quality(),
+                              movie_area(), dispatch_mode(1), dispatch_mode(7)};
+    if (trace.count && !memcmp(&trace.changes[trace.count-1].value, &sample, sizeof(sample))) return;
+    trace.changes[trace.count].ms = now - trace.start;
+    trace.changes[trace.count++].value = sample;
+}
+
+int kern_sensor_trace_toggle(char *detail, size_t cap)
+{
+    bool starting = !trace.active;
+    if (starting) {
+        if (kern_movie_active()) {
+            snprintf(detail, cap, "ERR disarm Direct Movie or Mirror first");
+            return -16;
+        }
+        memset(&trace, 0, sizeof(trace));
+        trace.active = true;
+        trace.start = kern_time_ms();
+    } else trace.last = kern_time_ms() - 100U;
+    kern_sensor_trace_tick();
+    static char buf[12288] __attribute__((aligned(64)));
+    char path[64];
+    bool any_ready = false, hidden_ready = false;
+    size_t n = snprintf(buf, sizeof(buf),
+        "SCHEMA=sentrace-v3\nSTATUS=%s\nDOT=OFF_WHILE_HIDDEN\nSAMPLES=%u\nCHANGES=%u\nFULL=%u\nDURATION_MS=%u\n"
+        "ms hidden rec_edges shutter_edges mode active bin crop driveA hz100A driveB hz100B ready "
+        "fmt mov_qid area dispatchA requestA dispatchB requestB d1_mode d7_mode\n",
+        starting ? "ARMED" : "SAVED", trace.samples, trace.count, trace.count == TRACE_CAP, kern_time_ms() - trace.start);
+    for (unsigned i = 0; i < trace.count; ++i) {
+        sensor_sample_t v = trace.changes[i].value;
+        lb_sensor_t s = v.live;
+        bool ready = kern_sensor_open_gate(s);
+        any_ready |= ready;
+        hidden_ready |= ready && v.hidden;
+        int len = snprintf(buf+n, sizeof(buf)-n, "%u %u %u %u %d %ux%u %ux%u %ux%u %u %u %u %u %u "
+                           "%u 0x%04x %u %d %d %d %d %d %d\n",
+                           trace.changes[i].ms, v.hidden, v.rec, v.shutter, s.mode, s.width, s.height,
+                           s.bin & 0xffffU, s.bin >> 16, s.crop_w, s.crop_h, v.a.slot, v.a.hz100,
+                           v.b.slot, v.b.hz100, (unsigned)ready, v.format, v.mov_qid, v.area,
+                           v.a.dispatch, v.a.mode, v.b.dispatch, v.b.mode, v.d1, v.d7);
+        if (len <= 0 || (size_t)len >= sizeof(buf)-n) {
+            snprintf(detail, cap, "ERR sensor trace too large");
+            return -28;
+        }
+        n += (size_t)len;
+    }
+    /* Save a baseline before handing control to stock. Never stream trace
+     * data to the card during REC. Blank any previous, longer trace. */
+    memset(buf+n, '\n', sizeof(buf)-n);
+    int rc = kern_broker_file_write("\\DATA\\SENTRACE.TXT", buf, sizeof(buf), path, sizeof(path));
+    if (rc) {
+        if (starting) trace.active = false;
+        snprintf(detail, cap, "ERR saving sensor trace (%d). SET to retry", rc);
+    } else if (starting) {
+        lantern_log_printf("SENTRACE: armed, stock display during passthrough\n");
+        kern_log_flush_sd(true);
+        snprintf(detail, cap, "Trace on, dot off. Hold AF-ON, test, return to save");
+    } else {
+        trace.active = false;
+        const char *result = trace.count == TRACE_CAP ? "Trace full" :
+                             kern_sensor_open_gate(kern_sensor_live()) ? "6K live now" :
+                             hidden_ready ? "6K seen in camera, gone now" :
+                             any_ready ? "6K seen earlier, gone now" : "No 6K seen";
+        snprintf(detail, cap, "%s  SENTRACE.TXT saved", result);
+    }
+    return rc;
+}
+
 /* Record the three distinct rasters at capture time. The sensor descriptor
  * and ISP crop do not tell us how many samples reached the Bayer tap. */
 size_t kern_raw_readout(char *buf, size_t cap)
 {
-    uint32_t active_w, active_h, bin;
-    int mode = sensor_raster(&active_w, &active_h, &bin);
+    lb_sensor_t s = kern_sensor_live();
     return (size_t)snprintf(buf, cap,
         "SENSOR_MODE=%d\nSENSOR_ACTIVE=%ux%u\nSENSOR_BIN=%ux%u\nISP_CROP=%ux%u\nB2B_WINDOW=%ux%u\n",
-        mode, active_w, active_h, bin & 0xffffU, bin >> 16,
-        lantern_mmio_read32(0x1172C1FF8UL), lantern_mmio_read32(0x1172C1FFCUL),
+        s.mode, s.width, s.height, s.bin & 0xffffU, s.bin >> 16, s.crop_w, s.crop_h,
         lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x5cU) & 0xffffU,
         (lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x58U) & 0xffffU) * 2U);
 }
@@ -873,6 +1067,9 @@ int kern_inst_raw_probe_export(lantern_raw_probe_summary_t *out)
         (unsigned long)b2r1_mmio, (unsigned long)b2r1_bss);
 
     pos += kern_raw_readout(g_export_buf + pos, cap - pos);
+    pos += (size_t)snprintf(g_export_buf + pos, cap - pos, "SEN_6K_READY=%u\n",
+                            (unsigned)kern_sensor_open_gate(kern_sensor_live()));
+    pos += kern_sensor_report(g_export_buf + pos, cap - pos);
 
     /* SENTOP (0x16000000) */
     pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
@@ -1640,6 +1837,28 @@ static const uint8_t *msnap_page(uint64_t page_va)
 #endif
 }
 
+/* Keep file offsets aligned with virtual addresses even across holes. */
+uint32_t kern_inst_copy_mapped(uint8_t *dst, uint64_t va, size_t len)
+{
+    uint32_t holes = 0;
+    while (len) {
+        size_t off = va & 0xFFFU;
+        size_t n = 0x1000U - off;
+        if (n > len) n = len;
+        const uint8_t *src = msnap_page(va - off);
+        if (src) {
+            memcpy(dst, src + off, n);
+        } else {
+            memset(dst, 0, n);
+            holes++;
+        }
+        dst += n;
+        va += n;
+        len -= n;
+    }
+    return holes;
+}
+
 /* The ISO the camera is set to, from the RTOS exposure state (FW 3.7; found with memory
  * snapshots at ISO 640 / 800 / 1000 / 4000 / 640 on 2026-12-08, tools/memsnap_diff.py):
  * the ISO twice at 0x1_15CA_5EAC / 5EB0, once more at 0x1_15CA_B704, and at 0x1_15CA_5EC0 its
@@ -1934,6 +2153,54 @@ uint32_t kern_inst_camera_iso(void)
     return a;
 }
 
+/* Shutter and aperture from the same exposure block (FW 3.7; snapshots MEMSN05..07 on
+ * 2026-12-17 at 1/50 f/2.8, 1/100 f/2.8 and 1/50 f/5.6):
+ *   0x1_15CA_5D00 and 5D04  shutter as 1/s x 10 (500 = 1/50, 1000 = 1/100)
+ *   0x1_15CA_5D34           APEX Tv x 256 (1445 = 1/50, 1701 = 1/100)
+ *   0x1_15CA_5D30 bits 16+  APEX Av x 256 (760 = f/2.8, 1280 = f/5.6)
+ * The shutter is trusted only when both copies agree and Tv matches them to 1/8 stop. */
+#define CAM_SS_VA_A 0x115CA5D00ULL
+#define CAM_SS_VA_B 0x115CA5D04ULL
+#define CAM_AV_VA   0x115CA5D30ULL
+#define CAM_TV_VA   0x115CA5D34ULL
+
+static int log2_q8(uint32_t x) /* floor-ish log2 in 1/256 stops, x > 0 */
+{
+    int m = 31 - __builtin_clz(x);
+    uint64_t v = (uint64_t)x << (32 - m); /* 1.xxx in Q32 */
+    int r = m * 256;
+    for (int bit = 128; bit; bit >>= 1) {
+        v = (v >> 16) * (v >> 16);         /* square, back to Q32 */
+        if (v >= (2ULL << 32)) { v >>= 1; r += bit; }
+    }
+    return r;
+}
+
+bool kern_inst_camera_exposure(uint32_t *shutter_x10, uint32_t *av_q8)
+{
+    uint32_t a = 0, b = 0, tv = 0, av = 0;
+    if (shutter_x10) *shutter_x10 = 0;
+    if (av_q8) *av_q8 = 0;
+    if (!cam_read_u32(CAM_SS_VA_A, &a) || !cam_read_u32(CAM_SS_VA_B, &b) ||
+        !cam_read_u32(CAM_TV_VA, &tv) || !cam_read_u32(CAM_AV_VA, &av))
+        return false;
+    bool ok = false;
+    if (a == b && a >= 1U && a <= 320000U) {
+        int want = log2_q8(a) - log2_q8(10U); /* Tv of 1/(a/10) s */
+        int diff = (int)tv - want;
+        ok = diff >= -32 && diff <= 32;
+    }
+    if (ok && shutter_x10) *shutter_x10 = a;
+    av >>= 16;
+    bool av_ok = av >= 128U && av <= 3072U; /* f/1.2 .. f/64 */
+    if (av_ok && av_q8) *av_q8 = av;
+    return ok || av_ok;
+}
+
+#ifdef LANTERN_HOST_TEST
+int kern_inst_host_log2_q8(uint32_t x) { return log2_q8(x); }
+#endif
+
 int kern_inst_memsnap(uint32_t iso_label, lantern_memsnap_result_t *out, lantern_progress_cb_t cb, void *ctx)
 {
     lantern_memsnap_result_t res;
@@ -1992,22 +2259,7 @@ int kern_inst_memsnap(uint32_t iso_label, lantern_memsnap_result_t *out, lantern
         for (uint32_t off = 0; rc == 0 && off < r->len; off += chunk) {
             uint32_t n = r->len - off;
             if (n > chunk) n = chunk;
-            /* Page by page into the bounce buffer: a region may start or end inside a page. */
-            uint64_t va = r->va + off, end = va + n;
-            while (va < end) {
-                uint64_t page = va & ~0xFFFULL;
-                uint64_t stop = page + 0x1000ULL;
-                if (stop > end) stop = end;
-                const uint8_t *src = msnap_page(page);
-                uint8_t *dst = g_frame_pool + (va - (r->va + off));
-                if (src) {
-                    memcpy(dst, src + (va - page), (size_t)(stop - va));
-                } else {
-                    memset(dst, 0, (size_t)(stop - va));
-                    zero_pages++;
-                }
-                va = stop;
-            }
+            zero_pages += kern_inst_copy_mapped(g_frame_pool, r->va + off, n);
             size_t wrote = 0;
             rc = kern_broker_file_write_fd_chunk(fd, g_frame_pool, n, chunk, &wrote);
             if (rc == 0 && wrote != n) rc = -6;
@@ -2474,4 +2726,24 @@ int kern_inst_raw_tap_1x1_1frame(lantern_raw_tap_result_t *out)
              "SENPAIRS.TXT  %u/4 pairs saved", saved);
     if (out) *out = res;
     return rc;
+}
+
+/* The camera keeps its temperatures in one block of 16-bit values: image sensor at
+ * +0x1222 and battery at +0x1226 (Kelvin, printed as value - 273 by 0x11CE955F4). The
+ * battery level code (bat_remain.c, 0x11CE777E0) reads +0x1228 from the same block.
+ * Log offsets 0x1200..0x127F so a session's battery drain shows which value follows it. */
+#define CAM_POWER_BLOCK_VA 0x10F819200UL
+void kern_inst_log_power_block(const char *tag)
+{
+#ifndef LANTERN_HOST_TEST
+    const volatile uint16_t *w = (const volatile uint16_t *)CAM_POWER_BLOCK_VA;
+    char line[64 * 5 + 1];
+    size_t n = 0;
+    for (unsigned i = 0; i < 64U && n + 6U < sizeof(line); i++)
+        n += (size_t)snprintf(line + n, sizeof(line) - n, "%04x ", (unsigned)w[i]);
+    if (n) line[n - 1] = '\0';
+    lantern_log_printf("BATT: %s +0x1200: %s\n", tag, line);
+#else
+    lantern_log_printf("BATT: %s +0x1200: (host)\n", tag);
+#endif
 }

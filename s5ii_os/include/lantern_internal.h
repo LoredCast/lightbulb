@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include "lantern_mem.h"
+#include "lb_sensor.h"
 #include "lantern_svc.h"
 #include "lantern_mod.h"
 #include "lantern_patch.h"
@@ -46,7 +47,7 @@ uint64_t lantern_log_total(void);     /* bytes logged since boot; RAM keeps only
  * that already left RAM. Returns the bytes copied (0 = nothing new). */
 size_t   lantern_log_copy_since(uint64_t from, char *dst, size_t cap, uint64_t *skipped);
 void     kern_log_open_sd(void);          /* start \DATA\LBLOGn.TXT for this session */
-void     kern_log_flush_sd(bool force);   /* append new log text (rate-limited unless force) */
+void     kern_log_flush_sd(bool force);   /* save current log snapshot (rate-limited unless force) */
 void     lantern_set_exit_jmp(lantern_jmp_buf *env);
 int      lantern_last_exit_code(void);
 void     lantern_log_printf(const char *fmt, ...);
@@ -143,6 +144,8 @@ bool     kern_input_btn_boot_hook_armed(void);
 /* Raw k19 button banks (0 = keys, 1 = dials/switches, 2 = joystick/AF-ON) and the REC button. */
 void     kern_input_raw_banks(uint32_t out[3]);
 int      kern_input_set_rec_button(uint8_t bank, uint32_t mask);
+uint32_t kern_input_camera_rec_count(void);
+uint32_t kern_input_camera_shutter_count(void);
 void     kern_input_get_rec_button(uint8_t *bank, uint32_t *mask);
 void     kern_input_learn_rec_start(void);
 int      kern_input_learn_rec_state(uint8_t *bank, uint32_t *mask); /* 0 off, 1 waiting, 2 found */
@@ -162,6 +165,18 @@ int      kern_broker_disp_hide_gr1(void);
 int      kern_broker_disp_restore_gr1(void);
 void     kern_broker_disp_keep_gr1_hidden(void);
 uint8_t  kern_broker_gr1_slot19_base(void);
+void     kern_broker_log_votes(const char *tag);
+/* Removes the 2026-12-18 layer-vote probe if a warm resume kept it in RAM. */
+bool     kern_vote_probe_heal(void);
+/* Menu text map (test): tag the camera's GUI label strings, or give them back. */
+uint32_t kern_textmap_set(bool on);
+bool     kern_textmap_on(void);
+void     kern_textmap_heal(void);
+/* During a take: samples the learned REC GPIO bit (called from every sleep). */
+void     kern_input_gpio_sample(void);
+/* True while the camera votes GR0 off on the LCD (slot 1 bit 0): it then ignores the
+ * dials until a half-press. */
+bool     kern_broker_lcd_dials_asleep(void);
 void     kern_broker_osal_kick(void);
 bool     kern_broker_is_gr1_hidden(void);
 int      kern_broker_read_at(const char *path, uint64_t off, void *dst, size_t cap, size_t *got);
@@ -224,6 +239,11 @@ int      kern_inst_linux_dump(lantern_linux_dump_result_t *out, lantern_progress
 typedef struct { const char *name; uint64_t va; uint32_t len; } lantern_memsnap_region_t;
 int      kern_inst_memsnap(uint32_t iso_label, lantern_memsnap_result_t *out, lantern_progress_cb_t cb, void *ctx);
 uint32_t kern_inst_camera_iso(void);   /* the camera's ISO from RTOS state, 0 = not readable */
+/* Shutter (1/s x 10) and aperture (APEX Av x 256) from RTOS state; each 0 when not readable. */
+bool     kern_inst_camera_exposure(uint32_t *shutter_x10, uint32_t *av_q8);
+#ifdef LANTERN_HOST_TEST
+int      kern_inst_host_log2_q8(uint32_t x);
+#endif
 #ifdef LANTERN_HOST_TEST
 /* regions NULL: the camera's table again. hole_page_va: one page that reads as unmapped. */
 void     kern_inst_memsnap_set_test(const lantern_memsnap_region_t *regions, size_t count,
@@ -234,6 +254,7 @@ int      kern_inst_sd_bench_prog(uint32_t total_mib, lantern_sd_bench_result_t *
                                  lantern_sd_bench_cb_t cb, void *cb_ctx);
 int      kern_inst_raw_tap_1frame(lantern_raw_tap_result_t *out);
 #ifdef LANTERN_HOST_TEST
+bool kern_raw_host_stage_wrap(void);
 int kern_raw_host_auto_step(const uint16_t *src, unsigned w, unsigned h, uint8_t *scratch,
                             size_t cap, size_t payload, size_t budget, bool target24);
 unsigned kern_raw_host_dual_offset(const uint8_t *raw);
@@ -292,6 +313,8 @@ int      kern_rt_export(uint32_t destination, uint32_t index, char *out, size_t 
 void     kern_dump_get_progress(lantern_dump_progress_t *out);
 void     kern_dump_request_stop(void);
 void     kern_dump_clear_stop(void);
+uint32_t kern_inst_copy_mapped(uint8_t *dst, uint64_t va, size_t len);
+int      kern_dump_gui(char *detail, size_t cap, lantern_progress_cb_t cb, void *ctx);
 int      kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
                               const char *manifest_path, const char *state_path,
                               uint32_t chunk_size, uint32_t stop_after_chunks,
@@ -455,6 +478,9 @@ int      kern_exfat_open_movie(const char *name);
 int      kern_exfat_open_bench(char *name_out, size_t cap);
 int      kern_exfat_set_movie_name(const char *name);
 uint32_t kern_exfat_cluster_bytes(void);
+uint64_t kern_exfat_free_bytes(void);
+/* Logs the camera's power/temperature value block once (battery level search). */
+void     kern_inst_log_power_block(const char *tag);
 uint64_t kern_exfat_movie_size(void);
 int      kern_exfat_movie_write_at(uint64_t off, const void *buf, size_t bytes);
 int      kern_exfat_movie_prepend_clusters(const void *hdr_data, size_t hdr_bytes, size_t padded_bytes);
@@ -467,6 +493,8 @@ int      kern_exfat_write(const void *buf, size_t len);
 void     kern_exfat_fail_raw(int rc);
 int      kern_exfat_ack_frame(uint64_t end);
 #ifdef LANTERN_HOST_TEST
+void kern_raw_host_reduce(const uint8_t *a, const uint8_t *b, uint16_t *dst, unsigned pairs,
+                          int pdaf, const uint16_t *lut, int mode);
 unsigned kern_raw_host_right_valid(const uint8_t *right, unsigned height);
 #endif
 int      kern_exfat_write_planes(const void *buf, size_t len);

@@ -10,6 +10,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "lantern_internal.h"
+#include "lantern_modes.h"
 #include "lantern_raw.h"
 #include "s5raw2_codec.h"
 #include "lantern_warm_boot_stub.h"
@@ -164,6 +165,7 @@ static lantern_theme_t g_active_theme;
 static lantern_svc_table_t g_mod_svcs[LANTERN_MOD_COUNT];
 static char                g_mod_last_err[LANTERN_MOD_COUNT][96];
 static lantern_settings_t  g_settings;
+static uint32_t g_rec_edges_at_hide, g_shutter_edges_at_hide;
 
 static uint64_t g_boot_ticks     = 0;
 static uint64_t g_param0         = 0;
@@ -172,6 +174,8 @@ static uint32_t g_duration_ms    = 0;
 static bool     g_bg_mode        = false;
 static bool     g_anchor_ok      = true;
 static bool     g_os_visible           = true;
+static bool     g_lcd_had_video, g_lcd_dark;
+static uint32_t g_lcd_dark_since;
 static bool     g_warm_armed           = false;
 static bool     g_warm_upgrade_pending = false;
 
@@ -271,6 +275,7 @@ uint32_t kern_time_ms(void)
 void kern_sleep_ms(uint32_t ms)
 {
     if (ms == 0) ms = 1;
+    kern_input_gpio_sample();
 #ifndef LANTERN_HOST_TEST
     if (ms > 1000) ms = 1000;
     tk_slp_tsk_fn slp = (tk_slp_tsk_fn)S5II_TK_SLP_TSK_VA;
@@ -481,6 +486,7 @@ void kern_os_set_visible(bool visible)
         return;
     if (visible) kern_disp_ready_stop();
     g_os_visible = visible;
+    g_lcd_had_video = g_lcd_dark = false;
     kern_input_flush();
     if (!visible) {
         /* Switch cleanly into Camera Passthrough Mode. A tool (not a game) opens again when
@@ -509,10 +515,16 @@ void kern_os_set_visible(bool visible)
         }
         /* Clear our old menu before giving the camera its HUD back. */
         kern_disp_clear_port2_transparent();
+        g_rec_edges_at_hide = kern_input_camera_rec_count();
+        g_shutter_edges_at_hide = kern_input_camera_shutter_count();
         kern_input_set_suppress(false);
         (void)kern_broker_disp_restore_gr1();
-        if (!(g_settings.background_diag & LBG_NO_DOT)) kern_disp_ready_start();
-        else lantern_log_printf("DISP: background dot disabled\n");
+        /* Sensor diagnostics need only the input hook. Leave the stock display
+         * path alone during its transition into and out of movie recording. */
+        if (kern_sensor_trace_active() || (g_settings.background_diag & LBG_NO_DOT)) {
+            kern_disp_own_shutdown();
+            lantern_log_printf("DISP: background dot disabled, stock commits\n");
+        } else kern_disp_ready_start();
         lantern_log_printf("OS: HIDDEN -> Camera Passthrough (toggle=%s)\n",
                            kern_toggle_hotkey_label(g_settings.toggle_hotkey));
     } else {
@@ -548,6 +560,24 @@ void kern_os_set_visible(bool visible)
 #define CFG_BUF_BYTES 8192U /* 20 settings + 64 patches of up to 32 characters fit twice */
 static char g_cfg_buf[CFG_BUF_BYTES] __attribute__((aligned(64)));
 static char g_cfg_verify[CFG_BUF_BYTES] __attribute__((aligned(64)));
+
+/* DFS can overwrite a prefix without truncating the old file. Blank the
+ * entire old tail in the same write, including any obsolete patch keys.
+ * Keep the strict readback below for short writes and real corruption. */
+static int cfg_write(const char *path, char *buf, int n, int *written)
+{
+    size_t old = 0;
+    if (!kern_broker_file_read(path, g_cfg_verify, sizeof(g_cfg_verify), &old)) {
+        if (old >= CFG_BUF_BYTES - 1U) return -28;
+        if (old > (size_t)n) {
+            memset(buf + n, '\n', old - (size_t)n);
+            n = (int)old;
+        }
+    }
+    *written = n;
+    char actual[128];
+    return kern_broker_file_write(path, buf, (size_t)n, actual, sizeof(actual));
+}
 
 int kern_settings_save_sd(void)
 {
@@ -632,15 +662,15 @@ int kern_settings_save_sd(void)
      * the root, which kern_settings_load_sd reads when DATA has no file.
      * Never write the root copy while a DATA copy exists: it would be
      * shadowed at the next boot. */
-    char actual[128];
     const char *path = LANTERN_CFG_SD_PATH;
-    int rc = kern_broker_file_write(path, buf, (size_t)n, actual, sizeof(actual));
+    const int logical = n;
+    int rc = cfg_write(path, buf, logical, &n);
     if (rc) {
         size_t probe = 0;
         if (kern_broker_file_read(LANTERN_CFG_SD_PATH, g_cfg_verify, sizeof(g_cfg_verify), &probe) != 0) {
             path = LANTERN_CFG_ROOT_PATH;
             lantern_log_printf("CFG: no DATA folder, saving to the card root\n");
-            rc = kern_broker_file_write(path, buf, (size_t)n, actual, sizeof(actual));
+            rc = cfg_write(path, buf, logical, &n);
         }
     }
     if (!rc) {
@@ -1037,6 +1067,7 @@ static void build_module_svc_table(lantern_svc_table_t *t, uint32_t mask, uint32
         t->capture_audio_in_probe   = kern_raw_audio_in_probe;
         t->capture_linux_dump       = kern_inst_linux_dump;
         t->capture_memsnap          = kern_inst_memsnap;
+        t->capture_gui_dump         = kern_dump_gui;
     }
     if (mask & LANTERN_SVC_DATASET) {
         t->dataset_count       = kern_inst_dataset_count;
@@ -1482,43 +1513,16 @@ static void poll_usb_rig_cmd(void)
 }
 
 /* ---------- Single Cooperative Shell/Kernel Step ---------- */
-/* ---------- Session log on the card ----------
- * Each boot writes \DATA\LBLOGn.TXT (n = 0..9, kept in \DATA\LBLOG.SEQ), so the
- * last ten sessions survive, including one that ended in a crash: new log text
- * is appended every 3 s from the main loop (never during a RAW take, whose loop
- * does not return here; each take also saves RAWnnn.LOG). */
-#define LOG_FILE_MAX_BYTES  (2U * 1024U * 1024U)
+/* Each boot rotates through ten log slots. Camera DFS write-open leaves
+ * old tails intact and its emulated append replays up to 64 KiB from the
+ * previous session. Write a snapshot of this boot instead. The first
+ * flush blanks the largest legacy slot (64 KiB plus an 8 KiB append). */
 #define LOG_FLUSH_TICKS     (3ULL * S5II_CNTVCT_HZ)
-static char     g_logf_path[24];
-static char     g_logf_buf[8192];
-static uint64_t g_logf_done   = 0;   /* log bytes (since boot) already on the card */
-static uint64_t g_logf_last_t = 0;
-static uint32_t g_logf_bytes  = 0;
-static uint8_t  g_logf_errors = 0;
-static int      g_logf_fd     = -1;  /* own handle: the broker's append cache serves modules */
-
-static int logf_append(const void *src, size_t n)
-{
-    for (int attempt = 0; attempt < 2; attempt++) {
-        if (g_logf_fd < 1) {
-            g_logf_fd = kern_broker_file_open(g_logf_path, LANTERN_FMODE_APPEND, NULL, 0);
-            if (g_logf_fd < 1) { g_logf_fd = -1; return -5; }
-        }
-        size_t wrote = 0;
-        int rc = kern_broker_file_write_fd(g_logf_fd, src, n, &wrote);
-        if (rc == 0 && wrote == n) return kern_broker_file_sync(g_logf_fd);
-        /* The handle may have been closed under us (close_all): reopen once. */
-        (void)kern_broker_file_close(g_logf_fd);
-        g_logf_fd = -1;
-    }
-    return -6;
-}
-
-static void logf_close(void)
-{
-    if (g_logf_fd >= 1) (void)kern_broker_file_close(g_logf_fd);
-    g_logf_fd = -1;
-}
+static char g_logf_path[24];
+static char g_logf_buf[74U*1024U] __attribute__((aligned(64)));
+static uint64_t g_logf_done, g_logf_last_t;
+static size_t g_logf_header, g_logf_previous;
+static uint8_t g_logf_errors;
 
 void kern_log_open_sd(void)
 {
@@ -1535,12 +1539,8 @@ void kern_log_open_sd(void)
     snprintf(g_logf_path, sizeof(g_logf_path), "\\DATA\\LBLOG%u.TXT", (unsigned)seq);
     int n = snprintf(g_logf_buf, sizeof(g_logf_buf), "=== %s session log %u ===\n",
                      LANTERN_VERSION_STR, (unsigned)seq);
-    /* A fresh file (write truncates); later text is appended. */
-    if (kern_broker_file_write(g_logf_path, g_logf_buf, (size_t)n, NULL, 0) != 0) {
-        g_logf_path[0] = '\0';
-        return;
-    }
-    g_logf_bytes  = (uint32_t)n;
+    g_logf_header = (size_t)n;
+    g_logf_previous = sizeof(g_logf_buf);
     g_logf_done   = 0;
     g_logf_errors = 0;
     lantern_log_printf("LOG: this session is saved to %s\n", g_logf_path);
@@ -1553,43 +1553,85 @@ void kern_log_flush_sd(bool force)
     uint64_t now = lantern_cntvct();
     if (!force && now - g_logf_last_t < LOG_FLUSH_TICKS) return;
     g_logf_last_t = now;
-    for (int i = 0; i < 64; i++) {
-        uint64_t skipped = 0;
-        size_t n = lantern_log_copy_since(g_logf_done, g_logf_buf, sizeof(g_logf_buf), &skipped);
-        if (skipped > 0ULL) {
-            char note[80];
-            int m = snprintf(note, sizeof(note), "\n[%llu B of log left RAM before reaching the card]\n",
-                             (unsigned long long)skipped);
-            (void)logf_append(note, (size_t)m);
-            g_logf_done += skipped;
-        }
-        if (n == 0U) break;
-        if (g_logf_bytes + n > LOG_FILE_MAX_BYTES) {
-            static const char k_full[] = "\n[session log reached 2 MiB: stopped here]\n";
-            (void)logf_append(k_full, sizeof(k_full) - 1U);
-            logf_close();
-            g_logf_path[0] = '\0';
-            return;
-        }
-        if (logf_append(g_logf_buf, n) != 0) {
-            if (++g_logf_errors >= 3U) { logf_close(); g_logf_path[0] = '\0'; } /* card gone: stop trying */
-            return;
-        }
-        g_logf_errors = 0;
-        g_logf_done  += n;
-        g_logf_bytes += (uint32_t)n;
+    if (lantern_log_total() == g_logf_done) return;
+    uint64_t skipped = 0;
+    size_t n = lantern_log_copy_since(0, g_logf_buf + g_logf_header,
+                                      sizeof(g_logf_buf) - g_logf_header, &skipped);
+    if (!n) return;
+    size_t used = g_logf_header + n;
+    size_t send = used > g_logf_previous ? used : g_logf_previous;
+    if (send > used) memset(g_logf_buf + used, '\n', send - used);
+    /* Use the fd API so a successful flush does not itself generate a
+     * new log message. Close before returning to the UI or stock camera. */
+    int fd = kern_broker_file_open(g_logf_path, LANTERN_FMODE_WRITE, NULL, 0);
+    size_t wrote = 0;
+    int rc = fd > 0 ? kern_broker_file_write_fd(fd, g_logf_buf, send, &wrote) : -5;
+    if (!rc && wrote == send) rc = kern_broker_file_sync(fd);
+    if (fd > 0 && kern_broker_file_close(fd)) rc = -5;
+    if (rc || wrote != send) {
+        if (++g_logf_errors >= 3U) g_logf_path[0] = '\0';
+        return;
     }
-    /* Close after each flush so no DFS handle stays dangling open if power is cut unexpectedly. */
-    logf_close();
+    g_logf_errors = 0;
+    g_logf_previous = used;
+    g_logf_done = skipped + n;
+}
+
+/* The private graphics plane can stay up after both LCD video layers
+ * disappear. Only follow an observed live -> dark transition. Ignore
+ * graphics-only startup, mode switches, test variants and active input.
+ * The recorder runs synchronously outside this shell loop. */
+static bool lcd_video_gone(void)
+{
+    if (!g_os_visible || !kern_input_is_hooked() || !kern_disp_plane_active() ||
+        kern_disp_plane_variant(-1) != 0 || kern_movie_active() ||
+        kern_sensor_trace_active() || kern_disp_is_game_owner()) {
+        g_lcd_had_video = g_lcd_dark = false;
+        return false;
+    }
+    uint32_t mask = lantern_mmio_read32(S5II_DISP_REQ_MASKS_VA);
+    if (mask & 3U) {
+        g_lcd_had_video = true;
+        g_lcd_dark = false;
+        return false;
+    }
+    if (!g_lcd_had_video || kern_input_held_mask()) {
+        g_lcd_dark = false;
+        return false;
+    }
+    uint32_t now = kern_time_ms();
+    if (!g_lcd_dark) {
+        g_lcd_dark_since = now;
+        g_lcd_dark = true;
+        return false;
+    }
+    if (now - g_lcd_dark_since < 3000U) return false;
+    lantern_log_printf("DISP: LCD video off for 3 s (mask=0x%x), releasing menu\n", mask);
+    return true;
 }
 
 bool kern_step_once(void)
 {
     g_heartbeat++;
-    if (g_os_visible || !(g_settings.background_diag & LBG_DEFER_LOG))
+    kern_sensor_trace_tick();
+    /* After stock REC, leave DFS to the camera until the next UI return.
+     * A second press does not prove that the file has finished closing. */
+    if (g_os_visible || (!(g_settings.background_diag & LBG_DEFER_LOG) &&
+                         !kern_sensor_trace_active() &&
+                         g_rec_edges_at_hide == kern_input_camera_rec_count() &&
+                         g_shutter_edges_at_hide == kern_input_camera_shutter_count()))
         kern_log_flush_sd(false);
     kern_input_poll_hw();
     poll_usb_rig_cmd();
+    {
+        /* Battery level search: the camera's power value block once a minute. */
+        static uint32_t power_log_ms;
+        uint32_t now = kern_time_ms();
+        if (g_os_visible && (power_log_ms == 0U || now - power_log_ms >= 60000U)) {
+            power_log_ms = now ? now : 1U;
+            kern_inst_log_power_block("minute");
+        }
+    }
 
     if (g_warm_upgrade_pending && kern_time_ms() >= 1000U) {
         g_warm_upgrade_pending = false;
@@ -1619,6 +1661,7 @@ bool kern_step_once(void)
     }
 
     if (kern_movie_active()) kern_movie_tick();
+    if (lcd_video_gone()) kern_os_set_visible(false);
 
     /* v0.6: Keep active volatile ISP MMIO overrides enforced if pq_drv refreshes */
     if ((g_heartbeat & 0x03U) == 0U && kern_active_patch_count() > 0U) {
@@ -1627,7 +1670,7 @@ bool kern_step_once(void)
 
     if (!g_os_visible) {
         /* Fallback when no LCD commits have arrived. */
-        if (!(g_settings.background_diag & LBG_NO_DOT)) kern_disp_ready_dot();
+        if (!kern_sensor_trace_active() && !(g_settings.background_diag & LBG_NO_DOT)) kern_disp_ready_dot();
         update_status_page();
         return !g_shutdown_req;
     }
@@ -1718,6 +1761,7 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
 
     /* Initialize default settings from boot param0 */
     g_os_visible    = true;
+    g_lcd_had_video = g_lcd_dark = false;
     g_plane_resume  = false;
     g_first_return  = true;
     memset(&g_settings, 0, sizeof(g_settings));
@@ -1812,6 +1856,8 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
                        (unsigned)loaded_bytes, (unsigned)param0, g_bg_mode ? 1 : 0);
 
     boot_anchor_audit();
+    (void)kern_vote_probe_heal();
+    kern_textmap_heal();
     lantern_doom_sections_capture_init();
 
     for (uint32_t i = 0; i < LANTERN_MOD_COUNT; i++) {
@@ -1904,6 +1950,7 @@ void lantern_kernel_teardown_common(bool is_bg_task)
     if (g_active_mod_idx < LANTERN_MOD_COUNT)
         kern_stop_active_module();
     kern_inst_cancel_pending_jobs();
+    if (kern_badge_on()) (void)kern_badge_set(false);
     kern_ssd_shutdown();
     lantern_log_printf("EXIT: storage released, restoring camera settings\n");
     kern_log_flush_sd(true);
@@ -1940,7 +1987,6 @@ void lantern_kernel_teardown_common(bool is_bg_task)
     lantern_log_printf("KERN: clean shutdown complete (uptime=%u ms)\n",
                        (unsigned)kern_time_ms());
     kern_log_flush_sd(true);
-    logf_close();
 }
 
 #ifndef LANTERN_HOST_TEST

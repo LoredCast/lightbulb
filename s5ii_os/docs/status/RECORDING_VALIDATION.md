@@ -2,18 +2,194 @@
 
 The issue numbers below refer to [Lightbulb on GitHub](https://github.com/LoredCast/lightbulb/issues). The tests here apply to the current working tree. Host tests use memory-backed storage and cannot reproduce camera scheduling or USB power loss.
 
+## #18 · 6K selection with 3K live view
+
+The [reported 3032×2012 descriptor and approximately 20 ms intervals](https://github.com/LoredCast/lightbulb/issues/18) fit a 50 Hz binned standby path. A 2976×1984 ISP crop is consistent with that. A 4K scope crop from the full readout and 6K → 3K oversampling both need the unbinned source. The HUD checks the actual sensor, crop, codec and recording destination. The recorder waits up to 300 ms for stable geometry before it touches the tap. It never forces a sensor switch.
+
+1. Select [Creative Video](https://eww.pavc.panasonic.co.jp/dscoi/DC-S5M2/html/DC-S5M2_DVQP2839_eng/0078.html) on the dial. Try MOV, 6K 3:2, FULL, 25p or 23.98p. Return to live view. This is a test of standby behavior. A matching quality label alone cannot confirm the live readout.
+2. In **Direct RAW Video → SET**, choose **6K Full Readout**. If the HUD says **WAIT**, run **Diagnostics → 6K Dual Tap Test** first. A rejected capture still saves the drive chain in `DATA/SENDUAL.TXT`. Save this file before testing another mode. This is the lowest-impact diagnostic if tracing previously caused a freeze. For a test with stock recording, disarm Direct Movie and Mirror. Choose **Diagnostics → Trace Live Sensor → SET**. This immediately saves a baseline in `DATA/SENTRACE.TXT` with `STATUS=ARMED`. Save any earlier trace first. The yellow dot and Lightbulb's display callback are off during this test. AF-ON still works.
+3. Hold AF-ON to hide Lightbulb. Wait two seconds, record a short stock clip to SD, stop and wait for the card activity to finish. Hold AF-ON again. Press **SET** to reopen settings, then **SET** on **Save Sensor Trace**. Look for `STATUS=SAVED` in the same file. If the camera crashes before the save, the initial snapshot only describes the state before hiding Lightbulb. No trace samples are written during the stock take.
+4. **6K live now** means the full readout is available at save time. Try **6K Dual Tap Test** on a detailed scene. Then mount the SSD and test **Stream (USB SSD) → Direct 12-Bit → 4K 2.39**. If 6K appeared only while hidden, compare the timestamps with the REC presses. If 6K never appeared, compare the dial position and the two drive columns with a known working setup. Change one camera setting per run.
+
+The trace samples RAM about every 100 ms and saves up to 40 distinct states. Shorter changes may be missed. The button counters mark physical presses, including shutter half-presses. They cannot establish that recording actually started. A value of 1 in the `ready` column means mode 1, 6064×4040, 1×1 and a 5952×3968 crop. The two drive indices are diagnostic only. On FW 3.7 the code at `0x11D25C9E0` reads context offset `0x1C`. Call sites at `0x11CE9D9DC` and `0x11CD7D300` supply the two contexts. The rate table at `0x11EAB8470` gives nominal hundredths of a hertz. An invalid index produces zero.
+
+### Reading the FW 3.7 drive chain
+
+The December 18 card contained 237 RAW reports with a sensor mode, all mode 1. In MEMSN05 through MEMSN08 the MOV quality was `0x013A`, both drive contexts held 36, and the live descriptor and ISP crop matched unbinned 6K. These are working-camera observations. No saved trace from the affected camera was available.
+
+`SENTRACE.TXT` v3 records the format, MOV slot, area flag and both dispatch lookups at sample time. `RAWPROBE.TXT` and `SENDUAL.TXT` also report these fields. For MOV, `fmt=6`, read the QID at `0x116092592`. The old mode lab read the AVCHD slot at `0x11609258E`. A saved MOV QID remains in RAM even when a different container is active.
+
+| Observation | Interpretation |
+| --- | --- |
+| MOV `0x0139`, slot 23, 27 or 47, dispatch 7, requested and live mode 12 | 6K25 selection with a stock 50 Hz binned drive. This fits the report. |
+| Slot 11 or 35, dispatch 1, requested mode 1 | Stock 25 Hz full readout requested. Check live mode and crop separately. |
+| Dispatch 1 maps to mode 12 | The full-readout mapping has changed. Check active overrides before blaming standby selection. |
+| Requested 1, live 12 | Could be a transition, a pending context or a stale value. Compare both contexts over several samples. |
+| Live 12 → 1 → 12 with a 5952×3968 crop during mode 1 | Evidence of a temporary full readout. Check REC edges and the actual clip duration. |
+| Requested mode or dispatch equals −1 | Invalid table index, entry or descriptor. No inferred mode. |
+
+The trace resolves each bounded drive slot through `0x11EAB4C30` and each dispatch through `0x11EADA6B0`. It validates the descriptor address against the fixed mode table. The recorder still requires a stable full-resolution live path. No sensor setting is forced. The Sensor Lab stock choice means no override. It does not report the active mode.
+
+## Exposure keys and scopes in Direct RAW Video
+
+FW 3.7's key table at `0x11E74B298` lists ISO as bank 0 bit 23. Half-press is bit 8 and full shutter is bit 9. The front and rear dials are bank 1 bits 0 to 3. Bank 1 reaches the camera whenever Lightbulb owns the buttons; only a learned REC bit is held back. The first build of this feature narrowed bank 1 to the four dial bits; that is reverted. In the ready view the ISO key also reaches the camera, plus one half-press within 5 s to confirm. During a take, ISO is held back.
+
+### December 17 · First camera test
+
+The memory snapshots MEMSN05, 06 and 07 were taken at 1/50 f/2.8, 1/100 f/2.8 and 1/50 f/5.6. All carry the Workbench label ISO 640. The exposure block next to the known ISO words holds the following:
+
+| Address | Meaning | 1/50 f/2.8 | 1/100 f/2.8 | 1/50 f/5.6 |
+| --- | --- | --- | --- | --- |
+| `0x115CA5D00`, `5D04` | shutter, 1/s × 10 | 500 | 1000 | 500 |
+| `0x115CA5D34` | APEX Tv × 256 | 1445 | 1701 | 1445 |
+| `0x115CA5D32` (u16) | APEX Av × 256 | 760 | 760 | 1280 |
+
+The HUD now shows shutter, aperture and ISO. The shutter is trusted only when both copies agree and Tv matches them within 1/8 stop.
+
+The tester reported three problems: ISO did not change, the dial changed shutter once and then stopped after a toggle, and there were drops and lagging false colour. The reports show the following:
+
+- **RAW359 and 360** were 6K → 3K open gate at 9.2 and 9.6 fps. Encoding averaged 51 ms per frame against 41.7 ms. That matches RAW349, recorded before the scopes existed. The ready view now shows *OG: about 10 fps* for this combination.
+- **RAW361 to 364** were 6K → 3K 2.39 with 1, 29, 8 and 0 drops. RAW362 had HUD redraws of up to 12.6 ms and 13 bank retries right after a redraw. With encodes near 35 ms, the full HUD ran only when forced every 2 s, which is why false colour lagged. RAW364 ran with 58 redraws of at most 4.6 ms and no drops.
+- The log has no key events. None of the reports records an ISO other than 640.
+
+The scopes now refresh in steps of their own: the waveform, or a third of the false colour. A step runs only in a frame's spare time and redraws only cells that changed. The full HUD no longer redraws the scopes. The extra 8 ms HUD budget for the scopes is gone. Sampling reads only the cache lines it needs and waits until the previous samples are on screen. The report adds `MONITORS`, `SCOPE_SAMPLES`, `SCOPE_STEPS` and `SCOPE_MAX_US`. The log records `RAW: scopes ...` on each toggle. It also writes an `EXPO:` line whenever passed ISO or dial presses or the camera's shutter, aperture or ISO change.
+
+### December 17 · Second camera test
+
+LBLOG0 and RAW365 to 366 show the following:
+
+- **Dials before the first AF-ON round trip.** From 16 to 43 s every rear dial step changed the shutter (1/30 to 1/320) and every front step changed the aperture (f/2.8 to f/5.6).
+- **Dials after the round trip (44 to 50 s).** Lightbulb still passed every step (front 16 → 27, rear 14 → 19), but shutter and aperture stayed at 1/50 f/2.8. That held after a relaunch of the module at 141 s. The camera receives the dial and ignores it.
+  - Ruled out: a stuck AF-ON (AF-ON keeps one owner through its release, and the visibility switch does not reset that); the display-commit hook (three-argument calls, passed through unchanged while Lightbulb is visible); the final layer votes (slot 19 = 0xF4 both at boot and on return).
+  - The camera's own UI changes exposure in passthrough. MEMSN05 to 07 were taken after round trips with the shutter changed there.
+- **ISO.** `passed iso=0` throughout: the hook never saw bank 0 bit 23 pressed. The FW 3.7 table pairs KEY_ISO with 0x800000, but the S5 II's top ISO button may send another bit, such as an Fn key.
+- **Scopes.** RAW365 (waveform) dropped 2 of 499 frames, with steps of up to 7.5 ms. RAW366 (false colour) dropped 15 of 424, with steps and HUD redraws of up to 13 ms and 16 late loops. Each of the three display-plane buffers catches up on every row a step dirtied, so a step's rows are scaled again during the next HUD redraws.
+
+Changes in this build:
+
+- False colour is drawn in six bands instead of three.
+- A drawn zone stays until the sample is more than 2/16 stop outside it. Clipping still shows at once.
+- The step cost estimate rises at once to the slowest step, and a step needs 3 ms to spare instead of 2.
+- The log adds `keys0=` (every bank 0 key bit pressed while the RAW view is open) to each `EXPO:` line.
+- After four dial steps without a change, the log adds `EXPO: camera ignored N dial steps`, followed by the LCD's layer votes and request masks.
+- The same vote line is logged at every RAW start.
+
+### December 18 · Third camera test
+
+LBLOG1 and LBLOG2 show the following:
+
+- **Key bits.** ISO is bank 0 bit 23 (0x800000), as the firmware table says. The control dial around the four-way pad is 0x4000000/0x8000000, and WB is 0x1000000. Lightbulb passed none of the control dial, so it did nothing.
+- **Hidden ISO screen.** An ISO press opens the camera's ISO screen under Lightbulb. From then on every dial changes ISO (640 → 8000 → Auto → 320 in LBLOG1, 78 to 131 s), until a half-press closes the screen. Lightbulb passed half-press only within 5 s of the ISO press, so the screen stayed open for a minute.
+- **Round trip.** After each AF-ON round trip the camera again ignored the dials (`camera ignored` at 166.7 and 174.9 s in LBLOG1, 81.8 s in LBLOG2). The LCD's vote slot 1 changed from 0xBD to 0xBC between the return (`RAW start` at 79.4 s, still 0xBD) and the first ignored dial (81.8 s). It stays 0xBC. All other slots and the request masks match the working state.
+- **Snapshots.** Only MEMSN08 was written, before the round trip. A comparison with MEMSN05 to 07 (Dec 17, after round trips) mostly shows a different video mode (2880×1920 against 3840×2160), so snapshots from different sessions cannot isolate the state.
+
+Changes in this build:
+
+- In the ready view, half-press and the control dial reach the camera, like ISO. Full press never does. During a take none of the three passes.
+- The yellow hint `ISO screen open: dials set ISO, half-press closes` shows after an ISO press, and again whenever the camera's ISO changes, until a half-press.
+- The vote probe: the first instruction of the layer-vote function (0x11CE2F6C0) jumps through a 16-byte stub at 0x11CB2B200, at the end of the zero cave Movie Mirror also uses, to `lantern_vote_entry`. It logs `VOTE: dispD slot S 0xOLD -> 0xNEW by 0xCALLER` for each change made by camera code. The probe is installed at boot, logs at most 400 lines, and is removed at exit.
+- The ignored-dial check counts only rear dial steps; the front dial can stop at the lens's widest aperture.
+
+### December 18 · Fourth camera test
+
+LBLOG3, LBLOG4 and RAW367 show the following:
+
+- **ISO and dials.** ISO, half-press and the control dial work in the ready view.
+- **Round trip.** The vote probe names the writer: camera code at 0x11EE5BDA0, in a loop that applies pending LCD votes, turns slot 1 from 0xBD to 0xBC (GR0 off) about 0.2–0.4 s after each return to Lightbulb. It never does so on the first launch. Slot 1 goes back to 0xBD within 70 ms of a half-press (218.7 s in LBLOG3, 42.3 s in LBLOG4). Whether the dials work again after that half-press has not been tested.
+- **REC during the take.** RAW367 went to the SD card, which could not keep up: 34.3 MB/s against about 41.5 MB/s needed (1.73 MB per frame at 23.98 fps). The report shows 211 dropped frames, 120 late loops, loops of up to 191 ms and 5.1 s spent waiting for the card. The take checks the buttons once per loop and compared only the held state with the previous check, so a REC or LEFT/RIGHT tap shorter than the loop was lost. The take ended on a REC press (`STOP_REASON=0`) at 283 s and saved cleanly. LBLOG3 ends after the take's own log, and the camera was then switched off.
+- **Restart.** LBLOG4 was a warm resume. The probe's jump in the layer-vote function was still in RAM, so the vote API and plane checks failed (`PLANE: firmware functions do not match FW 3.7`) and the display ran degraded.
+
+Changes in this build:
+
+- The input hook records every key that goes down. A key pressed and released between two checks still sends one press and one release, so REC, LEFT and RIGHT work in a slow take loop.
+- The vote probe is removed. At boot, Lightbulb puts back the stock first instruction of the layer-vote function if a previous session left the jump, and logs `VOTE: removed a vote probe left by a session that did not exit`.
+- While the camera votes GR0 off (slot 1 bit 0), the ready view shows the yellow hint `Camera dials asleep: half-press once to wake them`, and the log records `EXPO: camera dials asleep` and `awake`.
+
+### December 18 · Fifth camera test
+
+LBLOG5 and RAW368 show the following:
+
+- **Half-press.** After the round trip the dials fell asleep (76.8 s). A half-press woke them (86.2 s), and shutter and aperture then followed the rear and front dials.
+- **REC.** RAW368 went to the SD card and ran until the battery was pulled. It has no report, and the session log stops before the take. The clip holds 1559 frames over 69 s at a steady 22 fps, normal to the last frame, so the take loop kept running and checked the buttons every frame. REC presses therefore never reached Lightbulb as a press. With all three cores encoding, the camera's key task runs late, and a tap can arrive as one packet with both its press and its release bit. The hook read the held state as (held | press) & ~release, which drops exactly that packet. The dials kept working because they are read from the press bits.
+- **Scopes.** During a take the scopes refresh only in a frame's spare time. A slow step (8 ms waveform in RAW367, 13 ms false colour in RAW366) raised the cost estimate, and only a step that ran could lower it again. On a busy take no step ran, and the scopes stayed on an old sample for seconds. Lost LEFT/RIGHT taps added to this.
+
+Changes in this build:
+
+- The hook also latches the press bits of each key packet, so a tap packed into one packet still sends one press and one release.
+- The take report adds `STOP_KEY` (REC, SET, DISP, JOYSTICK, HOME, AFON_HOLD or NONE), `KEY_PACKETS`, `REC_PRESS_PACKETS` and `REC_TAPS_IN_ONE_PACKET`.
+- A scope step runs at least every 200 ms during a take (`SCOPE_FORCED` counts them). A frame without a step lowers the cost estimate. A full false-colour pass takes about 1.4 s on a busy take; the waveform updates every 200 ms or sooner.
+
+### December 18 · Sixth camera test
+
+LBLOG6, RAW369 and RAW370 (both on the SD card) show the following:
+
+- **REC.** Both takes ended on REC (`STOP_KEY=REC`), but only after several presses. The new counters show why: `KEY_PACKETS=1` in the 12.5 s of RAW369 and 6 in the 40 s of RAW370, against many per second in the ready view. During an SD take the camera hardly delivers key packets at all, so most presses never reach Lightbulb. No packet carried a press and its release together (`REC_TAPS_IN_ONE_PACKET=0`), so packed taps were not the cause. Every take with REC trouble (RAW367–370) went to the SD card. The camera's own file service carries those writes, so the task that delivers key packets is probably busy with or blocked by them.
+- **Scopes.** RAW370 had 231 waveform samples and 462 steps in 40 s, 41 of them forced (`SCOPE_FORCED`).
+- **Half-press.** The dials fell asleep after the round trip and woke with a half-press (LBLOG6, 112.9 and 116.8 s).
+- **Battery and time left.** The battery level code (`bat_remain.c`) compares a value with per-battery tables to choose the camera's bars; no percentage was found. It reads its input from the same block of 16-bit values as the sensor and battery temperatures (0x10F818000 + 0x1222/0x1226/0x1228). The camera's file service has a likely free-space call (op 0x1F), but its arguments are unproven and it may allocate, so it is not used.
+
+Changes in this build:
+
+- REC from GPIO. In the ready view, each REC press the hook sees is compared with the GPIO data registers the camera's KEY task polls (0x0D151000, 26 words; 0x0DFFB000, 8 words). Bits that move with no key held are ignored. When one bit is left, the log says `INPUT: REC also read from GPIO …`. During a take, that bit counts as REC alongside the key packets. When the take ends, the REC state is taken over without an edge, so a late packet cannot start a new take.
+- The take report adds `INPUT_MESSAGES` (all messages the input task handled), `REC_GPIO` (the learned bit, or `NONE` with the candidates left) and `REC_GPIO_PRESSES`.
+- With an SSD, the ready view shows the time left at the estimated rate, and the REC HUD shows it at the rate measured in the take.
+- `BATT: minute +0x1200: …` logs offsets 0x1200–0x127F of that value block once a minute while Lightbulb is visible.
+
+### December 18 · Seventh camera test
+
+LBLOG7 and RAW371–374 show the following:
+
+- **REC from GPIO works.** The first ready-view press taught `0x0D151038 bit 0x20` (low while held). Both SD takes (RAW371, RAW372) received no REC packet (`KEY_PACKETS` 0 and 2, `REC_PRESS_PACKETS=0`) and stopped through GPIO (`REC_GPIO_PRESSES=1`). The input task handled 16 messages per second during SD takes and 93 per second during an SSD take (`INPUT_MESSAGES`). One stop still took two presses. The bit was read only once per take loop, so a quick tap fell between two reads.
+- **Drops.** RAW374 (SSD, no scopes) dropped none. RAW373 (SSD, waveform and false colour) dropped 28 of 652. False colour took 19 samples in 27 s, so it lagged by seconds. The SD takes dropped 10 and 7 % because the card writes about 36 MB/s and this mode needs about 41.5.
+- **ISO.** All four takes used the manual noise model ISO 640 (`ISO_SOURCE=MANUAL`), which matched the camera. S5R2_LL12 is lossless and does not use it.
+- **Battery block.** Over 2 minutes, +0x1200 fell 846 → 815, +0x121A fell 480 → 436, +0x1218 held at about 660 and +0x1202 at about 2461. +0x1220/+0x1222 (305 K) and +0x1224/+0x1226 (297 K) are temperatures. A longer drain is needed.
+
+Changes in this build:
+
+- Every 1 ms sleep during a take, including the capture task's, samples the learned REC bit, so a tap between two loop reads still stops the take.
+- False colour is held back during a take and returns afterwards. The waveform stays.
+- With a lossy (noise-matched) codec and a manual ISO model, the ready view shows the model and the camera's ISO in yellow when they differ.
+
+### December 18 · Eighth camera test
+
+LBLOG8 and RAW375–377 (SD) show that the REC GPIO line was never learned in this session (`REC_GPIO=NONE (0 candidates after 0 presses)`). All three ready-view presses logged "REC press without a GPIO change". The learner sampled the GPIO every 20 ms whenever no key packet showed a key held. The REC packet arrives late, so a sample taken between the press and the packet saw the REC line move "with no key held" and marked it as noise for the rest of the session. In LBLOG7 the first press happened to beat that sample. Without the line, stops again depended on the rare key packets. RAW375 and RAW376 also dropped 26 % and 23 % (loops up to 188 ms) on the SD card.
+
+Changes in this build:
+
+- The REC line found on this camera (0x0D151038 bit 0x20, low while held) is used from boot. It stopped RAW371 and RAW372 with no REC packet at all. The report shows it as `REC_GPIO=0x0d151038:0x00000020:LOW:KNOWN`.
+- Each ready-view REC press checks the line: it must be held, or have gone down within the last three seconds and after the previous press. The log says "REC press seen/NOT seen on the REC GPIO line", and the report adds `REC_GPIO_CHECKS=<seen> seen, <missed> missed`. Two misses in a row make Lightbulb forget the line and learn it again.
+- Learning keeps changes in one-second buckets. A press looks back three seconds, and a bucket counts as noise only when no REC press came near it, so a late packet no longer hides the line.
+- During a take the capture task (LBSRO, the highest priority) samples the line every millisecond while it waits for a frame, even when encoding falls behind.
+
+### December 18 · Ninth camera test
+
+LBLOG9 and RAW378–380 (SD): the known REC line was in use, and no take dropped a frame. RAW379 was stopped through the line at 33.031 s. The camera's REC packet for that same press arrived 110 ms later, after the take had ended, and started RAW380 (`REC press NOT seen on the REC GPIO line`). One tap became two.
+
+Changes in this build:
+
+- In the ready view, a REC packet from the camera's own REC button needs its own press on the REC line: the line must have gone down within the last three seconds and after the last press that was used. A press read from the line during a take counts as used, so its late packet is ignored ("REC packet without its own press on the line: ignored"). A REC learned on another key is not checked.
+- If REC is still held when the ready view comes back after a take, that is not a new press.
+- If the line misses two presses in a row, the second press goes through and the line is learned again, so a wrong line costs at most one press.
+
+### Next test
+
+1. Record several short takes and stop each with one quick tap on REC. Each tap should do one thing.
+2. Bring back `LBLOG*.TXT` and the `RAW*.TXT` reports.
+
 ## First priority — repeated recording
 
 ### #13 · Internal SD freeze and patch persistence
 
 Patch selection and the freeze have separate failure modes. Studio wrote version 9 while the OS gates stable display at 10 and warm start at 11. Legacy patch keys could also compete with explicit Stock choices. Both sides now use version 11 and prioritize explicit `patch.*` values. The reported log also shows a card without a `DATA` folder: every Lightbulb file went to the card root, while boot read settings only from `DATA`. The camera cannot create folders. It now saves and loads `\BULBCFG.TXT` in the root when `DATA` has no settings file, and a Studio install creates `DATA` and copies a root file into it. Check `DATA/BULBCFG.TXT` after saving one patch and again after restoring Stock. On a card without `DATA`, check the root file instead. The OS checks its own write by reading it back. Confirm the choice in Studio and again after a cold launch.
 
-For a freeze with all patches stock, leave Direct Movie and Mirror disarmed. The hidden overlay still updates the ready dot and can flush logs to SD. Either activity could overlap a stock recording transition. Neither has been established as the cause.
+For a freeze with all patches stock, leave Direct Movie and Mirror disarmed. The hidden overlay updates the ready dot. The new build defers routine SD logging from the first detected stock REC or shutter press until the UI returns. A remote start can bypass those buttons. An active sensor trace defers routine logs throughout the hidden interval, so leave it off for the baseline freeze test. Either activity could overlap a stock recording transition. Neither has been established as the cause.
 
 1. With the same settings, lens and SD card, try three short recordings on stock alone. Repeat with Lightbulb hidden using AF-ON and **Settings → Background Test → Normal**.
 2. If only the second run fails, save **Both off**, restart the camera and launch again. This skips starting the dot and defers routine SD log flushes while hidden. AF-ON stays active. A lockup can lose buffered log messages.
 3. If that helps, try **No dot** and **Defer SD log** separately from fresh starts. Reboot between trials so a display hook installed earlier cannot skew the result. Return to **Normal** afterward.
 4. A dot-only failure points to the display callback during mode changes. A logging-only failure points to file access during stock recording. If both off still fails, compare cold and warm starts and trace the input callback next. Record the last successful take and whether live view, REC and AF-ON still respond.
+
+Each LBLOG slot now contains a snapshot of the current boot's rolling RAM log. On long runs the oldest lines roll off. The old append path preserved as much as 64 KiB from earlier sessions even after a new boot wrote its header. A new boot blanks the unused tail of the old slot.
 
 ### #4 and #8 · Direct Movie and Mirror
 
@@ -21,7 +197,34 @@ The queue previously released its final slot before the disk write completed. A 
 
 Try consecutive stock 4K HEVC clips first. Check each file through its final frame and confirm AF-ON returns. Repeat separately with Direct Movie and Mirror. Only then change to 48p or All-I. Save the first failing write, byte count and close result in the log. A failure confined to one encoder calls for comparing buffer sizes and callback timing before changing storage timeouts.
 
+### December 17 · Camera Patches and display
+
+The camera kept 1,660 bytes after a 1,659-byte config write. Previous firmware returned -5 on readback. With the new build, change an option that shortens the file and press Q. Reopen Camera Patches after a warm restart. Confirm the change persists and the log says `CFG: save` with `rc=0`. The OS fills the previous tail with blank lines and still verifies the entire write.
+
+PS529217 and PS529218 each decode at 2880×1920. They contain 690 frames at 59.94p and 1,056 frames at 48p respectively. The former came from the combined 50/60p option. No 50p clip or fault record establishes the cause of the reported shutdown. Avoid the combined patch for important takes. The SSD was mounted before the last patch changes in that session. For an isolated 48p check, leave USB disconnected and use only that patch on SD.
+
+For standby, let the camera enter power save with Home visible. If both LCD video request bits clear for three seconds, the menu should hand control back to the camera. Wake the camera and hold AF-ON. Look for `DISP: LCD video off` in the log. This is a display-state heuristic and can miss sleep if the camera leaves the mask unchanged.
+
 ## SSD RAW and throughput
+
+### December 17 · Baseline before parallel copying
+
+Studio decoded all 2,552 frames of RAW337 through RAW349. Each clip had a footer and continuous audio chunk numbering. Missing video timestamps are real. Compare new takes against these results on the same detailed scene.
+
+| Clip | Mode | Recorded fps | Missing frames |
+| --- | --- | --- | --- |
+| 337–342 | Oversampled scope, several codecs | 17.4–23.8 | 203 total |
+| 343 | Binned open gate, lossless | 24.0 | 0 |
+| 344 | Full 6K open gate, Log10 | 8.0 | 60 |
+| 345–346 | Direct 12-bit open gate | 19.2–20.5 | 30 total |
+| 347 | Direct 12-bit 16:9 | 22.5 | 7 |
+| 348 | Direct 12-bit scope | 24.0 | 0 |
+| 349 | Oversampled open gate, lossless | 11.8 | 74 |
+
+For the six oversampled scope takes, all 203 retries had stale completion flags and none had overlap mismatches. The stream spent zero milliseconds waiting for storage. Open gate averaged 44.0 ms encoding and 5.0 ms copying before any HUD work. Check `PARALLEL_APPENDS`, `AVG_APPEND_US`, `AVG_ENCODE_US` and `SEN_STALE` after the change. The new path divides conversion into 16-row jobs and uses the same worker pool to copy completed slices before the recorder submits full slots. It keeps the original blocking copy when the queue lacks room.
+
+For direct 12-bit, compare `PLANE_WRITE_AVG_US` and `PLANE_WRITE_MAX_US` against 41.7 ms. The two open-gate takes averaged 44.2 and 46.3 ms per write. The 16:9 take had one 265 ms write. Scope averaged 28.4 ms.
+
 
 ### #10 · Recovery
 
@@ -32,6 +235,12 @@ The simulated error test checks the exact recovered size and checksum, plus the 
 ### #11 and #12 · Throughput and crop alignment
 
 A noisy row could shift the detected edge to 3072 and send an odd byte offset through a slow copy loop. The detector now samples multiple rows and the AArch64 copy handles odd offsets without shifting the crop. Repeat 4K DCI 25p and full-width 2.39 at 23.98p on the same drive, scene and exposure. Compare `SEN_RIGHT_VALID`, encode time, storage waits, dropped frames and timestamp gaps. Inspect both edges and the center seam. The binary audit checks instructions, not on-camera speed. Short clean runs cannot establish sustained limits.
+
+### Oversampled 2.39 at 23.98p
+
+Check the sidecar's `SEN_CROP` as well as the codec. A six-pixel crop puts the two source spans at byte offsets 9 and 3. Advancing by six bytes per pair keeps both odd. The recorder now reconstructs groups of four Bayer pairs from aligned loads and keeps the original crop. Compare the same detailed scene for a minute each at fixed 12-bit lossless and 24p Auto. Compare `SEN_CONVERT_SUM_US_PER_FRAME` across crops 6 and 8. This counter sums CPU time across workers. Compare `AVG_ENCODE_US` and `LOOP_MAX_US` with the 41.7 ms frame period for elapsed time.
+
+`SEN_STALE` counts banks already complete at first poll. `SEN_MISMATCH` counts banks rejected by the overlap check. `SEN_RETRY_AFTER_HUD` counts retries immediately after a HUD update and can overlap either category. A retry prevents a suspect bank from entering the clip. Verify the resulting frame timestamps even when the displayed fps rounds to 24.
 
 ## Studio checks
 

@@ -38,6 +38,14 @@ uint32_t       kern_modes_clashing(uintptr_t addr, uint32_t width, uint32_t bits
 bool           kern_modes_owns(uint8_t lpatch_kind, uintptr_t addr);   /* an active mode uses this cell */
 bool           kern_modes_stock(uint8_t lpatch_kind, uintptr_t addr, uint32_t *out);
 void           kern_modes_init(void);
+/* Session-only compact badge experiment, outside the persisted mode catalog. */
+#define BADGE_CACHED_ICON 0x1211FB8CCUL
+#define BADGE_ROW_A 0x11F169140UL
+#define BADGE_ROW_B 0x11F16A7D0UL
+#define BADGE_UPPER_VA 0x120C33458UL
+#define BADGE_LOWER_VA 0x120C33578UL
+bool           kern_badge_on(void);
+int            kern_badge_set(bool on);
 #ifdef LANTERN_HOST_TEST
 void           kern_modes_host_seed(void (*code)(uintptr_t, uint32_t), void (*dram)(uintptr_t, uint32_t));
 #endif

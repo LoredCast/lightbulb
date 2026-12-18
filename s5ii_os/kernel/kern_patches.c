@@ -301,6 +301,15 @@ bool kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes
         if (addr >= 0x11E757000UL && end <= 0x11E757400UL) return true; /* Rec Quality whitelists */
         if (addr >= 0x11EADA6B0UL && end <= 0x11EADA840UL) return true; /* IMX410 24-mode table */
         if (addr >= 0x11F200000UL && end <= 0x11F2C0000UL) return true; /* UTF-16LE GUI label strings */
+        /* FW 3.7 B8 icon selectors and spare path data only. */
+        if (kind == LPATCH_OP_DRAM32 && span_bytes == 4U &&
+            (addr == BADGE_ROW_A || addr == BADGE_ROW_B || addr == BADGE_CACHED_ICON ||
+             (addr >= 0x120C3CE80UL && addr < 0x120C3CF70UL) ||
+             (addr >= 0x120C3CF78UL && addr < 0x120C3DB50UL) ||
+             addr == 0x120C3DB80UL)) return true;
+        /* Recovery of the old shared badge experiment. */
+        if (kind == LPATCH_OP_DRAM32 && span_bytes == 4U &&
+            (addr - BADGE_UPPER_VA < 96U || addr - BADGE_LOWER_VA < 96U)) return true;
         if (addr >= LANTERN_RING_START && end <= LANTERN_RING_END) return true; /* Idle ring */
         return false;
     }
@@ -1234,8 +1243,8 @@ static void register_builtin_patches(void)
     /* 20) IMX410 Sensor Aspect & High-Speed Readout Lab (experimental weird aspect ratios!) */
     p = reg_patch(
         "rec_sensor_lab", "IMX410 Sensor Lab [EXP]",
-        "Swaps FF 6K readout (0x01/0A) to fast/ultra-wide IMX410 modes!",
-        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (6064x4040)");
+        "Override only. STOCK leaves the live sensor choice to the camera.",
+        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "STOCK (no override)");
     c = add_choice(p, "2.57:1 6K Scope 15ms");
     add_dram32(c, 0x11EADA6C8UL, 0x1EADA3B0U); add_dram32(c, 0x11EADA758UL, 0x1EADA3B0U);
     c = add_choice(p, "4.52:1 6K Pano 8ms");

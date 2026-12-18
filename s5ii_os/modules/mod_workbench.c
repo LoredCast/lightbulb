@@ -59,7 +59,7 @@ static char         g_summary[64]  = "PWCH-BASELINE ready";
 static uint32_t     g_msnap_iso    = 11U;  /* 640 */
 static uint32_t     g_msnap_count  = 0U;
 
-#define WB_ITEMS 6
+#define WB_ITEMS 7
 
 static void wb_render(void);
 
@@ -173,8 +173,11 @@ static void wb_memsnap_progress_cb(size_t done, size_t total, void *ctx)
     g_svc->disp_draw_rect(20, 96, 680, 28, th->border);
     g_svc->disp_fill_rect(22, 98, (int)((pct * 676U) / 100U), 24, th->sel_bg);
     char line[64];
-    snprintf(line, sizeof(line), "Memory Snapshot ISO %u: %u%% (keep still)",
-             (unsigned)s5r2_iso_steps[g_msnap_iso], (unsigned)pct);
+    if (g_menu_sel == 5)
+        snprintf(line, sizeof(line), "Saving GUI resources to SD   %u%%   Q: Pause", (unsigned)pct);
+    else
+        snprintf(line, sizeof(line), "Memory Snapshot ISO %u: %u%% (keep still)",
+                 (unsigned)s5r2_iso_steps[g_msnap_iso], (unsigned)pct);
     g_svc->disp_ui_text(30, 100, line, LCOL_WHITE, LUI_FONT_SM);
     g_svc->disp_commit();
 }
@@ -198,6 +201,20 @@ static void wb_do_memsnap(void)
     snprintf(g_msg, sizeof(g_msg), "%s", r.detail[0] ? r.detail : "MEM SNAP FAILED");
     g_msg_col = (rc == 0) ? th->ok : th->err;
     if (rc == 0) g_msnap_count++;
+}
+
+static void wb_do_gui_dump(void)
+{
+    const lantern_theme_t *th = g_svc->get_theme();
+    if (g_svc->abi_minor < 15U || !g_svc->capture_gui_dump) {
+        snprintf(g_msg, sizeof(g_msg), "GUI dump needs a newer kernel");
+        g_msg_col = th->err;
+        return;
+    }
+    uint32_t last_pct = 0xFFFFFFFFU;
+    wb_memsnap_progress_cb(0, 1, &last_pct);
+    int rc = g_svc->capture_gui_dump(g_msg, sizeof(g_msg), wb_memsnap_progress_cb, &last_pct);
+    g_msg_col = rc < 0 ? th->err : (rc ? th->warn : th->ok);
 }
 
 static void wb_do_raw_probe(void)
@@ -381,12 +398,13 @@ static void wb_render(void)
             "Inspect Register Diff",
             "Export Diff to SD",
             "Memory Snapshot",
+            "GUI Resource Dump",
             "Home Menu",
         };
         for (int i = 0; i < WB_ITEMS; i++) {
             bool sel = (g_menu_sel == i);
-            int y = 128 + i * 44;
-            int row_h = 40;
+            int y = 128 + i * 38;
+            int row_h = 35;
             if (sel) {
                 g_svc->disp_fill_rect(20, y, 680, row_h, th->sel_bg);
                 g_svc->disp_draw_rect(20, y, 680, row_h, th->sel_border);
@@ -408,12 +426,16 @@ static void wb_render(void)
                 g_svc->disp_ui_text_right(684, y + (row_h - 19) / 2, b, th->ok, LUI_FONT_SM);
             } else if (i == 4) {
                 g_svc->disp_ui_text_right(684, y + (row_h - 19) / 2, msnap_val, lcol, LUI_FONT_SM);
+            } else if (i == 5) {
+                g_svc->disp_ui_text_right(684, y + (row_h - 19) / 2, "17.2 MiB", lcol, LUI_FONT_SM);
             }
         }
 
         char s1[68];
         if (g_menu_sel == 4)
             snprintf(s1, sizeof(s1), "Left/Right: ISO label   SET: Save snapshot (%u saved)", (unsigned)g_msnap_count);
+        else if (g_menu_sel == 5)
+            snprintf(s1, sizeof(s1), "SET: Save or resume menu images and text on SD");
         else
             snprintf(s1, sizeof(s1), "Baseline: #%u   Follow-up: #%u   Datasets: %u",
                      (unsigned)g_base_snap_id, (unsigned)g_foll_snap_id,
@@ -710,7 +732,8 @@ static bool wb_tick(void)
                     else if (g_menu_sel == 2) g_tab = WB_TAB_DIFF;
                     else if (g_menu_sel == 3) wb_do_export();
                     else if (g_menu_sel == 4) wb_do_memsnap();
-                    else if (g_menu_sel == 5) {
+                    else if (g_menu_sel == 5) wb_do_gui_dump();
+                    else if (g_menu_sel == 6) {
                         g_status = g_have_diff ? MOD_RESULT_READY : MOD_IDLE;
                         return false;
                     }

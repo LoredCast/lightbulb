@@ -1113,10 +1113,7 @@ static __attribute__((noinline)) size_t brice2_row_lin(const uint16_t *row, cons
     BR2_ROW_CASES(NULL, false, shift);
 }
 
-/* ---------- Branchless SWAR BLK16 fast encoder (oversampled 6K->3K 24p) ----------
- * Emits standard S5R2_SLICE_FLAG_BLK16 rows (decoded by both Lightbulb OS and Studio).
- * Packs 16 zigzagged left-predicted residuals per block with 0 Rice unary loops and
- * 0 per-block branch mispredictions for bw <= 4 (~98% of blocks). */
+/* Standard S5R2_SLICE_FLAG_BLK16 rows for the camera and Studio. */
 static const uint64_t g_blk16_mul[5] = {
     0ULL,
     (1ULL << 60) | (1ULL << 45) | (1ULL << 30) | (1ULL << 15),
@@ -1237,6 +1234,37 @@ static __attribute__((noinline)) uint8_t *blk16_cold_pack8(
     (wp) += _f << 2; (acc) >>= (_f << 5); (nbits) &= 31U; \
 } while (0)
 
+/* Each complete block is exactly bw halfwords. Store a full group and
+ * advance only by its actual width. The next group overwrites the surplus.
+ * The row bound reserves >=16 bytes per remaining 16-pixel block for
+ * >=8-bit codes. Keep all accesses halfword aligned even on strict ARM.
+ * The generic packers resume on a word boundary with any odd halfword
+ * carried in acc, and pad the end of the row exactly as before. */
+typedef uint16_t blk16_half_t __attribute__((may_alias));
+static inline void blk16_store4(uint8_t *p, uint64_t v)
+{
+    blk16_half_t *d = (blk16_half_t *)(void *)p;
+    d[0] = (uint16_t)v;
+    d[1] = (uint16_t)(v >> 16);
+    d[2] = (uint16_t)(v >> 32);
+    d[3] = (uint16_t)(v >> 48);
+}
+
+static inline uint64_t blk16_pack4(uint64_t z, unsigned shift, uint64_t mask, unsigned bits)
+{
+    /* Join each adjacent pair of lanes, then combine the two pairs. */
+    uint64_t pairs = (z | (z >> shift)) & mask;
+    return (uint32_t)pairs | ((pairs >> 32) << bits);
+}
+
+static inline uint8_t *blk16_resume(uint8_t *wp, uint64_t *acc, uint32_t *nbits)
+{
+    *nbits = ((uintptr_t)wp & 2U) ? 16U : 0U;
+    if (*nbits) wp -= 2;
+    *acc = *nbits ? *(const blk16_half_t *)(const void *)wp : 0U;
+    return wp;
+}
+
 static inline __attribute__((always_inline)) size_t blk16_row_core(
     const uint16_t *restrict row, uint32_t width, const uint16_t *lut, bool use_lut,
     uint32_t shift, uint32_t code_bits, uint8_t *restrict dst)
@@ -1298,33 +1326,32 @@ static inline __attribute__((always_inline)) size_t blk16_row_core(
             uint32_t w8 = bw << 3;
             uint64_t lo = ((z0 * gm) >> sh) | (((z1 * gm) >> sh) << w4);
             uint64_t hi = ((z2 * gm) >> sh) | (((z3 * gm) >> sh) << w4);
-            acc |= lo << nbits; nbits += w8;
-            *(uint32_t *)(void *)wp = (uint32_t)acc;
-            uint32_t f0 = nbits >> 5;
-            wp += f0 << 2; acc >>= (f0 << 5); nbits &= 31U;
-            acc |= hi << nbits; nbits += w8;
-            *(uint32_t *)(void *)wp = (uint32_t)acc;
-            uint32_t f1 = nbits >> 5;
-            wp += f1 << 2; acc >>= (f1 << 5); nbits &= 31U;
-        } else if (bw <= 8U && bw <= code_bits) {
-            uint32_t sh16 = 16U - bw;
-            uint32_t w2 = bw << 1;
-            uint32_t w4 = bw << 2;
-            uint64_t m2 = (1ULL << w2) - 1ULL;
-            BLK16_PACK4_BW58(z0, sh16, m2, w2, w4, wp, acc, nbits);
-            BLK16_PACK4_BW58(z1, sh16, m2, w2, w4, wp, acc, nbits);
-            BLK16_PACK4_BW58(z2, sh16, m2, w2, w4, wp, acc, nbits);
-            BLK16_PACK4_BW58(z3, sh16, m2, w2, w4, wp, acc, nbits);
+            blk16_store4(wp, lo | (hi << w8));
+            wp += bw * 2U;
+        } else if (bw <= 8U && bw <= code_bits && code_bits >= 8U) {
+            uint32_t sh16 = 16U - bw, w2 = bw * 2U, w4 = bw * 4U;
+            uint64_t mask = ((1ULL << w2) - 1ULL) * 0x100000001ULL;
+            uint64_t lo = blk16_pack4(z0, sh16, mask, w2) |
+                         (blk16_pack4(z1, sh16, mask, w2) << w4);
+            uint64_t hi = blk16_pack4(z2, sh16, mask, w2) |
+                         (blk16_pack4(z3, sh16, mask, w2) << w4);
+            /* Two shifts keep bw=8 defined. Each group holds 8*bw bits. */
+            blk16_store4(wp, lo | ((hi << w4) << w4));
+            blk16_store4(wp + 8, hi >> (64U - bw * 8U));
+            wp += bw * 2U;
         } else {
-            uint64_t a_c = acc;
-            uint32_t n_c = nbits, bw_c = bw;
+            wp = blk16_resume(wp, &acc, &nbits);
             wp = blk16_cold_pack(z0, z1, z2, z3, c0, c1, c2, c3, prev_in,
-                                 bw_c, code_bits, &bw_c, wp, &a_c, &n_c);
-            acc = a_c; nbits = n_c; bw = bw_c;
+                                 bw, code_bits, &bw, wp, &acc, &nbits);
+            if (nbits) {
+                *(blk16_half_t *)(void *)wp = (uint16_t)acc;
+                wp += 2;
+            }
         }
         if (b & 1U) nib[b >> 1] = (uint8_t)(nib_lo | (bw << 4));
         else nib_lo = bw;
     }
+    wp = blk16_resume(wp, &acc, &nbits);
     if (has_tail8) {
         uint64_t c0, c1;
         if (use_lut) {

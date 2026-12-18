@@ -91,6 +91,7 @@ bool kern_ssd_trace_poll(bool stop, char *status, size_t cap_status);
 int  kern_ssd_rtos_mount(char *detail, size_t cap);
 int  kern_ssd_rtos_unmount(void);
 bool kern_ssd_rtos_mounted(void);
+uint64_t kern_exfat_free_bytes(void);
 void kern_ssd_status_str(char *buf, size_t cap);
 
 #ifdef LANTERN_HOST_TEST

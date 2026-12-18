@@ -11,6 +11,7 @@
 #include "lantern_patch.h"
 #include "lantern_modes.h"
 #include "kern_modes_data.h"
+#include "kern_badge_data.h"
 
 #define N_CELLS  (sizeof(k_mode_cells) / sizeof(k_mode_cells[0]))
 #define N_MODES  (sizeof(k_modes) / sizeof(k_modes[0]))
@@ -73,8 +74,163 @@ uint32_t kern_modes_clashing(uintptr_t addr, uint32_t width, uint32_t bits, uint
     return out;
 }
 
+/* QIDs B7 and B8 share icon 3C42. Never publish new contours there.
+ * FW 3.7 has a second 42x24 slot (1B04) absent from the quality lists.
+ * Keep its own pointers, layer and dimensions. Copy only bounded path data
+ * before switching the two B8 rows. Neither row points into Lightbulb. */
+#define ICON_SRC   0x120C32998UL
+#define ICON_DST   0x120C3CE68UL
+#define ICON_BYTES 0xD48U
+#define ROW_STOCK  0x3C4200B8U
+#define ROW_3K     0x3C7600B8U
+static const uintptr_t badge_rows[] = { BADGE_ROW_A, BADGE_ROW_B };
+static const uintptr_t badge_va[] = { BADGE_UPPER_VA, BADGE_LOWER_VA };
+static uint32_t icon_backup[ICON_BYTES / 4];
+static bool badge_active, backup_valid;
+#ifdef LANTERN_HOST_TEST
+/* Host MMIO seeds just the digit, with zero padding elsewhere. */
+#define SRC_HASH 0xe6b2167eU
+#define DST_HASH 0x2e280265U
+#define NEW_HASH 0x68e612c3U
+#else
+#define SRC_HASH 0x3641ca57U
+#define DST_HASH 0x679a40e9U
+#define NEW_HASH 0x297442adU
+#endif
+
+static bool badge_mode(uint32_t mask)
+{
+    for (unsigned i = 0; i < N_MODES; ++i)
+        if ((mask & (1U << i)) && !strcmp(k_modes[i].id, "3k_og_48p")) return true;
+    return false;
+}
+
+static bool badge_page(uintptr_t p)
+{
+#ifndef LANTERN_HOST_TEST
+    uint64_t par;
+    __asm__ volatile("at s1e1w, %1\n\tisb\n\tmrs %0, par_el1"
+                     : "=r"(par) : "r"(p) : "memory");
+    return !(par & 1U) && (par >> 60);
+#else
+    (void)p;
+    return true;
+#endif
+}
+
+static uint32_t badge_hash(uintptr_t va, unsigned bytes)
+{
+    uint32_t h = 2166136261U;
+    for (unsigned i = 0; i < bytes; i += 4) {
+        uint32_t v = kern_cell_read(LPATCH_OP_DRAM32, va + i);
+        for (unsigned j = 0; j < 32; j += 8)
+            h = (h ^ ((v >> j) & 255U)) * 16777619U;
+    }
+    return h;
+}
+
+/* Undo the first experiment on warm start only if BOTH paths match. */
+static void undo_shared_badge(void)
+{
+    if (!kern_patches_preconditions_ok() || !badge_page(BADGE_UPPER_VA)) return;
+    for (unsigned i = 0; i < 2; ++i)
+        for (unsigned j = 0; j < 24; ++j)
+            if (kern_cell_read(LPATCH_OP_DRAM32, badge_va[i] + 4UL*j) != badge_words[i][1][j])
+                return;
+    for (unsigned i = 0; i < 2; ++i)
+        for (unsigned j = 0; j < 24; ++j)
+            kern_cell_write(LPATCH_OP_DRAM32, badge_va[i] + 4UL*j, badge_words[i][0][j]);
+}
+
+static void badge_store(const uint32_t *words)
+{
+    /* Exclude all pointers, header, layer and unused tail. */
+    for (unsigned off = 24; off < 0xD1C; off += 4) {
+        if ((off >= 0x108 && off < 0x110) || (off >= 0xCE8 && off < 0xD18)) continue;
+        if (kern_patches_addr_allowed(LPATCH_OP_DRAM32, ICON_DST + off, 4) &&
+            kern_cell_read(LPATCH_OP_DRAM32, ICON_DST + off) != words[off/4])
+            kern_cell_write(LPATCH_OP_DRAM32, ICON_DST + off, words[off/4]);
+    }
+}
+
+static int badge_prepare(void)
+{
+    static uint32_t copy[ICON_BYTES / 4];
+    if (!badge_page(ICON_SRC) || !badge_page(ICON_SRC + 0xD0F) || !badge_page(ICON_DST) ||
+        !badge_page(ICON_DST + ICON_BYTES - 1U)) return -2;
+    if (badge_hash(ICON_SRC, 0xD10) != SRC_HASH) return -3;
+    uint32_t dst = badge_hash(ICON_DST, ICON_BYTES);
+    if (dst == NEW_HASH) return 0; /* retained across a warm restart */
+    if (dst != DST_HASH) return -3;
+    for (unsigned off = 0; off < ICON_BYTES; off += 4) {
+        icon_backup[off/4] = kern_cell_read(LPATCH_OP_DRAM32, ICON_DST + off);
+        copy[off/4] = icon_backup[off/4];
+    }
+    backup_valid = true;
+    for (unsigned off = 24; off < 0xCE0; off += 4) {
+        /* The spare's coordinates start eight bytes later. */
+        unsigned to = off < 0x108 ? off : off + 8;
+        copy[to/4] = kern_cell_read(LPATCH_OP_DRAM32, ICON_SRC + off);
+    }
+    for (unsigned i = 0; i < 2; i++)
+        memcpy(&copy[(badge_va[i] - ICON_SRC + 8) / 4], badge_words[i][1], 96);
+    copy[0xD18/4] = 238;
+    badge_store(copy);
+    if (badge_hash(ICON_DST, ICON_BYTES) == NEW_HASH) return 0;
+    badge_store(icon_backup);
+    backup_valid = false;
+    return -3;
+}
+
+bool kern_badge_on(void) { return badge_active; }
+
+int kern_badge_set(bool on)
+{
+    if (on && !badge_mode(g_mask)) return -1;
+    if (!kern_patches_preconditions_ok()) return -2;
+    for (unsigned i = 0; i < 2; ++i) {
+        uintptr_t va = badge_rows[i];
+        if (!badge_page(va) || !kern_patches_addr_allowed(LPATCH_OP_DRAM32, va, 4)) return -2;
+        uint32_t row = kern_cell_read(LPATCH_OP_DRAM32, va);
+        if ((row != ROW_STOCK && row != ROW_3K) ||
+            kern_cell_read(LPATCH_OP_DRAM32, va + 4) != 0x46AEU) return -3;
+    }
+    /* 11EFC0FA0 builds {qid, icon, detail} at 1211FB660. Index 103
+     * is B8. Reject a different layout or language variant before enable.
+     * On exit restore owned selectors even if the GUI has been rebuilt. */
+    if (!badge_page(BADGE_CACHED_ICON) ||
+        !kern_patches_addr_allowed(LPATCH_OP_DRAM32, BADGE_CACHED_ICON, 4)) return -2;
+    uint32_t cached = kern_cell_read(LPATCH_OP_DRAM32, BADGE_CACHED_ICON);
+    bool match = kern_cell_read(LPATCH_OP_DRAM32, BADGE_CACHED_ICON - 4) == 0x00B81BD4U &&
+                 (cached == 0x1BB43C42U || cached == 0x1BB43C76U);
+    if (on) {
+        if (!match) return -3;
+        int rc = badge_prepare();
+        if (rc) return rc;
+    }
+    uint32_t value = on ? ROW_3K : ROW_STOCK;
+    for (unsigned i = 0; i < 2; ++i)
+        if (kern_cell_read(LPATCH_OP_DRAM32, badge_rows[i]) != value)
+            kern_cell_write(LPATCH_OP_DRAM32, badge_rows[i], value);
+    if (match) {
+        uint32_t selected = on ? 0x1BB43C76U : 0x1BB43C42U;
+        if (cached != selected) kern_cell_write(LPATCH_OP_DRAM32, BADGE_CACHED_ICON, selected);
+    }
+    if (!on && backup_valid && badge_page(ICON_DST) && badge_page(ICON_DST + ICON_BYTES - 1U) &&
+        badge_hash(ICON_DST, ICON_BYTES) == NEW_HASH) {
+        badge_store(icon_backup);
+        backup_valid = false;
+    }
+    if (badge_active != on) lantern_log_printf("BADGE: B8 -> %08x\n", (unsigned)value);
+    badge_active = on;
+    return 0;
+}
+
 void kern_modes_init(void)
 {
+    undo_shared_badge();
+    badge_active = false;
+    (void)kern_badge_set(false); /* Undo a test retained across warm restart. */
     g_mask = 0U;
     memset(g_want, 0, sizeof(g_want));
     g_foreign = rd32(k_tables[0].ptr[0]) == k_tables[0].ring;
@@ -184,6 +340,8 @@ int kern_modes_apply(uint32_t mask)
         }
     }
 
+    if (badge_active && !badge_mode(mask) && kern_badge_set(false)) return -5;
+
     /* Cells: the mode's value, or give the cell back to a patch that is on, or stock. */
     for (uint32_t i = 0; i < N_CELLS; i++) {
         if (!next[i] && !g_want[i] && !g_foreign) continue;
@@ -244,6 +402,16 @@ void kern_modes_host_seed(void (*code)(uintptr_t, uint32_t), void (*dram)(uintpt
         if (c->kind == 2U)      code(HI + c->addr_lo, c->stock);
         else                    dram(HI + c->addr_lo, c->stock);
     }
+    dram(BADGE_CACHED_ICON - 4, 0x00B81BD4U);
+    dram(BADGE_CACHED_ICON, 0x1BB43C42U);
+    for (unsigned i = 0; i < 2; i++) {
+        dram(badge_rows[i] - 8, 0x3C4200B7U);
+        dram(badge_rows[i], ROW_STOCK);
+        dram(badge_rows[i] + 4, 0x46AEU);
+    }
+    for (unsigned i = 0; i < 2; ++i)
+        for (unsigned j = 0; j < 24; ++j)
+            dram(badge_va[i] + 4UL*j, badge_words[i][0][j]);
     for (uint32_t t = 0; t < KMODES_TABLES; t++)
         for (uint32_t k = 0; k < 2U && k_tables[t].ptr[k]; k++) {
             dram(HI + k_tables[t].ptr[k], k_tables[t].stock);

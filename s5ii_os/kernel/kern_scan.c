@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include "lantern_internal.h"
 #include "lantern_scan.h"
+#include "lb_ssd.h"
 
 #define APP_SCAN_START       0x11CA39000ULL
 #define APP_SCAN_END         0x11DB19000ULL
@@ -264,22 +265,37 @@ static bool dump_check_stop_requested(void)
     return false;
 }
 
-static uint32_t extract_seg_idx_from_path(const char *path)
+static const lantern_dump_range_t gui_range = { "gui", 0x11FCD0000ULL, 0x01130000U };
+
+static int dump_seg_index(const char *path, const char *prefix)
 {
-    const char *p = strstr(path, "RTDMP");
-    if (!p) return 0U;
-    p += 5;
-    if (p[0] >= '0' && p[0] <= '9' && p[1] >= '0' && p[1] <= '9') {
-        return (uint32_t)((p[0] - '0') * 10 + (p[1] - '0'));
-    }
-    return 0U;
+    const char *p = strrchr(path, '\\');
+    p = p ? p + 1 : path;
+    size_t n = strlen(prefix);
+    if (strncmp(p, prefix, n)) return -1;
+    p += n;
+    if (p[0] < '0' || p[0] > '9' || p[1] < '0' || p[1] > '9' ||
+        strcmp(p + 2, ".BIN")) return -1;
+    return (p[0] - '0') * 10 + p[1] - '0';
 }
 
-int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
-                         const char *manifest_path, const char *state_path,
-                         uint32_t chunk_size, uint32_t stop_after_chunks,
-                         char *detail, size_t detail_cap)
+static bool dump_pause_pressed(void)
 {
+    lantern_input_ev_t ev;
+    bool pause = false;
+    while (kern_input_pop(&ev))
+        if (ev.pressed && ev.btn == LBTN_Q) pause = true;
+    return pause;
+}
+
+static int dump_stream(const lantern_dump_range_t *ranges, size_t range_count,
+                       const char *manifest_path, const char *state_path,
+                       uint32_t chunk_size, uint32_t stop_after_chunks,
+                       char *detail, size_t detail_cap, const char *prefix,
+                       lantern_progress_cb_t cb, void *ctx)
+{
+    bool gui = ranges == &gui_range;
+    uint32_t holes = 0;
     if (!ranges || range_count == 0 || !detail || detail_cap == 0) return -1;
     detail[0] = '\0';
 
@@ -387,6 +403,12 @@ int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
                     break;
                 }
 
+                int sidx = dump_seg_index(f_tok, prefix);
+                char h_tok[16];
+                if (sidx < 0 || (gui && !extract_kv_token(line, "holes", h_tok, sizeof(h_tok)))) {
+                    trim_manifest = true;
+                    break;
+                }
                 bool size_ok = false;
                 if (kern_broker_file_has_size(f_tok, m_off + (uint64_t)m_len, &size_ok) != 0 ||
                     !size_ok) {
@@ -394,8 +416,8 @@ int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
                     break;
                 }
 
-                uint32_t sidx = extract_seg_idx_from_path(f_tok);
-                if (sidx > max_seg_seen) max_seg_seen = sidx;
+                if (gui) holes += (uint32_t)parse_u64_str(h_tok);
+                if ((uint32_t)sidx > max_seg_seen) max_seg_seen = (uint32_t)sidx;
                 bytes_done += (uint64_t)m_len;
                 resume_chunks++;
                 verified_m_end = pos;
@@ -404,10 +426,13 @@ int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
             if (resume_chunks > 0U) {
                 resumed = true;
                 run_id  = prev_st.run_id;
-                errors  = prev_st.errors;
-                /* Continue into the next segment file so verified prior segment data
-                 * is NEVER overwritten or truncated regardless of DFS open flags. */
-                seg_idx   = max_seg_seen + 1U;
+                /* Keep verified data in the old segments and count only errors
+                 * in the new attempt. Segment names reserve exactly two digits. */
+                if (max_seg_seen >= 99U) {
+                    snprintf(detail, detail_cap, "No free continuation segment");
+                    return -28;
+                }
+                seg_idx = max_seg_seen + (resume_chunks < total_chunks ? 1U : 0U);
                 seg_bytes = 0ULL;
                 if (parsed_lines > resume_chunks) trim_manifest = true;
             }
@@ -423,6 +448,24 @@ int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
     char manifest_actual[64];
     seg_actual[0]      = '\0';
     manifest_actual[0] = '\0';
+
+    if (gui) {
+        /* Never truncate another capture, including old guidump recipes that
+         * used RTDMP segments. The caller tries the next numbered set. */
+        bool exists = false;
+        if (!resumed) {
+            if (has_prev_state) return -17;
+            if (kern_broker_file_has_size(mpath, 0, &exists)) return -5;
+            if (exists) return -17;
+            if (kern_broker_file_has_size(spath, 0, &exists)) return -5;
+            if (exists) return -17;
+        }
+        if (resume_chunks < total_chunks) {
+            snprintf(seg_path, sizeof(seg_path), "\\DATA\\%s%02u.BIN", prefix, (unsigned)seg_idx);
+            if (kern_broker_file_has_size(seg_path, 0, &exists)) return -5;
+            if (exists) return -17;
+        }
+    }
 
     if (resumed && trim_manifest) {
         /* Rewrite manifest to exact verified chunk prefix before appending */
@@ -462,7 +505,7 @@ int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
     }
 
     if (resume_chunks < total_chunks) {
-        snprintf(seg_path, sizeof(seg_path), "\\DATA\\RTDMP%02u.BIN", (unsigned)seg_idx);
+        snprintf(seg_path, sizeof(seg_path), "\\DATA\\%s%02u.BIN", prefix, (unsigned)seg_idx);
         data_fd = kern_broker_file_open(seg_path, LANTERN_FMODE_WRITE,
                                         seg_actual, sizeof(seg_actual));
         if (data_fd < 1) {
@@ -506,10 +549,11 @@ int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
     cur_st.total_bytes   = total_bytes;
     cur_st.errors        = errors;
     cur_st.complete      = 0U;
-    (void)write_dump_state_fd(state_fd, &cur_st);
+    if (write_dump_state_fd(state_fd, &cur_st)) errors++;
+    if (cb) cb(bytes_done, total_bytes, ctx);
 
     /* 5. Stream each remaining 4 MiB chunk with per-chunk manifest/state/progress */
-    for (uint32_t c = resume_chunks; c < total_chunks; c++) {
+    for (uint32_t c = resume_chunks; !errors && c < total_chunks; c++) {
         const dump_chunk_plan_t *cp = &g_dump_plan[c];
 
         /* Rotate segment only if exceeding 2 GiB FAT32-safe cap */
@@ -519,7 +563,7 @@ int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
             seg_idx++;
             seg_bytes = 0ULL;
             seg_actual[0] = '\0';
-            snprintf(seg_path, sizeof(seg_path), "\\DATA\\RTDMP%02u.BIN", (unsigned)seg_idx);
+            snprintf(seg_path, sizeof(seg_path), "\\DATA\\%s%02u.BIN", prefix, (unsigned)seg_idx);
             data_fd = kern_broker_file_open(seg_path, LANTERN_FMODE_WRITE,
                                             seg_actual, sizeof(seg_actual));
             if (data_fd < 1) {
@@ -540,9 +584,22 @@ int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
             src_ptr=(const void *)LANTERN_EXPORT_BASE;
         }
 #endif
+        uint32_t missing = 0;
+        if (gui) {
+#ifdef LANTERN_HOST_TEST
+            static uint8_t staging[DUMP_DEFAULT_CHUNK];
+#else
+            _Static_assert(DUMP_DEFAULT_CHUNK <= LANTERN_EXPORT_SIZE, "GUI staging buffer");
+            uint8_t *staging = (uint8_t *)LANTERN_EXPORT_BASE;
+#endif
+            missing = kern_inst_copy_mapped(staging, cp->start, cp->len);
+            holes += missing;
+            src_ptr = staging;
+        }
         uint32_t fnv = dump_fnv1a(src_ptr, cp->len);
         int wrc = kern_broker_file_write_fd(data_fd, src_ptr, cp->len, &wrote);
-        if (wrc != 0 || wrote != (size_t)cp->len) {
+        if (wrc == 0) wrc = wrote == cp->len ? kern_broker_file_sync(data_fd) : -6;
+        if (wrc != 0) {
             errors++;
             char err_line[160];
             size_t el = (size_t)snprintf(err_line, sizeof(err_line),
@@ -560,28 +617,26 @@ int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
             break;
         }
 
-        (void)kern_broker_file_sync(data_fd);
-
         seg_bytes   += (uint64_t)cp->len;
         bytes_done  += (uint64_t)cp->len;
         chunks_done  = c + 1U;
         written_now++;
 
         /* Append one line per completed chunk to incremental manifest + sync */
-        char mline[200];
+        char mline[200], extra[32] = "";
+        if (gui) snprintf(extra, sizeof(extra), " holes=%u", (unsigned)missing);
         size_t ml = (size_t)snprintf(mline, sizeof(mline),
-            "file=%s start=0x%lx len=0x%x range=%s fnv=0x%08x offset=0x%lx chunk=%u\n",
+            "file=%s start=0x%lx len=0x%x range=%s fnv=0x%08x offset=0x%lx chunk=%u%s\n",
             seg_actual[0] ? seg_actual : seg_path,
             (unsigned long)cp->start, (unsigned)cp->len, cp->range_name,
-            (unsigned)fnv, (unsigned long)chunk_off, (unsigned)c);
+            (unsigned)fnv, (unsigned long)chunk_off, (unsigned)c, extra);
         size_t mw = 0;
         int mrc = kern_broker_file_write_fd(manifest_fd, mline, ml, &mw);
-        if (mrc != 0 || mw != ml) {
+        if (mrc != 0 || mw != ml || kern_broker_file_sync(manifest_fd)) {
             errors++;
             g_dump_progress.errors = errors;
             break;
         }
-        (void)kern_broker_file_sync(manifest_fd);
 
         /* Update DUMP.STATE after every completed chunk */
         cur_st.range_idx     = cp->range_idx;
@@ -592,7 +647,10 @@ int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
         cur_st.bytes_written = bytes_done;
         cur_st.errors        = errors;
         cur_st.complete      = 0U;
-        (void)write_dump_state_fd(state_fd, &cur_st);
+        if (write_dump_state_fd(state_fd, &cur_st)) {
+            errors++;
+            break;
+        }
 
         /* Update live status-page progress + integer ETA (no FP/NEON) */
         uint64_t elapsed_ms    = (lantern_cntvct() - t_start) / S5II_TICKS_PER_MS;
@@ -611,10 +669,11 @@ int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
         g_dump_progress.eta_ms = eta_ms;
         kern_status_refresh();
 
+        if (cb) cb(bytes_done, total_bytes, ctx);
         /* Safe stop check AFTER completing current chunk */
         if (chunks_done < total_chunks &&
             ((stop_after_chunks > 0U && written_now >= stop_after_chunks) ||
-             dump_check_stop_requested())) {
+             dump_check_stop_requested() || (cb && dump_pause_pressed()))) {
             stopped = true;
             lantern_log_printf("DUMP: safe stop after chunk %u/%u (%lu/%lu B)\n",
                                (unsigned)chunks_done, (unsigned)total_chunks,
@@ -663,6 +722,22 @@ int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
     g_dump_progress.eta_ms = 0U;
     kern_status_refresh();
 
+    if (gui) {
+        const char *name = manifest_actual[0] ? manifest_actual : mpath;
+        if (errors)
+            snprintf(detail, detail_cap, "GUI dump failed. Check SD card.");
+        else if (stopped)
+            snprintf(detail, detail_cap, "Paused at %u/%u. SET resumes.", chunks_done, total_chunks);
+        else if (holes == total_bytes / 4096U)
+            snprintf(detail, detail_cap, "GUI region unreadable. No menu data.");
+        else if (holes)
+            snprintf(detail, detail_cap, "Saved %s. Unreadable pages: %u", name, holes);
+        else
+            snprintf(detail, detail_cap, "Saved %s (17.2 MiB)", name);
+        if (errors || holes == total_bytes / 4096U) return -2;
+        return (holes || stopped) ? 1 : 0;
+    }
+
     snprintf(detail, detail_cap,
              "run=%u chunks=%u/%u resumed=%u stopped=%u bytes=%lu errors=%u manifest=%s",
              (unsigned)run_id, (unsigned)chunks_done, (unsigned)total_chunks,
@@ -670,6 +745,50 @@ int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
              (unsigned long)bytes_done, (unsigned)errors,
              manifest_actual[0] ? manifest_actual : mpath);
     return errors ? -2 : 0;
+}
+
+int kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
+                         const char *manifest_path, const char *state_path,
+                         uint32_t chunk_size, uint32_t stop_after_chunks,
+                         char *detail, size_t detail_cap)
+{
+    return dump_stream(ranges, range_count, manifest_path, state_path, chunk_size,
+                       stop_after_chunks, detail, detail_cap, "RTDMP", NULL, NULL);
+}
+
+int kern_dump_gui(char *detail, size_t cap, lantern_progress_cb_t cb, void *ctx)
+{
+    if (!detail || !cap) return -1;
+    if (kern_movie_active() || g_dump_progress.active) {
+        snprintf(detail, cap, "Stop SSD recording or the active dump first");
+        return -16;
+    }
+    /* The address range comes from firmware pointers, not a guarantee that
+     * those resources are resident. Avoid saving an entirely empty capture. */
+    uint8_t sample;
+    uint32_t off = 0;
+    while (off < gui_range.len && kern_inst_copy_mapped(&sample, gui_range.start + off, 1))
+        off += 4096U;
+    if (off == gui_range.len) {
+        snprintf(detail, cap, "GUI region unreadable. No menu data.");
+        return -14;
+    }
+    for (unsigned i = 0; i < 100; ++i) {
+        char manifest[32] = "\\DATA\\GUIDMP.TXT", state[32] = "\\DATA\\GUIDUMP.STATE";
+        char prefix[8] = "GUIDMP";
+        if (i) {
+            snprintf(manifest, sizeof(manifest), "\\DATA\\GUI%02u.TXT", i);
+            snprintf(state, sizeof(state), "\\DATA\\GUI%02u.STATE", i);
+            snprintf(prefix, sizeof(prefix), "GUI%02u_", i);
+        }
+        int rc = dump_stream(&gui_range, 1, manifest, state, DUMP_DEFAULT_CHUNK, 0,
+                             detail, cap, prefix, cb, ctx);
+        if (rc == -17) continue;
+        if (rc && !detail[0]) snprintf(detail, cap, "Cannot check SD card");
+        return rc;
+    }
+    snprintf(detail, cap, "All GUI dump slots used");
+    return -17;
 }
 
 int kern_dump_run_limited(const char *manifest_path, uint32_t stop_after_chunks,

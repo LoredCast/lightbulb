@@ -14,6 +14,7 @@
  */
 
 #include "lb_ssd.h"
+#include "lb_raw_monitor.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -98,6 +99,7 @@ void host_hal_init(const char *sd_root_dir)
     host_hal_set_mmio(S5II_DISP_EFF_MASKS_VA,          0x00000015U);
     host_hal_set_mmio(S5II_GPIO_MAIN_PDR,              0x0000003FU);
     host_hal_set_mmio(S5II_GPIO_PMC_PDR,               0x0000004DU);
+    host_hal_set_mmio(0x0D151038UL,                    0x00000020U);  /* REC line at rest (high) */
 
     /* v0.6: Realistic stock V-Log 6-stage ISP MMIO defaults */
     host_hal_set_mmio(S5II_B2R_HPF_CTL_MMIO,           0x00000001U);
@@ -140,6 +142,20 @@ uint64_t lantern_cntvct(void) { return g_sim_ticks; }
 void host_hal_advance_ms(uint32_t ms) { g_sim_ticks += (uint64_t)ms * S5II_TICKS_PER_MS; }
 
 /* RAW take callback: the first call holds the loop up for 100 ms, as a slow HUD redraw would */
+static uint32_t g_host_scope_steps;
+static bool host_rec_tick(const lantern_raw_rec_progress_t *prog, void *ctx)
+{
+    (void)prog;
+    if (kern_raw_monitor_scope_only()) {
+        /* Like the RAW module: one step finishes the pass in this test. */
+        g_host_scope_steps++;
+        kern_raw_monitor_drawn();
+        return true;
+    }
+    ++*(uint32_t *)ctx;
+    return true;
+}
+
 static bool host_raw_stall_once(const lantern_raw_rec_progress_t *prog, void *ctx)
 {
     uint32_t *stalls = (uint32_t *)ctx;
@@ -240,7 +256,10 @@ int host_hal_file_write(const char *path, const void *src, size_t bytes,
     char hp[512];
     dfs_to_host_path(path, hp, sizeof(hp));
     const char *used = path;
-    FILE *fp = fopen(hp, "wb");
+    /* Emulate DFS create/open on the settings files, including its stale tail. */
+    bool config = !strcmp(path, LANTERN_CFG_SD_PATH) || !strcmp(path, LANTERN_CFG_ROOT_PATH);
+    FILE *fp = config ? fopen(hp, "r+b") : NULL;
+    if (!fp) fp = fopen(hp, "wb");
     /* Like kern_broker.c: the settings file never falls back to the root. */
     if (!fp && strcmp(path, LANTERN_CFG_SD_PATH) != 0) {
         const char *slash = strrchr(path, '\\');
@@ -537,6 +556,44 @@ static bool copy_bayer_pair(const void *src, unsigned y, unsigned width, uint16_
     }
     memcpy(pair,row,2*width*sizeof(*pair));
     return false;
+}
+
+/* Check the exact sensor spans of RAW332/333 (byte offsets 9 and 3),
+ * plus all odd alignments and short tails against unpacked 12-bit data. */
+static void test_oversample_alignment(void)
+{
+    static uint8_t raw[2][4608] __attribute__((aligned(64)));
+    static uint16_t src[2][3072], out[1540] __attribute__((aligned(64))), lut[16384];
+    for (unsigned i=0; i<16384; ++i) lut[i] = (i*251U + 17U) & 4095U;
+    bool ok = true;
+    for (unsigned start=1; start<=9; start+=2) {
+        for (unsigned row=0; row<2; ++row) {
+            uint8_t *p = raw[row]+start;
+            for (unsigned i=0; i<3000; i+=2) {
+                unsigned lo = (i*79U + row*59U + i*i) & 4095U;
+                unsigned hi = (i*557U + row*913U + 4095U) & 4095U;
+                src[row][i]=lo;
+                src[row][i+1]=hi;
+                *p++=lo; *p++=(lo>>8)|(hi<<4); *p++=hi>>4;
+            }
+        }
+        for (unsigned pdaf=0; pdaf<3; ++pdaf) for (unsigned mode=0; mode<4; ++mode) {
+            for (unsigned pairs=1; pairs<=746; pairs = pairs==15 ? 742 : pairs+1) {
+                out[2*pairs]=0xa55a;
+                kern_raw_host_reduce(raw[0]+start,raw[1]+start,out,pairs,pdaf,lut,mode);
+                ok &= out[2*pairs]==0xa55a;
+                for (unsigned i=0; i<2*pairs; ++i) {
+                    unsigned x=(i/2)*4+(i&1U);
+                    unsigned a=(i&1U) && pdaf==1 ? 1 : 0;
+                    unsigned b=(i&1U) && pdaf==2 ? 0 : 1;
+                    unsigned avg=(src[a][x]+src[a][x+2]+src[b][x]+src[b][x+2]+2U)/4U;
+                    unsigned expected=mode==0 ? avg<<4 : mode==1 ? avg : mode==2 ? lut[avg] : lut[4*avg];
+                    ok &= out[i]==expected;
+                }
+            }
+        }
+    }
+    CHECK(ok, "Oversampling: shifted 6K rows match unpacked Bayer for all phases, LUTs and tails");
 }
 
 static unsigned dm_callbacks, dm_callback_error;
@@ -867,6 +924,7 @@ static void test_movie_mirror(const char *sd_dir, uint8_t *rdir)
                 free(mdt);
             }
 
+            CHECK(kern_raw_host_stage_wrap(), "RAW: parallel staging wraps within a slice and preserves queued bytes");
             /* 2984-wide (width % 16 == 8) FAST_BLK16 + bw 5..8 inline packer round-trip test */
             {
                 const uint32_t W = 2984U, H = 32U;
@@ -993,8 +1051,119 @@ int main(int argc, char **argv)
     tap_btn(LBTN_SET);   /* mod 5 = Direct RAW Video */
     CHECK(kern_module_status(5) == MOD_RUNNING,
           "Home Tab 0 (HOME) launches Direct RAW Video on 1 tap of SET");
+    {
+        /* Standby monitors: LEFT waveform, RIGHT false colour, from a 3K preview frame.
+         * Seed an idle SRO0 pair and a 2008x1344 binned feed, restored afterwards. */
+        const uintptr_t regs[] = {
+            S5II_IMPRO_SRO0_P2M0_BASE, S5II_IMPRO_SRO0_P2M0_BASE + 4, S5II_IMPRO_SRO0_P2M0_BASE + 0x100,
+            S5II_IMPRO_SRO0_P2M0_BASE + 0x104, S5II_IMPRO_SRO0_PWCH0_BASE, S5II_IMPRO_SRO0_PWCH0_BASE + 4,
+            S5II_IMPRO_SRO0_PWCH0_BASE + 0x100, S5II_IMPRO_SRO0_PWCH0_BASE + 0x104,
+            S5II_IMPRO_B2B0_P2M0_BASE + 0x58, S5II_IMPRO_B2B0_P2M0_BASE + 0x5c };
+        const uint32_t vals[] = { 2, 0, 2, 0, 2, 0, 2, 0, 672, 2008 };
+        uint32_t saved_regs[10];
+        for (unsigned i = 0; i < 10; ++i) {
+            saved_regs[i] = lantern_mmio_read32(regs[i]);
+            host_hal_set_mmio(regs[i], vals[i]);
+        }
+        uint32_t k0, k1;
+        kern_input_host_exposure_mask(kern_time_ms(), 0x00800000U, &k0, &k1);
+        bool iso_live = (k0 & 0x00800000U) && k1 == 0xffffffffU;
+        kern_input_host_exposure_mask(kern_time_ms(), 0, &k0, &k1);
+        host_hal_advance_ms(6000);
+        tap_btn(LBTN_LEFT);
+        tap_btn(LBTN_RIGHT);
+        host_hal_advance_ms(400);
+        kern_step_once();
+        const uint8_t *fb = kern_disp_get_backbuf();
+        const lb_scope_t *sc = kern_raw_monitor_samples();
+        unsigned wave = 0, fc = 0;
+        for (int y = 339; y < 435; ++y)
+            for (int x = 14; x < 206; ++x)
+                wave += fb[y*720 + x] == LCOL_WHITE || fb[y*720 + x] == LCOL_LTGRAY ||
+                        fb[y*720 + x] == LCOL_DIM_GRAY || fb[y*720 + x] == LCOL_RED;
+        for (int y = 35; y < 330; ++y)
+            for (int x = 220; x < 720; ++x) {
+                uint8_t c = fb[y*720 + x];
+                fc += c == LCOL_RED || c == LCOL_ORANGE || c == LCOL_GREEN || c == LCOL_PEACH || c == LCOL_BLUE;
+            }
+        dump_fb("raw_standby_monitors");
+        printf("  INFO: monitor mode=%u valid=%d preview=%d wave_px=%u false_px=%u\n",
+               kern_raw_monitor_mode(), sc->valid, sc->preview, wave, fc);
+        CHECK(iso_live && kern_raw_monitor_mode() == (LB_WAVE | LB_FALSE) && sc->valid && sc->preview &&
+              wave > 200U && fc > 0U,
+              "Direct RAW standby: ISO and dials reach the camera; waveform and false colour draw from a preview frame");
+        tap_btn(LBTN_LEFT); /* waveform off, false colour stays */
+        host_hal_advance_ms(400);
+        kern_step_once();
+        unsigned shade = 0, under = 0;
+        for (int y = 337; y < 437; ++y)
+            for (int x = 12; x < 208; ++x) {
+                uint8_t c = fb[y*720 + x];
+                shade += c == LCOL_SHADE70;
+                under += c == LCOL_RED || c == LCOL_ORANGE || c == LCOL_GREEN || c == LCOL_PEACH || c == LCOL_BLUE;
+            }
+        CHECK(kern_raw_monitor_mode() == LB_FALSE && shade == 0U && under > 0U,
+              "Direct RAW standby: closing the waveform restores the false colour beneath it");
+        tap_btn(LBTN_RIGHT);
+        host_hal_advance_ms(400);
+        kern_step_once();
+        unsigned left = 0;
+        for (int y = 35; y < 445; ++y)
+            for (int x = 0; x < 720; ++x) {
+                uint8_t c = fb[y*720 + x];
+                left += c != LCOL_TRANSP && c != LCOL_DIM_GRAY;
+            }
+        CHECK(kern_raw_monitor_mode() == 0U && left == 0U, "Direct RAW standby: switching monitors off clears the picture area");
+        kern_raw_monitor_toggle(LB_FALSE);
+        kern_raw_monitor_take(true);
+        uint32_t in_take = kern_raw_monitor_mode();
+        kern_raw_monitor_take(false);
+        CHECK(in_take == 0U && kern_raw_monitor_mode() == LB_FALSE,
+              "Direct RAW: false colour waits during a take and returns after it");
+        kern_raw_monitor_toggle(LB_FALSE);
+        for (unsigned i = 0; i < 10; ++i) host_hal_set_mmio(regs[i], saved_regs[i]);
+    }
+    {
+        /* Dial steps reach the camera but its shutter and aperture stay: the log says so,
+         * with every bank 0 key seen, so a camera test shows why a dial did nothing. */
+        for (int i = 0; i < 2; ++i) { host_hal_advance_ms(600); kern_step_once(); }
+        kern_input_host_exposure_press(0U, 0x8U, 0U);   /* one step logged first: the base */
+        for (int i = 0; i < 2; ++i) { host_hal_advance_ms(600); kern_step_once(); }
+        for (int i = 0; i < 4; ++i) kern_input_host_exposure_press(0x01000000U, 0x4U, 0U);
+        host_hal_advance_ms(600);
+        kern_step_once();
+        /* The camera votes its GR0 off after a passthrough round trip: the ready view
+         * says to half-press, and the log records both edges. */
+        extern void kern_broker_host_dials_asleep(bool asleep);
+        kern_broker_host_dials_asleep(true);
+        host_hal_advance_ms(600);
+        kern_step_once();
+        kern_broker_host_dials_asleep(false);
+        host_hal_advance_ms(600);
+        kern_step_once();
+        kern_log_flush_sd(true);
+        char seq_txt[8] = { 0 }, lpath[32];
+        size_t sgot = 0, lgot = 0;
+        static char elog[262144];
+        bool ok = kern_broker_file_read("\\DATA\\LBLOG.SEQ", seq_txt, sizeof(seq_txt) - 1, &sgot) == 0 && sgot > 0;
+        snprintf(lpath, sizeof(lpath), "\\DATA\\LBLOG%c.TXT", ok ? seq_txt[0] : '0');
+        ok = ok && kern_broker_file_read(lpath, elog, sizeof(elog) - 1, &lgot) == 0;
+        elog[lgot] = '\0';
+        CHECK(ok && strstr(elog, "EXPO: camera ignored 4 rear dial steps") && strstr(elog, "keys0=0x1000000") &&
+              strstr(elog, "rear=4/1"),
+              "Direct RAW standby: the log names dial steps the camera ignored and the bank 0 keys seen");
+        CHECK(ok && strstr(elog, "EXPO: camera dials asleep") && strstr(elog, "EXPO: camera dials awake"),
+              "Direct RAW standby: the log notes when the camera's dials fall asleep and wake");
+    }
     tap_btn(LBTN_PLAY);  /* PLAY returns to Home */
     CHECK(kern_module_status(5) == MOD_IDLE, "Direct RAW Video returned cleanly to Home");
+    {
+        uint32_t k0, k1;
+        kern_input_host_exposure_mask(kern_time_ms(), 0x00800000U, &k0, &k1);
+        bool off = !(k0 & 0x00800000U) && k1 == 0xffffffffU;
+        kern_input_host_exposure_mask(kern_time_ms(), 0, &k0, &k1);
+        CHECK(off, "Direct RAW: leaving the module stops passing ISO to the camera");
+    }
 
     tap_btn(LBTN_DOWN);  /* row 1: Camera Patches */
     tap_btn(LBTN_SET);
@@ -1031,6 +1200,84 @@ int main(int argc, char **argv)
     tap_btn(LBTN_RIGHT); /* Switch Home Tab 0 (HOME) -> Tab 1: TOOLS */
     tap_btn(LBTN_SET);   /* mod 0 = Workbench */
     CHECK(kern_module_status(0) == MOD_RUNNING, "Workbench launched from Home TOOLS tab");
+
+    /* Use the actual Workbench input path and the same virtual page fixture as MEMSN. */
+    {
+        const uint64_t base = 0x11FCD0000ULL;
+        const size_t size = 0x120E00000ULL - base;
+        char path[512], detail[128];
+        snprintf(path, sizeof(path), "%s/DATA/GUIDMP.TXT", sd_dir);
+        CHECK(kern_dump_gui(detail, sizeof(detail), NULL, NULL) < 0 &&
+              strstr(detail, "unreadable") && access(path, F_OK) != 0,
+              "GUI dump refuses a fully unmapped range before opening files");
+        uint8_t *img = malloc(size), *back = malloc(size);
+        CHECK(img && back, "GUI dump test buffers allocated");
+        if (img && back) {
+            for (size_t i = 0; i < size; i++) img[i] = (uint8_t)((i * 2246822519U) >> 11);
+            kern_inst_memsnap_set_test(NULL, 0, img, base, size, base + 0x2000U);
+            tap_btn(LBTN_UP); /* Home Menu */
+            tap_btn(LBTN_UP); /* GUI Resource Dump */
+            dump_fb("gui_dump");
+            kern_input_inject(LBTN_SET, true);
+            kern_input_inject(LBTN_Q, true);
+            kern_step_once();
+            kern_input_inject(LBTN_SET, false);
+            kern_input_inject(LBTN_Q, false);
+            kern_step_once();
+            char *manifest = host_read_text(path);
+            CHECK(kern_module_status(0) == MOD_RUNNING && manifest &&
+                  strstr(manifest, "GUIDMP00.BIN start=0x11fcd0000 len=0x400000 range=gui") &&
+                  strstr(manifest, "chunk=0 holes=1") && !strstr(manifest, "summary"),
+                  "GUI dump pauses on Q after the first synced chunk and records holes");
+            free(manifest);
+            tap_btn(LBTN_SET);
+            dump_fb("gui_saved");
+            manifest = host_read_text(path);
+            CHECK(manifest && strstr(manifest, "GUIDMP01.BIN start=0x1200d0000") &&
+                  strstr(manifest, "start=0x120cd0000 len=0x130000") &&
+                  strstr(manifest, "summary files=2 chunks=5 bytes=18022400 errors=0"),
+                  "GUI dump resumes on SET and captures through 0x120e00000 exclusive");
+            free(manifest);
+            snprintf(path, sizeof(path), "%s/DATA/GUIDUMP.STATE", sd_dir);
+            char *state = host_read_text(path);
+            CHECK(state && strstr(state, "chunk_idx=5") && strstr(state, "complete=1"),
+                  "GUI dump commits a separate checkpoint");
+            free(state);
+            size_t got = 0;
+            for (unsigned i = 0; i < 2; i++) {
+                snprintf(path, sizeof(path), "%s/DATA/GUIDMP%02u.BIN", sd_dir, i);
+                FILE *f = fopen(path, "rb");
+                if (!f) break;
+                got += fread(back + got, 1, size - got, f);
+                fclose(f);
+            }
+            memset(img + 0x2000, 0, 4096);
+            CHECK(got == size && !memcmp(back, img, size),
+                  "GUI dump matches all source bytes with one zero-filled page");
+            img[0] ^= 0xff;
+            char result[512];
+            int rc = kern_recipe_run_text("guidump\n", result, sizeof(result));
+            snprintf(path, sizeof(path), "%s/DATA/GUI01.TXT", sd_dir);
+            manifest = host_read_text(path);
+            CHECK(!rc && manifest && strstr(manifest, "GUI01_00.BIN") &&
+                  strstr(manifest, "summary files=1 chunks=5 bytes=18022400 errors=0"),
+                  "guidump recipe selects a fresh slot after a completed Workbench dump");
+            free(manifest);
+            snprintf(path, sizeof(path), "%s/DATA/GUIDMP00.BIN", sd_dir);
+            FILE *first = fopen(path, "rb");
+            CHECK(first && fgetc(first) == back[0], "GUI dump preserves earlier captures");
+            if (first) fclose(first);
+            bool exists = false;
+            CHECK(!kern_broker_file_has_size("\\DATA\\RTDMP00.BIN", 0, &exists) && !exists &&
+                  !kern_broker_file_has_size("\\DATA\\DUMP.STATE", 0, &exists) && !exists,
+                  "GUI dump leaves the RTOS namespace alone");
+            kern_inst_memsnap_set_test(NULL, 0, NULL, 0, 0, 0);
+            tap_btn(LBTN_DOWN);
+            tap_btn(LBTN_DOWN);
+        }
+        free(img);
+        free(back);
+    }
 
     tap_btn(LBTN_SET); /* Capture Baseline */
     uint32_t base_id = mod_workbench_base_id();
@@ -1290,7 +1537,33 @@ int main(int argc, char **argv)
             CAM_PUT(0x115CA5EACULL, 700U); CAM_PUT(0x115CA5EB0ULL, 700U);
             CAM_PUT(0x115CAB704ULL, 700U); CAM_PUT(0x115CA5EC0ULL, 24U);
             CHECK(kern_inst_camera_iso() == 0U, "CAMERA ISO: a value off the 1/3-stop series is not trusted");
+            /* Shutter and aperture, with the words of MEMSN05/06/07 (2026-12-17). */
+            static const uint32_t snaps[3][4] = {      /* 5D00, 5D04, 5D30, 5D34 */
+                {  500U,  500U, 0x02F80000U, 1445U },  /* 1/50  f/2.8 */
+                { 1000U, 1000U, 0x02F80000U, 1701U },  /* 1/100 f/2.8 */
+                {  500U,  500U, 0x05000000U, 1445U },  /* 1/50  f/5.6 */
+            };
+            static const uint32_t want_ss[3] = { 500U, 1000U, 500U }, want_av[3] = { 760U, 760U, 1280U };
+            bool expo_ok = true;
+            for (unsigned k = 0; k < 3; ++k) {
+                CAM_PUT(0x115CA5D00ULL, snaps[k][0]); CAM_PUT(0x115CA5D04ULL, snaps[k][1]);
+                CAM_PUT(0x115CA5D30ULL, snaps[k][2]); CAM_PUT(0x115CA5D34ULL, snaps[k][3]);
+                uint32_t ss = 1, av = 1;
+                expo_ok &= kern_inst_camera_exposure(&ss, &av) && ss == want_ss[k] && av == want_av[k];
+            }
+            CHECK(expo_ok, "CAMERA EXPOSURE: 1/50 f/2.8, 1/100 f/2.8 and 1/50 f/5.6 from the snapshot words");
+            CAM_PUT(0x115CA5D34ULL, 1701U);
+            uint32_t ss_bad = 1, av_keep = 0;
+            (void)kern_inst_camera_exposure(&ss_bad, &av_keep);
+            CAM_PUT(0x115CA5D34ULL, 1445U); CAM_PUT(0x115CA5D04ULL, 480U);
+            uint32_t ss_split = 1;
+            (void)kern_inst_camera_exposure(&ss_split, NULL);
+            CHECK(ss_bad == 0U && av_keep == 1280U && ss_split == 0U,
+                  "CAMERA EXPOSURE: a Tv or a shutter copy that disagrees is not trusted; aperture stays");
             kern_inst_memsnap_set_test(NULL, 0, NULL, 0, 0, 0);
+            uint32_t ss_none = 1, av_none = 1;
+            CHECK(!kern_inst_camera_exposure(&ss_none, &av_none) && !ss_none && !av_none,
+                  "CAMERA EXPOSURE: unreadable memory gives nothing");
             CHECK(kern_inst_camera_iso() == 0U, "CAMERA ISO: unreadable memory gives 0");
             #undef CAM_PUT
             free(cimg);
@@ -1314,6 +1587,7 @@ int main(int argc, char **argv)
           strstr(rt->out_path, "RAWTEST.BIN") != NULL,
           "RAW LAB: Gate G2 1-Frame Parallel Bayer Tap captured & restored SRO0_PWCH0 cleanly");
 
+    test_oversample_alignment();
     /* Direct RAW Codec round-trip across ALL 5 codecs (RAW16, RAW12P, LOSSLESS12, LOG8, LOG9) */
     {
         s5rv_codec_init();
@@ -2613,6 +2887,45 @@ int main(int argc, char **argv)
               "Modes: switching 3K Open Gate 60p on switches XPan 60p off");
         CHECK(kern_patches_set_by_id("3k_og_60p", 0U) == 0 && kern_modes_mask() == mask0 &&
               kern_patches_host_read_code32(0x11CE59E50UL) == 0x5281E000U, "Modes: and off again, code back to stock");
+        uint32_t b0 = kern_patches_host_read_dram32(BADGE_UPPER_VA);
+        uint32_t b1 = kern_patches_host_read_dram32(BADGE_LOWER_VA);
+        CHECK(!kern_badge_on() && kern_badge_set(true) == -1 &&
+              !kern_patches_addr_allowed(LPATCH_OP_DRAM32, BADGE_UPPER_VA + 96, 4) &&
+              !kern_patches_addr_allowed(LPATCH_OP_DRAM32, BADGE_LOWER_VA - 4, 4),
+              "Badge: only available for 3K OG 48p, both spans bounded");
+        CHECK(!kern_patches_set_by_id("3k_og_48p", 1U) && !kern_badge_on(), "Badge: opt-in only");
+        kern_cell_write(LPATCH_OP_DRAM32, BADGE_LOWER_VA, 42U);
+        CHECK(kern_badge_set(true) == -3 && kern_patches_host_read_dram32(BADGE_UPPER_VA) == b0,
+              "Badge: mismatched second contour prevents any writes");
+        kern_cell_write(LPATCH_OP_DRAM32, BADGE_LOWER_VA, b1);
+        kern_cell_write(LPATCH_OP_DRAM32, BADGE_ROW_B, 0x3C4200B7U);
+        CHECK(kern_badge_set(true) == -3 && kern_patches_host_read_dram32(BADGE_ROW_A) == 0x3C4200B8U,
+              "Badge: a mismatched QID prevents both swaps");
+        kern_cell_write(LPATCH_OP_DRAM32, BADGE_ROW_B, 0x3C4200B8U);
+        CHECK(!kern_patches_addr_allowed(LPATCH_OP_DRAM32, BADGE_ROW_A - 8, 4) &&
+              !kern_patches_addr_allowed(LPATCH_OP_DRAM32, 0x120C3DB88UL, 4) &&
+              !kern_patches_addr_allowed(LPATCH_OP_DRAM32, 0x120C3CE78UL, 4),
+              "Badge: adjacent QIDs and resource pointers excluded");
+        kern_cell_write(LPATCH_OP_DRAM32, BADGE_CACHED_ICON, 0x1BB33C42U);
+        CHECK(kern_badge_set(true) == -3 && kern_patches_host_read_dram32(BADGE_ROW_B) == 0x3C4200B8U,
+              "Badge: wrong cached text ID blocks all changes");
+        kern_cell_write(LPATCH_OP_DRAM32, BADGE_CACHED_ICON, 0x1BB43C42U);
+        CHECK(!kern_badge_set(true) && kern_badge_on() && !kern_badge_set(true) &&
+              kern_patches_host_read_dram32(BADGE_CACHED_ICON) == 0x1BB43C76U &&
+              kern_patches_host_read_dram32(BADGE_ROW_A) == 0x3C7600B8U &&
+              kern_patches_host_read_dram32(BADGE_ROW_B) == 0x3C7600B8U &&
+              kern_patches_host_read_dram32(BADGE_ROW_A - 8) == 0x3C4200B7U &&
+              kern_patches_host_read_dram32(BADGE_ROW_B - 8) == 0x3C4200B7U &&
+              kern_patches_host_read_dram32(0x120C3DB80UL) == 238U &&
+              kern_patches_host_read_dram32(BADGE_UPPER_VA) == b0 &&
+              kern_patches_host_read_dram32(BADGE_LOWER_VA) == b1,
+              "Badge: only B8 selects the copy, stock B7 retains the 4K vector");
+        CHECK(!kern_patches_set_by_id("3k_og_48p", 0U) && !kern_badge_on() &&
+              kern_patches_host_read_dram32(BADGE_ROW_A) == 0x3C4200B8U &&
+              kern_patches_host_read_dram32(BADGE_ROW_B) == 0x3C4200B8U &&
+              kern_patches_host_read_dram32(BADGE_CACHED_ICON) == 0x1BB43C42U &&
+              kern_patches_host_read_dram32(0x120C3DB80UL) == 0U,
+              "Badge: mode off restores both selectors and spare path");
         /* As many as can be on together fit, and everything goes back */
         uint32_t all = 0;
         for (uint32_t i = 0; i < kern_modes_count(); i++)
@@ -2855,6 +3168,12 @@ int main(int argc, char **argv)
         CHECK(kern_os_is_visible() && kern_launch_module(5) == 0, "Toggle: RAW open before the hold");
         kern_step_once();
 
+        tap_btn(LBTN_SET);
+        tap_btn(LBTN_UP);    /* Home Menu -> Diagnostics */
+        tap_btn(LBTN_LEFT);  /* first diagnostic -> Trace Live Sensor */
+        tap_btn(LBTN_SET);
+        CHECK(kern_sensor_trace_active(), "Sensor UI: arm trace in RAW Diagnostics");
+
         kern_input_host_banks(0, 0, AFON);
         host_hal_advance_ms(300);
         kern_step_once();
@@ -2868,6 +3187,12 @@ int main(int argc, char **argv)
         kern_step_once();
         CHECK(!kern_os_is_visible(), "Toggle: releasing AF-ON keeps the camera menus up");
 
+        host_hal_advance_ms(150);
+        kern_step_once();
+        CHECK(kern_sensor_trace_active(), "Sensor UI: trace survives hidden module stop");
+        CHECK(fb[240U*S5II_PORT2_WIN_W + 18U] == LCOL_TRANSP && kern_input_is_hooked(),
+              "Sensor UI: stock display during trace, AF-ON remains available");
+
         /* Main loop busy for the whole hold: the hook's own timestamps still count it. */
         kern_input_host_banks(0, 0, AFON);
         host_hal_advance_ms(700);
@@ -2875,6 +3200,18 @@ int main(int argc, char **argv)
         kern_step_once();
         CHECK(kern_os_is_visible() && kern_module_status(5) == MOD_RUNNING && fb[top] != LCOL_TRANSP,
               "Toggle: a hold that ended while the loop was busy shows the OS and reopens RAW live view");
+
+        tap_btn(LBTN_SET); /* reopen settings at Save Sensor Trace */
+        tap_btn(LBTN_SET);
+        char sensor_path[256];
+        snprintf(sensor_path, sizeof(sensor_path), "%s/DATA/SENTRACE.TXT", sd_dir);
+        char *sensor_log = host_read_text(sensor_path);
+        CHECK(!kern_sensor_trace_active() && sensor_log && strstr(sensor_log, "CHANGES=3\n"),
+              "Sensor UI: trace saves visible, hidden and resumed states after AF-ON");
+        free(sensor_log);
+        tap_btn(LBTN_RIGHT);
+        tap_btn(LBTN_DOWN);
+        tap_btn(LBTN_DISP);
 
         kern_input_host_banks(0, 0, AFON);
         host_hal_advance_ms(200);
@@ -2946,6 +3283,36 @@ int main(int argc, char **argv)
         kern_os_set_visible(true);
         diag.background_diag = 0;
         kern_apply_settings(&diag);
+        /* A quick press/release can be over before the shell sees a packet. */
+        uint8_t rec_bank;
+        uint32_t rec_mask, keys[3] = {0};
+        kern_input_get_rec_button(&rec_bank, &rec_mask);
+        keys[rec_bank] = rec_mask;
+        uint32_t edge = kern_input_camera_rec_count();
+        kern_os_set_visible(false);
+        kern_input_host_banks(keys[0], keys[1], keys[2]);
+        kern_input_host_banks(keys[0], keys[1], keys[2]);
+        kern_input_host_banks(0, 0, 0);
+        uint32_t opens = host_hal_file_open_count();
+        lantern_log_printf("host: stock recording started\n");
+        host_hal_advance_ms(3200);
+        kern_step_once();
+        CHECK(kern_input_camera_rec_count() == edge + 1U && host_hal_file_open_count() == opens,
+              "Stock REC: one edge, no routine log opens after a quick REC press");
+        kern_os_set_visible(true);
+        kern_step_once();
+        CHECK(host_hal_file_open_count() > opens, "Stock REC: deferred log resumes in the UI");
+        kern_os_set_visible(false);
+        opens = host_hal_file_open_count();
+        uint32_t shutters = kern_input_camera_shutter_count();
+        kern_input_host_banks(0x100, 0, 0);
+        kern_input_host_banks(0x300, 0, 0);
+        kern_input_host_banks(0, 0, 0);
+        host_hal_advance_ms(3200);
+        kern_step_once();
+        CHECK(kern_input_camera_shutter_count() == shutters + 1U && host_hal_file_open_count() == opens,
+              "Stock REC: shutter contacts defer routine logging for one press");
+        kern_os_set_visible(true);
         home_ui_render();
         kern_input_host_banks(0, 0, AFON);
         host_hal_advance_ms(499);
@@ -2980,14 +3347,202 @@ int main(int argc, char **argv)
         /* REC: default guess, then learn a bit in bank 1 with a press and release. */
         lantern_input_ev_t ev;
         kern_input_flush();
+        host_hal_set_mmio(0x0D151038UL, 0U);               /* the REC line goes down too */
         kern_input_host_banks(0x800U, 0, 0);
         kern_input_poll_hw();
         bool got_rec = false;
         while (kern_input_pop(&ev)) if (ev.btn == LBTN_REC && ev.pressed) got_rec = true;
         CHECK(got_rec, "REC: bank 0 bit 0x800 is REC until learned");
+        host_hal_set_mmio(0x0D151038UL, 0x20U);
         kern_input_host_banks(0, 0, 0);
         kern_input_poll_hw();
         kern_input_flush();
+
+        /* A busy take loop polls rarely: a tap that is down and up again between two
+         * polls is still one press and one release, in that order. */
+        kern_input_host_banks(0x800U, 0, 0);
+        kern_input_host_banks(0, 0, 0);
+        kern_input_host_banks(0x1U, 0, 0);
+        kern_input_host_banks(0, 0, 0);
+        kern_input_host_banks(0x100U, 0, 0);
+        kern_input_poll_hw();
+        {
+            int rec_dn = 0, rec_up = 0, left_dn = 0, left_up = 0, shut_dn = 0, shut_up = 0, order_ok = 1;
+            while (kern_input_pop(&ev)) {
+                if (ev.btn == LBTN_REC)  { if (ev.pressed) rec_dn++;  else { rec_up++;  if (!rec_dn) order_ok = 0; } }
+                if (ev.btn == LBTN_LEFT) { if (ev.pressed) left_dn++; else { left_up++; if (!left_dn) order_ok = 0; } }
+                if (ev.btn == LBTN_SHUTTER) { if (ev.pressed) shut_dn++; else shut_up++; }
+            }
+            CHECK(rec_dn == 1 && rec_up == 1 && left_dn == 1 && left_up == 1 && order_ok &&
+                  shut_dn == 1 && shut_up == 0,
+                  "Input: taps between two polls still reach the queue; a held half-press stays down");
+        }
+        kern_input_host_banks(0, 0, 0);
+        kern_input_poll_hw();
+        kern_input_flush();
+        kern_input_poll_hw();
+        CHECK(!kern_input_pop(&ev), "Input: a tap is reported once");
+
+        /* Under a full encode load the key task can deliver a tap as one packet with
+         * both its press and its release set: the held state never shows it. */
+        {
+            extern uint32_t kern_input_host_packet(const uint32_t held[3], const uint32_t press[3],
+                                                   const uint32_t rel[3]);
+            extern void kern_input_key_counts(uint32_t out[5]);
+            uint32_t k0[5], k1[5];
+            kern_input_key_counts(k0);
+            const uint32_t none[3] = { 0, 0, 0 }, rec[3] = { 0x800U, 0, 0 };
+            host_hal_advance_ms(20); kern_input_poll_hw();
+            host_hal_set_mmio(0x0D151038UL, 0U);           /* a short tap on the REC line */
+            host_hal_advance_ms(20); kern_input_poll_hw();
+            host_hal_set_mmio(0x0D151038UL, 0x20U);
+            host_hal_advance_ms(20); kern_input_poll_hw();
+            kern_input_host_packet(none, rec, rec);
+            kern_input_poll_hw();
+            int dn = 0, up = 0;
+            while (kern_input_pop(&ev)) if (ev.btn == LBTN_REC) { if (ev.pressed) dn++; else up++; }
+            kern_input_key_counts(k1);
+            CHECK(dn == 1 && up == 1 && k1[0] - k0[0] == 1U && k1[1] - k0[1] == 1U && k1[2] - k0[2] == 1U,
+                  "Input: a REC tap packed into one packet (press and release) still sends REC and is counted");
+        }
+
+        /* Menu text map: every label tagged, then given back exactly; boot heals nothing then. */
+        {
+            uint32_t tagged = kern_textmap_set(true);
+            uint32_t again = kern_textmap_set(true);       /* already tags: nothing to do */
+            bool on = kern_textmap_on();
+            uint32_t back = kern_textmap_set(false);
+            uint32_t back2 = kern_textmap_set(false);
+            CHECK(tagged > 1000U && again == 0U && on && back == tagged && back2 == 0U && !kern_textmap_on(),
+                  "Text map: tags every camera label once and gives every one back");
+            (void)kern_textmap_set(true);
+            kern_textmap_heal();                           /* a warm resume kept the tags */
+            CHECK(kern_textmap_set(false) == 0U, "Text map: boot gives back tags a warm resume kept");
+        }
+
+        /* REC from GPIO: learned from a ready-view press the hook sees, then read directly
+         * during a take that gets no key packets at all (SD takes, RAW369/370). */
+        {
+            extern int kern_input_rec_gpio(char *out, size_t cap);
+            extern void kern_input_rec_gpio_checks(uint32_t *seen, uint32_t *missed);
+            const uint64_t known_reg = 0x0D151038UL, rec_reg = 0x0D151018UL, noisy_reg = 0x0D151020UL;
+            char gp[96];
+            uint32_t seen = 0, missed = 0;
+            extern void kern_input_host_gpio_reset(void);
+            kern_input_host_gpio_reset();
+            kern_input_flush();
+            (void)kern_input_rec_gpio(gp, sizeof(gp));
+            CHECK(strcmp(gp, "0x0d151038:0x00000020:LOW:KNOWN") == 0,
+                  "Input: the known REC GPIO line is used from boot");
+
+            /* A late packet (LBLOG8): the line went down and back up before the hook saw REC. */
+            for (int i = 0; i < 50; ++i) { host_hal_advance_ms(25); kern_input_poll_hw(); }
+            host_hal_set_mmio(known_reg, 0U);
+            for (int i = 0; i < 4; ++i) { host_hal_advance_ms(25); kern_input_poll_hw(); }
+            host_hal_set_mmio(known_reg, 0x20U);
+            for (int i = 0; i < 4; ++i) { host_hal_advance_ms(25); kern_input_poll_hw(); }
+            kern_input_host_banks(0x800U, 0, 0);
+            kern_input_poll_hw();
+            kern_input_host_banks(0, 0, 0);
+            kern_input_poll_hw();
+            kern_input_rec_gpio_checks(&seen, &missed);
+            CHECK(seen == 1U && missed == 0U, "Input: a REC packet that arrives after the press still confirms the REC line");
+
+            /* Two presses with no change on the line: it is forgotten and learned again. */
+            for (int k = 0; k < 2; ++k) {
+                for (int i = 0; i < 8; ++i) { host_hal_advance_ms(25); kern_input_poll_hw(); }
+                kern_input_host_banks(0x800U, 0, 0);
+                kern_input_poll_hw();
+                kern_input_host_banks(0, 0, 0);
+                kern_input_poll_hw();
+            }
+            (void)kern_input_rec_gpio(gp, sizeof(gp));
+            CHECK(strncmp(gp, "NONE", 4) == 0, "Input: a REC line that misses two presses is learned again");
+            kern_input_flush();
+
+            for (int i = 0; i < 280; ++i) {            /* quiet: a dial line toggles on its own */
+                host_hal_set_mmio(noisy_reg, (i & 1) ? 0x8U : 0U);
+                host_hal_advance_ms(25);
+                kern_input_poll_hw();
+            }
+            host_hal_set_mmio(rec_reg, 0x400U);         /* REC down; the packet comes 75 ms later */
+            for (int i = 0; i < 3; ++i) { host_hal_advance_ms(25); kern_input_poll_hw(); }
+            kern_input_host_banks(0x800U, 0, 0);
+            kern_input_poll_hw();
+            (void)kern_input_rec_gpio(gp, sizeof(gp));
+            CHECK(strcmp(gp, "0x0d151018:0x00000400:HIGH") == 0,
+                  "Input: the REC GPIO bit is learned from one late ready-view press, the toggling line ignored");
+            host_hal_set_mmio(rec_reg, 0U);
+            kern_input_host_banks(0, 0, 0);
+            kern_input_poll_hw();
+            kern_input_flush();
+
+            kern_input_raw_exposure(LB_EXPO_DIALS);     /* a take: no packets from here on */
+            kern_input_poll_hw();
+            host_hal_set_mmio(rec_reg, 0x400U);
+            kern_input_poll_hw();
+            int dn = 0, up = 0;
+            while (kern_input_pop(&ev)) if (ev.btn == LBTN_REC) { if (ev.pressed) dn++; else up++; }
+            host_hal_set_mmio(rec_reg, 0U);
+            kern_input_poll_hw();
+            while (kern_input_pop(&ev)) if (ev.btn == LBTN_REC && !ev.pressed) up++;
+            CHECK(dn == 1 && up == 1, "Input: during a take REC is read from GPIO without any key packet");
+
+            /* A tap between two loop polls: a 1 ms sleep sampled it. */
+            host_hal_set_mmio(rec_reg, 0x400U);
+            kern_sleep_ms(1);
+            host_hal_set_mmio(rec_reg, 0U);
+            kern_input_poll_hw();
+            dn = up = 0;
+            while (kern_input_pop(&ev)) if (ev.btn == LBTN_REC) { if (ev.pressed) dn++; else up++; }
+            CHECK(dn == 1 && up == 1, "Input: a REC tap between two take polls is caught by the 1 ms GPIO sample");
+
+            /* LBLOG9: the stop press came from the line; its packet arrives after the take. */
+            host_hal_set_mmio(rec_reg, 0x400U);
+            kern_input_poll_hw();
+            host_hal_set_mmio(rec_reg, 0U);
+            kern_input_poll_hw();
+            kern_input_flush();
+            kern_input_raw_exposure(LB_EXPO_OFF);       /* the take ends */
+            host_hal_advance_ms(110);
+            kern_input_poll_hw();
+            kern_input_host_banks(0x800U, 0, 0);        /* the stop press's late packet */
+            kern_input_poll_hw();
+            host_hal_advance_ms(20);
+            kern_input_host_banks(0, 0, 0);
+            kern_input_poll_hw();
+            dn = 0;
+            while (kern_input_pop(&ev)) if (ev.btn == LBTN_REC && ev.pressed) dn++;
+            CHECK(dn == 0, "Input: the late packet of a stop press read from the line does not start another take");
+            host_hal_advance_ms(500);                   /* a real press afterwards still works */
+            kern_input_poll_hw();
+            host_hal_set_mmio(rec_reg, 0x400U);
+            host_hal_advance_ms(20);
+            kern_input_poll_hw();
+            kern_input_host_banks(0x800U, 0, 0);
+            kern_input_poll_hw();
+            host_hal_set_mmio(rec_reg, 0U);
+            kern_input_host_banks(0, 0, 0);
+            host_hal_advance_ms(20);
+            kern_input_poll_hw();
+            dn = 0;
+            while (kern_input_pop(&ev)) if (ev.btn == LBTN_REC && ev.pressed) dn++;
+            CHECK(dn == 1, "Input: a new REC press after that starts a take as usual");
+            kern_input_raw_exposure(LB_EXPO_DIALS);     /* back into a take for the next check */
+            kern_input_poll_hw();
+
+            kern_input_host_banks(0x800U, 0, 0);        /* a late packet still holds REC... */
+            kern_input_poll_hw();
+            kern_input_flush();
+            kern_input_raw_exposure(LB_EXPO_OFF);       /* ...when the take ends */
+            kern_input_poll_hw();
+            kern_input_host_banks(0, 0, 0);
+            kern_input_poll_hw();
+            dn = 0;
+            while (kern_input_pop(&ev)) if (ev.btn == LBTN_REC && ev.pressed) dn++;
+            CHECK(dn == 0, "Input: leaving a take never sends a REC press that would start another");
+            host_hal_set_mmio(noisy_reg, 0U);
+        }
 
         uint8_t lb = 9; uint32_t lm = 0;
         kern_input_host_banks(0, 0x00000100U, 0);          /* a dial already in a position */
@@ -3052,12 +3607,17 @@ int main(int argc, char **argv)
         (void)kern_patches_set_choice((uint32_t)pi, 0U);
         CHECK(kern_settings_load_sd() == 0 && kern_patches_get((uint32_t)pi)->cur_choice == 2U,
               "Patches exit-save: a choice changed in Camera Patches is in BULBCFG.TXT after Q");
-        CHECK(kern_launch_module(4) == 0, "Patches exit-save: reopened");
+        char hp[512];
+        dfs_to_host_path(LANTERN_CFG_SD_PATH, hp, sizeof(hp));
+        FILE *old = fopen(hp, "ab");
+        if (old) { fputs("\npatch.rec_6k_og_br=2\n", old); fclose(old); }
+        CHECK(old && kern_launch_module(4) == 0, "Patches exit-save: reopened with a longer old config");
         (void)kern_patches_set_choice((uint32_t)pi, 0U);
         tap_btn(LBTN_Q);
         (void)kern_patches_set_choice((uint32_t)pi, 2U);
-        CHECK(kern_settings_load_sd() == 0 && kern_patches_get((uint32_t)pi)->cur_choice == 0U,
-              "Patches exit-save: switching it back off is saved too");
+        CHECK(kern_module_status(4) != MOD_RUNNING && kern_settings_load_sd() == 0 &&
+              kern_patches_get((uint32_t)pi)->cur_choice == 0U,
+              "Patches exit-save: Q clears a stale enabled key on non-truncating DFS");
     }
 
     printf("\n--- Step 4D: Display Probe and the own-GR0 mapping ---\n");
@@ -3181,6 +3741,28 @@ int main(int argc, char **argv)
             CHECK(kern_os_is_visible() && kern_disp_plane_active() && count_nonblack_pixels(fb) > 2000 &&
                   !memcmp(first, dst, sizeof(dst)), "Stable display: AF-ON resumes with the complete Home frame");
         }
+        host_hal_set_mmio(S5II_DISP_REQ_MASKS_VA, 0x23U);
+        kern_step_once();
+        host_hal_set_mmio(S5II_DISP_REQ_MASKS_VA, 0x20U);
+        kern_step_once();
+        host_hal_advance_ms(2100);
+        kern_step_once();
+        host_hal_set_mmio(S5II_DISP_REQ_MASKS_VA, 0x23U);
+        kern_step_once();
+        CHECK(kern_os_is_visible() && kern_disp_plane_active(), "LCD: brief video blackout preserves the menu");
+        host_hal_set_mmio(S5II_DISP_REQ_MASKS_VA, 0x20U);
+        kern_step_once();
+        host_hal_advance_ms(3100);
+        kern_step_once();
+        CHECK(!kern_os_is_visible() && !kern_disp_plane_active() && !kern_input_get_suppress(),
+              "LCD: sustained video loss releases the menu and camera controls");
+        host_hal_set_mmio(S5II_DISP_REQ_MASKS_VA, 0x23U);
+        kern_input_host_banks(0, 0, 0x00400000U);
+        host_hal_advance_ms(600);
+        kern_input_host_banks(0, 0, 0);
+        kern_step_once();
+        CHECK(kern_os_is_visible() && kern_disp_plane_active(), "LCD: AF-ON returns after wake");
+        host_hal_set_mmio(S5II_DISP_REQ_MASKS_VA, 0x17U);
         CHECK(kern_launch_module(6) == 0, "Stable display: open Probe before passthrough");
         kern_os_set_visible(false);
         kern_os_set_visible(true);
@@ -3610,6 +4192,110 @@ int main(int argc, char **argv)
                 }
                 CHECK(kern_raw_record(&sen_sd, &take, NULL, NULL) == -22,
                       "1x1 SEN: rejects 2x2 binned sensor");
+
+                CHECK(kern_sensor_config_error(S5RV_TAP_SEN_3K, S5RV_REC_STREAM, S5RV_CODEC_HW12P,
+                                               S5RV_CROP_FULL, true) &&
+                      !kern_sensor_config_error(S5RV_TAP_SEN_3K, S5RV_REC_STREAM, S5RV_CODEC_S5R2_LL12,
+                                                S5RV_CROP_FULL, true) &&
+                      kern_sensor_config_error(S5RV_TAP_SEN_1X1, S5RV_REC_STREAM, S5RV_CODEC_HW12P,
+                                               S5RV_CROP_4K_239, false) &&
+                      !kern_sensor_config_error(S5RV_TAP_SEN_1X1, S5RV_REC_STREAM, S5RV_CODEC_HW12P,
+                                                S5RV_CROP_4K_239, true),
+                      "Sensor: standby checks Direct 4K scope destination and oversampling codec");
+                /* Issue 18. A 6K movie selection can still have a 3K live feed.
+                 * Track a standby to capture transition without ever arming DMA. */
+                uintptr_t binned = S5II_IMX410_MODES_BASE_VA + 12U*S5II_IMX410_MODE_STRIDE;
+                host_hal_set_mmio(S5II_IMX410_MODE_PTR_VA, (uint32_t)binned);
+                host_hal_set_mmio(binned + 0x3cU, 3032U << 16);
+                host_hal_set_mmio(binned + 0x40U, 2012U);
+                host_hal_set_mmio(binned + 0x24U, 0x20002U);
+                host_hal_set_mmio(0x1172C1FF8UL, 2976);
+                host_hal_set_mmio(0x1172C1FFCUL, 1984);
+                host_hal_set_mmio(0x1172B7D74UL, 23);
+                host_hal_set_mmio(0x1172B7DC4UL, 0xffffffffU);
+                host_hal_set_mmio(0x11EAB849CUL, 5000U << 16);
+                char msg[96], fpath[256];
+                full[0] = 0x5c;
+                CHECK(kern_raw_sen_dual(msg, sizeof(msg)) == -22 && strstr(msg, "M12 2x2") &&
+                      full[0] == 0x5c && lantern_mmio_read32(S5II_IMPRO_P2M0_BASE) == 2,
+                      "Sensor: mode 12 declines the dual tap without touching capture memory");
+                snprintf(fpath, sizeof(fpath), "%s/DATA/SENDUAL.TXT", sd_dir);
+                char *body = host_read_text(fpath);
+                CHECK(body && strstr(body, "SENSOR_MODE=12\nSENSOR_ACTIVE=3032x2012\nSENSOR_BIN=2x2") &&
+                      strstr(body, "ISP_CROP=2976x1984"), "Sensor: failed dual test includes live geometry");
+                free(body);
+                CHECK(kern_raw_record(&sen_sd, &take, NULL, NULL) == -22 &&
+                      !take.frames_recorded && strstr(take.detail, "Creative Video"),
+                      "Sensor: explicit guidance when binned instead of quietly recording 3K");
+                /* Selected 6K25 and a stock 50 Hz standby request can coexist.
+                 * The low half of 2590 is MP4. 258e is a different quality slot. */
+                host_hal_set_mmio(0x116091AD8UL, 6U << 16);
+                host_hal_set_mmio(0x11609258CUL, 0x138U << 16);
+                host_hal_set_mmio(0x116092590UL, (0x139U << 16) | 0x180U);
+                host_hal_set_mmio(0x11EAB4C30UL + 4*23, 7);
+                host_hal_set_mmio(0x11EAB4C30UL + 4*11, 1);
+                for (unsigned d = 1; d <= 7; d += 6) {
+                    uintptr_t entry = 0x11EADA6B0UL + 16*d;
+                    host_hal_set_mmio(entry, d);
+                    host_hal_set_mmio(entry+8, (uint32_t)(d == 1 ? sensor : binned));
+                    host_hal_set_mmio(entry+12, 1);
+                }
+                CHECK(kern_raw_sen_dual(msg, sizeof(msg)) == -22 && strstr(msg, "Trace Live Sensor") &&
+                      full[0] == 0x5c && lantern_mmio_read32(S5II_IMPRO_P2M0_BASE) == 2,
+                      "Sensor: 6K MOV selection and binned standby suggest a trace, never a forced tap");
+                body = host_read_text(fpath);
+                CHECK(body && strstr(body, "MOVIE_FMT=6\nMOV_QID=0x0139") &&
+                      strstr(body, "DRIVE_A_HZ100=5000\nDISPATCH_A=7\nREQUEST_MODE_A=12") &&
+                      strstr(body, "DISPATCH_B=-1\nREQUEST_MODE_B=-1") &&
+                      strstr(body, "DISPATCH1_MODE=1\nDISPATCH7_MODE=12"),
+                      "Sensor: dual report separates live mode, MOV slot, stock drive and invalid requests");
+                free(body);
+                bool tracing_ok = !kern_sensor_trace_toggle(msg, sizeof(msg));
+                uint32_t opens_before = host_hal_file_open_count();
+                snprintf(fpath, sizeof(fpath), "%s/DATA/SENTRACE.TXT", sd_dir);
+                body = host_read_text(fpath);
+                CHECK(body && strstr(body, "STATUS=ARMED") && strstr(body, "3032x2012"),
+                      "Sensor: initial geometry saved before stock recording");
+                free(body);
+                host_hal_advance_ms(120);
+                kern_sensor_trace_tick();
+                host_hal_set_mmio(S5II_IMX410_MODE_PTR_VA, (uint32_t)sensor);
+                host_hal_set_mmio(sensor + 0x24U, 0x10001U);
+                host_hal_set_mmio(0x1172B7D74UL, 11);
+                host_hal_set_mmio(0x11EAB8484UL, 2500U << 16);
+                host_hal_advance_ms(120);
+                kern_sensor_trace_tick();
+                CHECK(!kern_sensor_open_gate(kern_sensor_live()), "Sensor: reject a stale 3K ISP crop during transition");
+                host_hal_set_mmio(0x1172C1FF8UL, width);
+                host_hal_set_mmio(0x1172C1FFCUL, height);
+                host_hal_advance_ms(120);
+                kern_sensor_trace_tick();
+                CHECK(tracing_ok && kern_sensor_open_gate(kern_sensor_live()) &&
+                      host_hal_file_open_count() == opens_before && !kern_sensor_trace_toggle(msg, sizeof(msg)) &&
+                      strstr(msg, "6K live now"),
+                      "Sensor: no trace file access between arm and save, detects full 6K");
+                snprintf(fpath, sizeof(fpath), "%s/DATA/SENTRACE.TXT", sd_dir);
+                body = host_read_text(fpath);
+                CHECK(body && strstr(body, "STATUS=SAVED") && strstr(body, "CHANGES=3") && strstr(body, "23 5000 4294967295 0 0") &&
+                      strstr(body, "5952x3968 11 2500 4294967295 0 1") &&
+                      strstr(body, "0 6 0x0139 0 7 12 -1 -1 1 12") &&
+                      strstr(body, "1 6 0x0139 0 1 1 -1 -1 1 12"),
+                      "Sensor: trace deduplicates samples and bounds-checks drive table indices");
+                free(body);
+
+                char route_report[512];
+                host_hal_set_mmio(0x11EADA6C8UL, (uint32_t)binned);
+                kern_sensor_report(route_report, sizeof(route_report));
+                CHECK(strstr(route_report, "DISPATCH_A=1\nREQUEST_MODE_A=12") &&
+                      strstr(route_report, "DISPATCH1_MODE=12"),
+                      "Sensor: distinguish a remapped 6K dispatch from native drive 23");
+                host_hal_set_mmio(0x11EADA6C8UL, (uint32_t)sensor + 1U);
+                kern_sensor_report(route_report, sizeof(route_report));
+                CHECK(strstr(route_report, "DISPATCH1_MODE=-1"), "Sensor: reject misaligned dispatch pointers");
+                host_hal_set_mmio(0x11EADA6C8UL, (uint32_t)sensor);
+                host_hal_set_mmio(0x116091AD8UL, 0);
+                host_hal_set_mmio(0x116092590UL, 0);
+                host_hal_set_mmio(0x11609258CUL, 0);
 
                 /* Accept 1x1 sensor: 1080p 1:1 sensor center crop works on SD! */
                 host_hal_set_mmio(sensor + 0x24U, 0x10001U);
@@ -4402,7 +5088,76 @@ int main(int argc, char **argv)
                                       "Fast-RAW SSD: bit-exact pixels across seam + S5AU audio + S5EN footer verified!");
                             }
                         }
-                        if (fatt == 0) lb_ssd_host_detach();
+                        if (fatt == 0) {
+                            /* Monitors during a take read the recorder's own bank, both halves of the
+                             * dual 6K tap, before the bank goes back to the sensor. */
+                            kern_raw_monitor_reset();
+                            kern_raw_monitor_toggle(LB_WAVE | LB_FALSE);
+                            lantern_raw_rec_cfg_t cf;
+                            memset(&cf, 0, sizeof(cf));
+                            cf.codec_id   = (uint8_t)S5RV_CODEC_LOG8_RAW;
+                            cf.crop_id    = (uint8_t)S5RV_CROP_239;
+                            cf.rec_mode   = S5RV_REC_STREAM;
+                            cf.tap_source = S5RV_TAP_SEN_1X1;
+                            cf.usb_ssd    = 1U;
+                            cf.max_frames = 2U;
+                            lantern_raw_rec_result_t rf;
+                            uint32_t ticks = 0U;
+                            cf.max_frames = 8U;
+                            g_host_scope_steps = 0U;
+                            int rcm = kern_raw_record(&cf, &rf, host_rec_tick, &ticks);
+                            const lb_scope_t *sc = kern_raw_monitor_samples();
+                            unsigned lit[2] = {0, 0};
+                            for (unsigned y = 0; y < LB_SCOPE_H; ++y)
+                                for (unsigned x = 0; x < LB_SCOPE_W; ++x)
+                                    lit[x >= LB_SCOPE_W / 2U] += sc->under[y][x] != 0U && sc->under[y][x] != 255U;
+                            /* The synthetic ramp is continuous at the seam. A real scene
+                             * may have an edge there, so compare every cell against its
+                             * green sample in the original unsplit 5952x3968 replay. */
+                            unsigned mismatch = 0;
+                            if (packed) {
+                                unsigned ofs = lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x0c);
+                                unsigned black = ((ofs ? ofs : 0x200U) & 0x7fffU) >> 4;
+                                for (unsigned y = 0; y < LB_SCOPE_H; ++y) {
+                                    /* The 5952x2496 crop starts at row 736. Each cell is 62x52. */
+                                    unsigned row = 736U + y * 52U + 26U;
+                                    for (unsigned x = 0; x < LB_SCOPE_W; ++x) {
+                                        unsigned v = host_sensor_sample(packed, x * 62U + 31U, row);
+                                        mismatch += sc->under[y][x] != kern_raw_host_scope_code(v, black);
+                                    }
+                                }
+                            }
+                            /* The halves meet near column 48. A wrong offset there would jump. */
+                            unsigned diff[LB_SCOPE_W] = {0}, worst = 0, seam = 0;
+                            for (unsigned x = 1; x < LB_SCOPE_W; ++x) {
+                                for (unsigned y = 0; y < LB_SCOPE_H; ++y) {
+                                    int d = (int)sc->under[y][x] - (int)sc->under[y][x - 1U];
+                                    diff[x] += (unsigned)(d < 0 ? -d : d);
+                                }
+                                if (x >= 44U && x <= 52U && diff[x] > seam) seam = diff[x];
+                                else if ((x < 44U || x > 52U) && diff[x] > worst) worst = diff[x];
+                            }
+                            printf("  INFO: take monitor valid=%d preview=%d lit=%u/%u ticks=%u seam=%u other=%u\n",
+                                   sc->valid, sc->preview, lit[0], lit[1], (unsigned)ticks, seam, worst);
+                            printf("  INFO: scope replay mismatches=%u\n", mismatch);
+                            char mtxt[512];
+                            snprintf(mtxt, sizeof(mtxt), "%s/%s", sd_dir, rf.txt_path + 1);
+                            for (char *q = mtxt; *q; ++q) if (*q == '\\') *q = '/';
+                            char *mbody = host_read_text(mtxt);
+                            printf("  INFO: scope steps=%u\n", (unsigned)g_host_scope_steps);
+                            CHECK(mbody && strstr(mbody, "\nMONITORS=WAVE+FALSE\n") && g_host_scope_steps > 0U &&
+                                  strstr(mbody, "\nSCOPE_SAMPLES=") && strstr(mbody, "\nSCOPE_FORCED=") &&
+                                  strstr(mbody, "\nSTOP_KEY=NONE\n") && strstr(mbody, "\nKEY_PACKETS=") &&
+                                  strstr(mbody, "\nREC_TAPS_IN_ONE_PACKET="),
+                                  "Fast-RAW SSD: scopes get their own steps between HUD redraws; the report names the stop key and key packets");
+                            free(mbody);
+                            CHECK(rcm == 0 && rf.frames_recorded == 8U && ticks > 0U && sc->valid && !sc->preview &&
+                                  lit[0] > LB_SCOPE_W * LB_SCOPE_H / 4U && lit[1] > LB_SCOPE_W * LB_SCOPE_H / 4U &&
+                                  (packed ? mismatch == 0 : seam <= worst),
+                                  "Fast-RAW SSD: monitors sample both halves of the dual 6K tap during a take");
+                            kern_raw_monitor_reset();
+                            lb_ssd_host_detach();
+                        }
                     }
                 }
                 kern_raw_host_packed_frame(NULL);
@@ -4444,6 +5199,112 @@ int main(int argc, char **argv)
     kern_input_host_banks(0x2040, 0, 0);
     kern_input_host_banks(0, 0, 0);
     CHECK(!kern_input_take_toggle(), "Toggle: chord repeat and release do not retrigger");
+    {
+        /* RAW HUD exposure keys: bank 0 ISO 0x800000, half 0x100, full 0x200;
+         * bank 1 front/rear dials 0xf. */
+        const uint32_t ISO = 0x00800000U, HALF = 0x100U, FULL = 0x200U;
+        uint8_t rb; uint32_t rm;
+        kern_input_get_rec_button(&rb, &rm);
+        uint32_t k0, k1, t = 1000U;
+        kern_input_raw_exposure(LB_EXPO_OFF);
+        kern_input_host_exposure_mask(t, ISO, &k0, &k1);
+        bool off_ok = !(k0 & ISO) && k1 == 0xffffffffU;
+        kern_input_host_exposure_mask(t, 0, &k0, &k1);
+        kern_input_raw_exposure(LB_EXPO_DIALS);
+        kern_input_host_exposure_mask(t, ISO | HALF, &k0, &k1);
+        bool dials_ok = !(k0 & (ISO | HALF | FULL)) && k1 == 0xffffffffU && !kern_input_iso_confirm_ms();
+        kern_input_host_exposure_mask(t, 0, &k0, &k1);
+        CHECK(off_ok && dials_ok, "Exposure: menus keep the old masks; a take passes dials but not ISO or shutter");
+        const uint32_t CTRL = 0x0C000000U;   /* control dial around the four-way pad */
+        /* On the host clock, which the on-screen ISO hint reads. */
+        #define XM(dt, keys) do { host_hal_advance_ms(dt); kern_input_host_exposure_mask(kern_time_ms(), (keys), &k0, &k1); } while (0)
+        XM(1U, CTRL);
+        bool ctrl_take = !(k0 & CTRL);
+        XM(1U, 0);
+        kern_input_raw_exposure(LB_EXPO_ISO);
+        XM(1U, HALF | FULL);
+        bool idle_half = (k0 & HALF) && !(k0 & FULL) && !kern_input_iso_confirm_ms();
+        XM(1U, 0);
+        XM(1U, ISO);
+        bool iso_ok = (k0 & ISO) && k1 == 0xffffffffU && kern_input_iso_confirm_ms() != 0U;
+        XM(10U, 0);
+        bool release_ok = (k0 & ISO) != 0U; /* the camera sees the release */
+        XM(10U, CTRL);
+        bool ctrl_ok = (k0 & CTRL) == CTRL;
+        XM(10U, 0);
+        XM(3000U, HALF | FULL);
+        bool confirm_ok = (k0 & HALF) && !(k0 & FULL) && !kern_input_iso_confirm_ms();
+        XM(100U, 0);
+        CHECK(ctrl_take && idle_half && iso_ok && release_ok && ctrl_ok && confirm_ok,
+              "Exposure: the ready view passes ISO, half-press and the control dial; a take passes none; full shutter never");
+        XM(900U, ISO);
+        XM(10U, 0);
+        bool hint_on = kern_input_iso_confirm_ms() != 0U;
+        XM(5001U, HALF);
+        bool expired = hint_on && (k0 & HALF);
+        XM(1U, 0);
+        bool gone = !kern_input_iso_confirm_ms();
+        kern_input_iso_hint_touch();
+        bool touched = kern_input_iso_confirm_ms() != 0U;
+        XM(80U, ISO);
+        kern_input_raw_exposure(LB_EXPO_OFF);
+        kern_input_iso_hint_touch();
+        bool touch_off = !kern_input_iso_confirm_ms();
+        XM(10U, ISO);
+        bool held = (k0 & ISO) != 0U;
+        XM(10U, 0);
+        XM(10U, ISO);
+        bool released = !(k0 & ISO);
+        XM(10U, 0);
+        #undef XM
+        CHECK(expired && gone && touched && touch_off && held && released,
+              "Exposure: the ISO hint ends after 5 s or a half-press and returns when the camera ISO moves; a held ISO key is released");
+        bool rec_ok = kern_input_set_rec_button(0, ISO) == 0;
+        kern_input_raw_exposure(LB_EXPO_ISO);
+        kern_input_host_exposure_mask(t + 9200U, ISO, &k0, &k1);
+        rec_ok = rec_ok && !(k0 & ISO) && !kern_input_iso_confirm_ms();
+        kern_input_host_exposure_mask(t + 9210U, 0, &k0, &k1);
+        rec_ok = rec_ok && kern_input_set_rec_button(1, 0x2U) == 0;
+        kern_input_host_exposure_mask(t + 9220U, 0, &k0, &k1);
+        rec_ok = rec_ok && k1 == ~0x2U;
+        kern_input_raw_exposure(LB_EXPO_OFF);
+        (void)kern_input_set_rec_button(rb, rm);
+        CHECK(rec_ok, "Exposure: a learned REC button never passes as ISO or a dial");
+        uint32_t before[LB_EXPO_COUNTS], after[LB_EXPO_COUNTS], seen = 0;
+        kern_input_exposure_counts(before, NULL);
+        kern_input_raw_exposure(LB_EXPO_ISO);
+        kern_input_host_exposure_press(ISO | HALF, 0x1U | 0x8U | 0x400U, ISO);
+        kern_input_raw_exposure(LB_EXPO_OFF);
+        kern_input_host_exposure_press(ISO, 0x2U, ISO);
+        kern_input_exposure_counts(after, &seen);
+        CHECK(after[0] == before[0] + 1U && after[1] == before[1] && after[2] == before[2] + 1U &&
+              after[3] == before[3] && after[5] == before[5] + 1U && (seen & 0x409U) == 0x409U,
+              "Exposure: counts the ISO and dial presses passed to the camera, only while the RAW HUD passes them");
+    }
+    {
+        bool ok = true;
+        static const uint32_t ss[] = { 5, 10, 250, 480, 500, 1000, 80000 };
+        static const int tv[] = { -256, 0, 1189, 1430, 1445, 1701, 3319 };
+        for (unsigned i = 0; i < 7; ++i)
+            ok &= kern_inst_host_log2_q8(ss[i]) - kern_inst_host_log2_q8(10U) == tv[i];
+        CHECK(ok, "Exposure: integer Tv from 1/s x 10 matches the camera's APEX x 256 (1445 at 1/50, 1701 at 1/100)");
+    }
+    {
+        const unsigned black = 512U;
+        unsigned span = S5RV_CLIP_12B - black;
+        uint8_t clip = kern_raw_host_scope_code(S5RV_CLIP_12B, black);
+        uint8_t blk = kern_raw_host_scope_code(black, black);
+        uint8_t top = kern_raw_host_scope_code(S5RV_CLIP_12B - 1U, black);
+        uint8_t half = kern_raw_host_scope_code(black + span / 2U, black);
+        uint8_t grey = kern_raw_host_scope_code(black + span / 32U, black);
+        uint8_t deep = kern_raw_host_scope_code(black + 1U, black);
+        bool mono = true;
+        for (unsigned v = black + 1U; v < S5RV_CLIP_12B - 1U; ++v)
+            mono &= kern_raw_host_scope_code(v, black) >= kern_raw_host_scope_code(v + 1U, black);
+        CHECK(clip == 0U && blk == 255U && top == 1U && half >= 16U && half <= 18U &&
+              grey >= 80U && grey <= 82U && deep > 180U && mono,
+              "Monitor: green samples map to sixteenths of a stop under clip, monotonic from black to clip");
+    }
     kern_input_shutdown(false);
     kern_input_init(boot_p0 | LANTERN_PARAM_NO_NATIVE_KEY);
     kern_os_set_visible(false);

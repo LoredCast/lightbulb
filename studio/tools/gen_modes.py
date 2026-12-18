@@ -29,7 +29,7 @@ TESTED = {"6k_xpan240_48p", "6k_xpan83_48p", "3k_og_60p", "3k_og_48p", "ff_12bit
 NAMES = {
     "full_height_48p": "Full height 4:3",
     "6k_xpan_60p": "6K XPan, 50/60p",
-    "3k_og_60p": "3K Open Gate, 50/60p",
+    "3k_og_60p": "3K OG 50/60p (shutdown risk)",
     "3k_og_48p": "3K Open Gate, 48p",
     "ff_12bit_48p": "Full-frame 4K, 48p (12-bit sensor)",
     "2k_og_120p": "2K Open Gate, 100/120p",
@@ -49,8 +49,8 @@ NAMES = {
 NOTES = {
     "full_height_48p": "Tested at 48p: full sensor height 4:3. An 8-pixel strip in the middle is still there (x=1280 to 1287): it repeats the picture 32 pixels to its right, and the right half sits 8 pixels too far right.",
     "6k_xpan_60p": "The picture is 12% too tall: the camera squeezes a 2.70:1 sensor area into the 2.40:1 file. The 2.40:1 crop and full width 8:3 modes fix that. At 59.94p it recorded a few seconds, then the camera asked to be switched off and on. Probably too many pixels per second: 6064x2360 at 59.94p is about 17% more than stock 6K 30p. 50p stays below that; not tested yet.",
-    "3k_og_60p": "Tested at 59.94p: clean full-sensor 3:2. Live view looks stretched; the recording is not.",
-    "3k_og_48p": "Tested at 48p: clean full-sensor 3:2. Live view looks stretched; the recording is not.",
+    "3k_og_60p": "A camera shutdown was reported with this patch. A short 59.94p clip decoded cleanly. Avoid 50p pending verification. Use 3K Open Gate 48p where possible.",
+    "3k_og_48p": "Full-sensor 3:2 at 48p. The stock description and live view can still say APS-C. Live view can look stretched.",
     "ff_12bit_48p": "Tested at 48p (H.265 4:2:0).",
     "2k_og_120p": "Tested at 119.88p. Live view looks stretched; the recording is not. 100p now has sensor timing, not tested yet.",
     "sensor_xpan_48p": "Only the sensor readout changes, for comparing.",

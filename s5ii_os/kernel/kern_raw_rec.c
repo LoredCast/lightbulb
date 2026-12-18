@@ -26,6 +26,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "lantern_internal.h"
+#include "lb_raw_monitor.h"
 #include "lantern_raw.h"
 #include "s5raw2_codec.h"
 #include "s5rv_cadence.h"
@@ -90,7 +91,7 @@ void kern_raw_rec_init(void *frame_pool, size_t frame_pool_bytes,
  * no DFS, OSAL or display calls. If they cannot be created, encoding stays on one core. */
 #define ENC_WORKERS      2U
 #define ENC_BANDS_MAX    (ENC_WORKERS + 1U)
-#define ENC_SLICES_MAX   64U   /* up to 64 * 64 = 4096 rows */
+#define ENC_SLICES_MAX  128U   /* 16-row jobs for oversampled 3K */
 
 typedef struct {
     const uint8_t *raw, *right;
@@ -121,6 +122,10 @@ typedef struct {
     uint16_t    *unpack;       /* one private 64-row tile per worker for packed / SEN-direct S5R2 */
     uint8_t     *out_base;
     size_t       slice_len[ENC_SLICES_MAX];
+    /* Second pass over completed slices, into the unpublished writer ring. */
+    uint8_t     *stage_base;
+    size_t       stage_size;
+    size_t       stage_off[ENC_SLICES_MAX];
     volatile uint32_t next_slice;
     /* Legacy 3-band static split (LOG6/7/8/9/LOSSLESS12) */
     uint32_t     nbands;
@@ -660,6 +665,30 @@ static inline __attribute__((always_inline)) void down2x_aligned(
     }
 }
 
+/* Four packed pairs occupy 24 bytes. A crop of six sensor pixels starts
+ * nine bytes into the left row and three into the right. A six-byte step
+ * never fixes odd alignment. Reconstruct three words using aligned loads,
+ * leaving the first and last pairs to the bounded scalar path. */
+static inline __attribute__((always_inline)) void down2x_shifted(
+        const uint8_t *pa, const uint8_t *pb, uint32_t *d, unsigned groups,
+        unsigned shift, int pdaf, const uint16_t *lut, int mode)
+{
+    const sen_word_t *a = (const sen_word_t *)(pa - shift/8U);
+    const sen_word_t *b = (const sen_word_t *)(pb - shift/8U);
+    for (; groups; --groups, a += 3, b += 3, d += 4) {
+        uint64_t a0 = (a[0] >> shift) | (a[1] << (64U-shift));
+        uint64_t a1 = (a[1] >> shift) | (a[2] << (64U-shift));
+        uint64_t a2 = (a[2] >> shift) | (a[3] << (64U-shift));
+        uint64_t b0 = (b[0] >> shift) | (b[1] << (64U-shift));
+        uint64_t b1 = (b[1] >> shift) | (b[2] << (64U-shift));
+        uint64_t b2 = (b[2] >> shift) | (b[3] << (64U-shift));
+        d[0] = mean_bayer_pair(a0, b0, pdaf, lut, mode);
+        d[1] = mean_bayer_pair((a0>>48)|(a1<<16), (b0>>48)|(b1<<16), pdaf, lut, mode);
+        d[2] = mean_bayer_pair((a1>>32)|(a2<<32), (b1>>32)|(b2<<32), pdaf, lut, mode);
+        d[3] = mean_bayer_pair(a2>>16, b2>>16, pdaf, lut, mode);
+    }
+}
+
 static inline void down2x_span(const uint8_t *restrict pa, const uint8_t *restrict pb,
                                uint16_t *restrict dst, uint32_t out_pairs, int pdaf_mode,
                                const uint16_t *lut, int out_mode)
@@ -692,6 +721,45 @@ static inline void down2x_span(const uint8_t *restrict pa, const uint8_t *restri
         dst += q2 * 4U;
         out_pairs &= 1U;
     }
+    /* Both sensor rows have the same 64-byte-aligned stride. Peel two
+     * pairs to keep even the rounded-down load inside the source span.
+     * Reserve two at the end for the final lookahead word. */
+    if (out_pairs >= 8U && ((uintptr_t)pa & 1U) && !((uintptr_t)dst & 3U) &&
+        !(((uintptr_t)pa ^ (uintptr_t)pb) & 7U)) {
+        for (unsigned k = 0; k < 2; ++k) {
+            uint64_t a = 0, b = 0;
+            for (unsigned i = 0; i < 6; ++i) {
+                a |= (uint64_t)*pa++ << (8*i);
+                b |= (uint64_t)*pb++ << (8*i);
+            }
+            uint32_t pair = mean_bayer_pair(a,b,pdaf_mode,lut,out_mode);
+            *dst++ = (uint16_t)pair;
+            *dst++ = (uint16_t)(pair >> 16);
+        }
+        out_pairs -= 2U;
+        unsigned groups = (out_pairs - 2U) / 4U;
+        /* Constant shifts let the AArch64 compiler use EXTR. */
+        /* Most rows have no masked pixels. Specialize those two hot
+         * cases so quantization and PDAF decisions stay out of the loop. */
+#define REDUCE_SHIFT(n) case n: { \
+            uint32_t *d = (uint32_t *)dst; \
+            if (!pdaf_mode && out_mode == 1) down2x_shifted(pa,pb,d,groups,8U*n,0,NULL,1); \
+            else if (!pdaf_mode && out_mode == 2) down2x_shifted(pa,pb,d,groups,8U*n,0,lut,2); \
+            else down2x_shifted(pa,pb,d,groups,8U*n,pdaf_mode,lut,out_mode); \
+            break; \
+        }
+        switch ((uintptr_t)pa & 7U) {
+            REDUCE_SHIFT(1)
+            REDUCE_SHIFT(3)
+            REDUCE_SHIFT(5)
+            REDUCE_SHIFT(7)
+        }
+#undef REDUCE_SHIFT
+        pa += groups * 24U;
+        pb += groups * 24U;
+        dst += groups * 8U;
+        out_pairs -= groups * 4U;
+    }
     /* The seam can leave a single unaligned pair. Only read its six bytes. */
     for (; out_pairs; --out_pairs, pa+=6, pb+=6, dst+=2) {
         uint64_t a=0, b=0;
@@ -704,6 +772,14 @@ static inline void down2x_span(const uint8_t *restrict pa, const uint8_t *restri
         dst[1]=(uint16_t)(pair>>16);
     }
 }
+
+#ifdef LANTERN_HOST_TEST
+void kern_raw_host_reduce(const uint8_t *a, const uint8_t *b, uint16_t *dst, unsigned pairs,
+                          int pdaf, const uint16_t *lut, int mode)
+{
+    down2x_span(a, b, dst, pairs, pdaf, lut, mode);
+}
+#endif
 
 /* Fused 3-core 6K->3K oversampled 2x2 Bayer downscale directly from SEN 0/1 & SEN 2/3,
  * preserving exact RGGB phase and eliminating IMX410 PDAF Blue rows on the fly! */
@@ -804,9 +880,29 @@ static unsigned sen_tile_rows(void)
     return s5r2_encode_pred() == S5R2_PRED_LEFT ? 2U : S5R2_SLICE_ROWS;
 }
 
+static void enc_copy_slices(enc_job_t *j)
+{
+    for (;;) {
+        uint32_t i = __atomic_fetch_add(&j->next_slice, 1U, __ATOMIC_RELAXED);
+        if (i >= j->nslices) return;
+        const uint8_t *src = j->out_base + (size_t)i * j->slice_cap;
+        size_t off = j->stage_off[i], len = j->slice_len[i];
+        size_t first = j->stage_size - off;
+        if (first > len) first = len;
+#ifndef LANTERN_HOST_TEST
+        lb_fast_copy_nt_a64(j->stage_base + off, src, first);
+        if (first < len) lb_fast_copy_nt_a64(j->stage_base, src + first, len - first);
+#else
+        memcpy(j->stage_base + off, src, first);
+        if (first < len) memcpy(j->stage_base, src + first, len - first);
+#endif
+    }
+}
+
 static void enc_run_band(uint32_t b)
 {
     enc_job_t *j = &g_enc_job;
+    if (j->stage_base) { enc_copy_slices(j); return; }
 #ifndef LANTERN_HOST_TEST
     uint64_t mpidr = 0ULL;
     __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
@@ -1129,6 +1225,51 @@ static void merge_stats(s5rv_exposure_stats_t *dst, const s5rv_exposure_stats_t 
         ? (uint16_t)(((uint64_t)dst->clipped_count * 1000ULL) / dst->sample_count) : 0U;
 }
 
+/* Publish immutable work, then join all workers before reusing a buffer. */
+static bool enc_dispatch(uint32_t nb)
+{
+    if (nb == 1U) {
+        enc_run_band(0U);
+        return true;
+    }
+#ifndef LANTERN_HOST_TEST
+    uint32_t seq = __atomic_load_n(&g_enc_seq, __ATOMIC_ACQUIRE) + 1U;
+    __atomic_store_n(&g_enc_seq, seq, __ATOMIC_RELEASE);
+    __asm__ volatile("dsb ish" ::: "memory");
+    enc_tid_fn wup = (enc_tid_fn)ENC_TK_WUP_TSK_VA;
+    for (uint32_t w = 0; w < g_enc_workers; w++) (void)wup(g_enc_tid[w]);
+    enc_run_band(0U);
+    uint64_t t0 = lantern_cntvct();
+    enc_slp_tsk_fn slp = (enc_slp_tsk_fn)S5II_TK_SLP_TSK_VA;
+    for (;;) {
+        bool all = true;
+        for (uint32_t w = 0; w < g_enc_workers; w++)
+            all &= __atomic_load_n(&g_enc_done[w], __ATOMIC_ACQUIRE) == seq;
+        if (all) break;
+        uint64_t wait_ticks = lantern_cntvct() - t0;
+        if (wait_ticks > 3000ULL * S5II_TICKS_PER_MS) {
+            /* A worker never ran: it may still write into this buffer, so stop the take. */
+            lantern_log_printf("RAWENC: worker did not finish a frame in 3 s, stopping\n");
+            g_enc_broken = true;
+            return false;
+        }
+        kern_raw_keepalive_tick();
+        if (wait_ticks < 12ULL * S5II_TICKS_PER_MS) {
+            /* Zero-tick-latency spin for the final slice (< 1 ms with work-stealing!) */
+            __asm__ volatile("yield" ::: "memory");
+        } else {
+            (void)slp(1);
+        }
+    }
+    enc_tid_fn can = (enc_tid_fn)ENC_TK_CAN_WUP_VA;
+    (void)can(0);  /* drop wakeups that arrived while this task was busy */
+#else
+    for (uint32_t b = 0; b < nb; b++) enc_run_band(b);
+#endif
+
+    return true;
+}
+
 /* Encodes one frame, on all cores when the codec allows it.
  * - do_ivac: invalidate each slice/band's DMA lines in parallel on the encoding cores.
  * - pack_output: if false (STREAM w/o payload CRC), leave slices/bands in place for zero-memmove scatter append! */
@@ -1165,9 +1306,9 @@ static size_t enc_frame_ex(s5rv_codec_t codec, uint32_t flags, const uint16_t *s
     }
 
     bool use_slices = s5r2_codec_is_s5r2(codec);
-    /* 32-row slices give 62 slices for 1984 rows (21/21/20 across 3 cores),
-     * cutting tail imbalance from 6.5% (~3.2 ms) down to 1.6% (~0.8 ms). */
-    uint32_t srows = (sen_src && sen_src->down2x && height <= 2048U) ? 32U : S5R2_SLICE_ROWS;
+    /* Smaller jobs bound the final wait for a busy core. Keep the 64-row
+     * scratch bound and fall back when the last partial tile won't fit. */
+    uint32_t srows = (sen_src && sen_src->down2x && height <= 2048U) ? 16U : S5R2_SLICE_ROWS;
     uint32_t nslices = (height + srows - 1U) / srows;
     size_t slice_cap = (size_t)srows * rb;
     if (use_slices && (nslices == 0U || nslices > ENC_SLICES_MAX || (size_t)nslices * slice_cap > out_cap)) {
@@ -1217,40 +1358,7 @@ static size_t enc_frame_ex(s5rv_codec_t codec, uint32_t flags, const uint16_t *s
         }
     }
 
-#ifndef LANTERN_HOST_TEST
-    uint32_t seq = __atomic_load_n(&g_enc_seq, __ATOMIC_ACQUIRE) + 1U;
-    __atomic_store_n(&g_enc_seq, seq, __ATOMIC_RELEASE);
-    __asm__ volatile("dsb ish" ::: "memory");
-    enc_tid_fn wup = (enc_tid_fn)ENC_TK_WUP_TSK_VA;
-    for (uint32_t w = 0; w < g_enc_workers; w++) (void)wup(g_enc_tid[w]);
-    enc_run_band(0U);
-    uint64_t t0 = lantern_cntvct();
-    enc_slp_tsk_fn slp = (enc_slp_tsk_fn)S5II_TK_SLP_TSK_VA;
-    for (;;) {
-        bool all = true;
-        for (uint32_t w = 0; w < g_enc_workers; w++)
-            all &= __atomic_load_n(&g_enc_done[w], __ATOMIC_ACQUIRE) == seq;
-        if (all) break;
-        uint64_t wait_ticks = lantern_cntvct() - t0;
-        if (wait_ticks > 3000ULL * S5II_TICKS_PER_MS) {
-            /* A worker never ran: it may still write into this buffer, so stop the take. */
-            lantern_log_printf("RAWENC: worker did not finish a frame in 3 s, stopping\n");
-            g_enc_broken = true;
-            return 0;
-        }
-        kern_raw_keepalive_tick();
-        if (wait_ticks < 12ULL * S5II_TICKS_PER_MS) {
-            /* Zero-tick-latency spin for the final slice (< 1 ms with work-stealing!) */
-            __asm__ volatile("yield" ::: "memory");
-        } else {
-            (void)slp(1);
-        }
-    }
-    enc_tid_fn can = (enc_tid_fn)ENC_TK_CAN_WUP_VA;
-    (void)can(0);  /* drop wakeups that arrived while this task was busy */
-#else
-    for (uint32_t b = 0; b < nb; b++) enc_run_band(b);
-#endif
+    if (!enc_dispatch(nb)) return 0;
 
     size_t pos = 0;
     if (use_slices) {
@@ -1326,47 +1434,9 @@ static bool enc_fast_raw_sen_chunk(s5rv_codec_t codec, const enc_sen_src_t *sen,
         j->len[b] = 0U;
     }
 
-    if (nb == 1U) {
-        enc_run_band(0U);
-        j->fast_raw_mode = false;
-        return true;
-    }
-
-#ifndef LANTERN_HOST_TEST
-    uint32_t seq = __atomic_load_n(&g_enc_seq, __ATOMIC_ACQUIRE) + 1U;
-    __atomic_store_n(&g_enc_seq, seq, __ATOMIC_RELEASE);
-    __asm__ volatile("dsb ish" ::: "memory");
-    enc_tid_fn wup = (enc_tid_fn)ENC_TK_WUP_TSK_VA;
-    for (uint32_t w = 0; w < g_enc_workers; w++) (void)wup(g_enc_tid[w]);
-    enc_run_band(0U);
-    uint64_t t0 = lantern_cntvct();
-    enc_slp_tsk_fn slp = (enc_slp_tsk_fn)S5II_TK_SLP_TSK_VA;
-    for (;;) {
-        bool all = true;
-        for (uint32_t w = 0; w < g_enc_workers; w++)
-            all &= __atomic_load_n(&g_enc_done[w], __ATOMIC_ACQUIRE) == seq;
-        if (all) break;
-        uint64_t wait_ticks = lantern_cntvct() - t0;
-        if (wait_ticks > 3000ULL * S5II_TICKS_PER_MS) {
-            lantern_log_printf("RAWENC: fast-raw worker stalled 3 s, stopping\n");
-            g_enc_broken = true;
-            j->fast_raw_mode = false;
-            return false;
-        }
-        kern_raw_keepalive_tick();
-        if (wait_ticks < 12ULL * S5II_TICKS_PER_MS) {
-            __asm__ volatile("yield" ::: "memory");
-        } else {
-            (void)slp(1);
-        }
-    }
-    enc_tid_fn can = (enc_tid_fn)ENC_TK_CAN_WUP_VA;
-    (void)can(0);
-#else
-    for (uint32_t b = 0; b < nb; b++) enc_run_band(b);
-#endif
+    bool ok = enc_dispatch(nb);
     j->fast_raw_mode = false;
-    return true;
+    return ok;
 }
 
 static size_t enc_frame(s5rv_codec_t codec, uint32_t flags, const uint16_t *src, uint32_t width,
@@ -2056,10 +2126,19 @@ static uint32_t          g_txt_hud_draws     = 0;
 static uint32_t          g_txt_hud_skips     = 0;  /* redraws put off because the frame ran late */
 static uint32_t          g_txt_hud_max_us    = 0;
 static uint32_t          g_txt_loop_max_us   = 0;  /* frame done -> back waiting for the next one */
+static uint32_t          g_txt_scope_steps, g_txt_scope_max_us, g_txt_scope_samples, g_txt_scope_modes;
+static uint32_t          g_txt_scope_forced;
+/* Key packets during the take (see kern_input_key_counts) and the key that ended it. */
+static uint32_t          g_txt_keys0[5];
+static const char       *g_txt_stop_key;
+extern void kern_input_key_counts(uint32_t out[5]);
+extern int  kern_input_rec_gpio(char *out, size_t cap);
+extern void kern_input_rec_gpio_checks(uint32_t *seen, uint32_t *missed);
 static uint64_t g_stream_wait_ticks, g_stream_app_us, g_stream_slot_ticks;
 static uint32_t g_stream_slots;
 static uint32_t g_stream_frames, g_cpu_late, g_write_late, g_sen_retries;
 static bool g_txt_fast_blk16;
+static uint32_t g_sen_stale, g_sen_mismatch, g_sen_retry_hud, g_parallel_appends;
 static uint32_t          g_txt_late_frames   = 0;  /* loops longer than one frame period */
 static uint32_t          g_txt_timeouts      = 0;  /* waits of 220 ms that saw no frame */
 static uint32_t          g_txt_pred_frames[3];     /* S5RAW 2 frames per BRICE2 predictor (MED/AVG/LEFT) */
@@ -2375,7 +2454,11 @@ static int aw_append(async_writer_t *aw, const void *data, size_t len)
          * Use aligned word loads/stores even when the two alignments differ. */
         uint8_t *dst = aw->slot[aw->wr_idx] + aw->wr_len;
 #ifndef LANTERN_HOST_TEST
-        if ((((uintptr_t)dst | (uintptr_t)p) & 3U) == 0U && take >= 32U) {
+        /* Variable-size compressed slices rarely share the destination's
+         * byte alignment. Avoid the freestanding byte copy on large spans. */
+        if (take >= 256U) {
+            lb_fast_copy_nt_a64(dst, p, take);
+        } else if ((((uintptr_t)dst | (uintptr_t)p) & 3U) == 0U && take >= 32U) {
             lb_fast_copy_w4_a64(dst, p, take);
         } else {
             memcpy(dst, p, take);
@@ -2409,6 +2492,86 @@ static int aw_append(async_writer_t *aw, const void *data, size_t len)
     }
     return 0;
 }
+
+/* The encoder has already measured every slice. Reserve disjoint spans
+ * in the contiguous free part of the ring (aw_init), including wraparound.
+ * Only the recorder advances the queue, after the copy workers have joined.
+ * Leave a partial slot available. Under pressure use the blocking path. */
+static int aw_append_slices(async_writer_t *aw, enc_job_t *j, size_t bytes)
+{
+    if (aw->io_err) return aw->io_err;
+    size_t available = (aw->nslots - aw->queued) * aw->slot_cap - aw->wr_len;
+    if (!j->sen_direct || !j->sen.down2x || j->nbands < 2U ||
+        bytes < 256U * 1024U || bytes >= available) {
+        for (uint32_t i = 0; i < j->nslices; ++i) {
+            int rc = aw_append(aw, j->out_base + (size_t)i * j->slice_cap, j->slice_len[i]);
+            if (rc) return rc;
+        }
+        return 0;
+    }
+    j->stage_size = aw->nslots * aw->slot_cap;
+    size_t off = aw->wr_idx * aw->slot_cap + aw->wr_len;
+    for (uint32_t i = 0; i < j->nslices; ++i) {
+        j->stage_off[i] = off;
+        off += j->slice_len[i];
+        if (off >= j->stage_size) off -= j->stage_size;
+    }
+    j->stage_base = aw->slot[0];
+    __atomic_store_n(&j->next_slice, 0U, __ATOMIC_RELEASE);
+    /* On timeout the last worker may still hold the reservation.
+     * Leave its pointers intact until enc_pool_stop has joined it. */
+    if (!enc_dispatch(j->nbands)) {
+        aw->io_err = -5;
+        return aw->io_err;
+    }
+    j->stage_base = NULL;
+
+    ++g_parallel_appends;
+    aw->wr_len += bytes;
+    while (aw->wr_len >= aw->slot_cap) {
+        aw->wr_len -= aw->slot_cap;
+        aw->wr_idx = (aw->wr_idx + 1U) % aw->nslots;
+        ++aw->queued;
+    }
+    aw_pump(aw);
+    return aw->io_err;
+}
+
+#ifdef LANTERN_HOST_TEST
+bool kern_raw_host_stage_wrap(void)
+{
+    /* Start 31 KiB before the ring wraps. The first slice straddles the
+     * boundary. Slot 2 belongs to the writer and must remain untouched. */
+    enum { CAP = 128 * 1024, SIZE = 4 * CAP, START = SIZE - 31 * 1024, STRIDE = 65536 };
+    static uint8_t ring[SIZE], src[5 * STRIDE];
+    memset(ring, 0xCC, sizeof(ring));
+    async_writer_t aw;
+    aw_init(&aw, 0, ring, 4, CAP, 0);
+    aw.queued = 1;
+    aw.rd_idx = 2;
+    aw.wr_idx = 3;
+    aw.wr_len = START % CAP;
+    enc_job_t *j = &g_enc_job;
+    memset(j, 0, sizeof(*j));
+    j->sen_direct = j->sen.down2x = true;
+    j->nbands = 3;
+    j->nslices = 5;
+    j->slice_cap = STRIDE;
+    j->out_base = src;
+    size_t bytes = 0;
+    for (unsigned i = 0; i < j->nslices; ++i) {
+        j->slice_len[i] = 54000 + i * 4;
+        for (size_t k = 0; k < j->slice_len[i]; ++k)
+            src[i * STRIDE + k] = (uint8_t)(bytes++ * 13);
+    }
+    bool ok = !aw_append_slices(&aw, j, bytes) && aw.queued == 3 &&
+              aw.wr_idx == 1 && aw.wr_len == (START + bytes) % CAP;
+    for (size_t k = 0; k < SIZE; ++k)
+        if (ring[(START + k) % SIZE] != (k < bytes ? (uint8_t)(k * 13) : 0xCC)) ok = false;
+    memset(j, 0, sizeof(*j));
+    return ok;
+}
+#endif
 
 static int aw_finish(async_writer_t *aw)
 {
@@ -2832,14 +2995,22 @@ static bool poll_user_stop_btn(void)
 {
     kern_input_poll_hw();
     /* The OS toggle (AF-ON hold) ends the take cleanly; the main loop then hides the OS. */
-    if (kern_input_toggle_triggered())
+    if (kern_input_toggle_triggered()) {
+        g_txt_stop_key = "AFON_HOLD";
         return true;
+    }
     lantern_input_ev_t ev;
     while (kern_input_pop(&ev)) {
         if (!ev.pressed) continue;
+        if (ev.btn == LBTN_LEFT || ev.btn == LBTN_RIGHT) {
+            kern_raw_monitor_toggle(ev.btn == LBTN_LEFT ? LB_WAVE : LB_FALSE);
+            continue;
+        }
         if (ev.btn == LBTN_SET || ev.btn == LBTN_DISP ||
             ev.btn == LBTN_JOY_PRESS || ev.btn == LBTN_REC ||
             ev.btn == LBTN_HOME_CHORD) {
+            g_txt_stop_key = ev.btn == LBTN_REC ? "REC" : ev.btn == LBTN_SET ? "SET" :
+                             ev.btn == LBTN_DISP ? "DISP" : ev.btn == LBTN_JOY_PRESS ? "JOYSTICK" : "HOME";
             return true;
         }
     }
@@ -3044,7 +3215,36 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
             else
                 pos += (size_t)snprintf(g_raw_txt + pos, cap - pos, "ISO=0\nISO_SOURCE=%s\nNOISE_MODEL=V3\n",
                                         g_txt_iso_src);
+            /* The ISO key is held back during a take, but the camera can
+             * still change ISO itself (Auto ISO, a selector left open). */
+            if (pos < cap)
+                pos += (size_t)snprintf(g_raw_txt + pos, cap - pos, "CAMERA_ISO_NOW=%u\n",
+                                        (unsigned)kern_inst_camera_iso());
         }
+        if (pos > cap) pos = cap;
+        if (pos < cap) {
+            uint32_t k[5], seen = 0, missed = 0;
+            char gp[64];
+            kern_input_key_counts(k);
+            (void)kern_input_rec_gpio(gp, sizeof(gp));
+            kern_input_rec_gpio_checks(&seen, &missed);
+            pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
+                                    "STOP_KEY=%s\nKEY_PACKETS=%u\nREC_PRESS_PACKETS=%u\nREC_TAPS_IN_ONE_PACKET=%u\n"
+                                    "INPUT_MESSAGES=%u\nREC_GPIO=%s\nREC_GPIO_PRESSES=%u\n"
+                                    "REC_GPIO_CHECKS=%u seen, %u missed\n",
+                                    g_txt_stop_key ? g_txt_stop_key : "NONE",
+                                    (unsigned)(k[0] - g_txt_keys0[0]), (unsigned)(k[1] - g_txt_keys0[1]),
+                                    (unsigned)(k[2] - g_txt_keys0[2]), (unsigned)(k[3] - g_txt_keys0[3]),
+                                    gp, (unsigned)(k[4] - g_txt_keys0[4]), (unsigned)seen, (unsigned)missed);
+        }
+        if (pos > cap) pos = cap;
+        if (pos < cap && g_txt_scope_modes)
+            pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
+                                    "MONITORS=%s%s\nSCOPE_SAMPLES=%u\nSCOPE_STEPS=%u\nSCOPE_FORCED=%u\nSCOPE_MAX_US=%u\n",
+                                    (g_txt_scope_modes & LB_WAVE) ? "WAVE" : "",
+                                    (g_txt_scope_modes & LB_FALSE) ? "+FALSE" : "",
+                                    (unsigned)g_txt_scope_samples, (unsigned)g_txt_scope_steps,
+                                    (unsigned)g_txt_scope_forced, (unsigned)g_txt_scope_max_us);
         if (pos > cap) pos = cap;
         if (pos < cap && (g_txt_hud_draws > 0U || g_txt_loop_max_us > 0U))
             pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
@@ -3063,10 +3263,12 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
             pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
                                     "STREAM_WAIT_MS=%u\nAVG_APPEND_US=%u\nENCODE_OVER_BUDGET=%u\n"
                                     "WAIT_OVER_BUDGET=%u\nSEN_RETRIES=%u\n"
-                                    "FULL_SLOT_COUNT=%u\nAVG_FULL_SLOT_US=%u\n",
+                                    "SEN_STALE=%u\nSEN_MISMATCH=%u\nSEN_RETRY_AFTER_HUD=%u\n"
+                                    "PARALLEL_APPENDS=%u\nFULL_SLOT_COUNT=%u\nAVG_FULL_SLOT_US=%u\n",
                                     (unsigned)(g_stream_wait_ticks / S5II_TICKS_PER_MS),
                                     (unsigned)(g_stream_app_us / g_stream_frames),
                                     (unsigned)g_cpu_late, (unsigned)g_write_late, (unsigned)g_sen_retries,
+                                    g_sen_stale, g_sen_mismatch, g_sen_retry_hud, g_parallel_appends,
                                     (unsigned)g_stream_slots, (unsigned)(g_stream_slots ?
                                     g_stream_slot_ticks / g_stream_slots / S5II_TICKS_PER_US : 0));
         if (pos > cap) pos = cap;
@@ -3236,10 +3438,21 @@ typedef struct {
 
 static bool sen_mode_ok(void)
 {
-    uint32_t w, h, bin;
-    return kern_raw_sensor_info(&w, &h, &bin) == 1 && w == 6064 && h == 4040 &&
-           bin == 0x10001U && lantern_mmio_read32(0x1172C1FF8UL) == SEN_OUT &&
-           lantern_mmio_read32(0x1172C1FFCUL) == SEN_H;
+    return kern_sensor_open_gate(kern_sensor_live());
+}
+
+/* Only wait before a take, never inside the frame loop. The crop and
+ * descriptor can settle on different refreshes after leaving stock menus. */
+static bool sen_wait_open_gate(void)
+{
+    bool previous = sen_mode_ok();
+    for (unsigned i = 0; i < 12; ++i) {
+        kern_sleep_ms(25);
+        bool ready = sen_mode_ok();
+        if (previous && ready) return true;
+        previous = ready;
+    }
+    return false;
 }
 
 typedef struct {
@@ -3602,6 +3815,202 @@ static void sen_dma_prepare_bytes(uint8_t *raw, size_t bytes)
 #endif
 }
 
+/* One compact green-channel map drives both monitors. The shell owns
+ * this storage. No worker, on-card format or asynchronous DMA uses it. */
+static lb_scope_t g_scope;
+static uint32_t g_monitor;
+static bool g_preview_failed;
+static bool g_mon_dirty;   /* a monitor was switched: the screen needs a step */
+static bool g_scope_only;  /* the current progress callback draws only the scopes */
+/* False colour waits during a take: a full pass takes seven steps, so on 6K->3K it
+ * lagged by seconds (RAW373: 19 samples in 27 s) and its steps cost frames. */
+static bool g_mon_take;
+
+static uint32_t mon_now(void) { return g_monitor & (g_mon_take ? ~(uint32_t)LB_FALSE : ~0U); }
+
+void kern_raw_monitor_take(bool on)
+{
+    if (on == g_mon_take) return;
+    g_mon_take = on;
+    g_scope.fresh = false;
+    g_mon_dirty = true;
+}
+
+void kern_raw_monitor_reset(void)
+{
+    g_monitor = 0;
+    g_scope.valid = g_scope.fresh = g_preview_failed = false;
+    g_mon_dirty = true;
+}
+
+void kern_raw_monitor_toggle(uint32_t bit)
+{
+    g_monitor ^= bit & (LB_WAVE | LB_FALSE);
+    g_scope.valid = g_scope.fresh = g_preview_failed = false;
+    g_mon_dirty = true;
+    lantern_log_printf("RAW: scopes %s%s%s%s\n", g_monitor ? "" : "off",
+                       (g_monitor & LB_WAVE) ? "waveform " : "", (g_monitor & LB_FALSE) ? "false colour" : "",
+                       (g_mon_take && (g_monitor & LB_FALSE)) ? " (after the take)" : "");
+}
+
+bool kern_raw_monitor_scope_only(void) { return g_scope_only; }
+bool kern_raw_monitor_needs_draw(void) { return g_mon_dirty || (mon_now() && g_scope.fresh); }
+void kern_raw_monitor_drawn(void) { g_mon_dirty = false; g_scope.fresh = false; }
+
+uint32_t kern_raw_monitor_mode(void) { return mon_now(); }
+const lb_scope_t *kern_raw_monitor_samples(void) { return &g_scope; }
+
+/* log2 in sixteenths of a stop, accurate to about 1/16 for 12-bit input. */
+static unsigned log2_16th(unsigned x)
+{
+    static const uint8_t frac[64] = {
+        0,1,1,1,2,2,2,3,3,3,4,4,4,4,5,5,5,6,6,6,6,7,7,7,7,8,8,8,9,9,9,9,
+        9,10,10,10,10,11,11,11,11,12,12,12,12,12,13,13,13,13,13,14,14,14,14,14,15,15,15,15,15,16,16,16 };
+    if (!x) return 0;
+    unsigned m = 31U - (unsigned)__builtin_clz(x);
+    return 16U*m + frac[((x << 6) >> m) & 63U];
+}
+
+/* 0 = at or above clip, else 1 + sixteenths of a stop below clip. */
+static uint8_t scope_code(unsigned v, unsigned black)
+{
+    if (v >= S5RV_CLIP_12B) return 0U;
+    if (v <= black) return 255U;
+    unsigned top = log2_16th(S5RV_CLIP_12B - black), sig = log2_16th(v - black);
+    unsigned under = top > sig ? top - sig : 0U;
+    return (uint8_t)(under >= 254U ? 255U : under + 1U);
+}
+
+#ifdef LANTERN_HOST_TEST
+uint8_t kern_raw_host_scope_code(unsigned v, unsigned black) { return scope_code(v, black); }
+#endif
+
+/* Sample Gr (even row, odd column) at the centre of each grid cell.
+ * Gr avoids the masked blue rows. Use the actual split and crop for SEN,
+ * including the full input raster before an oversampled encode. */
+static void monitor_sample(const uint8_t *base, const enc_sen_src_t *sen,
+                           unsigned width, unsigned height, unsigned stride,
+                           unsigned black, bool packed, bool preview)
+{
+    g_scope.valid = false;
+    if (sen) {
+        base = sen->raw;
+        stride = sen->step;
+        packed = !sen->words;
+        if (sen->down2x) { width *= 2; height *= 2; }
+    }
+    if (!base || !width || !height || !stride || black >= S5RV_CLIP_12B) return;
+    unsigned split = width, crop = 0;
+    if (sen) {
+        if (!sen->right || sen->offset < sen->crop_x) return;
+        crop = sen->crop_x;
+        split = sen->offset - crop;
+        if (split > width) split = width;
+    }
+    unsigned limit = packed ? stride / 3U * 2U : stride / 2U;
+    if (crop + split > limit || width - split > limit) return;
+    unsigned xmap[LB_SCOPE_W];
+    for (unsigned x = 0; x < LB_SCOPE_W; ++x)
+        xmap[x] = ((2*x+1)*width / (2*LB_SCOPE_W)) | 1U;
+    for (unsigned y = 0; y < LB_SCOPE_H; ++y) {
+        unsigned row = ((2*y+1)*height / (2*LB_SCOPE_H)) & ~1U;
+        size_t off = (size_t)row * stride;
+        const uint8_t *a = base + off, *b = sen ? sen->right + off : NULL;
+#ifndef LANTERN_HOST_TEST
+        /* Only the cache lines read: a whole 6K row pair is ~9 KiB per sample row. */
+        for (unsigned x = 0; x < LB_SCOPE_W; ++x) {
+            unsigned col = xmap[x];
+            const uint8_t *src = col < split ? a : b;
+            unsigned px = col < split ? crop + col : col - split;
+            uintptr_t at = (uintptr_t)src + (packed ? (size_t)px * 3U / 2U : (size_t)px * 2U);
+            __asm__ volatile("dc ivac, %0" :: "r"(at & ~(uintptr_t)63) : "memory");
+            if (((at + 2U) ^ at) & ~(uintptr_t)63)
+                __asm__ volatile("dc ivac, %0" :: "r"((at + 2U) & ~(uintptr_t)63) : "memory");
+        }
+        __asm__ volatile("dsb sy" ::: "memory");
+#endif
+        for (unsigned x = 0; x < LB_SCOPE_W; ++x) {
+            unsigned col = xmap[x];
+            const uint8_t *src = col < split ? a : b;
+            unsigned px = col < split ? crop + col : col - split;
+            unsigned v = packed ? hw12p_read_px(src, px) :
+                         ((const uint16_t *)src)[px] >> (sen ? 0 : 4);
+            g_scope.under[y][x] = scope_code(v, black);
+        }
+    }
+    g_scope.preview = preview;
+    g_scope.valid = true;
+    g_scope.fresh = true;
+}
+
+/* Standby only: borrow the idle 16-bit binned pair for one bounded
+ * frame. Never reconfigure the camera's active path or touch the disk.
+ * During a take the recorder samples its own completed bank instead. */
+void kern_raw_monitor_preview(uint8_t tap, uint8_t crop)
+{
+    g_scope.valid = false;
+    if (!g_monitor || g_preview_failed || !g_raw_pool || stream_writer ||
+        g_enc_job.stage_base || kern_movie_active() || kern_ssd_busy() ||
+        kern_sensor_trace_active() || crop >= S5RV_CROP_COUNT) return;
+    sro_geom_t g;
+    if (!read_live_b2b0_geom(&g, false)) return;
+    const uintptr_t p = S5II_IMPRO_SRO0_P2M0_BASE, w = S5II_IMPRO_SRO0_PWCH0_BASE;
+    /* A cropped direct tap sees only the centre of the wider binned preview. */
+    if (tap != S5RV_TAP_SRO0_BIN && crop >= S5RV_CROP_1080P) {
+        unsigned full = crop == S5RV_CROP_5K_239 ? 5120U :
+                        crop == S5RV_CROP_1080P ? (tap == S5RV_TAP_SEN_3K ? 3840U : 1920U) : 4096U;
+        unsigned cols = (g.w_px * full / SEN_OUT) & ~3U;
+        if (cols < 64U) return;
+        g.hstart += ((g.w_px - cols)/2U) & ~1U;
+        g.w_px = cols;
+        if (crop == S5RV_CROP_1080P) crop = S5RV_CROP_16_9;
+    }
+    apply_crop_to_geom(&g, (s5rv_crop_t)crop);
+#ifdef LANTERN_HOST_TEST
+    if (g_raw_pool_cap < 8U*1048576U) {
+        g.w_px = 256; g.h_half = 64; g.row_stride = 512; g.pair_lsize = 1024;
+    }
+#else
+    if (g.p2m_ctl != 0x300U || g.pw_dw != 1U ||
+        !(lantern_mmio_read32(S5II_DISP_REQ_MASKS_VA) & 3U)) return;
+#endif
+    size_t bytes = (size_t)g.pair_lsize * g.h_half;
+    if (bytes > g_raw_pool_cap) return;
+    uint8_t *buf = g_raw_pool + ((g_raw_pool_cap - bytes) & ~(size_t)4095U);
+    for (unsigned i = 0; i <= 256; i += 256)
+        if (lantern_mmio_read32(p+i) != 2 || lantern_mmio_read32(w+i) != 2 ||
+            lantern_mmio_read32(p+i+4) || lantern_mmio_read32(w+i+4)) return;
+    sen_dma_prepare_bytes(buf, bytes);
+    uintptr_t old_p = g_tap_p2m0, old_w = g_tap_pwch0;
+    g_tap_p2m0 = p;
+    g_tap_pwch0 = w;
+    sro_saved_ch_t ch[2];
+    bool ok = false;
+    if (!sro_pair_is_busy()) {
+        sro_save_ch(p, w, ch);
+        sro_save_ch(p+256, w+256, ch+1);
+        uint64_t pa = va_to_dma_pa(buf);
+        sro_configure_regs(&g, pa);
+        sro_arm_bank(pa, g.row_stride);
+        uint32_t bus = 0;
+        ok = sro_wait_pwf(120U, NULL, NULL, &bus, NULL) && !bus;
+        sro_stop_pair();
+        restore_rec_pair(p, w, ch, ch+1);
+        if (!ok) {
+            g_preview_failed = true;
+            lantern_log_printf("RAW: monitor preview paused after incomplete frame (bus=%u)\\n", bus);
+        }
+    }
+    g_tap_p2m0 = old_p;
+    g_tap_pwch0 = old_w;
+    if (!ok) return;
+#ifdef LANTERN_HOST_TEST
+    synth_host_bayer(buf, g.w_px, 2*g.h_half, g.row_stride, 0, false);
+#endif
+    monitor_sample(buf, NULL, g.w_px, 2*g.h_half, g.row_stride,
+                   (g.p2m_ofs & 0x7fffU) >> 4, false, true);
+}
+
 /* Warm up in the established packed format first. The same overlap
  * must match across every row in the new format, including both Bayer
  * phases, and shift 4 must leave all samples in range. */
@@ -3668,14 +4077,21 @@ int kern_raw_sen_dual(char *detail, size_t cap)
         snprintf(detail, cap, "SEN DUAL ERR  FRAME POOL");
         return -12;
     }
-    sen_dual_t s;
+    sen_dual_t s = {0};
     uint8_t *raw = g_raw_pool;
-    memset(raw, 0xa5, 2*SEN_BYTES);
-    sen_dma_prepare(raw);
-    int rc = sen_dual_capture(raw, &s, 0);
+    if (kern_movie_active()) {
+        snprintf(detail, cap, "ERR disarm Direct Movie or Mirror first");
+        return -16;
+    }
+    int rc = -22;
+    if (sen_wait_open_gate()) {
+        memset(raw, 0xa5, 2*SEN_BYTES);
+        sen_dma_prepare(raw);
+        rc = sen_dual_capture(raw, &s, 0);
+    }
     bool joined = !rc && sen_dual_layout(raw, &s, 0);
     uint32_t crc = 0;
-    char actual[64], line[512];
+    char actual[64], line[1024];
     if (s.complete) {
         crc = s5rv_crc32(raw, 2*SEN_BYTES);
         int fd = kern_broker_file_open("\\DATA\\SENDUAL.BIN", LANTERN_FMODE_WRITE, actual, sizeof(actual));
@@ -3693,13 +4109,31 @@ int kern_raw_sen_dual(char *detail, size_t cap)
         rc, s.flags[0], s.flags[1], s.flags[2], s.flags[3], s.bus, s.ms, s.spread,
         s.flat[0], s.flat[1], s.blank[0], s.blank[1], s.offset,
         s.left_skip, s.right_valid, s.crop, (unsigned)joined, crc);
+    if (n > 0 && (size_t)n < sizeof(line))
+        n += (int)kern_raw_readout(line + n, sizeof(line) - (size_t)n);
+    if (n > 0 && (size_t)n < sizeof(line))
+        n += (int)kern_sensor_report(line + n, sizeof(line) - (size_t)n);
     if (n <= 0 || (size_t)n >= sizeof(line) ||
         kern_broker_file_write("\\DATA\\SENDUAL.TXT", line, n, actual, sizeof(actual))) rc = -5;
-    if (rc == -22) snprintf(detail, cap, "SEN DUAL ERR  NEED 6K OPEN GATE");
+    lb_sensor_t live = kern_sensor_live();
+    if (rc == -22 && !kern_sensor_open_gate(live)) kern_sensor_hint(live, detail, cap);
+    else if (rc == -22) snprintf(detail, cap, "SEN DUAL ERR  Unstable 6K. Retry in live view");
     else if (rc) snprintf(detail, cap, "SEN DUAL ERR %d  SEE SENDUAL.TXT", rc);
     else if (joined) snprintf(detail, cap, "SEN DUAL MATCH  OFFSET %u", s.offset);
     else snprintf(detail, cap, "SEN DUAL SAVED  NO EXACT MATCH");
     return rc;
+}
+
+/* Keep standby guidance and recorder validation identical. */
+const char *kern_sensor_config_error(uint8_t tap, uint8_t mode, uint8_t codec, uint8_t crop, bool ssd)
+{
+    if (tap == S5RV_TAP_SRO0_BIN) return NULL;
+    if (mode != S5RV_REC_STREAM) return "6K tap needs Stream mode";
+    if (tap == S5RV_TAP_SEN_1X1 && !ssd && crop != S5RV_CROP_1080P)
+        return "Full readout needs USB SSD for this crop";
+    if (s5r2_codec_is_s5r2((s5rv_codec_t)codec)) return NULL;
+    if (tap == S5RV_TAP_SEN_3K) return "6K to 3K needs S5RAW 2. Try 12-Bit Lossless";
+    return s5rv_codec_is_fast_raw((s5rv_codec_t)codec) ? NULL : "6K needs S5RAW 2 or Direct RAW";
 }
 
 int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *out,
@@ -3714,6 +4148,11 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     res.codec_id = cfg->codec_id;
     res.crop_id  = cfg->crop_id;
     res.rec_mode = cfg->rec_mode;
+    if (g_enc_job.stage_base) {
+        snprintf(res.detail, sizeof(res.detail), "RAW worker still owns buffers. Restart camera.");
+        if (out) *out = res;
+        return -16;
+    }
     if (kern_movie_active()) {
         snprintf(res.detail, sizeof(res.detail), "Movie Mirror owns SSD and capture RAM");
         if (out) *out = res;
@@ -3763,6 +4202,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     }
 
     sro_geom_t g;
+    bool sensor_ready = !tap_sen || sen_wait_open_gate();
     kern_raw_readout(g_txt_readout, sizeof(g_txt_readout));
     const bool fast_raw   = s5rv_codec_is_fast_raw((s5rv_codec_t)cfg->codec_id);
     const bool fast_direct = fast_raw && tap_1x1 && (cfg->rec_mode == S5RV_REC_STREAM);
@@ -3771,28 +4211,20 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     uint32_t sen_h      = SEN_H;
     uint32_t sen_in_w   = SEN_OUT;
     if (tap_sen) {
-        if (!read_live_sen_1x1_geom(&g) || !sen_mode_ok()) {
+        if (!sensor_ready || !read_live_sen_1x1_geom(&g) || !sen_mode_ok()) {
             res.stop_reason = 4U;
-            snprintf(res.detail, sizeof(res.detail), "ERR 6K tap requires unbinned 6K sensor mode");
+            lb_sensor_t live = kern_sensor_live();
+            if (!kern_sensor_open_gate(live)) kern_sensor_hint(live, res.detail, sizeof(res.detail));
+            else snprintf(res.detail, sizeof(res.detail), "6K live view changed. Retry REC");
             lantern_log_printf("RAWREC: %s\n%s", res.detail, g_txt_readout);
             if (out) *out = res;
             return -22;
         }
-        if (!s5r2_codec_is_s5r2((s5rv_codec_t)cfg->codec_id) && !(tap_1x1 && fast_raw)) {
+        const char *why = kern_sensor_config_error(cfg->tap_source, cfg->rec_mode, cfg->codec_id,
+                                                   cfg->crop_id, cfg->usb_ssd);
+        if (why) {
             res.stop_reason = 4U;
-            snprintf(res.detail, sizeof(res.detail), "6K tap requires S5RAW 2 or Fast-RAW codec");
-            if (out) *out = res;
-            return -22;
-        }
-        if (cfg->rec_mode != S5RV_REC_STREAM) {
-            res.stop_reason = 4U;
-            snprintf(res.detail, sizeof(res.detail), "6K tap requires Stream mode");
-            if (out) *out = res;
-            return -22;
-        }
-        if (tap_1x1 && !cfg->usb_ssd && cfg->crop_id != S5RV_CROP_1080P) {
-            res.stop_reason = 4U;
-            snprintf(res.detail, sizeof(res.detail), "Full 6K tap requires USB SSD");
+            snprintf(res.detail, sizeof(res.detail), "%s", why);
             lantern_log_printf("RAWREC: %s\n%s", res.detail, g_txt_readout);
             if (out) *out = res;
             return -22;
@@ -4153,9 +4585,14 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     g_txt_hud_skips    = 0U;
     g_txt_hud_max_us   = 0U;
     g_txt_loop_max_us  = 0U;
+    g_txt_scope_steps = g_txt_scope_max_us = g_txt_scope_samples = g_txt_scope_modes = 0U;
+    g_txt_scope_forced = 0U;
+    kern_input_key_counts(g_txt_keys0);
+    g_txt_stop_key = "NONE";
     g_stream_wait_ticks = g_stream_app_us = g_stream_slot_ticks = 0;
     g_stream_slots = 0;
     g_stream_frames = g_cpu_late = g_write_late = g_sen_retries = 0;
+    g_sen_stale = g_sen_mismatch = g_sen_retry_hud = g_parallel_appends = 0;
     g_txt_late_frames  = 0U;
     g_txt_timeouts     = 0U;
     memset(g_txt_pred_frames, 0, sizeof(g_txt_pred_frames));
@@ -4427,8 +4864,11 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         const uint64_t frame_ticks = sensor_hz_x100 ? (S5II_CNTVCT_HZ * 100ULL) / sensor_hz_x100
                                                     : S5II_CNTVCT_HZ / 24ULL;
         uint64_t hud_cost = 4ULL * S5II_TICKS_PER_MS; /* estimate, follows what redraws take */
+        uint64_t scope_cost = 2ULL * S5II_TICKS_PER_MS; /* one scope step, measured */
+        uint64_t last_scope_ticks = lantern_cntvct();   /* the last scope step */
+        uint32_t last_scope_frame = 0U - 3U;
         uint64_t last_hud_ticks = lantern_cntvct();
-        bool     hud_owed = false;
+        bool     hud_owed = false, previous_hud = false;
         uint32_t hud_put_off = 0U;
         /* BRICE2 predictor of the S5RAW 2 codecs: a take starts on LEFT, as fast as the rows
          * before BRICE2. While a frame's work leaves room it steps up to AVG, then MED (each
@@ -4491,6 +4931,9 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                      * Never encode a frame that failed the overlap check. */
                     if (rc || !sen_dual_verify_fast(cur_dual_buf, sen_h, seam)) {
                         ++g_sen_retries;
+                        if (rc == -16) ++g_sen_stale;
+                        if (!rc) ++g_sen_mismatch;
+                        if (previous_hud) ++g_sen_retry_hud;
                         rc = sen_dual_capture_ex(cur_dual_buf, sen_vstart, sen_h, &sample, frames, true);
                         if (!rc && !sen_dual_verify_fast(cur_dual_buf, sen_h, seam)) rc = -22;
                     }
@@ -4590,6 +5033,16 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             if (ssd_starting) ssd_stage("GOT_FRAME", 0);
             const bool need_pack = (cfg->enable_payload_crc != 0U);
             uint64_t e0 = lantern_cntvct();
+            /* The current DMA bank is still owned by the recorder here.
+             * Sample only on HUD cadence, before releasing it to the queue. */
+            if (cb && mon_now() && !g_scope.fresh && frames - last_scope_frame >= 3U) {
+                last_scope_frame = frames;
+                g_txt_scope_samples++;
+                g_txt_scope_modes |= mon_now();
+                monitor_sample(dual ? NULL : banks[cur], dual ? &sen_src : NULL,
+                               g.w_px, height, g.row_stride, fhdr.black_level >> 4,
+                               wide || cfg->codec_id == S5RV_CODEC_HW12P, false);
+            }
             uint64_t stripe_ticks = 0;
             uint32_t stripe_crc = 0;
             size_t plen = planes ?
@@ -4650,10 +5103,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                     if (g_enc_job.packed) {
                         app_rc = aw_append(&aw, scratch, plen);
                     } else if (g_enc_job.slice_mode) {
-                        for (uint32_t s = 0; s < g_enc_job.nslices && app_rc == 0; s++) {
-                            app_rc = aw_append(&aw, g_enc_job.out_base + (size_t)s * g_enc_job.slice_cap,
-                                               g_enc_job.slice_len[s]);
-                        }
+                        app_rc = aw_append_slices(&aw, &g_enc_job, plen);
                     } else {
                         for (uint32_t b = 0; b < g_enc_job.nbands && app_rc == 0; b++) {
                             app_rc = aw_append(&aw, g_enc_job.out[b], g_enc_job.len[b]);
@@ -4927,9 +5377,19 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 uint64_t t_h = lantern_cntvct();
                 uint64_t spent = (t_h > t_done) ? (t_h - t_done) : 0ULL;
                 uint64_t force_ms = dual ? 2000ULL : 500ULL;
+                /* A late first poll discards the next SEN bank. Reserve the
+                 * measured display peak plus scheduler jitter on 6K->3K.
+                 * Keep a bounded refresh interval for the REC indicator. */
+                uint64_t draw_budget = hud_cost;
+                if (tap_sen3k) {
+                    const uint64_t peak = (uint64_t)g_txt_hud_max_us * S5II_TICKS_PER_US;
+                    if (peak > draw_budget) draw_budget = peak;
+                    if (draw_budget < 5000ULL*S5II_TICKS_PER_US) draw_budget = 5000ULL*S5II_TICKS_PER_US;
+                    if (draw_budget > 6500ULL*S5II_TICKS_PER_US) draw_budget = 6500ULL*S5II_TICKS_PER_US;
+                }
                 if (striped || !will_cont || (max_f && max_f <= 3U) ||
                     (t_h - last_hud_ticks) >= force_ms * S5II_TICKS_PER_MS ||
-                    spent + hud_cost + 2ULL * S5II_TICKS_PER_MS < frame_ticks) {
+                    spent + draw_budget + 2ULL * S5II_TICKS_PER_MS < frame_ticks) {
                     hud_now = true;
                 } else {
                     hud_owed = true;
@@ -4937,6 +5397,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                     g_txt_hud_skips++;
                 }
             }
+            previous_hud = hud_now;
             if (hud_now) {
                 const uint64_t t_hud0 = lantern_cntvct();
                 if (audio_started) {
@@ -5001,6 +5462,36 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 hud_owed = false;
                 hud_put_off = 0U;
                 if (!go_on) break;
+            } else if (cb && kern_raw_monitor_needs_draw()) {
+                /* Scopes refresh in small steps of their own, only in a frame's spare
+                 * time, so they neither wait for the full HUD nor push a frame late. */
+                const uint64_t t_s0 = lantern_cntvct();
+                const uint64_t spent = (t_s0 > t_done) ? (t_s0 - t_done) : 0ULL;
+                /* A busy take has no spare time for seconds: one step at least every
+                 * 200 ms keeps the scopes current (false colour: about 1.4 s a full pass). */
+                const bool forced = (t_s0 - last_scope_ticks) >= 200ULL * S5II_TICKS_PER_MS;
+                if (forced || spent + scope_cost + 3ULL * S5II_TICKS_PER_MS < frame_ticks) {
+                    lantern_raw_rec_progress_t sprog;
+                    memset(&sprog, 0, sizeof(sprog));
+                    sprog.frames = frames;
+                    sprog.dropped = dropped;
+                    g_scope_only = true;
+                    (void)cb(&sprog, cb_ctx);
+                    g_scope_only = false;
+                    const uint64_t t_s1 = lantern_cntvct();
+                    const uint64_t c = (t_s1 > t_s0) ? (t_s1 - t_s0) : 0ULL;
+                    /* Up at once, down slowly: one slow step must not be followed by
+                     * another started on an optimistic estimate. */
+                    scope_cost = (c > scope_cost) ? c : (scope_cost * 15ULL + c) / 16ULL;
+                    const uint32_t c_us = (uint32_t)(c / S5II_TICKS_PER_US);
+                    if (c_us > g_txt_scope_max_us) g_txt_scope_max_us = c_us;
+                    g_txt_scope_steps++;
+                    if (forced) g_txt_scope_forced++;
+                    last_scope_ticks = t_s1;
+                } else {
+                    /* No step ran, so nothing measured: let one slow step age out. */
+                    scope_cost = (scope_cost * 15ULL) / 16ULL;
+                }
             }
             kern_raw_keepalive_tick();
             {
@@ -5066,6 +5557,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     }
 
     enc_pool_stop();
+    if (!g_enc_pool_poisoned) g_enc_job.stage_base = NULL;
     if (g_enc_frames_mt > 0U) {
         uint32_t nb = enc_cores > ENC_BANDS_MAX ? ENC_BANDS_MAX : enc_cores;
         char bt[48];

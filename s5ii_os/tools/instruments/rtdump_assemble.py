@@ -10,6 +10,7 @@ Usage:
 
 Example:
     python3 rtdump_assemble.py /media/card/LUMIX/DATA /tmp/s5ii_rtdump
+    python3 rtdump_assemble.py /media/card/LUMIX/DATA /tmp/gui --manifest GUIDMP.TXT
 """
 
 from __future__ import annotations
@@ -41,7 +42,8 @@ def parse_manifest(path: Path) -> list[dict]:
         m = re.match(
             r"file=(.+?)\s+start=(0x[0-9a-fA-F]+)\s+len=(0x[0-9a-fA-F]+)"
             r"\s+range=(\S+)\s+fnv=(0x[0-9a-fA-F]+)"
-            r"(?:\s+offset=(0x[0-9a-fA-F]+))?(?:\s+chunk=(\d+))?",
+            r"(?:\s+offset=(0x[0-9a-fA-F]+))?(?:\s+chunk=(\d+))?"
+            r"(?:\s+holes=(\d+))?",
             line,
         )
         if not m:
@@ -54,6 +56,7 @@ def parse_manifest(path: Path) -> list[dict]:
             "fnv": int(m.group(5), 16),
             "offset": int(m.group(6), 16) if m.group(6) is not None else None,
             "chunk": int(m.group(7)) if m.group(7) is not None else len(entries),
+            "holes": int(m.group(8)) if m.group(8) is not None else None,
         })
     return entries
 
@@ -62,6 +65,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Assemble an on-camera RTOS dump")
     ap.add_argument("sd_data_dir")
     ap.add_argument("output_prefix")
+    ap.add_argument("--manifest", default="RTDMP.TXT",
+                    help="Manifest filename in the SD directory, e.g. GUIDMP.TXT or GUI01.TXT")
     ap.add_argument(
         "--allow-mismatch",
         action="store_true",
@@ -71,7 +76,7 @@ def main() -> int:
 
     sd_dir = Path(args.sd_data_dir)
     out_prefix = Path(args.output_prefix)
-    manifest = sd_dir / "RTDMP.TXT"
+    manifest = sd_dir / args.manifest
     if not manifest.is_file():
         print(f"missing manifest: {manifest}", file=sys.stderr)
         return 1
@@ -80,6 +85,23 @@ def main() -> int:
     if not entries:
         print("no chunk entries in manifest", file=sys.stderr)
         return 1
+
+    if manifest.name.upper().startswith("GUI") or entries[0]["range"] == "gui":
+        # A paused GUI capture also has valid checksums. Require the exact full window.
+        va, end = 0x11FCD0000, 0x120E00000
+        for i, e in enumerate(entries):
+            if (e["range"] != "gui" or e["chunk"] != i or e["start"] != va or
+                    not 0 < e["len"] <= end - va):
+                print(f"invalid GUI range at chunk {i}", file=sys.stderr)
+                return 1
+            va += e["len"]
+        if va != end or not re.search(r"^summary .* bytes=18022400 errors=0$",
+                                      manifest.read_text(), re.MULTILINE):
+            print("incomplete GUI dump. Resume in Workbench with SET.", file=sys.stderr)
+            return 1
+        holes = sum(e["holes"] or 0 for e in entries)
+        if holes:
+            print(f"WARNING: unreadable GUI pages filled with zeros: {holes}", file=sys.stderr)
 
     out_prefix.parent.mkdir(parents=True, exist_ok=True)
     image_path = out_prefix.with_suffix(".bin")
@@ -136,6 +158,8 @@ def main() -> int:
                     "fnv_expected": f"0x{e['fnv']:08x}",
                     "fnv_ok": fnv_ok,
                 })
+                if e["holes"] is not None:
+                    ranges[-1]["zero_pages"] = e["holes"]
                 total += len(data)
     finally:
         for fp in open_segs.values():

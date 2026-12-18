@@ -409,6 +409,11 @@ _Static_assert((LANTERN_DISP_PLANE_BASE & 0xFFFUL) == 0UL, "plane buffers must b
  * 0 refs in rtdump, ~4 MiB from DFS_API.c (single B instruction range). */
 #define S5II_DMOV_CAVE_VA            0x11CB2A400UL
 #define S5II_DMOV_HOOK_COUNT         20U
+/* 16 B at the end of the same cave: where the Dec 18 test build put the layer-vote probe's
+ * jump. No longer used; boot clears a jump that a warm resume kept (kern_vote_probe_heal). */
+#define S5II_VOTE_PROBE_CAVE_VA      0x11CB2B200UL
+_Static_assert(S5II_DMOV_CAVE_VA + S5II_DMOV_HOOK_COUNT * 16UL <= S5II_VOTE_PROBE_CAVE_VA &&
+               S5II_VOTE_PROBE_CAVE_VA + 16UL <= 0x11CB2B300UL, "vote probe cave overlaps");
 
 /* T-Kernel 2.0 SMP & OSAL task APIs */
 #define S5II_TK_CRE_TSK_VA           0x10F9595A0UL

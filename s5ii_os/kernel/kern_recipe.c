@@ -12,6 +12,7 @@
  *   scan [full|start len] - read-only app-region scan to \DATA\APPSCAN.TXT
  *   rtdump [chunks]  - read-only RTOS code/data dump to \DATA\RTDMP*.BIN
  *                      (rtdump smoke = stop after 4 chunks)
+ *   guidump          - read-only dump of the GUI resource region 0x1_1FCD_0000..0x1_20E0_0000
  *   export           - write manifest.json, regs.csv, status.txt, checksums.txt
  *   shutdown         - request ordered shutdown after recipe completes
  */
@@ -251,6 +252,9 @@ int kern_recipe_run_text(const char *recipe_text, char *summary_out, size_t summ
             else if (arg1[0]) limit = (uint32_t)strtoul(arg1, NULL, 0);
             step_rc = kern_dump_run_limited("\\DATA\\RTDMP.TXT", limit,
                                             detail, sizeof(detail));
+        } else if (strcmp(verb, "guidump") == 0) {
+            step_rc = kern_dump_gui(detail, sizeof(detail), NULL, NULL);
+            if (step_rc == 1) step_rc = 0; /* Pause or unreadable pages, recorded in detail. */
         } else if (strcmp(verb, "scan") == 0) {
             uint64_t scan_start = 0x11CA39000ULL;
             uint64_t scan_len = 0x00100000ULL;
