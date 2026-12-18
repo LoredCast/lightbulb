@@ -174,6 +174,7 @@ static uint32_t g_duration_ms    = 0;
 static bool     g_bg_mode        = false;
 static bool     g_anchor_ok      = true;
 static bool     g_os_visible           = true;
+static void     logmark_visible(bool visible);
 static bool     g_lcd_had_video, g_lcd_dark;
 static uint32_t g_lcd_dark_since;
 static bool     g_warm_armed           = false;
@@ -486,6 +487,7 @@ void kern_os_set_visible(bool visible)
         return;
     if (visible) kern_disp_ready_stop();
     g_os_visible = visible;
+    logmark_visible(visible);
     g_lcd_had_video = g_lcd_dark = false;
     kern_input_flush();
     if (!visible) {
@@ -1530,6 +1532,95 @@ static void poll_usb_rig_cmd(void)
 #define LOG_FLUSH_TICKS     (3ULL * S5II_CNTVCT_HZ)
 static char g_logf_path[24];
 static char g_logf_buf[74U*1024U] __attribute__((aligned(64)));
+
+/* Log save mark (lantern_mem.h): magic, bytes of the log ring on the card,
+ * session number, visible. A crash leaves it next to the log ring, and both
+ * survive a power-switch restart. */
+#define LOGMARK_MAGIC 0x4B4D474CU   /* "LGMK" */
+enum { LM_MAGIC, LM_SAVED, LM_SEQ, LM_VISIBLE };
+#ifndef LANTERN_HOST_TEST
+#define LOGMARK ((volatile uint32_t *)LANTERN_LOGMARK_UNCACHED)
+#else
+static uint32_t g_host_logmark[LANTERN_LOGMARK_SIZE / 4U];
+static char g_host_lastlog[LANTERN_LOG_SIZE];
+static lantern_status_page_t g_host_last_status;
+#define LOGMARK ((volatile uint32_t *)g_host_logmark)
+#endif
+static void logmark_visible(bool visible) { LOGMARK[LM_VISIBLE] = visible ? 1U : 0U; }
+static char g_lost_buf[LANTERN_LOG_SIZE + 192U];
+static uint32_t g_lost_len, g_lost_seq, g_lost_up, g_lost_mod, g_lost_vis;
+static bool g_lost_valid;
+
+void kern_lastlog_capture(void)
+{
+#ifndef LANTERN_HOST_TEST
+    const volatile uint8_t *b = (const volatile uint8_t *)LANTERN_LOG_UNCACHED;
+    const volatile lantern_status_page_t *st =
+        (const volatile lantern_status_page_t *)LANTERN_STATUS_UNCACHED;
+#else
+    const volatile uint8_t *b = (const volatile uint8_t *)g_host_lastlog;
+    const volatile lantern_status_page_t *st = &g_host_last_status;
+#endif
+    volatile uint32_t *mk = LOGMARK;
+    g_lost_valid = false;
+    g_lost_len = 0;
+    if (mk[LM_MAGIC] == LOGMARK_MAGIC && st->magic == LANTERN_STATUS_MAGIC_RUN) {
+        uint32_t len = 0;
+        while (len < LANTERN_LOG_SIZE && b[len]) len++;
+        uint32_t saved = mk[LM_SAVED];
+        g_lost_valid = true;
+        g_lost_seq = mk[LM_SEQ];
+        g_lost_vis = mk[LM_VISIBLE];
+        g_lost_up  = st->uptime_ms;
+        g_lost_mod = st->active_mod_id;
+        if (len < LANTERN_LOG_SIZE && saved < len) {
+            g_lost_len = len - saved;
+            for (uint32_t i = 0; i < g_lost_len; i++) g_lost_buf[i] = (char)b[saved + i];
+        }
+    }
+    mk[LM_MAGIC] = 0;
+}
+
+#ifdef LANTERN_HOST_TEST
+/* Host test: lay out what a crashed session leaves behind. */
+void kern_lastlog_host_set(const char *log, uint32_t saved, uint32_t up_ms, bool visible)
+{
+    memset(g_host_lastlog, 0, sizeof(g_host_lastlog));
+    memcpy(g_host_lastlog, log, strlen(log));
+    g_host_last_status.magic = LANTERN_STATUS_MAGIC_RUN;
+    g_host_last_status.uptime_ms = up_ms;
+    g_host_last_status.active_mod_id = 0xFFFFFFFFU;
+    g_host_logmark[LM_MAGIC] = LOGMARK_MAGIC;
+    g_host_logmark[LM_SAVED] = saved;
+    g_host_logmark[LM_SEQ] = 6;
+    g_host_logmark[LM_VISIBLE] = visible ? 1U : 0U;
+}
+#endif
+
+void kern_lastlog_report(void)
+{
+    if (!g_lost_valid) return;
+    g_lost_valid = false;
+    char mod[16];
+    if (g_lost_mod == 0xFFFFFFFFU) snprintf(mod, sizeof(mod), "Home");
+    else snprintf(mod, sizeof(mod), "module[%u]", (unsigned)g_lost_mod);
+    lantern_log_printf("LOG: session log %u ended without Exit at %u.%03u s, %s, %s\n",
+                       (unsigned)g_lost_seq, (unsigned)(g_lost_up / 1000U),
+                       (unsigned)(g_lost_up % 1000U), g_lost_vis ? "visible" : "hidden", mod);
+    if (!g_lost_len) return;
+    char head[192];
+    int h = snprintf(head, sizeof(head),
+                     "=== end of session log %u that never reached the card (%u B, last status %u.%03u s) ===\n",
+                     (unsigned)g_lost_seq, (unsigned)g_lost_len,
+                     (unsigned)(g_lost_up / 1000U), (unsigned)(g_lost_up % 1000U));
+    if (h < 0) return;
+    if ((size_t)h >= sizeof(head)) h = (int)sizeof(head) - 1;
+    memmove(g_lost_buf + h, g_lost_buf, g_lost_len);
+    memcpy(g_lost_buf, head, (size_t)h);
+    int rc = kern_broker_file_write("\\DATA\\LBLAST.TXT", g_lost_buf, (size_t)h + g_lost_len, NULL, 0);
+    lantern_log_printf("LOG: %u B of it never reached the card; saved to \\DATA\\LBLAST.TXT rc=%d\n",
+                       (unsigned)g_lost_len, rc);
+}
 static uint64_t g_logf_done, g_logf_last_t;
 static size_t g_logf_header, g_logf_previous;
 static uint8_t g_logf_errors;
@@ -1553,6 +1644,11 @@ void kern_log_open_sd(void)
     g_logf_previous = sizeof(g_logf_buf);
     g_logf_done   = 0;
     g_logf_errors = 0;
+    LOGMARK[LM_SAVED]   = 0;
+    LOGMARK[LM_SEQ]     = seq;
+    LOGMARK[LM_VISIBLE] = g_os_visible ? 1U : 0U;
+    LOGMARK[LM_MAGIC]   = LOGMARK_MAGIC;
+    lantern_log_attach_mark(&LOGMARK[LM_SAVED]);
     lantern_log_printf("LOG: this session is saved to %s\n", g_logf_path);
     kern_log_flush_sd(true);
 }
@@ -1585,6 +1681,8 @@ void kern_log_flush_sd(bool force)
     g_logf_errors = 0;
     g_logf_previous = used;
     g_logf_done = skipped + n;
+    /* The first n bytes of the ring are on the card. */
+    LOGMARK[LM_SAVED] = (uint32_t)n;
 }
 
 /* The private graphics plane can stay up after both LCD video layers
@@ -1824,6 +1922,7 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     g_duration_ms = dur_sec * 1000U;
 
     kern_ringwatch_boot_capture();   /* before any pool is initialised */
+    kern_lastlog_capture();          /* before the log ring is reset */
 #ifndef LANTERN_HOST_TEST
     lantern_libc_init(LANTERN_KHEAP_BASE, LANTERN_KHEAP_SIZE,
                       LANTERN_DOOM_ARENA_BASE, LANTERN_DOOM_ARENA_SIZE,
@@ -1906,6 +2005,7 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     uint32_t boot_problems0 = kern_patches_problem_count();
     (void)kern_settings_load_sd();
     kern_log_open_sd();
+    kern_lastlog_report();
     kern_ringwatch_boot();
     kern_memsurvey_boot();
     g_warm_upgrade_pending = false;

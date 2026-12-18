@@ -209,11 +209,18 @@ int  lantern_last_exit_code(void)      { return g_exit_code; }
  * ever touched byte by byte through a volatile pointer. When it is full the
  * older half is dropped from RAM (the kernel copies the log to the card as it
  * goes, see kern_log_flush_sd), so the newest lines are always kept. */
+static volatile uint32_t *g_log_mark;
+void lantern_log_attach_mark(volatile uint32_t *saved_pos) { g_log_mark = saved_pos; }
+
 static void log_drop_older_half(void)
 {
     size_t from = g_log_pos / 2U;
     while (from < g_log_pos && g_log_buf[from] != '\n') from++;
     if (from < g_log_pos) from++;
+    if (g_log_mark) {
+        uint32_t saved = *g_log_mark;
+        *g_log_mark = saved > (uint32_t)from ? saved - (uint32_t)from : 0U;
+    }
     size_t n = g_log_pos - from;
     for (size_t i = 0; i < n; i++) g_log_buf[i] = g_log_buf[from + i];
     g_log_pos = (uint32_t)n;
@@ -1032,6 +1039,7 @@ uint32_t lantern_doom_arena_peak(void) { return 16U * 1024U * 1024U; }
 uint32_t lantern_log_length(void) { return g_host_log_len; }
 const char *lantern_log_text(void) { return g_host_log; }
 uint64_t lantern_log_total(void) { return g_host_log_len; }
+void lantern_log_attach_mark(volatile uint32_t *saved_pos) { (void)saved_pos; }
 size_t lantern_log_copy_since(uint64_t from, char *dst, size_t cap, uint64_t *skipped)
 {
     if (skipped) *skipped = 0;

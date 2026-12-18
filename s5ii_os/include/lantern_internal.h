@@ -47,7 +47,12 @@ uint64_t lantern_log_total(void);     /* bytes logged since boot; RAM keeps only
 /* Copies log text starting at byte `from` (counted since boot). *skipped = bytes
  * that already left RAM. Returns the bytes copied (0 = nothing new). */
 size_t   lantern_log_copy_since(uint64_t from, char *dst, size_t cap, uint64_t *skipped);
+/* The libc keeps *saved_pos (bytes of the log ring already on the card) in step
+ * when it drops the older half of the ring. */
+void     lantern_log_attach_mark(volatile uint32_t *saved_pos);
 void     kern_log_open_sd(void);          /* start \DATA\LBLOGn.TXT for this session */
+void     kern_lastlog_capture(void);      /* before libc init: keep what the last session did not save */
+void     kern_lastlog_report(void);       /* after kern_log_open_sd */
 void     kern_log_flush_sd(bool force);   /* save current log snapshot (rate-limited unless force) */
 void     lantern_set_exit_jmp(lantern_jmp_buf *env);
 int      lantern_last_exit_code(void);

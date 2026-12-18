@@ -3616,6 +3616,39 @@ int main(int argc, char **argv)
                   "Ring care: a changed WAD or dataset store is dropped on return, an unchanged one kept");
         }
 
+        /* Crash recovery: what a session logged but never saved reaches \DATA\LBLAST.TXT
+         * at the next start, once; a session that saved everything leaves only one line. */
+        {
+            extern void kern_lastlog_host_set(const char *log, uint32_t saved, uint32_t up_ms, bool visible);
+            static char llog[262144], last[4096];
+            const char *prev = "[    1.000] saved line\n[   12.345] KERN: launching module[3] 'Workbench'\n";
+            kern_lastlog_host_set(prev, 23U, 12500U, true);
+            kern_lastlog_capture();
+            kern_lastlog_report();
+            kern_lastlog_capture();                        /* mark cleared: a second start is quiet */
+            kern_lastlog_report();
+            kern_lastlog_host_set(prev, (uint32_t)strlen(prev), 4000U, false);
+            kern_lastlog_capture();
+            kern_lastlog_report();
+            kern_log_flush_sd(true);
+            char seq_txt[8] = { 0 }, lpath[32];
+            size_t sgot = 0, lgot = 0, got = 0;
+            bool ok = kern_broker_file_read("\\DATA\\LBLOG.SEQ", seq_txt, sizeof(seq_txt) - 1, &sgot) == 0 && sgot > 0;
+            snprintf(lpath, sizeof(lpath), "\\DATA\\LBLOG%c.TXT", ok ? seq_txt[0] : '0');
+            ok = ok && kern_broker_file_read(lpath, llog, sizeof(llog) - 1, &lgot) == 0;
+            llog[lgot] = '\0';
+            ok = ok && kern_broker_file_read("\\DATA\\LBLAST.TXT", last, sizeof(last) - 1, &got) == 0;
+            last[got] = '\0';
+            const char *l1 = ok ? strstr(llog, "LOG: session log 6 ended without Exit at 12.500 s, visible, Home") : NULL;
+            CHECK(l1 && strstr(l1, "LOG: 50 B of it never reached the card; saved to \\DATA\\LBLAST.TXT rc=0") &&
+                  strstr(last, "never reached the card (50 B, last status 12.500 s)") &&
+                  strstr(last, "KERN: launching module[3] 'Workbench'") && !strstr(last, "saved line") &&
+                  strstr(llog, "ended without Exit at 4.000 s, hidden, Home") &&
+                  !strstr(l1 + 30, "ended without Exit at 12.500 s") &&
+                  strstr(llog, "at 4.000 s") && !strstr(strstr(llog, "at 4.000 s"), "B of it never reached"),
+                  "Crash recovery: unsaved log lines of the last session are saved once");
+        }
+
         /* REC from GPIO: learned from a ready-view press the hook sees, then read directly
          * during a take that gets no key packets at all (SD takes, RAW369/370). */
         {

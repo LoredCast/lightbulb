@@ -85,6 +85,12 @@
 #define LANTERN_LOG_UNCACHED         0x4F1000000UL  /* 56 KiB ASCII log ring */
 #define LANTERN_LOG_SIZE             0x0000E000UL
 
+/* Log save mark: how much of the log ring reached the card. It survives a
+ * power-switch restart, so the next start can save what a crashed session lost. */
+#define LANTERN_LOGMARK_CACHED       0x1F100E000UL
+#define LANTERN_LOGMARK_UNCACHED     0x4F100E000UL
+#define LANTERN_LOGMARK_SIZE         0x00000040UL
+
 #define LANTERN_STATUS_CACHED        0x1F100F000UL
 #define LANTERN_STATUS_UNCACHED      0x4F100F000UL  /* 256 B status page */
 #define LANTERN_STATUS_SIZE          0x00000100UL
@@ -142,7 +148,9 @@ _Static_assert(LANTERN_IMAGE_BASE == LANTERN_RESIDENT_BASE, "image starts the re
 _Static_assert(LANTERN_IMAGE_BASE + LANTERN_IMAGE_SLOT_SIZE <= LANTERN_STACK_BASE, "Image overlaps stack");
 _Static_assert(LANTERN_STACK_BASE + LANTERN_STACK_SIZE <= LANTERN_KHEAP_BASE, "Stack overlaps kheap");
 _Static_assert(LANTERN_KHEAP_BASE + LANTERN_KHEAP_SIZE <= LANTERN_LOG_CACHED, "kheap overlaps log");
-_Static_assert(LANTERN_LOG_CACHED + LANTERN_LOG_SIZE <= LANTERN_STATUS_CACHED, "log overlaps status");
+_Static_assert(LANTERN_LOG_CACHED + LANTERN_LOG_SIZE <= LANTERN_LOGMARK_CACHED, "log overlaps log mark");
+_Static_assert(LANTERN_LOGMARK_CACHED + LANTERN_LOGMARK_SIZE <= LANTERN_STATUS_CACHED, "log mark overlaps status");
+_Static_assert(LANTERN_LOGMARK_UNCACHED == LANTERN_LOGMARK_CACHED + LANTERN_UNCACHED_DELTA, "log mark alias");
 _Static_assert(LANTERN_STATUS_CACHED + LANTERN_STATUS_SIZE <= LANTERN_CMD_CACHED, "status overlaps cmd");
 _Static_assert(LANTERN_CMD_CACHED + LANTERN_CMD_SIZE <= LANTERN_IPC_CACHED, "cmd overlaps ipc");
 _Static_assert(LANTERN_IPC_CACHED + LANTERN_IPC_SIZE <= LANTERN_DISP_BACKBUF_BASE, "ipc overlaps disp backbuf");

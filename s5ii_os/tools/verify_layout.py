@@ -54,7 +54,7 @@ def check_regions(d: dict[str, int]) -> list[str]:
     res_e = d["LANTERN_RESIDENT_END"]
     # Memory live while Lightbulb is hidden must be resident, outside the video ring that
     # stock High Resolution mode and video use as a work buffer (issue 13).
-    resident = {"IMAGE_SLOT", "STACKS", "KERNEL_HEAP", "LOG_RING", "STATUS_PAGE", "CMD_PAGE",
+    resident = {"IMAGE_SLOT", "STACKS", "KERNEL_HEAP", "LOG_RING", "LOG_MARK", "STATUS_PAGE", "CMD_PAGE",
                 "IPC_REGION", "DISP_BACKBUF"}
     regions = [
         ("WAD_WINDOW",   d["LANTERN_WAD_BASE"],          d["LANTERN_WAD_SIZE"]),
@@ -66,6 +66,7 @@ def check_regions(d: dict[str, int]) -> list[str]:
         ("EXPORT_STAGE", d["LANTERN_EXPORT_BASE"],       d["LANTERN_EXPORT_SIZE"]),
         ("DOOM_ARENA",   d["LANTERN_DOOM_ARENA_BASE"],   d["LANTERN_DOOM_ARENA_SIZE"]),
         ("LOG_RING",     d["LANTERN_LOG_CACHED"],        d["LANTERN_LOG_SIZE"]),
+        ("LOG_MARK",     d["LANTERN_LOGMARK_CACHED"],    d["LANTERN_LOGMARK_SIZE"]),
         ("STATUS_PAGE",  d["LANTERN_STATUS_CACHED"],     d["LANTERN_STATUS_SIZE"]),
         ("CMD_PAGE",     d["LANTERN_CMD_CACHED"],        d["LANTERN_CMD_SIZE"]),
         ("IPC_REGION",   d["LANTERN_IPC_CACHED"],        d["LANTERN_IPC_SIZE"]),
