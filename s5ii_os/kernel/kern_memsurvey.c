@@ -51,9 +51,9 @@ void kern_memsurvey_host_set(uint32_t block, uint32_t v)
 }
 void kern_memsurvey_host_crash(void) { g_ms.active = false; } /* the record stays active */
 #else
-#define MS_RECORD_VA 0x10F937F40UL
-_Static_assert(MS_RECORD_VA >= 0x10F937F30UL && MS_RECORD_VA + sizeof(ms_record_t) <= 0x10F937F90UL,
-               "survey record outside the zero cave or over the ring record");
+#define MS_RECORD_VA 0x10F937F70UL
+_Static_assert(MS_RECORD_VA + sizeof(ms_record_t) <= 0x10F937F90UL,
+               "survey record outside the zero cave");
 static ms_record_t *rec(void) { return (ms_record_t *)MS_RECORD_VA; }
 static void rec_flush(void)
 {

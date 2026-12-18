@@ -21,5 +21,6 @@ void kern_sensor_trace_tick(void);
 int kern_sensor_trace_toggle(char *detail, size_t cap);
 bool kern_memsurvey_active(void);
 int kern_memsurvey_toggle(char *detail, size_t cap);
+void kern_request_marker_exit(void);
 
 #endif

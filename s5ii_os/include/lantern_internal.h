@@ -172,7 +172,10 @@ bool     kern_vote_probe_heal(void);
 uint32_t kern_textmap_set(bool on);
 bool     kern_textmap_on(void);
 void     kern_textmap_heal(void);
+void     kern_ringwatch_boot_capture(void);
 void     kern_ringwatch_boot(void);
+void     kern_ringwatch_arm_exit(void);
+void     kern_request_marker_exit(void);
 void     kern_memsurvey_boot(void);
 void     kern_memsurvey_tick(void);
 bool     kern_memsurvey_active(void);
@@ -188,6 +191,7 @@ void     kern_ringwatch_disarm(void);
 void     kern_ringwatch_host_poke(unsigned i, uint32_t v);
 void     kern_ringwatch_host_wad(bool cached);
 unsigned kern_ringwatch_host_words(void);
+uint32_t kern_ringwatch_host_peek(unsigned i);
 #endif
 /* During a take: samples the learned REC GPIO bit (called from every sleep). */
 void     kern_input_gpio_sample(void);

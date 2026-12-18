@@ -1308,6 +1308,14 @@ void kern_request_rec_exit(void)
     kern_request_shutdown();
 }
 
+static bool g_exit_markers;
+/* Diagnostics: exit like Exit to Stock OS, then leave memory markers for the next start. */
+void kern_request_marker_exit(void)
+{
+    g_exit_markers = true;
+    kern_request_shutdown();
+}
+
 void kern_request_shutdown(void)   { g_shutdown_req = true; }
 bool kern_shutdown_requested(void) { return g_shutdown_req; }
 
@@ -1750,6 +1758,7 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     g_bg_mode         = (param0 & LANTERN_PARAM_BG_MODE) != 0;
     g_active_mod_idx  = 0xFFFFFFFFU;
     g_keep_for_rec    = false;
+    g_exit_markers    = false;
     g_shutdown_req    = false;
     g_shell_done      = false;
     g_heartbeat       = 0;
@@ -1814,6 +1823,7 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     if (dur_sec > 3600U) dur_sec = 3600U;
     g_duration_ms = dur_sec * 1000U;
 
+    kern_ringwatch_boot_capture();   /* before any pool is initialised */
 #ifndef LANTERN_HOST_TEST
     lantern_libc_init(LANTERN_KHEAP_BASE, LANTERN_KHEAP_SIZE,
                       LANTERN_DOOM_ARENA_BASE, LANTERN_DOOM_ARENA_SIZE,
@@ -1984,6 +1994,7 @@ void lantern_kernel_teardown_common(bool is_bg_task)
     /* Explicit Exit to Stock OS always disarms the stage-1 warm auto-start hook.
      * Normal power-switch OFF -> ON bypasses this exit path so the armed hook stays active. */
     kern_warm_boot_set(false);
+    if (g_exit_markers) kern_ringwatch_arm_exit();
 
     if (g_status) {
         g_status->exit_code = 0;

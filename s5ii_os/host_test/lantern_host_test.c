@@ -3170,7 +3170,8 @@ int main(int argc, char **argv)
 
         tap_btn(LBTN_SET);
         tap_btn(LBTN_UP);    /* Home Menu -> Diagnostics */
-        tap_btn(LBTN_LEFT);  /* first diagnostic -> Memory Survey */
+        tap_btn(LBTN_LEFT);  /* first diagnostic -> Exit with Memory Markers */
+        tap_btn(LBTN_LEFT);  /* -> Memory Survey */
         tap_btn(LBTN_LEFT);  /* -> Trace Live Sensor */
         tap_btn(LBTN_SET);
         CHECK(kern_sensor_trace_active(), "Sensor UI: arm trace in RAW Diagnostics");
@@ -3436,7 +3437,8 @@ int main(int argc, char **argv)
             kern_ringwatch_host_poke(3, 0xFFFFFFFFU);      /* camera writes the WAD window */
             kern_ringwatch_tick();
             kern_ringwatch_host_poke(5, 0U);
-            kern_ringwatch_boot();                         /* freeze: next session reports */
+            kern_ringwatch_boot_capture();                 /* freeze: next session reports */
+            kern_ringwatch_boot();
             kern_ringwatch_arm();
             host_hal_advance_ms(30);
             kern_ringwatch_tick();
@@ -3466,7 +3468,6 @@ int main(int argc, char **argv)
             kern_ringwatch_disarm();
             CHECK(kern_ringwatch_host_words() == words, "Ring guard: same layout on every arm");
             {
-                extern uint32_t kern_ringwatch_host_peek(unsigned i);
                 bool same = true;
                 for (unsigned i = 0; i < words; ++i) same &= kern_ringwatch_host_peek(i) == 0x2000U + i;
                 CHECK(same, "Ring guard: the original words come back on return");
@@ -3508,6 +3509,76 @@ int main(int argc, char **argv)
             sv[got] = '\0';
             CHECK(rd_ok && strstr(sv, "BLOCKS=432\n") && strstr(sv, "\n1c0000000 xxxx"),
                   "Memory survey: a survey that ended in a fault stops before that block next time");
+        }
+
+        /* Top-memory test: markers in the top 375 MiB only while the survey runs. */
+        {
+            static char tlog[262144];
+            char msg[96];
+            kern_ringwatch_host_wad(false);
+            for (unsigned i = 0; i < 1100U; ++i) kern_ringwatch_host_poke(i, 0x3000U + i);
+            kern_ringwatch_arm();
+            unsigned plain = kern_ringwatch_host_words();
+            kern_ringwatch_disarm();
+            (void)kern_memsurvey_toggle(msg, sizeof(msg));
+            kern_ringwatch_arm();
+            unsigned with_top = kern_ringwatch_host_words();
+            host_hal_advance_ms(30);
+            kern_ringwatch_tick();                          /* intact */
+            kern_ringwatch_host_poke(plain + 10U, 0x11111111U);
+            host_hal_advance_ms(30);
+            kern_ringwatch_tick();
+            kern_ringwatch_disarm();
+            (void)kern_memsurvey_toggle(msg, sizeof(msg));
+            bool top_restored = kern_ringwatch_host_peek(plain + 11U) == 0x3000U + plain + 11U &&
+                                kern_ringwatch_host_peek(plain + 10U) == 0x11111111U;
+            kern_log_flush_sd(true);
+            char seq_txt[8] = { 0 }, lpath[32];
+            size_t sgot = 0, lgot = 0;
+            bool ok = kern_broker_file_read("\\DATA\\LBLOG.SEQ", seq_txt, sizeof(seq_txt) - 1, &sgot) == 0 && sgot > 0;
+            snprintf(lpath, sizeof(lpath), "\\DATA\\LBLOG%c.TXT", ok ? seq_txt[0] : '0');
+            ok = ok && kern_broker_file_read(lpath, tlog, sizeof(tlog) - 1, &lgot) == 0;
+            tlog[lgot] = '\0';
+            CHECK(ok && with_top == plain + 375U && top_restored,
+                  "Top memory: 375 markers only while the survey runs, originals come back");
+            CHECK(ok && strstr(tlog, "RING: camera wrote top memory 0x1e9302000 (=0x11111111)") &&
+                  strstr(tlog, "guard words intact\nRING: top 0 s hidden, 0 REC presses: 1 of 375 guard words changed, "
+                               "0x1e9302000..0x1e9302000") &&
+                  strstr(tlog, "RING: top changed (1 runs): 1e9302000-1e9302000") &&
+                  strstr(tlog, "RING: top first change seen 6"),
+                  "Top memory: a camera write is reported apart from the ring");
+        }
+
+        /* Exit with Memory Markers: placed at exit, reported by the next start. */
+        {
+            static char xlog[262144];
+            for (unsigned i = 0; i < 1300U; ++i) kern_ringwatch_host_poke(i, 0xFFFFFFFFU);
+            kern_ringwatch_arm_exit();
+            unsigned xw = kern_ringwatch_host_words();
+            kern_ringwatch_host_poke(3, 0U);               /* camera wrote the ring */
+            kern_ringwatch_host_poke(662U + 5U, 0x12345678U); /* and the second blank region */
+            kern_ringwatch_boot_capture();
+            kern_ringwatch_boot();
+            bool blanked = kern_ringwatch_host_peek(662U + 6U) == 0xFFFFFFFFU &&
+                           kern_ringwatch_host_peek(xw - 1U) == 0xFFFFFFFFU &&
+                           kern_ringwatch_host_peek(662U + 5U) == 0x12345678U;
+            kern_ringwatch_boot_capture();                 /* record cleared: a second start is quiet */
+            kern_ringwatch_boot();
+            kern_log_flush_sd(true);
+            char seq_txt[8] = { 0 }, lpath[32];
+            size_t sgot = 0, lgot = 0;
+            bool ok = kern_broker_file_read("\\DATA\\LBLOG.SEQ", seq_txt, sizeof(seq_txt) - 1, &sgot) == 0 && sgot > 0;
+            snprintf(lpath, sizeof(lpath), "\\DATA\\LBLOG%c.TXT", ok ? seq_txt[0] : '0');
+            ok = ok && kern_broker_file_read(lpath, xlog, sizeof(xlog) - 1, &lgot) == 0;
+            xlog[lgot] = '\0';
+            const char *chk = ok ? strstr(xlog, "RING: checking markers placed at the last Exit") : NULL;
+            CHECK(ok && xw == 662U + 229U + 375U && blanked &&
+                  strstr(xlog, "RING: 1266 markers placed for the next start (604 outside the ring)"),
+                  "Exit markers: whole ring and both blank regions, blank words restored after the report");
+            CHECK(chk && strstr(chk, "RING: since exit: 1 of 662 guard words changed") &&
+                  strstr(chk, "RING: top since exit: 1 of 604 guard words changed, 0x1d9b02000..0x1d9b02000") &&
+                  !strstr(chk + 1, "RING: checking markers placed at the last Exit"),
+                  "Exit markers: the next start reports ring and outside writes once");
         }
 
         /* REC from GPIO: learned from a ready-view press the hook sees, then read directly

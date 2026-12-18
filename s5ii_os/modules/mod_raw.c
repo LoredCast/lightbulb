@@ -84,7 +84,7 @@ static uint8_t g_rec_iso     = 12U;                  /* manual: ISO 640 */
 static uint8_t g_hud_item    = 0U;                   /* HUD row: which item L/R points at */
 static bool    g_cfg_dirty   = false;
 static uint8_t g_diag_sel    = 0; /* Index in k_diag_lbl. */
-#define RAW_DIAG_COUNT 10U
+#define RAW_DIAG_COUNT 11U
 
 static const char *const k_hud_item_lbl[LRAW_HUD_COUNT] = {
     "Timecode", "Clip Name", "Audio L/R", "Histogram", "Tech Stats", "Frame Lines",
@@ -1115,6 +1115,7 @@ static void raw_render(void)
         "6K Dual Tap Test",
         "Trace Live Sensor",
         "Memory Survey",
+        "Exit with Memory Markers",
     };
 
     lb_sensor_t live = kern_sensor_live();
@@ -1558,7 +1559,10 @@ static void raw_do_diag(void)
     raw_render();
 
     g_diag_msg[0] = '\0';
-    if (g_diag_sel == 9) {
+    if (g_diag_sel == 10) {
+        snprintf(g_diag_msg, sizeof(g_diag_msg), "Exiting. Power off with the switch, then start Lightbulb");
+        kern_request_marker_exit();
+    } else if (g_diag_sel == 9) {
         (void)kern_memsurvey_toggle(g_diag_msg, sizeof(g_diag_msg));
     } else if (g_diag_sel == 8) {
         (void)kern_sensor_trace_toggle(g_diag_msg, sizeof(g_diag_msg));
