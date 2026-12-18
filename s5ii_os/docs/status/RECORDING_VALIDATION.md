@@ -57,6 +57,15 @@ With Lightbulb hidden, a High Resolution shot froze the camera completely; it ne
 
 Consequence: Lightbulb's resident memory has to move out of the ring, to `0x1_E890_0000..0x1_FFFF_FFFF`. Anything left in the ring must be treated as lost after any hidden period with stock capture.
 
+### Relocation of the resident memory
+
+Lightbulb's image, stacks, heap, log, status, command and IPC pages and the display shadow now sit in a 32 MiB resident block at `0x1_F000_0000` (see `docs/S5II_MEMORY_MAP.md`). The loader, the warm and button stubs, Studio and the developer tools all moved with it. What stays in the ring is handled like this while Lightbulb is hidden:
+
+- **On hide:** Lightbulb writes back and drops its cache lines for the whole ring (`RING: released the ring's cache lines in N ms`), so nothing of its own can be written back onto camera data later. It also fingerprints the cached Doom WAD and the dataset store.
+- **On return:** if a fingerprint changed, the WAD header is cleared, so Doom loads the WAD from the card, or the datasets are cleared. Each is logged.
+- **Exit:** the cache lines are released before the input hook is removed. The exit's last log lines now reach the card.
+- **Ring guard:** it now also covers the vacated 16 MiB slot at `0x1_C440_0000`, which brings the ring to 722 words. The top-memory markers skip the resident block, leaving 343 words.
+
 ## #18 · 6K selection with 3K live view
 
 The [reported 3032×2012 descriptor and approximately 20 ms intervals](https://github.com/LoredCast/lightbulb/issues/18) fit a 50 Hz binned standby path. A 2976×1984 ISP crop is consistent with that. A 4K scope crop from the full readout and 6K → 3K oversampling both need the unbinned source. The HUD checks the actual sensor, crop, codec and recording destination. The recorder waits up to 300 ms for stable geometry before it touches the tap. It never forces a sensor switch.

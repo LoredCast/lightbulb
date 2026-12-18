@@ -203,18 +203,18 @@ static inline uintptr_t dma_va(size_t off)
 
 static inline uint64_t dma_pa(size_t off)
 {
-    /* LANTERN_IPC_UNCACHED = 0x4C8C10000 is identity-mapped to physical RAM PA! */
+    /* LANTERN_IPC_UNCACHED is the physical RAM address (identity-mapped alias). */
     return (uint64_t)(LANTERN_IPC_UNCACHED + off);
 }
 
 static inline uint64_t buf_to_dma_pa(const void *buf, bool *needs_cache_ops)
 {
     uintptr_t va = (uintptr_t)buf;
-    if (va >= LANTERN_RING_START && va < LANTERN_RING_END) {
+    if (lantern_own_cached(va, 1U)) {
         if (needs_cache_ops) *needs_cache_ops = true;
         return (uint64_t)va + LANTERN_UNCACHED_DELTA;
     }
-    /* Already in uncached alias [0x4C27E0000 .. 0x4CDBE0000) */
+    /* Already in the uncached alias of the ring or the resident block */
     if (needs_cache_ops) *needs_cache_ops = false;
     return (uint64_t)va;
 }
@@ -649,12 +649,12 @@ int kern_xhci_bulk_xfer(bool dir_in, void *buf, size_t len, size_t *actual_out, 
     if (actual_out) *actual_out = 0U;
     if (!g_xhci.hw_up || g_xhci.slot_id == 0U || !buf || len == 0U) return -22;
 
-    /* Foreign cached buffers (outside our video ring and outside the 0x4_xxxx_xxxx
+    /* Foreign cached buffers (outside our ring and resident block and outside the 0x4_xxxx_xxxx
      * physical DRAM alias, e.g. stock RTOS stack/heap in 0x11xxxx_xxxx passed via a
      * DFS_Write/DFS_Read hook) must bounce through uncached DMA RAM so xHCI always
      * receives a real physical address and never sees stale cache lines. */
     uintptr_t bva = (uintptr_t)buf;
-    bool in_ring = (bva >= LANTERN_RING_START && bva + len <= LANTERN_RING_END && bva + len >= bva);
+    bool in_ring = lantern_own_cached(bva, len) != 0;
     bool in_phys = (bva >= 0x400000000UL && bva + len <= 0x500000000UL && bva + len >= bva);
     if (!in_ring && !in_phys) {
         uint8_t *bounce = (uint8_t *)dma_va(XHCI_DMA_OFF_BOUNCE);

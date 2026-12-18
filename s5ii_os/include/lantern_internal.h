@@ -18,6 +18,7 @@ extern void     lantern_longjmp(lantern_jmp_buf env, int val);
 extern uint64_t lantern_cntvct(void);
 extern void     lantern_dc_ivac_range(uintptr_t addr, size_t len);
 extern void     lantern_dc_cvac_range(uintptr_t addr, size_t len);
+extern void     lantern_dc_civac_range(uintptr_t addr, size_t len);
 extern void     lantern_flush_code_smp(uintptr_t addr, size_t len);
 extern uint32_t lantern_mmio_read32(uintptr_t addr);
 extern void     lantern_mmio_write32(uintptr_t addr, uint32_t val);
@@ -175,6 +176,9 @@ void     kern_textmap_heal(void);
 void     kern_ringwatch_boot_capture(void);
 void     kern_ringwatch_boot(void);
 void     kern_ringwatch_arm_exit(void);
+void     kern_ring_release_cache(void);
+void     kern_inst_dataset_span(uintptr_t *base, size_t *len);
+void     kern_inst_datasets_reset(void);
 void     kern_request_marker_exit(void);
 void     kern_memsurvey_boot(void);
 void     kern_memsurvey_tick(void);
@@ -183,6 +187,7 @@ int      kern_memsurvey_toggle(char *detail, size_t cap);
 #ifdef LANTERN_HOST_TEST
 void     kern_memsurvey_host_set(uint32_t block, uint32_t v);
 void     kern_memsurvey_host_crash(void);
+void     kern_ringwatch_host_spans(void *wad, size_t wad_len);
 #endif
 void     kern_ringwatch_arm(void);
 void     kern_ringwatch_tick(void);

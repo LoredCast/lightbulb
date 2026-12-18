@@ -151,7 +151,7 @@ static int write_report(char *detail, size_t cap)
         "REC_PRESSES=%u\n"
         "# Changed: '#' while hidden after a REC press, '+' while hidden, 'v' only while visible.\n"
         "# Never changed: '0' all zero, 'F' all 0xFF, '=' one repeated value, 's' data. 'x' not read.\n"
-        "# Lightbulb itself writes 0x1c4400000-0x1c5400000 and 0x1c8c00000-0x1c8d50000.\n",
+        "# Lightbulb itself writes 0x1f0000000-0x1f2000000 (resident block).\n",
         (unsigned long)MS_BASE, MS_SAMPLES, (unsigned)g_ms.limit, (unsigned)g_ms.passes,
         (unsigned)(now - g_ms.start_ms), (unsigned)hidden, (unsigned)kern_input_camera_rec_count());
     for (uint32_t row = 0; row < MS_BLOCKS / 64U; ++row) {

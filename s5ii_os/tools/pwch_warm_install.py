@@ -3,7 +3,7 @@
 
 Read-only preflight, then op-0x76 upload + op-0x66 trigger.  Leaves the hook
 resident at 0x1FCF0130 and the TSK4302 sites patched.  The log ring is at
-0x1C8C0F800.
+0x1F100F800.
 """
 from __future__ import annotations
 import argparse, json, time
@@ -27,7 +27,7 @@ PATCH_A = 0x94B111C8
 PATCH_B = 0x94B1116C
 MARKER_VA = 0x1_1FCF02C0
 MARKER = 0x50574152
-LOG = 0x1_C8C0F800
+LOG = 0x1_F100F800
 
 
 def r32(cam, va: int) -> int:

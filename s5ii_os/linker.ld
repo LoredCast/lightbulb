@@ -2,7 +2,7 @@ ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x1C4400000;
+    . = 0x1F0000000;
 
     .text : {
         KEEP(*(.text.boot))
@@ -27,7 +27,7 @@ SECTIONS
     __stop_doom_data = .;
 
     __image_load_end = .;
-    ASSERT((__image_load_end - 0x1C4400000) <= 0x00300000, "LANTERN.TXT exceeds 3 MiB loader cap!")
+    ASSERT((__image_load_end - 0x1F0000000) <= 0x00300000, "LANTERN.TXT exceeds 3 MiB loader cap!")
 
     . = ALIGN(128);
     __bss_start = .;
@@ -48,7 +48,7 @@ SECTIONS
     }
     __stop_doom_bss = .;
 
-    ASSERT((__stop_doom_bss - 0x1C4400000) <= 0x00400000, "LANTERN.TXT + BSS exceeds 4 MiB slot!")
+    ASSERT((__stop_doom_bss - 0x1F0000000) <= 0x00400000, "LANTERN.TXT + BSS exceeds 4 MiB slot!")
 
     /DISCARD/ : {
         *(.comment)

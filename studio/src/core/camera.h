@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/camera_consts.h"
 #include "core/catalog.h"
 #include "core/modes.h"
 #include "core/transport.h"
@@ -99,6 +100,9 @@ class Camera {
  public:
   Camera(std::unique_ptr<Link> link, std::filesystem::path backup_path);
   Link& link() { return *link_; }
+  // Where the running Lightbulb OS keeps its status, log and command pages. status() finds
+  // them; until then the current layout is assumed.
+  const fw::OsPages& pages() const { return pages_; }
 
   Result<Preconditions> check_preconditions();
   Result<CameraStatus> status();
@@ -137,6 +141,7 @@ class Camera {
                    const std::string& if_failed, float p0, float p1, const StepProgress& progress);
 
   std::unique_ptr<Link> link_;
+  fw::OsPages pages_ = fw::kPages;
   // The commit program in the cave was read back in full in link epoch stub_epoch_ and has not
   // failed since: later commits in that epoch skip the 496-byte readback.
   bool stub_ok_ = false;

@@ -283,12 +283,12 @@ class MailboxLink : public MockLink {
   std::vector<uint32_t> cmds;
   Status write32(uint64_t va, uint32_t val) override {
     auto s = MockLink::write32(va, val);
-    if (va == 0x1C8C0F104) {  // doorbell: seq written last
-      cmds.push_back(*read32(0x1C8C0F10C));
-      (void)MockLink::write32(0x1C8C0F108, val);              // ack = seq
-      (void)MockLink::write32(0x1C8C0F118, uint32_t(rc));     // rc
-      (void)MockLink::write32(0x1C8C0F11C, 3);                // body length
-      (void)MockLink::write32(0x1C8C0F120, 0x004B4F);         // "OK\0"
+    if (va == 0x1F100F104) {  // doorbell: seq written last
+      cmds.push_back(*read32(0x1F100F10C));
+      (void)MockLink::write32(0x1F100F108, val);              // ack = seq
+      (void)MockLink::write32(0x1F100F118, uint32_t(rc));     // rc
+      (void)MockLink::write32(0x1F100F11C, 3);                // body length
+      (void)MockLink::write32(0x1F100F120, 0x004B4F);         // "OK\0"
     }
     return s;
   }
@@ -301,13 +301,13 @@ static void test_rig_mailbox() {
   auto r = cam.rig(RigAction::LaunchDoom);
   CHECK(r.ok() && r->ok);
   CHECK(raw->cmds.size() == 1 && raw->cmds[0] == 2);           // mod.launch
-  CHECK(*raw->read32(0x1C8C0F110) == 2);                       // arg0 = Doom
-  CHECK(*raw->read32(0x1C8C0F100) == 0x52494721);              // magic set when missing
+  CHECK(*raw->read32(0x1F100F110) == 2);                       // arg0 = Doom
+  CHECK(*raw->read32(0x1F100F100) == 0x52494721);              // magic set when missing
   CHECK(r->out.find("OK") != std::string::npos);
   r = cam.rig(RigAction::Quit);
   CHECK(r.ok() && raw->cmds.back() == 99);
   auto u = cam.unload_to_rec();
-  CHECK(u.ok() && raw->cmds.back() == 99 && *raw->read32(0x1C8C0F110) == 1);
+  CHECK(u.ok() && raw->cmds.back() == 99 && *raw->read32(0x1F100F110) == 1);
   raw->rc = -3;
   u = cam.unload_to_rec();
   CHECK(!u.ok() && u.error().find("rc -3") != std::string::npos);
@@ -315,7 +315,7 @@ static void test_rig_mailbox() {
 
 class SnapshotLink final : public MockLink {
  public:
-  static constexpr uint64_t page=0x4C8C0F000, cmd=0x1C8C0F100;
+  static constexpr uint64_t page=0x4F100F000, cmd=0x1F100F100;
   bool bad=false, short_once=true, pending=false;
   int commands=0;
   bool is_mock() const override { return false; }
@@ -447,18 +447,31 @@ static void test_status_layouts() {
   auto link = std::make_unique<MockLink>();
   (void)link->write32(0x11D0ABA10, 0x94B911D8);  // siteA hooked by Lightbulb OS
   (void)link->write32(0x41FCF0284, 0x00000000);  // boot hook not armed while OS running
-  (void)link->write32(0x4C8C0F000, 0x4C424F01);
-  (void)link->write32(0x4C8C0F004, 7);
-  (void)link->write32(0x4C8C0F008, 123456);
-  (void)link->write32(0x4C8C0F00C, 4);
+  (void)link->write32(0x4F100F000, 0x4C424F01);
+  (void)link->write32(0x4F100F004, 7);
+  (void)link->write32(0x4F100F008, 123456);
+  (void)link->write32(0x4F100F00C, 4);
   Camera cam(std::move(link), {});
   auto st = cam.status();
   CHECK(st.ok() && st->os_running && st->heartbeat == 7 && st->uptime_ms == 123456 && st->active_mod_id == 4);
   auto link2 = std::make_unique<MockLink>();
-  (void)link2->write32(0x4C8C0F000, 0x4C424FEE);
+  (void)link2->write32(0x4F100F000, 0x4C424FEE);
   Camera cam2(std::move(link2), {});
   st = cam2.status();
   CHECK(st.ok() && !st->os_running && st->os_state == CameraStatus::OsState::Error);
+  CHECK(cam2.pages().status == 0x4F100F000 && cam2.pages().cmd == 0x1F100F100);
+  // An older Lightbulb OS keeps its pages in the video ring: found there, and the log and
+  // mailbox follow it.
+  auto link3 = std::make_unique<MockLink>();
+  (void)link3->write32(0x11D0ABA10, 0x94B911D8);
+  (void)link3->write32(0x41FCF0284, 0x00000000);
+  (void)link3->write32(0x4C8C0F000, 0x4C424F01);
+  (void)link3->write32(0x4C8C0F004, 3);
+  (void)link3->write32(0x4C8C0F008, 99000);
+  Camera cam3(std::move(link3), {});
+  st = cam3.status();
+  CHECK(st.ok() && st->os_running && st->heartbeat == 3 && st->uptime_ms == 99000 &&
+        cam3.pages().status == 0x4C8C0F000 && cam3.pages().log == 0x4C8C00000 && cam3.pages().cmd == 0x1C8C0F100);
 }
 
 static void test_precondition_failure_blocks_writes() {
@@ -668,21 +681,21 @@ static void test_s5_reference() {
 static void test_s5_retries() {
   auto pipe = std::make_unique<lbtest::EmulatedCamera>();
   auto* cam = pipe.get();
-  (void)cam->mem.write32(0x1C8C0F000, 0xA1B2C3D4);
+  (void)cam->mem.write32(0x1F100F000, 0xA1B2C3D4);
   lb::S5Protocol proto(std::move(pipe), no_sleep());
   cam->drop_replies = 2;
   cam->corrupt_replies = 1;
-  auto r = proto.read_bytes75(0x4C8C0F000, 4);  // uncached alias -> same index
+  auto r = proto.read_bytes75(0x4F100F000, 4);  // uncached alias -> same index
   CHECK(r.ok() && lbtest::rd32(*r, 0) == 0xA1B2C3D4);
   CHECK(proto.retries() >= 1);
   // Also verify a standalone bad-checksum reply triggers retry + resync cleanly.
   auto retries_before = proto.retries();
   cam->corrupt_replies = 1;
-  r = proto.read_bytes75(0x4C8C0F000, 4);
+  r = proto.read_bytes75(0x4F100F000, 4);
   CHECK(r.ok() && lbtest::rd32(*r, 0) == 0xA1B2C3D4 && proto.retries() == retries_before + 1);
   cam->drop_replies = 50;
-  r = proto.read_bytes75(0x1C8C0F000, 2);
-  CHECK(!r.ok() && r.error().find("0x1c8c0f000") != std::string::npos);
+  r = proto.read_bytes75(0x1F100F000, 2);
+  CHECK(!r.ok() && r.error().find("0x1f100f000") != std::string::npos);
   cam->drop_replies = 0;
   auto before = proto.transfers();
   cam->unplugged = true;  // errno 19: give up at once
@@ -696,13 +709,13 @@ static void test_s5_retries() {
   CHECK(lb::s5::uncached48(0x17FFFFFFC, 4) == 0x47FFFFFFCull);
   CHECK(!lb::s5::uncached48(0x17FFFFFFC, 8));             // runs into bit 31
   CHECK(!lb::s5::uncached48(0x1C8C04000, 4));             // STAGE: bit 31
-  CHECK(!lb::s5::uncached48(0x4C8C0F000, 4));             // status page: bit 31
+  CHECK(!lb::s5::uncached48(0x4F100F000, 4));             // status page: bit 31
   CHECK(!lb::s5::uncached48(0x11FCF0002, 4));             // unaligned
   CHECK(!lb::s5::uncached48(0x16300000, 4));              // MMIO is not DRAM
   CHECK(!lb::s5::uncached48(0x11FCF0000, 0));
-  CHECK(!proto.read_bytes48(0x4C8C0F000, 4).ok() && !proto.read_bytes48(0x11FCF0000, 4).ok());  // only the 0x4_ alias below bit 31
+  CHECK(!proto.read_bytes48(0x4F100F000, 4).ok() && !proto.read_bytes48(0x11FCF0000, 4).ok());  // only the 0x4_ alias below bit 31
   CHECK(!proto.read_bytes75(0x0C8C0F000, 2).ok());        // not a DRAM alias
-  CHECK(!proto.write_block(0x1C8C0F001, {1, 2}).ok());    // odd address
+  CHECK(!proto.write_block(0x1F100F001, {1, 2}).ok());    // odd address
   CHECK(cam->protocol_errors == 0);
 }
 
@@ -735,8 +748,8 @@ static void test_native_link_camera() {
   // Lightbulb OS running: status page and RIG! commands natively.
   (void)emu.mem.write32(0x11D0ABA10, 0x94B911D8);  // siteA hooked while OS running
   (void)emu.mem.write32(0x41FCF0284, 0x00000000);  // boot hook not armed
-  (void)emu.mem.write32(0x1C8C0F000, 0x4C424F01);
-  (void)emu.mem.write32(0x1C8C0F004, 9);
+  (void)emu.mem.write32(0x1F100F000, 0x4C424F01);
+  (void)emu.mem.write32(0x1F100F004, 9);
   st = cam.status();
   CHECK(st.ok() && st->os_running && st->heartbeat == 9);
   auto g = cam.rig(RigAction::LaunchSettings);
@@ -1020,7 +1033,7 @@ static void test_stop() {
   auto* raw = pipe.get();
   lb::S5Protocol proto(std::move(pipe), no_sleep());
   lb::g_stopping = true;
-  CHECK(!proto.read_bytes75(0x1C8C0F000, 64).ok());
+  CHECK(!proto.read_bytes75(0x1F100F000, 64).ok());
   lb::g_stopping = false;
   CHECK(raw->log.empty() && proto.retries() == 0);
 }
@@ -1374,12 +1387,12 @@ static void test_safety_hardening() {
 
     auto pipe = std::make_unique<lbtest::EmulatedCamera>();
     auto* cam = pipe.get();
-    (void)cam->mem.write32(0x1C8C0F000, 0xA1B2C3D4);
+    (void)cam->mem.write32(0x1F100F000, 0xA1B2C3D4);
     cam->preserve_queue = true;
     cam->late_replies = 1;       // first op times out and drops 5 stale pairs (10 packets!) into IN FIFO
     cam->late_stale_pairs = 5;   // exceeds old 3-packet drain cap
     lb::S5Protocol proto(std::move(pipe), no_sleep());
-    auto r = proto.read_bytes75(0x1C8C0F000, 4);
+    auto r = proto.read_bytes75(0x1F100F000, 4);
     CHECK(r.ok() && lbtest::rd32(*r, 0) == 0xA1B2C3D4);
     CHECK(proto.retries() >= 1);
     CHECK(cam->protocol_errors == 0);

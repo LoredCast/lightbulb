@@ -56,10 +56,10 @@ TSK4302_SITE_B_OK   = 0x97F09EBC
 CAVE_PARAM0_VA      = 0x1_1FCF0200
 
 # High-ring cached VAs (read via op 0x75, written via op 0x76)
-LOG_VA              = 0x1_C8C0_0000
-STATUS_VA           = 0x1_C8C0_F000
+LOG_VA              = 0x1_F100_0000
+STATUS_VA           = 0x1_F100_F000
 STATUS_SIZE         = 152
-CMD_VA              = 0x1_C8C0_F100
+CMD_VA              = 0x1_F100_F100
 
 CMD_MAGIC           = 0x52494721  # "RIG!"
 

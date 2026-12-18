@@ -183,9 +183,20 @@ Result<CameraStatus> Camera::status() {
   // Fast status probe: read only the 4-byte status magic first. When the camera is in
   // clean stock Service Mode (siteA stock + magic == 0), skip reading 148 B of empty status
   // page + 52 B of boot/stage1 diagnostics (saves ~100 USB op 0x75 transfers per poll!).
-  LB_READ(magic_bytes, link_->read_bytes(STATUS_PAGE_UNCACHED, 4));
+  auto is_rig = [](uint32_t m) { return m == STATUS_RUNNING || m == STATUS_CLEAN_EXIT || m == STATUS_ERROR; };
+  LB_READ(magic_bytes, link_->read_bytes(kPages.status, 4));
   s.status_magic = le32(magic_bytes, 0);
-  bool known_rig = s.status_magic == STATUS_RUNNING || s.status_magic == STATUS_CLEAN_EXIT || s.status_magic == STATUS_ERROR;
+  pages_ = kPages;
+  if (!is_rig(s.status_magic) && s.status_magic != STATUS_MAGIC) {
+    // An older Lightbulb OS keeps its pages in the video ring.
+    LB_READ(legacy_bytes, link_->read_bytes(kLegacyPages.status, 4));
+    uint32_t legacy = le32(legacy_bytes, 0);
+    if (is_rig(legacy) || legacy == STATUS_MAGIC) {
+      pages_ = kLegacyPages;
+      s.status_magic = legacy;
+    }
+  }
+  bool known_rig = is_rig(s.status_magic);
   bool any_os_info = known_rig || s.status_magic == STATUS_MAGIC;
 
   if (!s.sitea_stock || any_os_info) {
@@ -198,7 +209,7 @@ Result<CameraStatus> Camera::status() {
   }
 
   if (any_os_info) {
-    LB_READ(st, link_->read_bytes(STATUS_PAGE_UNCACHED, 152));
+    LB_READ(st, link_->read_bytes(pages_.status, 152));
     s.status_magic = le32(st, 0);
     if (known_rig) {
       // rig.py decode_status() layout ("<18Ii13I2Q2I")
@@ -588,7 +599,7 @@ Result<LogsReport> Camera::read_logs(const StepProgress& progress) {
   auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
   LogsReport r;
   prog("Reading status header", 0.05f);
-  LB_READ(st, link_->read_bytes(STATUS_PAGE_UNCACHED, 152));
+  LB_READ(st, link_->read_bytes(pages_.status, 152));
   uint32_t magic = le32(st, 0);
   bool rig_layout = magic == STATUS_RUNNING || magic == STATUS_CLEAN_EXIT || magic == STATUS_ERROR;
   uint32_t log_len = std::min(le32(st, rig_layout ? 32 : 36), LOG_RING_SIZE);
@@ -602,7 +613,7 @@ Result<LogsReport> Camera::read_logs(const StepProgress& progress) {
   constexpr size_t kChunk = 256;
   for (size_t off = 0; off < read_len; off += kChunk) {
     size_t want = std::min(kChunk, read_len - off);
-    LB_READ(part, link_->read_bytes(LOG_RING_UNCACHED + start + off, want));
+    LB_READ(part, link_->read_bytes(pages_.log + start + off, want));
     raw.insert(raw.end(), part.begin(), part.end());
     prog("Reading camera log (" + std::to_string(raw.size()) + " / " + std::to_string(read_len) + " B)",
          0.10f + 0.80f * float(raw.size()) / float(read_len));
@@ -621,24 +632,24 @@ Result<LogsReport> Camera::read_logs(const StepProgress& progress) {
 
 Result<Camera::RigReply> Camera::rig_command(uint32_t cid, uint32_t arg0, uint32_t arg1,
                                             const std::function<bool(uint32_t)>& sd_progress) {
-  LB_READ(hdr, link_->read_bytes(RIG_CMD_VA, 16));
+  LB_READ(hdr, link_->read_bytes(pages_.cmd, 16));
   if (hdr.size() != 16) return err("Incomplete camera command header.");
   if (cid == 14 && le32(hdr, 4) != le32(hdr, 8))
     return err("A camera operation is already in progress.");
   uint32_t magic = le32(hdr, 0), cur_seq = le32(hdr, 4);
   uint32_t seq = cur_seq + 1;
   if (seq == 0) seq = 1;
-  LB_TRY(link_->write32(RIG_CMD_VA + 0x0C, cid));
-  LB_TRY(link_->write32(RIG_CMD_VA + 0x10, arg0));
-  LB_TRY(link_->write32(RIG_CMD_VA + 0x14, arg1));
-  if (magic != RIG_CMD_MAGIC) LB_TRY(link_->write32(RIG_CMD_VA + 0x00, RIG_CMD_MAGIC));
-  LB_TRY(link_->write32(RIG_CMD_VA + 0x04, seq));  // doorbell last
+  LB_TRY(link_->write32(pages_.cmd + 0x0C, cid));
+  LB_TRY(link_->write32(pages_.cmd + 0x10, arg0));
+  LB_TRY(link_->write32(pages_.cmd + 0x14, arg1));
+  if (magic != RIG_CMD_MAGIC) LB_TRY(link_->write32(pages_.cmd + 0x00, RIG_CMD_MAGIC));
+  LB_TRY(link_->write32(pages_.cmd + 0x04, seq));  // doorbell last
 
   auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(sd_progress ? 90 : 5);
   uint32_t previous = 0;
   bool cancelling = false;
   while (!stopping() && std::chrono::steady_clock::now() < deadline) {
-    LB_READ(resp, link_->read_bytes(RIG_CMD_VA, 32));
+    LB_READ(resp, link_->read_bytes(pages_.cmd, 32));
     if (resp.size() != 32 || le32(resp, 4) != seq) return err("The camera command changed during the operation.");
     if (le32(resp, 8) == seq) {
       RigReply r;
@@ -646,7 +657,7 @@ Result<Camera::RigReply> Camera::rig_command(uint32_t cid, uint32_t arg0, uint32
       r.rc = int32_t(le32(resp, 0x18));
       uint32_t rlen = std::min<uint32_t>(le32(resp, 0x1C), 512);
       if (rlen) {
-        LB_READ(body, link_->read_bytes(RIG_CMD_VA + 0x20, rlen));
+        LB_READ(body, link_->read_bytes(pages_.cmd + 0x20, rlen));
         if (body.size() != rlen) return err("Incomplete camera command reply.");
         r.body.assign(body.begin(), body.end());
         r.body = r.body.substr(0, r.body.find('\0'));
@@ -654,13 +665,13 @@ Result<Camera::RigReply> Camera::rig_command(uint32_t cid, uint32_t arg0, uint32
       return r;
     }
     if (sd_progress) {
-      LB_READ(done, link_->read32(STATUS_PAGE_UNCACHED + 128));
+      LB_READ(done, link_->read32(pages_.status + 128));
       if (done > previous) deadline = std::chrono::steady_clock::now() + std::chrono::seconds(90);
       previous = done;
       if (!cancelling && !sd_progress(done)) {
         // The running exporter polls the current command for a stop
         // request at each chunk boundary. Keep its original sequence.
-        LB_TRY(link_->write32(RIG_CMD_VA + 12, 13));
+        LB_TRY(link_->write32(pages_.cmd + 12, 13));
         cancelling = true;
       }
     }

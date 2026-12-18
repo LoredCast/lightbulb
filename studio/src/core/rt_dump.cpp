@@ -337,16 +337,16 @@ Result<DumpReport> capture_rt_dump(Camera& cam, const fs::path& dest, const Dump
   if (link.is_mock()) return err("Connect a camera to capture a snapshot.");
   // The target advertises its own plan. Do not select ranges using a
   // model name, a desktop address list or a user-supplied profile.
-  LB_READ(magic, link.read32(STATUS_PAGE_UNCACHED));
+  LB_READ(magic, link.read32(cam.pages().status));
   if (magic != STATUS_RUNNING) return err("Start Lightbulb OS and leave the camera on Home.");
-  LB_READ(version, link.read32(STATUS_PAGE_UNCACHED + 152));
+  LB_READ(version, link.read32(cam.pages().status + 152));
   if (version != kVersion) return err("This Lightbulb build does not provide diagnostic snapshots.");
-  LB_READ(total, link.read32(STATUS_PAGE_UNCACHED + 156));
+  LB_READ(total, link.read32(cam.pages().status + 156));
   if (!total || total > kMaxSize) return err("Unsupported snapshot size.");
-  LB_READ(module, link.read32(STATUS_PAGE_UNCACHED + 12));
-  LB_READ(active, link.read32(STATUS_PAGE_UNCACHED + 120));
-  LB_READ(seq, link.read32(RIG_CMD_VA + 4));
-  LB_READ(ack, link.read32(RIG_CMD_VA + 8));
+  LB_READ(module, link.read32(cam.pages().status + 12));
+  LB_READ(active, link.read32(cam.pages().status + 120));
+  LB_READ(seq, link.read32(cam.pages().cmd + 4));
+  LB_READ(ack, link.read32(cam.pages().cmd + 8));
   if (active || seq != ack || module != UINT32_MAX) return err("Return to Home and wait for current work to finish.");
   const auto epoch = link.epoch();
   if (!running(cb, "Checking Lightbulb OS", 0, total)) return err("Cancelled.");
@@ -357,8 +357,8 @@ Result<DumpReport> capture_rt_dump(Camera& cam, const fs::path& dest, const Dump
     if (reply.rc) return err(reply.body.empty() ? "Camera card export failed." : reply.body);
     if (reply.body.find("stopped=1") != std::string::npos)
       return err("Export cancelled. Move the partial RTDMP files and DUMP.STATE off the card before retrying.");
-    LB_READ(done, link.read32(STATUS_PAGE_UNCACHED + 128));
-    LB_READ(errors, link.read32(STATUS_PAGE_UNCACHED + 144));
+    LB_READ(done, link.read32(cam.pages().status + 128));
+    LB_READ(errors, link.read32(cam.pages().status + 144));
     if (link.epoch() != epoch || done != total || errors || reply.body.find("stopped=0") == std::string::npos)
       return err("The camera stopped before finishing the dump. Keep the card files for inspection.");
     return DumpReport{"DATA", total, {}};

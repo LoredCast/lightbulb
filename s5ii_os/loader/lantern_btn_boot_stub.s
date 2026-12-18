@@ -96,8 +96,8 @@ btn_boot_stub:
     mov  w22, #0
     cbnz w0,  .L_exit
 
-    /* Read in <=1 MiB chunks into 0x1_C440_0000 up to 3 MiB cap */
-    movz x21, #0xC440, lsl #16
+    /* Read in <=1 MiB chunks into 0x1_F000_0000 up to 3 MiB cap */
+    movz x21, #0xF000, lsl #16
     movk x21, #0x0001, lsl #32
 .L_read_loop:
     str  wzr, [x19, #0x228]
@@ -125,8 +125,8 @@ btn_boot_stub:
     blr  x16
     cbz  w22, .L_exit
 
-    /* Invalidate D-cache over [0x1_C440_0000 .. +total] + SMP I-cache flush */
-    sub  x16, x21, x22          /* x16 = 0x1_C440_0000 */
+    /* Invalidate D-cache over [0x1_F000_0000 .. +total] + SMP I-cache flush */
+    sub  x16, x21, x22          /* x16 = 0x1_F000_0000 */
     mov  x10, x16
     mov  x11, x21
 .L_iv_loop:
@@ -139,7 +139,7 @@ btn_boot_stub:
     dsb  sy
     isb
 
-    /* Switch sp to 0x1_C4BF_FFF0, call lantern_main(total, 0x00650000) */
+    /* Switch sp to 0x1_F07F_FFF0, call lantern_main(total, 0x00650000) */
     mov  x21, sp
     add  x10, x16, #0x800, lsl #12
     sub  x10, x10, #16

@@ -7,7 +7,7 @@ All Lightbulb OS v0.4 operations on **DC-S5M2 (`MC8223-FW3.7`)** use the 5-rung 
 | Rung | Class | Scope | Tool flag |
 |---|---|---|---|
 | **1** | `read-only` | Host offline analysis, stock PTP/cam.cgi probes, `op 0x75` high-ring reads, 3× `op 0x48` anchor reads | Default |
-| **2** | `volatile-scratch-auto-restore` | Stage-1 cave (`0x1_1FCF_0000..0x1_1FCF_02CF`; handler at `0x1FCF_02D0` is separate), `RIG!` CMD page (`0x1_C8C0_F100..0x1_C8C0_FFFF`), idle video ring DRAM (`0x1_C27E_0000..0x1_CDBE_0000`) | Default (`--execute`) |
+| **2** | `volatile-scratch-auto-restore` | Stage-1 cave (`0x1_1FCF_0000..0x1_1FCF_02CF`; handler at `0x1FCF_02D0` is separate), `RIG!` CMD page (`0x1_F100_F100..0x1_F100_FFFF`; `0x1_C8C0_F100` up to nightly 1.9.0.25), idle video ring DRAM (`0x1_C27E_0000..0x1_CDBE_0000`) | Default (`--execute`) |
 | **3** | `media-writes` | Disposable SD / USB-SSD artifacts (`\DATA\PWCHnn.TXT`, `\DATA\RUNnn\*`) | Documented separately as persistent media |
 | **4** | `live-structure-volatile-writes` | Single volatile patch with stock-word check & automatic restore (`patch.run-volatile`) | `--approve-volatile` + `approval="explicit-volatile-ok"` |
 | **5** | `sensor-control-writes` | Reserved for future live volatile sensor-register experiments with watchdog restore | Not implemented in v0.4 |
@@ -54,7 +54,7 @@ python3 s5ii_os/tools/rigctl.py recover --execute --json
 ```
 
 Ordered sequence executed by `rigd`:
-1. Preserves emergency high-ring status (`0x1_C8C0_F000`, 120 B) and incremental log (`0x1_C8C0_0000`) via `op 0x75` **before** resetting USB.
+1. Preserves emergency status (`0x1_F100_F000`, 120 B) and incremental log (`0x1_F100_0000`) via `op 0x75` **before** resetting USB.
 2. Resets the `04DA:2370` USB device and waits for Service Mode re-enumeration.
 3. Writes stock `0xAA0003E4` to `0x1_1FCF_02D0` and clears the 16-byte trampoline at `0x1_1FCF_0270`.
 4. Re-reads all 3 anchors and the post-reset status page, reporting `link_recovery`, `run_outcome`, and `verified_restoration` as separate JSON objects.

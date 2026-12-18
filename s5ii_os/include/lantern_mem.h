@@ -7,9 +7,14 @@
 /* ============================================================================
  * Lumix Lightbulb OS v0.3 — Proven S5 II (MC8223 FW 3.7) Memory Map & HW Anchors
  *
- * Every DRAM region is strictly contained inside the live-proven 180 MiB idle
- * shared_commem video ring [0x1_C27E_0000 .. 0x1_CDBE_0000] (L2[14], RWX) and
- * its uncached alias [0x4_C27E_0000 .. 0x4_CDBE_0000] (L2[38]).
+ * Resident memory (image, stacks, heap, log/status/command/IPC pages, display
+ * shadow) lives at 0x1_F000_0000..0x1_F200_0000 (L2[15], RWX; uncached alias
+ * L2[39]). Stock High Resolution mode and video use the whole 180 MiB
+ * shared_commem video ring [0x1_C27E_0000 .. 0x1_CDBE_0000] (L2[14]) as a work
+ * buffer while Lightbulb is hidden (issue 13, RECORDING_VALIDATION.md), and no
+ * stock feature tested touched 0x1_E890_0000..0x1_FFFF_FFFF. The ring keeps only
+ * memory that is used while Lightbulb is visible and is treated as lost after a
+ * hidden period.
  * Write checks: volatile as of now, no op 0x9C, no writes
  * to 0x1FCF0400+ or 0x1FCF2230, zero op 0x48 reads in high ring.
  * ============================================================================ */
@@ -29,20 +34,19 @@
 #define LANTERN_RING_END             0x1CDBE0000UL
 #define LANTERN_UNCACHED_DELTA       0x300000000UL
 
+/* Resident block above the ring, in the region stock never wrote (Exit with Memory Markers,
+ * Memory Survey). Must match linker.ld and the three loader stubs. */
+#define LANTERN_RESIDENT_BASE        0x1F0000000UL
+#define LANTERN_RESIDENT_END         0x1F2000000UL
+
 /* --- Partitioned DRAM regions (verified disjoint by _Static_assert + verify_layout.py) --- */
 #define LANTERN_WAD_BASE             0x1C27E0000UL  /* 28 MiB: Doom WAD window (optional RAM cache) */
 #define LANTERN_WAD_SIZE             0x01C00000UL   /* ends 0x1_C43E_0000 (+128 KiB guard gap) */
 
-#define LANTERN_IMAGE_BASE           0x1C4400000UL  /* 4 MiB slot (Stage-1 loader cap = 3 MiB) */
-#define LANTERN_IMAGE_SLOT_SIZE      0x00400000UL   /* ends 0x1_C480_0000 */
-#define LANTERN_LOADER_MAX_BYTES     0x00300000UL   /* 3 MiB Stage-1 DFS read cap */
+/* Free ring slot: image, stacks and heap up to nightly 1.9.0.25. */
+#define LANTERN_FREE_SLOT_BASE       0x1C4400000UL
+#define LANTERN_FREE_SLOT_END        0x1C5400000UL
 
-#define LANTERN_STACK_BASE           0x1C4800000UL  /* 4 MiB stacks (kernel + task) */
-#define LANTERN_STACK_SIZE           0x00400000UL   /* ends 0x1_C4C0_0000 */
-#define LANTERN_STACK_TOP            0x1C4BFFFF0UL
-
-#define LANTERN_KHEAP_BASE           0x1C4C00000UL  /* 8 MiB resident kernel heap */
-#define LANTERN_KHEAP_SIZE           0x00800000UL   /* ends 0x1_C540_0000 */
 
 #define LANTERN_DATASET_BASE         0x1C5400000UL  /* 16 MiB persistent dataset store (survives Doom!) */
 #define LANTERN_DATASET_SIZE         0x01000000UL   /* ends 0x1_C640_0000 */
@@ -56,28 +60,45 @@
 #define LANTERN_DOOM_ARENA_BASE      0x1C7000000UL  /* 28 MiB Doom arena (reclaimed on exit) */
 #define LANTERN_DOOM_ARENA_SIZE      0x01C00000UL   /* ends 0x1_C8C0_0000 */
 
-/* Uncached telemetry / log / USB command / IPC pages (host reads via op 0x75 ONLY!) */
-#define LANTERN_LOG_CACHED           0x1C8C00000UL
-#define LANTERN_LOG_UNCACHED         0x4C8C00000UL  /* 56 KiB ASCII log ring */
-#define LANTERN_LOG_SIZE             0x0000E000UL
-
-#define LANTERN_STATUS_CACHED        0x1C8C0F000UL
-#define LANTERN_STATUS_UNCACHED      0x4C8C0F000UL  /* 256 B status page */
-#define LANTERN_STATUS_SIZE          0x00000100UL
-
-#define LANTERN_CMD_CACHED           0x1C8C0F100UL
-#define LANTERN_CMD_UNCACHED         0x4C8C0F100UL  /* 3,840 B USB RIG! command page */
-#define LANTERN_CMD_SIZE             0x00000F00UL
-
-#define LANTERN_IPC_CACHED           0x1C8C10000UL
-#define LANTERN_IPC_UNCACHED         0x4C8C10000UL  /* 256 KiB cross-context IPC */
-#define LANTERN_IPC_SIZE             0x00040000UL   /* ends 0x1_C8C5_0000 */
-
-#define LANTERN_DISP_BACKBUF_BASE    0x1C8C50000UL  /* 1 MiB offscreen CLUT8 shadow + prev_fb */
-#define LANTERN_DISP_BACKBUF_SIZE    0x00100000UL   /* ends 0x1_C8D5_0000 (+64 KiB guard) */
+/* Free ring slot 0x1_C8C0_0000..0x1_C8D5_0000: log, status, command, IPC pages and display
+ * shadow up to nightly 1.9.0.25. Studio's patch stage (0x1_C8C0_4000) stays here. */
+#define LANTERN_OLD_PAGES_BASE       0x1C8C00000UL
+#define LANTERN_OLD_PAGES_END        0x1C8D50000UL
 
 #define LANTERN_FRAME_POOL_BASE      0x1C8D60000UL  /* 71 MiB DMA-safe RAW capture ring + 4 MiB async SD staging */
 #define LANTERN_FRAME_POOL_SIZE      0x04700000UL   /* ends 0x1_CD46_0000 */
+
+/* --- Resident block (0x1_F000_0000, 32 MiB) --- */
+#define LANTERN_IMAGE_BASE           0x1F0000000UL  /* 4 MiB slot (Stage-1 loader cap = 3 MiB) */
+#define LANTERN_IMAGE_SLOT_SIZE      0x00400000UL   /* ends 0x1_F040_0000 */
+#define LANTERN_LOADER_MAX_BYTES     0x00300000UL   /* 3 MiB Stage-1 DFS read cap */
+
+#define LANTERN_STACK_BASE           0x1F0400000UL  /* 4 MiB stacks (kernel + task) */
+#define LANTERN_STACK_SIZE           0x00400000UL   /* ends 0x1_F080_0000 */
+#define LANTERN_STACK_TOP            0x1F07FFFF0UL
+
+#define LANTERN_KHEAP_BASE           0x1F0800000UL  /* 8 MiB resident kernel heap */
+#define LANTERN_KHEAP_SIZE           0x00800000UL   /* ends 0x1_F100_0000 */
+
+/* Uncached telemetry / log / USB command / IPC pages (host reads via op 0x75 ONLY!) */
+#define LANTERN_LOG_CACHED           0x1F1000000UL
+#define LANTERN_LOG_UNCACHED         0x4F1000000UL  /* 56 KiB ASCII log ring */
+#define LANTERN_LOG_SIZE             0x0000E000UL
+
+#define LANTERN_STATUS_CACHED        0x1F100F000UL
+#define LANTERN_STATUS_UNCACHED      0x4F100F000UL  /* 256 B status page */
+#define LANTERN_STATUS_SIZE          0x00000100UL
+
+#define LANTERN_CMD_CACHED           0x1F100F100UL
+#define LANTERN_CMD_UNCACHED         0x4F100F100UL  /* 3,840 B USB RIG! command page */
+#define LANTERN_CMD_SIZE             0x00000F00UL
+
+#define LANTERN_IPC_CACHED           0x1F1010000UL
+#define LANTERN_IPC_UNCACHED         0x4F1010000UL  /* 256 KiB cross-context IPC */
+#define LANTERN_IPC_SIZE             0x00040000UL   /* ends 0x1_F105_0000 */
+
+#define LANTERN_DISP_BACKBUF_BASE    0x1F1100000UL  /* 1 MiB offscreen CLUT8 shadow + prev_fb */
+#define LANTERN_DISP_BACKBUF_SIZE    0x00100000UL   /* ends 0x1_F120_0000 */
 
 /* Private scanout memory after the frame pool (7.5 MiB, to the end of the video ring), which the
  * firmware never knows about. Shared by two display modes that are never on together:
@@ -96,21 +117,40 @@
 #define LANTERN_DISP_OWN_BASE        LANTERN_DISP_SCAN_BASE
 #define LANTERN_DISP_OWN_SIZE        0x00130000UL   /* = S5II_PORT2_BUF_STRIDE */
 
+/* Lightbulb's own cached memory: the ring and the resident block. Its uncached alias is
+ * the physical address (PA = VA + LANTERN_UNCACHED_DELTA). */
+static inline int lantern_own_cached(uintptr_t va, size_t len)
+{
+    uintptr_t end = va + len;
+    if (end < va) return 0;
+    return (va >= LANTERN_RING_START && end <= LANTERN_RING_END) ||
+           (va >= LANTERN_RESIDENT_BASE && end <= LANTERN_RESIDENT_END);
+}
+
 /* Compile-time layout disjointness and bounds assertions */
 _Static_assert(LANTERN_WAD_BASE >= LANTERN_RING_START, "WAD below video ring");
-_Static_assert(LANTERN_WAD_BASE + LANTERN_WAD_SIZE <= LANTERN_IMAGE_BASE, "WAD overlaps image");
-_Static_assert(LANTERN_IMAGE_BASE + LANTERN_IMAGE_SLOT_SIZE <= LANTERN_STACK_BASE, "Image overlaps stack");
-_Static_assert(LANTERN_STACK_BASE + LANTERN_STACK_SIZE <= LANTERN_KHEAP_BASE, "Stack overlaps kheap");
-_Static_assert(LANTERN_KHEAP_BASE + LANTERN_KHEAP_SIZE <= LANTERN_DATASET_BASE, "kheap overlaps dataset");
+_Static_assert(LANTERN_WAD_BASE + LANTERN_WAD_SIZE <= LANTERN_FREE_SLOT_BASE, "WAD overlaps free slot");
+_Static_assert(LANTERN_FREE_SLOT_END <= LANTERN_DATASET_BASE, "free slot overlaps dataset");
 _Static_assert(LANTERN_DATASET_BASE + LANTERN_DATASET_SIZE <= LANTERN_SAMPLE_RING_BASE, "dataset overlaps sample ring");
 _Static_assert(LANTERN_SAMPLE_RING_BASE + LANTERN_SAMPLE_RING_SIZE <= LANTERN_EXPORT_BASE, "sample ring overlaps export");
 _Static_assert(LANTERN_EXPORT_BASE + LANTERN_EXPORT_SIZE <= LANTERN_DOOM_ARENA_BASE, "export overlaps doom arena");
-_Static_assert(LANTERN_DOOM_ARENA_BASE + LANTERN_DOOM_ARENA_SIZE <= LANTERN_LOG_CACHED, "doom arena overlaps log");
+_Static_assert(LANTERN_DOOM_ARENA_BASE + LANTERN_DOOM_ARENA_SIZE <= LANTERN_OLD_PAGES_BASE, "doom arena overlaps old pages");
+_Static_assert(LANTERN_OLD_PAGES_END <= LANTERN_FRAME_POOL_BASE, "old pages overlap frame pool");
+_Static_assert(LANTERN_RESIDENT_BASE >= 0x1E8900000UL && LANTERN_RESIDENT_END <= 0x200000000UL,
+               "resident block outside the region stock never wrote");
+_Static_assert(LANTERN_IMAGE_BASE == LANTERN_RESIDENT_BASE, "image starts the resident block");
+_Static_assert(LANTERN_IMAGE_BASE + LANTERN_IMAGE_SLOT_SIZE <= LANTERN_STACK_BASE, "Image overlaps stack");
+_Static_assert(LANTERN_STACK_BASE + LANTERN_STACK_SIZE <= LANTERN_KHEAP_BASE, "Stack overlaps kheap");
+_Static_assert(LANTERN_KHEAP_BASE + LANTERN_KHEAP_SIZE <= LANTERN_LOG_CACHED, "kheap overlaps log");
 _Static_assert(LANTERN_LOG_CACHED + LANTERN_LOG_SIZE <= LANTERN_STATUS_CACHED, "log overlaps status");
 _Static_assert(LANTERN_STATUS_CACHED + LANTERN_STATUS_SIZE <= LANTERN_CMD_CACHED, "status overlaps cmd");
 _Static_assert(LANTERN_CMD_CACHED + LANTERN_CMD_SIZE <= LANTERN_IPC_CACHED, "cmd overlaps ipc");
 _Static_assert(LANTERN_IPC_CACHED + LANTERN_IPC_SIZE <= LANTERN_DISP_BACKBUF_BASE, "ipc overlaps disp backbuf");
-_Static_assert(LANTERN_DISP_BACKBUF_BASE + LANTERN_DISP_BACKBUF_SIZE <= LANTERN_FRAME_POOL_BASE, "backbuf overlaps frame pool");
+_Static_assert(LANTERN_DISP_BACKBUF_BASE + LANTERN_DISP_BACKBUF_SIZE <= LANTERN_RESIDENT_END, "backbuf exceeds resident block");
+_Static_assert(LANTERN_LOG_UNCACHED == LANTERN_LOG_CACHED + LANTERN_UNCACHED_DELTA &&
+               LANTERN_STATUS_UNCACHED == LANTERN_STATUS_CACHED + LANTERN_UNCACHED_DELTA &&
+               LANTERN_CMD_UNCACHED == LANTERN_CMD_CACHED + LANTERN_UNCACHED_DELTA &&
+               LANTERN_IPC_UNCACHED == LANTERN_IPC_CACHED + LANTERN_UNCACHED_DELTA, "uncached aliases");
 _Static_assert(LANTERN_FRAME_POOL_BASE + LANTERN_FRAME_POOL_SIZE <= LANTERN_RING_END, "frame pool exceeds video ring");
 _Static_assert(LANTERN_FRAME_POOL_BASE + LANTERN_FRAME_POOL_SIZE <= LANTERN_DISP_SCAN_BASE, "frame pool overlaps scanout memory");
 _Static_assert(LANTERN_DISP_SCAN_BASE + LANTERN_DISP_SCAN_SIZE <= LANTERN_RING_END, "scanout memory exceeds video ring");

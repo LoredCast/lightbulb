@@ -168,7 +168,7 @@ class EmulatedCamera final : public FramePipe {
   std::vector<std::pair<uint64_t, uint16_t>> halfword_writes;
 
  private:
-  static constexpr uint64_t MB = 0x1C8C0F100ull;
+  static constexpr uint64_t MB = 0x1F100F100ull;
   uint32_t last_seq_ = 0;
 
   void answer(const std::vector<uint8_t>& f, std::vector<uint8_t>& r) override {

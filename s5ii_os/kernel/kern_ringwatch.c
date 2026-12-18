@@ -8,7 +8,9 @@
  *
  * When Lightbulb hides, write one marker word every 256 KiB of ring memory that it is
  * not using then (WAD window unless a WAD is cached, Doom arena unless Doom ran, frame
- * pool unless a movie mode is armed) and every 16 KiB of the two guard gaps. Check them
+ * pool unless a movie mode is armed, the slot the resident block used up to nightly 1.9.0.25) and
+ * every 16 KiB of the gap after the WAD window. Lightbulb's resident block
+ * (0x1_F000_0000..0x1_F200_0000) is never marked. Check them
  * every 20 ms while hidden and once on return. A small record in the zero cave next to
  * the warm boot stub survives the camera's warm restart, so the next session can report
  * what happened before a freeze. Read and write markers through the uncached alias.
@@ -54,28 +56,28 @@ typedef struct {
 
 typedef struct { uintptr_t base; uint32_t count; uintptr_t step; uint32_t flag; } rw_region_t;
 
-/* In address order. Not guarded: image, stacks and heap (0x1_C440_0000..0x1_C540_0000)
- * and the log, status, command, IPC and back buffer pages (0x1_C8C0_0000..0x1_C8D5_0000),
- * all live while hidden. Dataset, sample ring and export are idle while hidden. */
+/* In address order. Not guarded: the old page slot 0x1_C8C0_0000..0x1_C8D5_0000, where
+ * Studio stages patch writes. Dataset, sample ring and export are idle while hidden. */
 static const rw_region_t k_regions[] = {
     { LANTERN_WAD_BASE + 0x8000UL, (uint32_t)(LANTERN_WAD_SIZE / RW_STEP), RW_STEP, RW_WAD },
     { LANTERN_WAD_BASE + LANTERN_WAD_SIZE, 8U, RW_GAP, 0 },
+    { LANTERN_FREE_SLOT_BASE, (uint32_t)((LANTERN_FREE_SLOT_END - LANTERN_FREE_SLOT_BASE) / RW_STEP), RW_STEP, 0 },
     { LANTERN_DATASET_BASE, (uint32_t)(LANTERN_DATASET_SIZE / RW_STEP), RW_STEP, RW_POOL },
     { LANTERN_SAMPLE_RING_BASE, (uint32_t)(LANTERN_SAMPLE_RING_SIZE / RW_STEP), RW_STEP, RW_POOL },
     { LANTERN_EXPORT_BASE, (uint32_t)(LANTERN_EXPORT_SIZE / RW_STEP), RW_STEP, RW_POOL },
     { LANTERN_DOOM_ARENA_BASE, (uint32_t)(LANTERN_DOOM_ARENA_SIZE / RW_STEP), RW_STEP, RW_DOOM },
-    { LANTERN_DISP_BACKBUF_BASE + LANTERN_DISP_BACKBUF_SIZE, 4U, RW_GAP, 0 },
     { LANTERN_FRAME_POOL_BASE, (uint32_t)(LANTERN_FRAME_POOL_SIZE / RW_STEP), RW_STEP, RW_POOL },
     { LANTERN_DISP_SCAN_BASE, (uint32_t)(LANTERN_DISP_SCAN_SIZE / RW_STEP), RW_STEP, RW_SCAN },
     { RW_TOP2_BASE + 0x2000UL, (uint32_t)((RW_TOP2_END - RW_TOP2_BASE) / RW_TOP_STEP), RW_TOP_STEP, RW_TOP2 },
-    { RW_TOP_BASE + 0x2000UL, (uint32_t)((RW_TOP_END - RW_TOP_BASE) / RW_TOP_STEP), RW_TOP_STEP, RW_TOP },
+    { RW_TOP_BASE + 0x2000UL, (uint32_t)((LANTERN_RESIDENT_BASE - RW_TOP_BASE) / RW_TOP_STEP), RW_TOP_STEP, RW_TOP },
+    { LANTERN_RESIDENT_END + 0x2000UL, (uint32_t)((RW_TOP_END - LANTERN_RESIDENT_END) / RW_TOP_STEP), RW_TOP_STEP, RW_TOP },
 };
 #define RW_REGIONS (sizeof(k_regions) / sizeof(k_regions[0]))
-#define RW_MAX 1300U
+#define RW_MAX 1400U
 
-_Static_assert(LANTERN_WAD_BASE + LANTERN_WAD_SIZE + 8U*RW_GAP <= LANTERN_IMAGE_BASE, "WAD gap guard");
-_Static_assert(LANTERN_DISP_BACKBUF_BASE + LANTERN_DISP_BACKBUF_SIZE + 4U*RW_GAP <= LANTERN_FRAME_POOL_BASE,
-               "backbuf gap guard");
+_Static_assert(LANTERN_WAD_BASE + LANTERN_WAD_SIZE + 8U*RW_GAP <= LANTERN_FREE_SLOT_BASE, "WAD gap guard");
+_Static_assert(RW_TOP_BASE < LANTERN_RESIDENT_BASE && LANTERN_RESIDENT_END < RW_TOP_END,
+               "top markers must skip the resident block");
 
 #ifdef LANTERN_HOST_TEST
 static uint32_t    g_host_words[RW_MAX];
@@ -87,6 +89,13 @@ static uint32_t rd(unsigned i, uintptr_t a) { (void)a; return g_host_words[i]; }
 static void prep(uintptr_t a) { (void)a; }
 static void wr(unsigned i, uintptr_t a, uint32_t v) { (void)a; g_host_words[i] = v; }
 static bool wad_cached(void) { return g_host_wad_cached; }
+static uintptr_t g_host_wad_span;
+static size_t    g_host_wad_len;
+static uintptr_t wad_base(void) { return g_host_wad_span; }
+static size_t    wad_len(void) { return g_host_wad_len; }
+static uint32_t care_rd(uintptr_t a) { return *(volatile uint32_t *)a; }
+static void care_wr(uintptr_t a, uint32_t v) { *(volatile uint32_t *)a = v; }
+static void release_ring_cache(void) {}
 #else
 /* Zero cave 0x1_0F93_7450..0x7F8F: the warm stub uses 0x7600..0x7BFF. */
 #define RW_RECORD_VA 0x10F937F00UL
@@ -116,6 +125,20 @@ static void wr(unsigned i, uintptr_t a, uint32_t v)
 {
     (void)i;
     *(volatile uint32_t *)(a + LANTERN_UNCACHED_DELTA) = v;
+}
+static uintptr_t wad_base(void) { return LANTERN_WAD_BASE; }
+static size_t    wad_len(void) { return LANTERN_WAD_SIZE; }
+static uint32_t care_rd(uintptr_t a) { return *(volatile uint32_t *)(a + LANTERN_UNCACHED_DELTA); }
+static void care_wr(uintptr_t a, uint32_t v)
+{
+    *(volatile uint32_t *)(a + LANTERN_UNCACHED_DELTA) = v;
+    lantern_dc_ivac_range(a & ~63UL, 64U);
+}
+/* Write back and drop every cache line of ours in the ring, so no dirty line can be
+ * evicted onto the camera's data later and no stale line hides what the camera wrote. */
+static void release_ring_cache(void)
+{
+    lantern_dc_civac_range(LANTERN_RING_START, LANTERN_RING_END - LANTERN_RING_START);
 }
 static bool wad_cached(void)
 {
@@ -233,10 +256,66 @@ static bool restore_one(unsigned i, uintptr_t a, void *ctx)
 static uint32_t g_last_check;
 static unsigned g_hit_logged;
 
+/* Ring care. The cached WAD and the dataset store stay in the ring while Lightbulb is
+ * hidden. Fingerprint them on hide (one word every 2 KiB, read uncached) and drop
+ * them on return if the camera wrote there. */
+enum { CARE_WAD, CARE_DATASETS, CARE_N };
+static struct { uintptr_t base; size_t len; uint32_t hash; bool on; } g_care[CARE_N];
+static uint32_t g_release_ms;
+static bool     g_release_logged;
+
+static uint32_t care_hash(uintptr_t base, size_t len)
+{
+    uint32_t h = 2166136261U;
+    for (size_t off = 0; off + 4U <= len; off += 2048U) h = (h ^ care_rd(base + off)) * 16777619U;
+    return h;
+}
+
+void kern_ring_release_cache(void)
+{
+    uint32_t t0 = kern_time_ms();
+    release_ring_cache();
+    g_release_ms = kern_time_ms() - t0;
+}
+
+static void care_seal(void)
+{
+    kern_ring_release_cache();
+    if (!g_release_logged) {
+        g_release_logged = true;
+        lantern_log_printf("RING: released the ring's cache lines in %u ms\n", (unsigned)g_release_ms);
+    }
+    memset(g_care, 0, sizeof(g_care));
+    if (wad_cached() && wad_len()) {
+        g_care[CARE_WAD].base = wad_base();
+        g_care[CARE_WAD].len = wad_len();
+        g_care[CARE_WAD].on = true;
+    }
+    kern_inst_dataset_span(&g_care[CARE_DATASETS].base, &g_care[CARE_DATASETS].len);
+    g_care[CARE_DATASETS].on = g_care[CARE_DATASETS].len != 0U;
+    for (unsigned i = 0; i < CARE_N; ++i)
+        if (g_care[i].on) g_care[i].hash = care_hash(g_care[i].base, g_care[i].len);
+}
+
+static void care_check(void)
+{
+    if (g_care[CARE_WAD].on && care_hash(g_care[CARE_WAD].base, g_care[CARE_WAD].len) != g_care[CARE_WAD].hash) {
+        for (unsigned k = 0; k < 16U; ++k) care_wr(g_care[CARE_WAD].base + 4U * k, 0U); /* IWAD header */
+        lantern_log_printf("RING: cached WAD changed while hidden; Doom loads it from the card again\n");
+    }
+    if (g_care[CARE_DATASETS].on &&
+        care_hash(g_care[CARE_DATASETS].base, g_care[CARE_DATASETS].len) != g_care[CARE_DATASETS].hash) {
+        kern_inst_datasets_reset();
+        lantern_log_printf("RING: datasets changed while hidden and were cleared\n");
+    }
+    memset(g_care, 0, sizeof(g_care));
+}
+
 static void arm_flags(uint32_t flags);
 
 void kern_ringwatch_arm(void)
 {
+    care_seal();
     uint32_t flags = 0;
     if (!wad_cached()) flags |= RW_WAD;
     if (lantern_doom_arena_peak() == 0U) flags |= RW_DOOM;
@@ -350,7 +429,15 @@ static void report(const rw_record_t *r, const char *when)
     report_scan(r, &s, when);
 }
 
+static void disarm_markers(void);
+
 void kern_ringwatch_disarm(void)
+{
+    disarm_markers();   /* first: markers inside the datasets go back before the check */
+    care_check();
+}
+
+static void disarm_markers(void)
 {
     rw_record_t *r = rec();
     if (r->magic != RW_MAGIC || r->armed != RW_ARMED) return;
@@ -411,6 +498,11 @@ void kern_ringwatch_boot(void)
 #ifdef LANTERN_HOST_TEST
 void kern_ringwatch_host_poke(unsigned i, uint32_t v) { if (i < RW_MAX) g_host_words[i] = v; }
 void kern_ringwatch_host_wad(bool cached) { g_host_wad_cached = cached; }
+void kern_ringwatch_host_spans(void *wad, size_t wad_len)
+{
+    g_host_wad_span = (uintptr_t)wad;
+    g_host_wad_len = wad_len;
+}
 unsigned kern_ringwatch_host_words(void) { return g_host_record.words; }
 uint32_t kern_ringwatch_host_peek(unsigned i) { return i < RW_MAX ? g_host_words[i] : 0U; }
 #endif

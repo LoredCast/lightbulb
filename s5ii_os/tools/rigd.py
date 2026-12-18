@@ -10,7 +10,7 @@ Transport behavior and write checks:
   - op 0x75 ONLY for all high-ring status/log/command reads (op 0x48 is not used >= 0x1_C000_0000).
   - Conservative paced op 0x76 uploads (2.0 ms/word default, 8 s transfer timeout).
   - 1.5 s timeout ONLY for the op 0x66 trigger reply.
-  - Volatile as of now (writes go to cave 0x1FCF0000..0x1FCF02D3 and cmd page 0x1C8C0F100..F).
+  - Volatile as of now (writes go to cave 0x1FCF0000..0x1FCF02D3 and cmd page 0x1F100F100..F).
   - On failed arm: restores stock handler word with stock check, clears trampoline, leaves camera stock.
 """
 
@@ -51,16 +51,16 @@ CAVE_PARAM0_VA = 0x1_1FCF0200
 CAVE_PATH_VA = 0x1_1FCF0210
 CAVE_MARKER_VA = 0x1_1FCF02C0
 
-LOG_VA = 0x1_C8C0_0000
-STATUS_VA = 0x1_C8C0_F000
+LOG_VA = 0x1_F100_0000
+STATUS_VA = 0x1_F100_F000
 STATUS_SIZE = 152
-CMD_VA = 0x1_C8C0_F100
+CMD_VA = 0x1_F100_F100
 CMD_MAGIC = 0x52494721  # "RIG!"
 
 # Strict allowed write windows
 ALLOWED_WRITE_RANGES = (
     (0x1_1FCF_0000, 0x1_1FCF_02D4),  # Stage-1 cave + op 0x66 handler word only (NEVER 0x1FCF0400+ or 0x1FCF2230!)
-    (0x1_C8C0_F100, 0x1_C8C1_0000),  # RIG! command page only
+    (0x1_F100_F100, 0x1_F101_0000),  # RIG! command page only
 )
 
 CMD_MAP = {
@@ -84,7 +84,7 @@ CMD_MAP = {
 def assert_write_allowed(va: int, length: int) -> None:
     end = va + length
     if 0x1_1FCF_0400 <= va or (va <= 0x1_1FCF_2230 < end):
-        if not (0x1_C8C0_F100 <= va and end <= 0x1_C8C1_0000):
+        if not (0x1_F100_F100 <= va and end <= 0x1_F101_0000):
             raise PermissionError(f"GUARDRAIL BLOCK: write outside the supported range, VA 0x{va:x}..0x{end:x}")
     for lo, hi in ALLOWED_WRITE_RANGES:
         if lo <= va and end <= hi:

@@ -6,6 +6,18 @@
 .section .text.boot, "ax"
 .global _start
 _start:
+    /* Run only at the address the image is linked for. An older loader or warm stub
+     * puts this image at 0x1_C440_0000: return at once, before touching memory. */
+    adr  x2, _start
+    ldr  x3, 9f
+    cmp  x2, x3
+    b.eq 8f
+    movz w0, #0x10AD
+    movk w0, #0xB0AD, lsl #16       /* 0xB0AD10AD: wrong load address */
+    ret
+.balign 8
+9:  .quad _start
+8:
     stp  x29, x30, [sp, #-32]!
     mov  x29, sp
     stp  x0, x1, [sp, #16]
@@ -85,6 +97,21 @@ lantern_dc_cvac_range:
     bic  x0, x0, #63
 1:
     dc   cvac, x0
+    add  x0, x0, #64
+    cmp  x0, x2
+    b.lo 1b
+    dsb  sy
+2:
+    ret
+
+/* void lantern_dc_civac_range(uintptr_t addr, size_t len): clean and invalidate */
+.global lantern_dc_civac_range
+lantern_dc_civac_range:
+    cbz  x1, 2f
+    add  x2, x0, x1
+    bic  x0, x0, #63
+1:
+    dc   civac, x0
     add  x0, x0, #64
     cmp  x0, x2
     b.lo 1b

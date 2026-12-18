@@ -151,6 +151,23 @@ static uint32_t simple_crc32(const void *data, size_t len)
     return ~crc;
 }
 
+/* Issue 13: the dataset store lives in the video ring, which stock capture overwrites
+ * while Lightbulb is hidden. The ring guard fingerprints it on hide and resets it when
+ * the fingerprint changed. */
+void kern_inst_dataset_span(uintptr_t *base, size_t *len)
+{
+    *base = (uintptr_t)g_ds_store;
+    *len = g_ds_store ? sizeof(dataset_store_t) : 0U;
+}
+
+void kern_inst_datasets_reset(void)
+{
+    if (!g_ds_store) return;
+    memset(g_ds_store, 0, sizeof(dataset_store_t));
+    g_ds_store->magic        = DATASET_STORE_MAGIC;
+    g_ds_store->next_snap_id = 1;
+}
+
 void kern_inst_init(void *dataset_mem, size_t dataset_bytes,
                     void *export_mem, size_t export_bytes,
                     void *frame_pool, size_t frame_pool_bytes)

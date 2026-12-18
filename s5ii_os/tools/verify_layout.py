@@ -50,6 +50,12 @@ def check_regions(d: dict[str, int]) -> list[str]:
     errs: list[str] = []
     ring_s = d["LANTERN_RING_START"]
     ring_e = d["LANTERN_RING_END"]
+    res_s = d["LANTERN_RESIDENT_BASE"]
+    res_e = d["LANTERN_RESIDENT_END"]
+    # Memory live while Lightbulb is hidden must be resident, outside the video ring that
+    # stock High Resolution mode and video use as a work buffer (issue 13).
+    resident = {"IMAGE_SLOT", "STACKS", "KERNEL_HEAP", "LOG_RING", "STATUS_PAGE", "CMD_PAGE",
+                "IPC_REGION", "DISP_BACKBUF"}
     regions = [
         ("WAD_WINDOW",   d["LANTERN_WAD_BASE"],          d["LANTERN_WAD_SIZE"]),
         ("IMAGE_SLOT",   d["LANTERN_IMAGE_BASE"],        d["LANTERN_IMAGE_SLOT_SIZE"]),
@@ -68,12 +74,16 @@ def check_regions(d: dict[str, int]) -> list[str]:
         ("DISP_SCANOUT", d["LANTERN_DISP_SCAN_BASE"],    d["LANTERN_DISP_SCAN_SIZE"]),
     ]
 
-    print("Memory Layout Audit (proven idle ring 0x1_C27E_0000 .. 0x1_CDBE_0000):")
+    print(f"Memory Layout Audit (resident 0x{res_s:09x} .. 0x{res_e:09x}, "
+          f"video ring 0x{ring_s:09x} .. 0x{ring_e:09x}):")
     for name, base, sz in regions:
         end = base + sz
-        print(f"  {name:<14s}  0x{base:09x} .. 0x{end:09x}  ({sz // 1024:>6d} KiB)")
-        if base < ring_s or end > ring_e:
-            errs.append(f"{name} [0x{base:x}..0x{end:x}] outside proven video ring!")
+        where = "resident" if name in resident else "ring"
+        print(f"  {name:<14s}  0x{base:09x} .. 0x{end:09x}  ({sz // 1024:>6d} KiB, {where})")
+        if name in resident and (base < res_s or end > res_e):
+            errs.append(f"{name} [0x{base:x}..0x{end:x}] outside the resident block!")
+        if name not in resident and (base < ring_s or end > ring_e):
+            errs.append(f"{name} [0x{base:x}..0x{end:x}] outside the video ring!")
 
     for i in range(len(regions)):
         n1, s1, sz1 = regions[i]

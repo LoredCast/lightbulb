@@ -1,7 +1,7 @@
 /*
  * Lumix Lightbulb OS v0.2 — Stage-1 Cave Loader (<= 512 B, str-only on uncached 0x4_).
- * Loads \BULB.TXT from SD via DFS into 0x1_C440_0000 (up to 3 MiB), invalidates
- * D-cache + I-cache, switches to 4 MiB stack at 0x1_C4BF_FFF0, calls
+ * Loads \BULB.TXT from SD via DFS into 0x1_F000_0000 (up to 3 MiB), invalidates
+ * D-cache + I-cache, switches to 4 MiB stack at 0x1_F07F_FFF0, calls
  * lantern_main(loaded_bytes, param0), and returns cleanly to op 0x66.
  */
 
@@ -60,7 +60,7 @@ payload:
     strh w0,  [x20, #0x2B0]
     cbnz w0,  done
 
-    /* Read in <=1 MiB chunks into 0x1_C440_0000 until EOF (got == 0) or 3 MiB cap */
+    /* Read in <=1 MiB chunks into 0x1_F000_0000 until EOF (got == 0) or 3 MiB cap */
     ldr  x21, .L_bin_base
     mov  x22, #0
     movz x23, #0x0030, lsl #16
@@ -94,7 +94,7 @@ close_file:
     str  w22, [x20, #0x2BC]
     cbz  x22, done
 
-    /* Invalidate D-cache over [0x1_C440_0000 .. +total_bytes] + flush I-cache */
+    /* Invalidate D-cache over [0x1_F000_0000 .. +total_bytes] + flush I-cache */
     ldr  x10, .L_bin_base
     add  x11, x10, x22
 iv_loop:
@@ -107,7 +107,7 @@ iv_loop:
     dsb  sy
     isb
 
-    /* Switch to 4 MiB dedicated stack and call 0x1_C440_0000(size, param0) */
+    /* Switch to 4 MiB dedicated stack and call 0x1_F000_0000(size, param0) */
     mov  x10, sp
     str  x10, [x20, #0x260]
     ldr  x10, .L_stack_top
@@ -146,6 +146,6 @@ done:
 .L_dfs_open:    .quad 0x11CF325D0
 .L_dfs_read:    .quad 0x11CF32880
 .L_dfs_close:   .quad 0x11CF32750
-.L_bin_base:    .quad 0x1C4400000
-.L_stack_top:   .quad 0x1C4BFFFF0
+.L_bin_base:    .quad 0x1F0000000
+.L_stack_top:   .quad 0x1F07FFFF0
 .L_resume_pc:   .quad 0x11FCF02D4

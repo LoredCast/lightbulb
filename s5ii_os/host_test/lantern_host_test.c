@@ -3426,7 +3426,7 @@ int main(int argc, char **argv)
         {
             static char rlog[262144];
             kern_ringwatch_host_wad(false);
-            for (unsigned i = 0; i < 700U; ++i) kern_ringwatch_host_poke(i, 0x1000U + i);
+            for (unsigned i = 0; i < 722U; ++i) kern_ringwatch_host_poke(i, 0x1000U + i);
             kern_ringwatch_arm();
             unsigned words = kern_ringwatch_host_words();
             host_hal_advance_ms(30);
@@ -3454,8 +3454,8 @@ int main(int argc, char **argv)
             snprintf(lpath, sizeof(lpath), "\\DATA\\LBLOG%c.TXT", ok ? seq_txt[0] : '0');
             ok = ok && kern_broker_file_read(lpath, rlog, sizeof(rlog) - 1, &lgot) == 0;
             rlog[lgot] = '\0';
-            CHECK(ok && words >= 400U && words <= 700U && words_wad == words - 112U,
-                  "Ring guard: up to 662 markers, none in a cached WAD");
+            CHECK(ok && words >= 400U && words <= 722U && words_wad == words - 112U,
+                  "Ring guard: up to 722 markers, none in a cached WAD");
             CHECK(ok && strstr(rlog, "RING: camera wrote guarded memory") && strstr(rlog, "(=0xffffffff)") &&
                   strstr(rlog, "RING: last session ended while hidden") &&
                   strstr(rlog, "RING: after restart: 2 of ") && strstr(rlog, "all-FF 1, zero 1") &&
@@ -3463,7 +3463,7 @@ int main(int argc, char **argv)
                   strstr(rlog, "RING: changed (2 runs): 1c28a8000-1c28a8000,1c2928000-1c2928000"),
                   "Ring guard: an overwrite while hidden is logged and reported after a restart");
             kern_ringwatch_host_wad(false);
-            for (unsigned i = 0; i < 700U; ++i) kern_ringwatch_host_poke(i, 0x2000U + i);
+            for (unsigned i = 0; i < 722U; ++i) kern_ringwatch_host_poke(i, 0x2000U + i);
             kern_ringwatch_arm();
             kern_ringwatch_disarm();
             CHECK(kern_ringwatch_host_words() == words, "Ring guard: same layout on every arm");
@@ -3511,12 +3511,12 @@ int main(int argc, char **argv)
                   "Memory survey: a survey that ended in a fault stops before that block next time");
         }
 
-        /* Top-memory test: markers in the top 375 MiB only while the survey runs. */
+        /* Top-memory test: markers in the top region, around the resident block, only while the survey runs. */
         {
             static char tlog[262144];
             char msg[96];
             kern_ringwatch_host_wad(false);
-            for (unsigned i = 0; i < 1100U; ++i) kern_ringwatch_host_poke(i, 0x3000U + i);
+            for (unsigned i = 0; i < 1400U; ++i) kern_ringwatch_host_poke(i, 0x3000U + i);
             kern_ringwatch_arm();
             unsigned plain = kern_ringwatch_host_words();
             kern_ringwatch_disarm();
@@ -3539,10 +3539,10 @@ int main(int argc, char **argv)
             snprintf(lpath, sizeof(lpath), "\\DATA\\LBLOG%c.TXT", ok ? seq_txt[0] : '0');
             ok = ok && kern_broker_file_read(lpath, tlog, sizeof(tlog) - 1, &lgot) == 0;
             tlog[lgot] = '\0';
-            CHECK(ok && with_top == plain + 375U && top_restored,
-                  "Top memory: 375 markers only while the survey runs, originals come back");
+            CHECK(ok && with_top == plain + 343U && top_restored,
+                  "Top memory: 343 markers around the resident block only while the survey runs, originals come back");
             CHECK(ok && strstr(tlog, "RING: camera wrote top memory 0x1e9302000 (=0x11111111)") &&
-                  strstr(tlog, "guard words intact\nRING: top 0 s hidden, 0 REC presses: 1 of 375 guard words changed, "
+                  strstr(tlog, "guard words intact\nRING: top 0 s hidden, 0 REC presses: 1 of 343 guard words changed, "
                                "0x1e9302000..0x1e9302000") &&
                   strstr(tlog, "RING: top changed (1 runs): 1e9302000-1e9302000") &&
                   strstr(tlog, "RING: top first change seen 6"),
@@ -3552,16 +3552,16 @@ int main(int argc, char **argv)
         /* Exit with Memory Markers: placed at exit, reported by the next start. */
         {
             static char xlog[262144];
-            for (unsigned i = 0; i < 1300U; ++i) kern_ringwatch_host_poke(i, 0xFFFFFFFFU);
+            for (unsigned i = 0; i < 1400U; ++i) kern_ringwatch_host_poke(i, 0xFFFFFFFFU);
             kern_ringwatch_arm_exit();
             unsigned xw = kern_ringwatch_host_words();
             kern_ringwatch_host_poke(3, 0U);               /* camera wrote the ring */
-            kern_ringwatch_host_poke(662U + 5U, 0x12345678U); /* and the second blank region */
+            kern_ringwatch_host_poke(722U + 5U, 0x12345678U); /* and the second blank region */
             kern_ringwatch_boot_capture();
             kern_ringwatch_boot();
-            bool blanked = kern_ringwatch_host_peek(662U + 6U) == 0xFFFFFFFFU &&
+            bool blanked = kern_ringwatch_host_peek(722U + 6U) == 0xFFFFFFFFU &&
                            kern_ringwatch_host_peek(xw - 1U) == 0xFFFFFFFFU &&
-                           kern_ringwatch_host_peek(662U + 5U) == 0x12345678U;
+                           kern_ringwatch_host_peek(722U + 5U) == 0x12345678U;
             kern_ringwatch_boot_capture();                 /* record cleared: a second start is quiet */
             kern_ringwatch_boot();
             kern_log_flush_sd(true);
@@ -3572,13 +3572,48 @@ int main(int argc, char **argv)
             ok = ok && kern_broker_file_read(lpath, xlog, sizeof(xlog) - 1, &lgot) == 0;
             xlog[lgot] = '\0';
             const char *chk = ok ? strstr(xlog, "RING: checking markers placed at the last Exit") : NULL;
-            CHECK(ok && xw == 662U + 229U + 375U && blanked &&
-                  strstr(xlog, "RING: 1266 markers placed for the next start (604 outside the ring)"),
+            CHECK(ok && xw == 722U + 229U + 343U && blanked &&
+                  strstr(xlog, "RING: 1294 markers placed for the next start (572 outside the ring)"),
                   "Exit markers: whole ring and both blank regions, blank words restored after the report");
-            CHECK(chk && strstr(chk, "RING: since exit: 1 of 662 guard words changed") &&
-                  strstr(chk, "RING: top since exit: 1 of 604 guard words changed, 0x1d9b02000..0x1d9b02000") &&
+            CHECK(chk && strstr(chk, "RING: since exit: 1 of 722 guard words changed") &&
+                  strstr(chk, "RING: top since exit: 1 of 572 guard words changed, 0x1d9b02000..0x1d9b02000") &&
                   !strstr(chk + 1, "RING: checking markers placed at the last Exit"),
                   "Exit markers: the next start reports ring and outside writes once");
+        }
+
+        /* Ring care: a cached WAD or the datasets changed while hidden are dropped on return. */
+        {
+            static uint8_t wad[65536];
+            static char clog[262144];
+            memset(wad, 0x5A, sizeof(wad));
+            memcpy(wad, "IWAD", 4);
+            kern_ringwatch_host_wad(true);
+            kern_ringwatch_host_spans(wad, sizeof(wad));
+            uintptr_t ds = 0;
+            size_t ds_len = 0;
+            kern_inst_dataset_span(&ds, &ds_len);
+            kern_ringwatch_arm();
+            kern_ringwatch_disarm();                       /* nothing changed: both kept */
+            bool kept = !memcmp(wad, "IWAD", 4);
+            kern_ringwatch_arm();
+            wad[4096] ^= 0xFFU;                            /* the camera wrote into the WAD */
+            ((volatile uint8_t *)ds)[2048] ^= 0xFFU;      /* and into the datasets */
+            kern_ringwatch_disarm();
+            bool wad_dropped = wad[0] == 0 && wad[3] == 0;
+            bool ds_cleared = ((volatile uint8_t *)ds)[2048] == 0;
+            kern_ringwatch_host_wad(false);
+            kern_ringwatch_host_spans(NULL, 0);
+            kern_log_flush_sd(true);
+            char seq_txt[8] = { 0 }, lpath[32];
+            size_t sgot = 0, lgot = 0;
+            bool ok = kern_broker_file_read("\\DATA\\LBLOG.SEQ", seq_txt, sizeof(seq_txt) - 1, &sgot) == 0 && sgot > 0;
+            snprintf(lpath, sizeof(lpath), "\\DATA\\LBLOG%c.TXT", ok ? seq_txt[0] : '0');
+            ok = ok && kern_broker_file_read(lpath, clog, sizeof(clog) - 1, &lgot) == 0;
+            clog[lgot] = '\0';
+            const char *w1 = ok ? strstr(clog, "RING: cached WAD changed while hidden") : NULL;
+            CHECK(ok && kept && wad_dropped && ds_len > 4096U && w1 && !strstr(w1 + 1, "RING: cached WAD changed") &&
+                  strstr(clog, "RING: datasets changed while hidden and were cleared") && ds_cleared,
+                  "Ring care: a changed WAD or dataset store is dropped on return, an unchanged one kept");
         }
 
         /* REC from GPIO: learned from a ready-view press the hook sees, then read directly

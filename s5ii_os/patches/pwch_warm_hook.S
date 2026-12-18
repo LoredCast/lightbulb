@@ -108,7 +108,7 @@ hook_body:
     ldr  w11, [x9, #0x5C]  /* PTRMHW */
 
     /* Ring page at 0x1_C8C0_F800: [0]=index, entries at +0x10. */
-    MOV64 x12, 0x1C8C0F800
+    MOV64 x12, 0x1F100F800
     ldr  w13, [x12]
     and  w14, w13, #0x3F
     add  x15, x12, #0x10

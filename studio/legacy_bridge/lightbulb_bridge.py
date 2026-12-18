@@ -57,8 +57,8 @@ SITEB_STOCK = 0x97F09EBC
 
 BTN_DIAG_BASE_UNCACHED = 0x41FCF0280
 STAGE1_DIAG_BASE_UNCACHED = 0x41FCF02B0
-STATUS_PAGE_UNCACHED = 0x4C8C0F000
-LOG_RING_UNCACHED = 0x4C8C00000
+STATUS_PAGE_UNCACHED = 0x4F100F000
+LOG_RING_UNCACHED = 0x4F1000000
 LOG_RING_SIZE = 0xE000
 IMX410_MODE_PTR_VA = 0x1172B1220
 IMX410_MODES_BASE_VA = 0x11EAD94B0
@@ -1129,7 +1129,7 @@ def cmd_usb_status(args: argparse.Namespace) -> Dict[str, Any]:
             "main_rc": f"0x{s1_raw[5]:08x}",
         }
 
-        # Status page @ 0x4_C8C0_F000 (152 B)
+        # Status page @ 0x4_F100_F000 (152 B)
         st_bytes = tr.read_bytes(STATUS_PAGE_UNCACHED, 152)
         st_magic = struct.unpack_from("<I", st_bytes, 0)[0]
         os_running = (st_magic == 0x4C54524E and sitea != SITEA_STOCK and btn_raw[1] != 0x424F4F54)
@@ -1384,7 +1384,7 @@ def cmd_rig_cmd(args: argparse.Namespace) -> Dict[str, Any]:
         # Send RIG_CMD_QUIT (15) with arg0=1 (keep patches + arm AF-ON+DISP!)
         tr = _open_transport(False)
         try:
-            cmd_base = 0x4C8C0F100
+            cmd_base = 0x4F100F100
             seq = tr.read32(cmd_base + 4) + 1
             tr.write32(cmd_base + 12, 15)  # RIG_CMD_QUIT
             tr.write32(cmd_base + 16, 1)   # arg0=1 -> keep patches + arm AF-ON+DISP!

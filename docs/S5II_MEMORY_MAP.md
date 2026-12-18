@@ -95,6 +95,24 @@ For every LPDDR4 address in the physical DRAM window (`PA 0x4_0000_0000 .. 0x6_F
 
 In Service Mode (`04DA:2370`), the Linux video recorder is inactive and the entire 180 MiB `shared_commem` video ring (`PA 0x4_C27E_0000`, size `0x0B40_0000`) is idle (`0xFF`). Both `L2[14]` (`0x1_C000_0000..0x1_DFFF_FFFF`) and `L2[38]` (`0x4_C000_0000..0x4_DFFF_FFFF`) map it as full RWX DRAM.
 
+### The ring is not idle outside Service Mode, and the resident block
+
+With the camera in normal use the ring is a work buffer. Stock High Resolution mode overwrote nearly all of it, and video, bursts and playback large parts of it, while Lightbulb was hidden (issue 13, `s5ii_os/docs/status/RECORDING_VALIDATION.md`, December 18). A Memory Survey of all 4 GiB and two marker tests found `0x1_E890_0000..0x1_FFFF_FFFF` blank and untouched in every mode tested. That is inside `L2[15]` (cached RWX) and `L2[39]` (uncached).
+
+After nightly 1.9.0.25 Lightbulb OS keeps everything that stays live while it is hidden in a 32 MiB resident block there. Only buffers it uses while visible stay in the ring, and those are treated as lost after a hidden period.
+
+| Cached VA | Uncached VA / PA | Size | Use |
+| :--- | :--- | ---: | :--- |
+| `0x1_F000_0000 .. 0x1_F03F_FFFF` | `0x4_F000_0000 ..` | 4 MiB | Image (`BULB.TXT`, loader cap 3 MiB) |
+| `0x1_F040_0000 .. 0x1_F07F_FFFF` | `0x4_F040_0000 ..` | 4 MiB | Stacks (`SP = 0x1_F07F_FFF0`) |
+| `0x1_F080_0000 .. 0x1_F0FF_FFFF` | `0x4_F080_0000 ..` | 8 MiB | Kernel heap |
+| `0x1_F100_0000 .. 0x1_F100_DFFF` | `0x4_F100_0000 ..` | 56 KiB | Log ring (host reads via `op 0x75`) |
+| `0x1_F100_F000` / `0x1_F100_F100` | `0x4_F100_F000` / `0x4_F100_F100` | 256 B / 3,840 B | Status page / `RIG!` command page |
+| `0x1_F101_0000 .. 0x1_F104_FFFF` | `0x4_F101_0000 ..` | 256 KiB | IPC (xHCI DMA rings, Linux SSD mailbox) |
+| `0x1_F110_0000 .. 0x1_F11F_FFFF` | `0x4_F110_0000 ..` | 1 MiB | Display shadow buffer |
+
+The image checks its load address on entry: an older loader or warm stub that puts it at `0x1_C440_0000` gets `0xB0AD10AD` back at once. Studio looks for the status page at `0x4_F100_F000` first and at `0x4_C8C0_F000` for older builds.
+
 ### Active Doom / Payload Partitioning (`proven` live)
 
 | Cached VA (`0x1_...`) | Uncached VA / PA (`0x4_...`) | Size | Allocation | Access Rule |

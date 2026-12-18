@@ -19,7 +19,7 @@
  *        If PLAY is held or \BULB.TXT is absent, the camera runs 100% stock
  *        with zero dangling hooks and zero battery pull required.
  *     3. Arms a one-shot TSK4302 OSAL loader that loads \BULB.TXT cleanly into
- *        0x1_C440_0000 and spawns a fresh LBGOS task (hidden, ready dot + AF-ON).
+ *        0x1_F000_0000 and spawns a fresh LBGOS task (hidden, ready dot + AF-ON).
  *
  * Safety invariants:
  *   - 100% volatile RAM only; battery pull (>= 5 s) restores stock firmware.
@@ -81,7 +81,7 @@ warm_boot_entry:
     b    .L_sleep_forever
 
     /* Unconditionally restore all retained .app hooks from any prior session so
-     * no stale TSK4302 / DPROBE / PLANE hook points into 0x1_C440_0000 while we
+     * no stale TSK4302 / DPROBE / PLANE hook points into 0x1_F000_0000 while we
      * reload \BULB.TXT (or if the user skips via PLAY / removed the SD card). */
 .L_clean_retained:
     /* 1. TSK4302 siteA -> stock */
@@ -228,7 +228,7 @@ warm_boot_entry:
 /* ============================================================================
  * One-shot OSAL loader called from TSK4302 (0x1_1D0A_BA10) via 0x1_1FCF_0270.
  * Restores 0x1_1D0A_BA10 to stock immediately on entry, loads \BULB.TXT into
- * 0x1_C440_0000, and invokes lantern_main(bytes, 0x08650000) (BG + hidden).
+ * 0x1_F000_0000, and invokes lantern_main(bytes, 0x08650000) (BG + hidden).
  * ============================================================================ */
 .balign 8
 .global warm_osal_entry
@@ -293,8 +293,8 @@ warm_osal_entry:
     blr  x23
     cbnz w0,  .L_retry_load
 
-    /* Read in <=1 MiB chunks into 0x1_C440_0000 (3 MiB cap) */
-    movz x21, #0xC440, lsl #16
+    /* Read in <=1 MiB chunks into 0x1_F000_0000 (3 MiB cap) */
+    movz x21, #0xF000, lsl #16
     movk x21, #0x0001, lsl #32
     mov  w22, #0
 .L_rd_loop:
@@ -322,7 +322,7 @@ warm_osal_entry:
     blr  x16
     cbz  w22, .L_retry_load
 
-    /* Invalidate D-cache over [0x1_C440_0000 .. +total] + SMP I-cache flush */
+    /* Invalidate D-cache over [0x1_F000_0000 .. +total] + SMP I-cache flush */
     sub  x16, x21, x22
     mov  x10, x16
     mov  x11, x21
@@ -336,7 +336,7 @@ warm_osal_entry:
     dsb  sy
     isb
 
-    /* Switch sp to 0x1_C4BF_FFF0 and call lantern_main(total, 0x08650000) */
+    /* Switch sp to 0x1_F07F_FFF0 and call lantern_main(total, 0x08650000) */
     mov  x21, sp
     add  x10, x16, #0x800, lsl #12
     sub  x10, x10, #16

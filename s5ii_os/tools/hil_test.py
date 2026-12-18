@@ -139,7 +139,7 @@ def main() -> int:
         # ------------------------------------------------------------------
         print("\n--- Gate #11: Guardrail & Write-Class Ladder Negative Tests ---")
         for desc, fn in [
-            ("op 0x48 strictly blocked on high ring (>=0x1_C000_0000)", lambda: rigd.assert_op48_anchor_only(0x1_C8C0_F000)),
+            ("op 0x48 strictly blocked on high ring (>=0x1_C000_0000)", lambda: rigd.assert_op48_anchor_only(0x1_F100_F000)),
             ("write to 0x1FCF2230 strictly blocked", lambda: rigd.assert_write_allowed(0x1_1FCF_2230, 4)),
             ("write to 0x1FCF0400+ strictly blocked", lambda: rigd.assert_write_allowed(0x1_1FCF_0400, 4)),
             ("flash/EEPROM persistent camera write permanently blocked",

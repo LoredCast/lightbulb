@@ -1985,16 +1985,19 @@ void lantern_kernel_teardown_common(bool is_bg_task)
     kern_disp_own_shutdown();
     kern_disp_clear_port2_transparent();
     (void)kern_broker_disp_restore_gr1();
+    lantern_wad_window_reclaim();
+    lantern_doom_arena_reset();
+    /* Nothing of ours may be written back into the ring once the camera owns it again.
+     * Before the input hook goes: after that, log lines no longer reach the card. */
+    kern_ring_release_cache();
+    if (g_exit_markers) kern_ringwatch_arm_exit();
     lantern_log_printf("EXIT: display released, restoring input\n");
     kern_log_flush_sd(true);
     kern_input_shutdown(is_bg_task);
-    lantern_wad_window_reclaim();
-    lantern_doom_arena_reset();
 
     /* Explicit Exit to Stock OS always disarms the stage-1 warm auto-start hook.
      * Normal power-switch OFF -> ON bypasses this exit path so the armed hook stays active. */
     kern_warm_boot_set(false);
-    if (g_exit_markers) kern_ringwatch_arm_exit();
 
     if (g_status) {
         g_status->exit_code = 0;
