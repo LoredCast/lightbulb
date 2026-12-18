@@ -173,6 +173,14 @@ uint32_t kern_textmap_set(bool on);
 bool     kern_textmap_on(void);
 void     kern_textmap_heal(void);
 void     kern_ringwatch_boot(void);
+void     kern_memsurvey_boot(void);
+void     kern_memsurvey_tick(void);
+bool     kern_memsurvey_active(void);
+int      kern_memsurvey_toggle(char *detail, size_t cap);
+#ifdef LANTERN_HOST_TEST
+void     kern_memsurvey_host_set(uint32_t block, uint32_t v);
+void     kern_memsurvey_host_crash(void);
+#endif
 void     kern_ringwatch_arm(void);
 void     kern_ringwatch_tick(void);
 void     kern_ringwatch_disarm(void);

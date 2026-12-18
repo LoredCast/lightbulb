@@ -3170,7 +3170,8 @@ int main(int argc, char **argv)
 
         tap_btn(LBTN_SET);
         tap_btn(LBTN_UP);    /* Home Menu -> Diagnostics */
-        tap_btn(LBTN_LEFT);  /* first diagnostic -> Trace Live Sensor */
+        tap_btn(LBTN_LEFT);  /* first diagnostic -> Memory Survey */
+        tap_btn(LBTN_LEFT);  /* -> Trace Live Sensor */
         tap_btn(LBTN_SET);
         CHECK(kern_sensor_trace_active(), "Sensor UI: arm trace in RAW Diagnostics");
 
@@ -3470,6 +3471,43 @@ int main(int argc, char **argv)
                 for (unsigned i = 0; i < words; ++i) same &= kern_ringwatch_host_peek(i) == 0x2000U + i;
                 CHECK(same, "Ring guard: the original words come back on return");
             }
+        }
+
+        /* Memory survey: finds blank DRAM that never changes; a fault caps the next survey. */
+        {
+            char msg[96];
+            static char sv[20000];
+            for (uint32_t b = 0; b < 4096U; ++b) kern_memsurvey_host_set(b, b < 2048U ? 0x12345600U + b : 0U);
+            for (uint32_t b = 3000U; b < 3016U; ++b) kern_memsurvey_host_set(b, 0xFFFFFFFFU);
+            bool started = kern_memsurvey_toggle(msg, sizeof(msg)) == 0 && kern_memsurvey_active();
+            for (unsigned i = 0; i < 100; ++i) kern_memsurvey_tick();      /* first pass classifies */
+            for (uint32_t b = 2600U; b < 2610U; ++b) kern_memsurvey_host_set(b, 0xABCDU + b);
+            for (unsigned i = 0; i < 100; ++i) kern_memsurvey_tick();
+            bool saved = kern_memsurvey_toggle(msg, sizeof(msg)) == 0 && !kern_memsurvey_active();
+            size_t got = 0;
+            bool rd_ok = kern_broker_file_read("\\DATA\\MEMSURV.TXT", sv, sizeof(sv) - 1, &got) == 0;
+            sv[got] = '\0';
+            CHECK(started && saved && rd_ok && strstr(sv, "SCHEMA=memsurv-v1") &&
+                  strstr(sv, "FREE 0x1a3200000-0x200000000 1486 MiB\nFREE 0x180000000-0x1a2800000 552 MiB\n"),
+                  "Memory survey: blank blocks that never change are listed, largest first");
+            const char *row = strstr(sv, "\n1a0000000 ");
+            bool row_ok = row && !memcmp(row + 11, "0000000000000000000000000000000000000000", 40) &&
+                          !strchr("0F=s", row[11 + 40]) && !strchr("0F=s", row[11 + 49]) && row[11 + 50] == '0';
+            CHECK(row_ok && strstr(sv, "\n1b8000000 00000000000000000000000000000000000000000000000000000000FFFFFFFF\n") &&
+                  strstr(sv, "\n100000000 ================================================================\n"),
+                  "Memory survey: map marks changed, all-0xFF and repeated-value blocks");
+            (void)kern_memsurvey_toggle(msg, sizeof(msg));
+            for (unsigned i = 0; i < 10; ++i) kern_memsurvey_tick();
+            kern_memsurvey_host_crash();
+            kern_memsurvey_boot();
+            (void)kern_memsurvey_toggle(msg, sizeof(msg));
+            for (unsigned i = 0; i < 200; ++i) kern_memsurvey_tick();
+            (void)kern_memsurvey_toggle(msg, sizeof(msg));
+            got = 0;
+            rd_ok = kern_broker_file_read("\\DATA\\MEMSURV.TXT", sv, sizeof(sv) - 1, &got) == 0;
+            sv[got] = '\0';
+            CHECK(rd_ok && strstr(sv, "BLOCKS=432\n") && strstr(sv, "\n1c0000000 xxxx"),
+                  "Memory survey: a survey that ended in a fault stops before that block next time");
         }
 
         /* REC from GPIO: learned from a ready-view press the hook sees, then read directly
@@ -4357,6 +4395,23 @@ int main(int argc, char **argv)
                 CHECK(strstr(route_report, "STANDBY_FORCE=0,1,0,0\n") &&
                       strstr(route_report, "STANDBY_DRIVE=BINNED_FORCED\n"),
                       "Sensor: a forcing setting overrides setting 2");
+                /* Issue 18 drive-state dump: inputs as hex, text masked. */
+                {
+                    static char drv[2048];
+                    host_hal_set_mmio(0x1172B9820UL, 0x44434241U);   /* "ABCDEF" */
+                    host_hal_set_mmio(0x1172B9824UL, 0x00004645U);
+                    host_hal_set_mmio(0x10F888830UL, 0x00001001U);
+                    size_t dn = kern_sensor_drive_state(drv, sizeof(drv));
+                    CHECK(dn < sizeof(drv) && strstr(drv, "DRV_SCHEMA=drv-v1\nDRV_SET000=............0000") &&
+                          strstr(drv, "\nDRV_SET100=0000000000000000000000000000000002020000") &&
+                          strstr(drv, "\nDRV_EE8820=000000000000000000000000000000000110") &&
+                          strstr(drv, "\nDRV_A400=") && !strstr(drv, "ABCD") && !strstr(drv, "41424344"),
+                          "Sensor: drive-state dump has every standby input and masks text");
+                    CHECK(kern_sensor_drive_state(drv, 64) < 64, "Sensor: drive-state dump respects a small buffer");
+                    host_hal_set_mmio(0x1172B9820UL, 0);
+                    host_hal_set_mmio(0x1172B9824UL, 0);
+                    host_hal_set_mmio(0x10F888830UL, 0);
+                }
                 host_hal_set_mmio(0x1172B9D14UL, 0);
                 host_hal_set_mmio(0x1172B9930UL, 0);
                 host_hal_set_mmio(0x11EADA6C8UL, (uint32_t)sensor);

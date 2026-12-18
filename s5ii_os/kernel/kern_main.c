@@ -1617,6 +1617,7 @@ bool kern_step_once(void)
     g_heartbeat++;
     kern_sensor_trace_tick();
     if (!g_os_visible) kern_ringwatch_tick();
+    kern_memsurvey_tick();
     /* After stock REC, leave DFS to the camera until the next UI return.
      * A second press does not prove that the file has finished closing. */
     if (g_os_visible || (!(g_settings.background_diag & LBG_DEFER_LOG) &&
@@ -1896,6 +1897,7 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     (void)kern_settings_load_sd();
     kern_log_open_sd();
     kern_ringwatch_boot();
+    kern_memsurvey_boot();
     g_warm_upgrade_pending = false;
     if (g_settings.keep_boot_hook) {
         if (start_hidden) {

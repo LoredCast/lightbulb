@@ -27,6 +27,22 @@ The guard now also covers the dataset, sample ring, export and scanout regions (
 
 **Consequence.** Lightbulb cannot keep its resident code, stacks and heap in this ring while stock recording runs. The fix is to move them to memory the camera never uses during recording, or to keep Lightbulb visible-only (unloaded) for stock takes. Data in the ring regions (frame pool, WAD cache, datasets) must be treated as lost after a hidden stock take.
 
+### Finding memory outside the ring
+
+The device tree does not fix the ring: the RTOS publishes `video-addr` and `video-size` at runtime in the `shared_commem` table (`0x4_AC00_0028`). The RTOS dump does not hold the address as a constant either, so the layout has to be measured.
+
+**Diagnostics → Memory Survey** (Direct RAW Video, SET to start, SET again to save `DATA/MEMSURV.TXT`) reads 64 words from every 1 MiB block of `0x1_0000_0000..0x1_FFFF_FFFF` through the uncached alias. It never writes. Each loop step reads 48 blocks, visible or hidden; a full pass takes about 86 steps. For each block it notes the content at the start (all zero, all 0xFF, one repeated value, data) and whether it changed while visible, while hidden, or while hidden after a REC press. The file holds a 64 × 64 character map and the largest runs of at least 8 MiB that started blank and never changed.
+
+A read of memory the controller protects could fault. Before each batch the survey stores the next block in a record at `0x1_0F93_7F40`, in the zero cave after the ring record. A session that ends with that record active is reported at boot (`MEMSURV: last session ended during a survey near ...`), and the next survey stops before that block.
+
+Procedure: start the survey, then use the camera normally for several minutes. Hide Lightbulb and record stock takes in the heaviest modes, play back clips, open the menus, and connect HDMI and Wi-Fi if possible. Return, save. A `FREE` run that stays free across several sessions and modes is a candidate for Lightbulb's resident memory. Confirm it with a marker test before moving anything.
+
+### December 18 · First Memory Survey (development camera)
+
+117 s, 111 s of it hidden, 2 stock REC presses, 61 passes. The ring guard in the same session found 607 of 662 markers changed, from `0x1_C27E_8000` to `0x1_CDBA_0000`: one long take filled nearly the whole ring, everywhere except Lightbulb's unguarded live regions. The image block `0x1_C440_0000` was not hit in this session.
+
+The survey shows large regions that started as all 0xFF and never changed, the largest `0x1_D960_0000..0x1_FFFF_FFFF` (618 MiB), then `0x1_2730_0000` (65 MiB), `0x1_1960_0000` (52 MiB) and `0x1_0480_0000` (44 MiB). Blocks that stay blank through video use may still be photo buffers (High Resolution mode, SH burst, pre-burst) or HDMI, Wi-Fi and playback memory. They must be surveyed in those modes and given a write test before Lightbulb moves there.
+
 ## #18 · 6K selection with 3K live view
 
 The [reported 3032×2012 descriptor and approximately 20 ms intervals](https://github.com/LoredCast/lightbulb/issues/18) fit a 50 Hz binned standby path. A 2976×1984 ISP crop is consistent with that. A 4K scope crop from the full readout and 6K → 3K oversampling both need the unbinned source. The HUD checks the actual sensor, crop, codec and recording destination. The recorder waits up to 300 ms for stable geometry before it touches the tap. It never forces a sensor switch.
@@ -77,6 +93,27 @@ The firmware picks the drive from per-frequency tables of 24-byte entries `{driv
 So the 2× binned standby drive is used when that byte is 0, or when one of the forcing conditions holds. The working camera's snapshots MEMSN00–04 (December 9) hold byte `0x1172B9930` = 2, run flag 12 = 0 and all forcing values 0, with both contexts on slot 34. The November 28 RAM dump holds 0 there, captured in an unknown camera mode. The menu item behind the byte is not identified yet. A reset of Setup/Custom settings did not change the behavior on the affected camera, so the byte may be a setting that reset leaves alone, or one of the forcing conditions applies.
 
 The reports now include `STANDBY_SETTING`, `STANDBY_FLAG12`, `STANDBY_FORCE` (`+0x22`, `+0x4F4`, `+0x4FC`, `0x115D5A5C4`) and `STANDBY_DRIVE` (`FULL`, `FULL_FLAG12`, `BINNED_SETTING0`, `BINNED_FORCED`, `BINNED_IF_A414`). SENTRACE v4 adds the same values to each row. A value from the affected camera decides the next step: name the setting for the user, or, if it cannot be changed in the menus, test writing 2 to the byte from Lightbulb while idle.
+
+### December 18 · Nightly 1.9.0.23 report from the affected camera
+
+SENDUAL and SENTRACE v4 from the affected camera show `STANDBY_SETTING=2`, `STANDBY_FLAG12=0`, `STANDBY_FORCE=0,0,0,0`, the same values as the working camera, while both contexts still request slot 47 (dispatch 7, mode 12, 50 Hz). The getter path through `0x11d375b20` therefore does not explain the difference. Drive id `0x72` is also produced by `0x11d25a3d0` (jump table at `0x11d25a650` on an id up to `0x247`, `mov w23, #0x72` at `0x11d25a664`), which builds the key from a request struct with other flags (`0x11d25e070`, `0x11d25e0c0`, `0x11d25da20`). Both key builders read only a few hundred bytes. The getters at `0x11d375780..0x11d375c50` all read the settings block `0x1172B9820` (`+0x8`, `+0x22`, `+0x10C..+0x117`, `+0x1B3..+0x206`, `+0x250..+0x264`, `+0x4F4..+0x50F`). The rest comes from the run flags at `0x10FA5D7E0`, the status word at `0x1172BE1A8` and the two drive contexts. `0x11d25a3d0` also tests bit 0 of the EEPROM mirror u16 at `0x10F888830` and then takes a separate key path. That is a per-unit adjustment value and a candidate for a difference between production batches.
+
+From the next nightly, SENDUAL.TXT and the status export end with `DRV_*` lines: these windows as hex, with any run of 4 or more printable bytes masked as `..`. No full memory snapshot is needed. Reference values from the working camera (MEMSN00 and MEMSN04 identical, 6K standby on slot 34):
+
+```
+DRV_SET000=12010000040104000000000000007c1500002c02000003515118201800000500010000000000f0006400000000000000
+DRV_SET100=0016000101000101010101000600000002020000000000000000180f00000000
+DRV_SET1B0=505f5f001e00000000000000010000000000000000000000000000000000000000000400000000010000a00078000000000000000000000000000000000000000100000000000000000300020a03050001000001010002000101000000000002
+DRV_SET250=00000001a20355000000000000003f020000000100006400
+DRV_SET4F0=6900460000291300000000000000010104000101000000003c00000000000000
+DRV_RUNFLAGS=0100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000700000000000000f094251d010000007090251d010000007090251d01000000
+DRV_STATUS=00000000
+DRV_CTX_A=0e000000000000000100000000000000010000000300000003000000220000001e00000001000000a041ab1e010000005014c8000d00000003000000010101010c000000000000006400000000000000
+DRV_CTX_B=0e000000000000000100000000000000010000000300000003000000220000001e00000001000000a041ab1e01000000b8642b170100000080642b1701000000b0642b17010000001200000000000000
+DRV_EE8820=0000000000000000000000000010000000000000010000000000000000000000
+DRV_A400=0000000000000000000000000000000000000000000000000000000000000000
+```
+
 
 ## Exposure keys and scopes in Direct RAW Video
 

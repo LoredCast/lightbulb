@@ -4091,7 +4091,8 @@ int kern_raw_sen_dual(char *detail, size_t cap)
     }
     bool joined = !rc && sen_dual_layout(raw, &s, 0);
     uint32_t crc = 0;
-    char actual[64], line[1024];
+    char actual[64];
+    static char line[3072];
     if (s.complete) {
         crc = s5rv_crc32(raw, 2*SEN_BYTES);
         int fd = kern_broker_file_open("\\DATA\\SENDUAL.BIN", LANTERN_FMODE_WRITE, actual, sizeof(actual));
@@ -4113,6 +4114,8 @@ int kern_raw_sen_dual(char *detail, size_t cap)
         n += (int)kern_raw_readout(line + n, sizeof(line) - (size_t)n);
     if (n > 0 && (size_t)n < sizeof(line))
         n += (int)kern_sensor_report(line + n, sizeof(line) - (size_t)n);
+    if (n > 0 && (size_t)n < sizeof(line))
+        n += (int)kern_sensor_drive_state(line + n, sizeof(line) - (size_t)n);
     if (n <= 0 || (size_t)n >= sizeof(line) ||
         kern_broker_file_write("\\DATA\\SENDUAL.TXT", line, n, actual, sizeof(actual))) rc = -5;
     lb_sensor_t live = kern_sensor_live();

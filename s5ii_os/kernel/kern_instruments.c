@@ -903,6 +903,50 @@ size_t kern_sensor_report(char *buf, size_t cap)
         sd.setting, sd.flag12, sd.f22, sd.f4f4, sd.f4fc, sd.a414, standby_verdict(sd));
 }
 
+/* Issue 18: every input of the standby drive choice, as hex, for a field-by-field
+ * comparison between cameras. Both key builders (0x11d25b2f0 with its getters at
+ * 0x11d375780..0x11d375c50, and 0x11d25a3d0) read only these bytes: settings block
+ * 0x1172B9820 (+0x8, +0x22, +0x10C..+0x117, +0x1B3..+0x206, +0x250..+0x264, +0x4F4..+0x50F),
+ * run flags 0x10FA5D7E0, status word 0x1172BE1A8, the two drive contexts, the EEPROM
+ * mirror u16 0x10F888830 (bit 0 selects a separate key path in 0x11d25a3d0) and
+ * 0x115D5A5C4. Settings and calibration values only: any run of 4 or more printable
+ * bytes is masked as "..", so no names or text can leave the camera. */
+static const struct { const char *name; uintptr_t va; uint32_t len; } k_drv_win[] = {
+    { "SET000",   0x1172B9820UL, 0x30 }, { "SET100", 0x1172B9920UL, 0x20 },
+    { "SET1B0",   0x1172B99D0UL, 0x60 }, { "SET250", 0x1172B9A70UL, 0x18 },
+    { "SET4F0",   0x1172B9D10UL, 0x20 }, { "RUNFLAGS", 0x10FA5D7E0UL, 0x80 },
+    { "STATUS",   0x1172BE1A8UL, 0x04 }, { "CTX_A", 0x1172B7D58UL, 0x50 },
+    { "CTX_B",    0x1172B7DA8UL, 0x50 }, { "EE8820", 0x10F888820UL, 0x20 },
+    { "A400",     0x115D5A5B0UL, 0x20 },
+};
+
+size_t kern_sensor_drive_state(char *buf, size_t cap)
+{
+    static const char hx[] = "0123456789abcdef";
+    size_t n = (size_t)snprintf(buf, cap, "DRV_SCHEMA=drv-v1\n");
+    for (unsigned w = 0; w < sizeof(k_drv_win) / sizeof(k_drv_win[0]); ++w) {
+        uint8_t d[0x80];
+        bool text[0x80] = {false};
+        uint32_t len = k_drv_win[w].len;
+        for (uint32_t i = 0; i < len; ++i) d[i] = (uint8_t)mmio_byte(k_drv_win[w].va + i);
+        for (uint32_t i = 0; i < len; ) {
+            uint32_t e = i;
+            while (e < len && d[e] >= 0x20U && d[e] < 0x7fU) ++e;
+            if (e - i >= 4U) for (uint32_t k = i; k < e; ++k) text[k] = true;
+            i = e + 1U;
+        }
+        if (n + 16U + 2U * len >= cap) break;
+        n += (size_t)snprintf(buf + n, cap - n, "DRV_%s=", k_drv_win[w].name);
+        for (uint32_t i = 0; i < len; ++i) {
+            buf[n++] = text[i] ? '.' : hx[d[i] >> 4];
+            buf[n++] = text[i] ? '.' : hx[d[i] & 15U];
+        }
+        buf[n++] = '\n';
+        buf[n] = '\0';
+    }
+    return n;
+}
+
 typedef struct {
     lb_sensor_t live;
     sensor_route_t a, b;
@@ -1108,6 +1152,7 @@ int kern_inst_raw_probe_export(lantern_raw_probe_summary_t *out)
     pos += (size_t)snprintf(g_export_buf + pos, cap - pos, "SEN_6K_READY=%u\n",
                             (unsigned)kern_sensor_open_gate(kern_sensor_live()));
     pos += kern_sensor_report(g_export_buf + pos, cap - pos);
+    pos += kern_sensor_drive_state(g_export_buf + pos, cap - pos);
 
     /* SENTOP (0x16000000) */
     pos += (size_t)snprintf(g_export_buf + pos, cap - pos,
