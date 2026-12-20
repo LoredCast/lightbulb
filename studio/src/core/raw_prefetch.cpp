@@ -7,7 +7,7 @@
 namespace lb {
 
 RawFramePrefetch::RawFramePrefetch(int workers, std::function<void()> on_ready) : on_ready_(std::move(on_ready)) {
-  workers = std::clamp(workers, 1, 6);
+  workers = std::clamp(workers, 1, 8);
   for (int i = 0; i < workers; ++i) threads_.emplace_back([this] { run(); });
   warm_thread_ = std::thread([this] { warm(); });
 }
@@ -28,8 +28,10 @@ void RawFramePrefetch::set_clip(std::shared_ptr<const RawClipDetail> clip) {
   ++gen_;
   warm_from_ = 0;
   cv_.notify_all();  // an idle worker closes the old clip's file
+  last_want_.clear();
   queue_.clear();
   done_.clear();
+  free_rgba_.clear();
   error_.clear();
 }
 
@@ -37,22 +39,44 @@ void RawFramePrefetch::close_files() {
   std::unique_lock lk(mu_);
   clip_.reset();
   ++gen_;
+  last_want_.clear();
   queue_.clear();
   done_.clear();
+  free_rgba_.clear();
   cv_.notify_all();
   cv_.wait_for(lk, std::chrono::seconds(3), [&] { return open_files_ == 0; });
+}
+
+void RawFramePrefetch::recycle(std::vector<uint8_t>&& rgba) {
+  if (rgba.capacity() == 0) return;
+  std::lock_guard lk(mu_);
+  if (free_rgba_.size() < 16) free_rgba_.push_back(std::move(rgba));
 }
 
 void RawFramePrefetch::want(const std::vector<int>& frames, const RawLook& look) {
   {
     std::lock_guard lk(mu_);
-    if (!(look == look_)) {
+    const bool same_look = (look == look_);
+    if (same_look && frames == last_want_) return;
+    last_want_ = frames;
+    if (!same_look) {
       look_ = look;
       ++gen_;
+      for (auto& kv : done_)
+        if (free_rgba_.size() < 16 && kv.second.rgba.capacity() > 0)
+          free_rgba_.push_back(std::move(kv.second.rgba));
       done_.clear();
     }
     std::set<int> keep(frames.begin(), frames.end());
-    std::erase_if(done_, [&](const auto& kv) { return !keep.count(kv.first); });
+    for (auto it = done_.begin(); it != done_.end();) {
+      if (!keep.count(it->first)) {
+        if (free_rgba_.size() < 16 && it->second.rgba.capacity() > 0)
+          free_rgba_.push_back(std::move(it->second.rgba));
+        it = done_.erase(it);
+      } else {
+        ++it;
+      }
+    }
     queue_.clear();
     for (int f : frames)
       if (!done_.count(f) && !busy_.count({gen_, f})) queue_.push_back(f);
@@ -79,6 +103,7 @@ std::string RawFramePrefetch::take_error() {
 void RawFramePrefetch::run() {
   std::unique_ptr<RawFileReader> reader;  // one open file per worker
   std::filesystem::path reader_path;
+  RawDecodeScratch scratch;  // reused across frames to avoid mmap/munmap churn
   std::unique_lock lk(mu_);
   auto has_work = [&] { return stop_ || (!queue_.empty() && clip_); };
   auto other_clip = [&] { return !clip_ || clip_->info.path != reader_path; };
@@ -103,6 +128,11 @@ void RawFramePrefetch::run() {
     auto look = look_;
     uint64_t gen = gen_;
     busy_.insert({gen, f});
+    std::vector<uint8_t> reuse_rgba;
+    if (!free_rgba_.empty()) {
+      reuse_rgba = std::move(free_rgba_.back());
+      free_rgba_.pop_back();
+    }
     const bool had_file = reader != nullptr;
     lk.unlock();
 
@@ -121,17 +151,18 @@ void RawFramePrefetch::run() {
       }
       if (reader) {
         uint32_t curve = 0;
-        auto pix = decode_s5rv_frame_at(*clip, static_cast<size_t>(f), reader.get(), &curve);
-        if (pix) {
-          if (look.deband) s5rv_deband(pix->data(), curve, clip->info.width, clip->info.height);
+        auto st = decode_s5rv_frame_into(*clip, static_cast<size_t>(f), reader.get(), scratch, &curve, 1);
+        if (st.ok()) {
+          if (look.deband) s5rv_deband(scratch.bayer.data(), curve, clip->info.width, clip->info.height);
           if (look.antialias)
-            s5rv_antialias(pix->data(), curve, clip->info.width, clip->info.height, clip->info.black_level,
+            s5rv_antialias(scratch.bayer.data(), curve, clip->info.width, clip->info.height, clip->info.black_level,
                            clip->info.cfa_phase, look.antialias, 2);
-          img = demosaic_bayer_preview(pix->data(), clip->info.width, clip->info.height, clip->info.black_level,
-                                       clip->info.cfa_phase, look.ev, look.wb, look.view,
-                                       s5rv_white_level(curve), look.full);
+          img = demosaic_bayer_preview(scratch.bayer.data(), clip->info.width, clip->info.height,
+                                       clip->info.black_level, clip->info.cfa_phase, look.ev, look.wb,
+                                       look.view, s5rv_white_level(curve), look.full, 1,
+                                       look.fast_preview ? 2 : 1, &reuse_rgba);
         } else {
-          fail = "Frame " + std::to_string(f) + ": " + pix.error();
+          fail = "Frame " + std::to_string(f) + ": " + st.error();
           reader.reset();  // reopen next time (card may have been reinserted)
         }
       }
@@ -142,7 +173,14 @@ void RawFramePrefetch::run() {
     busy_.erase({gen, f});
     if (gen == gen_) {
       if (img) done_[f] = std::move(*img);
-      else if (!fail.empty()) error_ = fail;
+      else {
+        if (reuse_rgba.capacity() > 0 && free_rgba_.size() < 16) free_rgba_.push_back(std::move(reuse_rgba));
+        if (!fail.empty()) error_ = fail;
+      }
+    } else if (img && img->rgba.capacity() > 0 && free_rgba_.size() < 16) {
+      free_rgba_.push_back(std::move(img->rgba));
+    } else if (reuse_rgba.capacity() > 0 && free_rgba_.size() < 16) {
+      free_rgba_.push_back(std::move(reuse_rgba));
     }
     if (on_ready_) {
       lk.unlock();
@@ -172,6 +210,12 @@ void RawFramePrefetch::warm() {
     std::unique_ptr<RawFileReader> rd = opened ? std::move(*opened) : nullptr;
     lk.lock();
     while (rd && !stop_ && clip_ == clip) {
+      // Yield SSD bandwidth while active playback workers are decoding.
+      if (!busy_.empty() || !queue_.empty()) {
+        cv_.wait_for(lk, std::chrono::milliseconds(50),
+                     [&] { return stop_ || clip_ != clip || (busy_.empty() && queue_.empty()); });
+        continue;
+      }
       // Read from the play head on: what lies behind it is not needed again soon.
       const int from = std::clamp(warm_from_, 0, static_cast<int>(clip->frames.size()) - 1);
       pos = std::max<uint64_t>(pos, clip->frames[static_cast<size_t>(from)].payload_offset);

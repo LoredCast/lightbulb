@@ -806,21 +806,9 @@ static uint32_t movie_format(void) { return (lantern_mmio_read32(0x116091AD8UL) 
 static uint32_t movie_quality(void) { return lantern_mmio_read32(0x116092590UL) >> 16; }
 static uint32_t movie_area(void) { return (lantern_mmio_read32(0x1160924D8UL) >> 16) & 255U; }
 
-void kern_sensor_hint(lb_sensor_t s, char *out, size_t cap)
+static uint32_t mmio_byte(uintptr_t a)
 {
-    if (kern_sensor_open_gate(s))
-        snprintf(out, cap, "6K live  5952x3968  1x1");
-    else if (s.mode < 0 || !s.width || !s.height)
-        snprintf(out, cap, "No live sensor. Return to movie live view");
-    else if (s.mode == 12 && movie_format() == 6 && movie_quality() >= 0x138U &&
-             movie_quality() <= 0x13bU)
-        snprintf(out, cap, "M12 2x2 live, 6K MOV selected. Run Trace Live Sensor");
-    else if (s.bin == 0x20002U)
-        snprintf(out, cap, "M%d 2x2 live. Use Creative Video, 6K 3:2 FULL", s.mode);
-    else if (s.mode == 1 && s.bin == 0x10001U)
-        snprintf(out, cap, "Crop %ux%u. Set 6K 3:2 FULL, check E-Stab", s.crop_w, s.crop_h);
-    else
-        snprintf(out, cap, "M%d %ux%u. Set Creative Video, 6K 3:2 FULL", s.mode, s.width, s.height);
+    return (lantern_mmio_read32(a & ~(uintptr_t)3U) >> ((a & 3U)*8U)) & 0xffU;
 }
 
 /* FW 3.7 calls 0x11d25e980 with contexts from the literals at 0x11ce9dfb8
@@ -871,18 +859,55 @@ static sensor_route_t sensor_route(unsigned i)
     return r;
 }
 
-/* Issue 18. FW 3.7 builds the drive key in 0x11d25b2f0 and 0x11d259a40. Outside a take
- * it swaps in drive 0x72 (2x rate, binned mode 12: slot 47 at 25p, 46 at 29.97p) when
- * 0x11d375b20() returns 0. That getter returns 2 while run flag 12 (u32 at 0x10FA5D810)
- * is set, 0 when 0x11d363d10() holds (settings bytes +0x22, +0x4F4, u16 +0x4FC, or
- * u16 0x115D5A5C4 with further checks), else the setting byte at 0x1172B9930.
- * Working cameras (MEMSN00..04, Dec 9) hold 2 there, flag 12 clear, all forces 0. */
-typedef struct { uint32_t setting, flag12, f22, f4f4, f4fc, a414; } standby_drive_t;
+/* FW 3.7, issue 18. 0x11d375b20 reads +0x110 during the first drive
+ * selection. The movie standby branch at 0x11d25a598 can replace that
+ * selection. 0x11d262440 checks +0x111 through 0x11d376530 for value 2.
+ * Menu item 0x114e has separate saved, camera and sensor-task copies.
+ * Observe them only. The camera must reconfigure the entire live pipeline. */
+#define MOV_AF_SAVED_VA  0x10F81FF3EUL
+#define MOV_AF_CAMERA_VA 0x116092952UL
+#define MOV_AF_SENSOR_VA 0x1172B9931UL
 
-static uint32_t mmio_byte(uintptr_t a)
+/* The last check in 0x11d262440 calls 0x11cf2f270. */
+static uint32_t standby_inhibit(void) { return (mmio_byte(0x10F88882EUL) >> 1) & 1U; }
+
+static const char *standby_verdict(sensor_route_t a, sensor_route_t b)
 {
-    return (lantern_mmio_read32(a & ~(uintptr_t)3U) >> ((a & 3U)*8U)) & 0xffU;
+    if (a.mode < 0 || b.mode < 0) return "UNKNOWN";
+    if (a.mode != b.mode) return "MIXED";
+    if (a.mode == 12) return "BINNED";
+    if (a.mode == 1) return "FULL";
+    return "OTHER";
 }
+
+void kern_sensor_hint(lb_sensor_t s, char *out, size_t cap)
+{
+    uint32_t qid = movie_quality();
+    if (kern_sensor_open_gate(s))
+        snprintf(out, cap, "6K live  5952x3968  1x1");
+    else if (s.mode < 0 || !s.width || !s.height)
+        snprintf(out, cap, "No live sensor. Return to movie live view");
+    else if (s.mode == 12 && s.bin == 0x20002U && movie_format() == 6 &&
+             qid >= 0x138U && qid <= 0x13bU) {
+        sensor_route_t a = sensor_route(0), b = sensor_route(1);
+        if (!movie_area() && a.mode == 12 && b.mode == 12 && dispatch_mode(1) == 1 &&
+            mmio_byte(MOV_AF_SENSOR_VA) < 2 && mmio_byte(MOV_AF_SAVED_VA) < 2 &&
+            mmio_byte(MOV_AF_CAMERA_VA) < 2 && !standby_inhibit())
+            snprintf(out, cap, "M12 2x2. Try Video > Focus > Continuous AF > MODE2");
+        else
+            snprintf(out, cap, "M12 2x2 live. Check 6K 3:2 FULL and SENDUAL.TXT");
+    } else if (s.bin == 0x20002U)
+        snprintf(out, cap, "M%d 2x2 live. Use Creative Video, 6K 3:2 FULL", s.mode);
+    else if (s.mode == 1 && s.bin == 0x10001U)
+        snprintf(out, cap, "Crop %ux%u. Set 6K 3:2 FULL, check E-Stab", s.crop_w, s.crop_h);
+    else
+        snprintf(out, cap, "M%d %ux%u. Set Creative Video, 6K 3:2 FULL", s.mode, s.width, s.height);
+}
+
+typedef struct {
+    uint32_t setting, flag12, f22, f4f4, f4fc, a414;
+    uint32_t af_saved, af_camera, af_sensor, inhibit;
+} standby_drive_t;
 
 static standby_drive_t standby_drive(void)
 {
@@ -892,16 +917,10 @@ static standby_drive_t standby_drive(void)
         mmio_byte(set + 0x22U), mmio_byte(set + 0x4F4U),
         lantern_mmio_read32(set + 0x4FCU) & 0xffffU,
         lantern_mmio_read32(0x115D5A1B0UL + 0x414U) & 0xffffU,
+        mmio_byte(MOV_AF_SAVED_VA), mmio_byte(MOV_AF_CAMERA_VA), mmio_byte(MOV_AF_SENSOR_VA),
+        standby_inhibit(),
     };
     return s;
-}
-
-static const char *standby_verdict(standby_drive_t s)
-{
-    if (s.flag12) return "FULL_FLAG12";
-    if (s.f22 || s.f4f4 || s.f4fc) return "BINNED_FORCED";
-    if (s.a414) return "BINNED_IF_A414";
-    return s.setting ? "FULL" : "BINNED_SETTING0";
 }
 
 size_t kern_sensor_report(char *buf, size_t cap)
@@ -913,16 +932,18 @@ size_t kern_sensor_report(char *buf, size_t cap)
         "DRIVE_A=%u\nDRIVE_A_HZ100=%u\nDISPATCH_A=%d\nREQUEST_MODE_A=%d\n"
         "DRIVE_B=%u\nDRIVE_B_HZ100=%u\nDISPATCH_B=%d\nREQUEST_MODE_B=%d\n"
         "DISPATCH1_MODE=%d\nDISPATCH7_MODE=%d\n"
-        "STANDBY_SETTING=%u\nSTANDBY_FLAG12=%u\nSTANDBY_FORCE=%u,%u,%u,%u\nSTANDBY_DRIVE=%s\n",
+        "STANDBY_SETTING=%u\nSTANDBY_FLAG12=%u\nSTANDBY_FORCE=%u,%u,%u,%u\nSTANDBY_DRIVE=%s\n"
+        "CONT_AF_SAVED=%u\nCONT_AF_CAMERA=%u\nCONT_AF_SENSOR=%u\nSTANDBY_INHIBIT=%u\n",
         movie_format(), movie_quality(), movie_area(),
         a.slot, a.hz100, a.dispatch, a.mode, b.slot, b.hz100, b.dispatch, b.mode,
         dispatch_mode(1), dispatch_mode(7),
-        sd.setting, sd.flag12, sd.f22, sd.f4f4, sd.f4fc, sd.a414, standby_verdict(sd));
+        sd.setting, sd.flag12, sd.f22, sd.f4f4, sd.f4fc, sd.a414, standby_verdict(a, b),
+        sd.af_saved, sd.af_camera, sd.af_sensor, sd.inhibit);
 }
 
-/* Issue 18: every input of the standby drive choice, as hex, for a field-by-field
+/* Issue 18: selected drive inputs as hex for a field-by-field
  * comparison between cameras. Both key builders (0x11d25b2f0 with its getters at
- * 0x11d375780..0x11d375c50, and 0x11d25a3d0) read only these bytes: settings block
+ * 0x11d375780..0x11d375c50, and 0x11d25a3d0) use these fields: settings block
  * 0x1172B9820 (+0x8, +0x22, +0x10C..+0x117, +0x1B3..+0x206, +0x250..+0x264, +0x4F4..+0x50F),
  * run flags 0x10FA5D7E0, status word 0x1172BE1A8, the two drive contexts, the EEPROM
  * mirror u16 0x10F888830 (bit 0 selects a separate key path in 0x11d25a3d0) and
@@ -1003,6 +1024,10 @@ int kern_sensor_trace_toggle(char *detail, size_t cap)
 {
     bool starting = !trace.active;
     if (starting) {
+        if (kern_rcm_trace_active()) {
+            snprintf(detail, cap, "Save RCM trace first");
+            return -16;
+        }
         if (kern_movie_active()) {
             snprintf(detail, cap, "ERR disarm Direct Movie or Mirror first");
             return -16;
@@ -1016,9 +1041,9 @@ int kern_sensor_trace_toggle(char *detail, size_t cap)
     char path[64];
     bool any_ready = false, hidden_ready = false;
     size_t n = snprintf(buf, sizeof(buf),
-        "SCHEMA=sentrace-v4\nSTATUS=%s\nDOT=OFF_WHILE_HIDDEN\nSAMPLES=%u\nCHANGES=%u\nFULL=%u\nDURATION_MS=%u\n"
+        "SCHEMA=sentrace-v5\nSTATUS=%s\nDOT=OFF_WHILE_HIDDEN\nSAMPLES=%u\nCHANGES=%u\nFULL=%u\nDURATION_MS=%u\n"
         "ms hidden rec_edges shutter_edges mode active bin crop driveA hz100A driveB hz100B ready "
-        "fmt mov_qid area dispatchA requestA dispatchB requestB d1_mode d7_mode sb_setting sb_flag12 sb_force\n",
+        "fmt mov_qid area dispatchA requestA dispatchB requestB d1_mode d7_mode sb_setting sb_flag12 sb_force af_saved af_camera af_sensor sb_inhibit\n",
         starting ? "ARMED" : "SAVED", trace.samples, trace.count, trace.count == TRACE_CAP, kern_time_ms() - trace.start);
     for (unsigned i = 0; i < trace.count; ++i) {
         sensor_sample_t v = trace.changes[i].value;
@@ -1027,12 +1052,13 @@ int kern_sensor_trace_toggle(char *detail, size_t cap)
         any_ready |= ready;
         hidden_ready |= ready && v.hidden;
         int len = snprintf(buf+n, sizeof(buf)-n, "%u %u %u %u %d %ux%u %ux%u %ux%u %u %u %u %u %u "
-                           "%u 0x%04x %u %d %d %d %d %d %d %u %u %u,%u,%u,%u\n",
+                           "%u 0x%04x %u %d %d %d %d %d %d %u %u %u,%u,%u,%u %u %u %u %u\n",
                            trace.changes[i].ms, v.hidden, v.rec, v.shutter, s.mode, s.width, s.height,
                            s.bin & 0xffffU, s.bin >> 16, s.crop_w, s.crop_h, v.a.slot, v.a.hz100,
                            v.b.slot, v.b.hz100, (unsigned)ready, v.format, v.mov_qid, v.area,
                            v.a.dispatch, v.a.mode, v.b.dispatch, v.b.mode, v.d1, v.d7,
-                           v.sb.setting, v.sb.flag12, v.sb.f22, v.sb.f4f4, v.sb.f4fc, v.sb.a414);
+                           v.sb.setting, v.sb.flag12, v.sb.f22, v.sb.f4f4, v.sb.f4fc, v.sb.a414,
+                           v.sb.af_saved, v.sb.af_camera, v.sb.af_sensor, v.sb.inhibit);
         if (len <= 0 || (size_t)len >= sizeof(buf)-n) {
             snprintf(detail, cap, "ERR sensor trace too large");
             return -28;
@@ -2845,5 +2871,73 @@ void kern_inst_log_power_block(const char *tag)
     lantern_log_printf("BATT: %s +0x1200: %s\n", tag, line);
 #else
     lantern_log_printf("BATT: %s +0x1200: (host)\n", tag);
+#endif
+}
+
+uint32_t kern_rtc_dos_timestamp(uint8_t *out_10ms, char *iso_buf, size_t iso_cap)
+{
+    uint32_t year = 2026U, mon = 12U, day = 20U, hour = 12U, min = 0U, sec = 0U;
+#ifndef LANTERN_HOST_TEST
+    if (lantern_mmio_read32(S5II_RTC_GET_DATETIME_VA) == S5II_RTC_GET_DATETIME_W0) {
+        uint8_t dt[32] __attribute__((aligned(8)));
+        memset(dt, 0, sizeof(dt));
+        ((void (*)(void *))S5II_RTC_GET_DATETIME_VA)(dt);
+        uint32_t y = (uint32_t)dt[0] | ((uint32_t)dt[1] << 8);
+        uint32_t mo = dt[2], d = dt[3], h = dt[4], mi = dt[5], s = dt[6];
+        if (y >= 2020U && y <= 2099U && mo >= 1U && mo <= 12U &&
+            d >= 1U && d <= 31U && h <= 23U && mi <= 59U && s <= 59U) {
+            year = y; mon = mo; day = d; hour = h; min = mi; sec = s;
+        }
+    }
+#endif
+    if (out_10ms) *out_10ms = (uint8_t)((sec & 1U) * 100U);
+    if (iso_buf && iso_cap > 0U) {
+        snprintf(iso_buf, iso_cap, "%04u-%02u-%02u %02u:%02u:%02u",
+                 (unsigned)year, (unsigned)mon, (unsigned)day,
+                 (unsigned)hour, (unsigned)min, (unsigned)sec);
+    }
+    return ((year - 1980U) << 25) | (mon << 21) | (day << 16) |
+           (hour << 11) | (min << 5) | (sec >> 1);
+}
+
+bool kern_thermal_read(uint16_t *body_dc, uint16_t *soc_dc, uint32_t *fan_state)
+{
+    if (body_dc)   *body_dc   = 0U;
+    if (soc_dc)    *soc_dc    = 0U;
+    if (fan_state) *fan_state = 0U;
+#ifdef LANTERN_HOST_TEST
+    return false;
+#else
+    bool ok = false;
+    uint32_t valid_w = lantern_mmio_read32(S5II_THERMO_VALID_VA & ~3UL);
+    uint8_t valid = (uint8_t)(valid_w >> 24);
+    if (valid) {
+        uint16_t b = (uint16_t)(lantern_mmio_read32(S5II_THERMO_BODY_DC_VA) & 0xFFFFU);
+        if (b > 0U && b < 1200U) {
+            if (body_dc) *body_dc = b;
+            ok = true;
+        }
+    }
+    uint16_t s = (uint16_t)(lantern_mmio_read32(S5II_THERMO_SOC_DC_VA & ~3UL) >> 16);
+    if (s > 0U && s < 1200U) {
+        if (soc_dc) *soc_dc = s;
+        ok = true;
+    }
+    if (fan_state) *fan_state = lantern_mmio_read32(S5II_FAN_STATE_VA);
+    return ok;
+#endif
+}
+
+bool kern_fan_boost_set(bool fast)
+{
+#ifdef LANTERN_HOST_TEST
+    (void)fast;
+    return false;
+#else
+    if (lantern_mmio_read32(S5II_FAN_SET_SPEED_VA) != S5II_FAN_SET_SPEED_W0)
+        return false;
+    /* 4 = FAST cooling fan, 2 = NORMAL (never pass 0 = OFF). */
+    ((void (*)(uint32_t))S5II_FAN_SET_SPEED_VA)(fast ? 4U : 2U);
+    return true;
 #endif
 }

@@ -31,6 +31,7 @@ static bool             g_rtos_opened;
 static bool             g_rtos_pending;
 static int              g_rtos_last_rc;
 static size_t           g_rtos_last_written;
+static size_t           g_rtos_batch_written;
 static lb_usb_dev_info_t g_rtos_usb;
 static bool verify_take;
 static uint32_t verify_crc;
@@ -39,7 +40,15 @@ static lb_msc_info_t     g_rtos_msc;
 static lb_exfat_info_t   g_rtos_ef;
 
 /* Dedicated background SMP writer task ("LBSSD") so USB SSD bulk writes run
- * in parallel with sensor capture and 3-core RAW encoding instead of blocking! */
+ * in parallel with sensor capture and 3-core RAW encoding instead of blocking!
+ * An 8-slot SPSC ring lets 6K RCM absorb long SSD GC stalls without dropping frames. */
+#define SSD_JOB_Q 8U
+typedef struct {
+    const void *src;
+    size_t      bytes;
+    bool        planes;
+} ssd_job_t;
+static ssd_job_t         g_rtos_jobs[SSD_JOB_Q];
 static const void       *g_rtos_job_src;
 static size_t            g_rtos_job_bytes;
 #ifdef LANTERN_HOST_TEST
@@ -51,7 +60,6 @@ static volatile uint32_t g_rtos_job_ack;
 static volatile uint32_t g_rtos_wr_alive;
 static volatile uint32_t g_rtos_wr_stop;
 static int32_t           g_rtos_wr_tid;
-static bool g_rtos_job_planes;
 static struct {
     uint64_t ticks;
     uint32_t count, max_us, over_24p;
@@ -120,23 +128,28 @@ static void ssd_writer_entry(int32_t stacd, void *exinf)
     ssd_exd_tsk_fn exd = (ssd_exd_tsk_fn)S5II_TK_EXD_TSK_VA;
     __atomic_store_n(&g_rtos_wr_alive, 1U, __ATOMIC_RELEASE);
     while (!__atomic_load_n(&g_rtos_wr_stop, __ATOMIC_ACQUIRE)) {
+        uint32_t ack = __atomic_load_n(&g_rtos_job_ack, __ATOMIC_RELAXED);
         uint32_t req = __atomic_load_n(&g_rtos_job_req, __ATOMIC_ACQUIRE);
-        if (req == __atomic_load_n(&g_rtos_job_ack, __ATOMIC_RELAXED)) {
+        if (req == ack) {
             slp(10); /* woken immediately via tk_wup_tsk on submit/stop */
             continue;
         }
-        const void *src = g_rtos_job_src;
-        size_t bytes    = g_rtos_job_bytes;
+        uint32_t slot   = ack & (SSD_JOB_Q - 1U);
+        const void *src = g_rtos_jobs[slot].src;
+        size_t bytes    = g_rtos_jobs[slot].bytes;
+        bool planes     = g_rtos_jobs[slot].planes;
         if (verify_take) verify_submitted += bytes;
-        int rc = g_rtos_job_planes ? write_planes(src, bytes) : kern_exfat_write(src, bytes);
+        int rc = g_rtos_last_rc ? g_rtos_last_rc
+                                : (planes ? write_planes(src, bytes) : kern_exfat_write(src, bytes));
         if (!rc && verify_take) {
             verify_crc = s5rv_crc32_extend(verify_crc, src, bytes);
             verify_bytes += bytes;
         }
         g_rtos_last_rc      = rc;
         g_rtos_last_written = (rc == 0) ? bytes : 0U;
+        if (rc == 0) g_rtos_batch_written += bytes;
         __asm__ volatile("dsb ishst" ::: "memory");
-        __atomic_store_n(&g_rtos_job_ack, req, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_rtos_job_ack, ack + 1U, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&g_rtos_wr_alive, 0U, __ATOMIC_RELEASE);
     exd();
@@ -220,6 +233,7 @@ void kern_ssd_init(void *base, size_t bytes)
     g_rtos_mounted = g_rtos_opened = g_rtos_pending = false;
     g_rtos_last_rc = 0;
     g_rtos_last_written = 0;
+    g_rtos_batch_written = 0;
     __atomic_store_n(&BOX->magic, LB_SSD_MAGIC, __ATOMIC_RELEASE);
 }
 
@@ -510,6 +524,7 @@ int kern_ssd_wait(size_t *written)
         if (deferred_plane) {
             g_rtos_last_rc = write_planes(g_rtos_job_src, g_rtos_job_bytes);
             g_rtos_last_written = g_rtos_last_rc ? 0U : g_rtos_job_bytes;
+            if (!g_rtos_last_rc) g_rtos_batch_written += g_rtos_job_bytes;
             deferred_plane = false;
         }
 #endif
@@ -527,7 +542,9 @@ int kern_ssd_wait(size_t *written)
             kern_sleep_ms(1);
         }
         g_rtos_pending = false;
-        if (written) *written = g_rtos_last_written;
+        if (written) *written = g_rtos_batch_written;
+        g_rtos_batch_written = 0;
+        g_rtos_last_written  = 0;
         return g_rtos_last_rc;
     }
     if (!pending) return -22;
@@ -567,7 +584,12 @@ int kern_ssd_open(uint32_t clip)
         memset(&plane_timing, 0, sizeof(plane_timing));
         int rc = kern_exfat_open_clip(clip);
         g_rtos_opened = (rc == 0);
-        if (g_rtos_opened) ssd_writer_start();
+        if (g_rtos_opened) {
+            g_rtos_last_rc = 0;
+            g_rtos_last_written = 0;
+            g_rtos_batch_written = 0;
+            ssd_writer_start();
+        }
         return rc;
     }
     if (opened || clip > 999U) return -22;
@@ -592,15 +614,16 @@ static int submit_data(uint32_t op, const void *src, size_t bytes)
     return post(op, 0, (uint32_t)off, (uint32_t)bytes);
 }
 
-/* Only native SEN frames may exceed the mailbox chunk size. Hold the
+/* Only DMA-backed SEN and RCM frames may exceed the mailbox chunk size. Hold the
  * entire bank until the writer acknowledges every BOT command. */
-static int ssd_submit_buffer(const void *src, size_t bytes, size_t prefix)
+static int ssd_submit_buffer(const void *src, size_t bytes, size_t prefix, bool allow_queue)
 {
     if (!src || !bytes || (!prefix && bytes > LB_SSD_CHUNK)) return -22;
     if (kern_ssd_rtos_mounted()) {
-        if (!g_rtos_opened || g_rtos_pending) return -22;
+        if (!g_rtos_opened) return -22;
+        if (!allow_queue && g_rtos_pending) return -22;
 #ifdef LANTERN_HOST_TEST
-        if (prefix) {
+        if (prefix && !allow_queue) {
             g_rtos_job_src = src;
             g_rtos_job_bytes = bytes;
             deferred_plane = g_rtos_pending = true;
@@ -608,7 +631,7 @@ static int ssd_submit_buffer(const void *src, size_t bytes, size_t prefix)
         }
 #else
         if (prefix) {
-            /* SEN owns the rest of the cache-clean bank. Its completed DMA
+            /* SEN or RCM owns the rest of the cache-clean bank. Its completed DMA
              * bytes can feed xHCI directly without a 23 MB cache walk. */
             lantern_dc_cvac_range((uintptr_t)src, prefix);
             __asm__ volatile("dsb sy" ::: "memory");
@@ -616,46 +639,118 @@ static int ssd_submit_buffer(const void *src, size_t bytes, size_t prefix)
         }
 #endif
         if (__atomic_load_n(&g_rtos_wr_alive, __ATOMIC_ACQUIRE)) {
-            g_rtos_job_planes = prefix != 0;
-            g_rtos_job_src   = src;
-            g_rtos_job_bytes = bytes;
-            g_rtos_pending   = true;
+            uint32_t req = __atomic_load_n(&g_rtos_job_req, __ATOMIC_RELAXED);
+            uint32_t ack = __atomic_load_n(&g_rtos_job_ack, __ATOMIC_ACQUIRE);
+            if ((uint32_t)(req - ack) >= SSD_JOB_Q) return -16;
+            uint32_t slot = req & (SSD_JOB_Q - 1U);
+            g_rtos_jobs[slot].src    = src;
+            g_rtos_jobs[slot].bytes  = bytes;
+            g_rtos_jobs[slot].planes = (prefix != 0);
+            g_rtos_job_src           = src;
+            g_rtos_job_bytes         = bytes;
+            g_rtos_pending           = true;
 #ifndef LANTERN_HOST_TEST
             __asm__ volatile("dsb ishst" ::: "memory");
 #endif
-            __atomic_store_n(&g_rtos_job_req, g_rtos_job_req + 1U, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_rtos_job_req, req + 1U, __ATOMIC_RELEASE);
 #ifndef LANTERN_HOST_TEST
             if (g_rtos_wr_tid > 0) (void)((ssd_wup_tsk_fn)SSD_TK_WUP_TSK_VA)(g_rtos_wr_tid);
 #endif
             return 0;
         }
         if (verify_take) verify_submitted += bytes;
-        int rc = prefix ? write_planes(src, bytes) : kern_exfat_write(src, bytes);
+        int rc = g_rtos_last_rc ? g_rtos_last_rc
+                                : (prefix ? write_planes(src, bytes) : kern_exfat_write(src, bytes));
         if (!rc && verify_take) {
             verify_crc = s5rv_crc32_extend(verify_crc, src, bytes);
             verify_bytes += bytes;
         }
+        uint32_t req = __atomic_load_n(&g_rtos_job_req, __ATOMIC_RELAXED) + 1U;
+        __atomic_store_n(&g_rtos_job_req, req, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_rtos_job_ack, req, __ATOMIC_RELEASE);
         g_rtos_pending      = true;
         g_rtos_last_rc      = rc;
         g_rtos_last_written = (rc == 0) ? bytes : 0U;
-        return 0;
+        if (rc == 0) g_rtos_batch_written += bytes;
+        return allow_queue ? rc : 0;
     }
     return prefix ? -19 : submit_data(LB_WRITE, src, bytes);
 }
 
 int kern_ssd_submit(const void *src, size_t bytes)
 {
-    return ssd_submit_buffer(src, bytes, 0);
+    return ssd_submit_buffer(src, bytes, 0, false);
+}
+
+static const uint8_t *g_rcm_arena;
+static size_t g_rcm_arena_bytes;
+
+void kern_ssd_set_rcm_arena(const void *base, size_t bytes)
+{
+    bool ok = base && bytes && !(((uintptr_t)base | bytes) & 4095U);
+    g_rcm_arena = ok ? (const uint8_t *)base : NULL;
+    g_rcm_arena_bytes = ok ? bytes : 0U;
+}
+
+static int submit_dma_in(const uint8_t *base, size_t len, const void *src, size_t prefix, size_t payload, bool allow_queue)
+{
+    uintptr_t off = (uintptr_t)src - (uintptr_t)base;
+    if (!base || !src || !prefix || prefix > 256U*1024U || !payload ||
+        ((prefix | payload | off) & 4095U) ||
+        off >= len || prefix + payload > len - off ||
+        !kern_ssd_rtos_mounted() || kern_ssd_slow_link() || verify_take) return -22;
+    return ssd_submit_buffer(src, prefix + payload, prefix, allow_queue);
+}
+
+static int submit_dma_frame(const void *src, size_t prefix, size_t payload, bool allow_queue)
+{
+    return submit_dma_in(pool, frame_pool_bytes, src, prefix, payload, allow_queue);
 }
 
 int kern_ssd_submit_planes(const void *src, size_t prefix, size_t payload)
 {
-    uintptr_t off = (uintptr_t)src - (uintptr_t)pool;
-    if (!pool || !src || !prefix || prefix > 256U*1024U || !payload ||
-        payload > 3968U*9216U || payload % 9216U || ((prefix | payload | off) & 4095U) ||
-        off >= frame_pool_bytes || prefix + payload > frame_pool_bytes - off ||
-        !kern_ssd_rtos_mounted() || kern_ssd_slow_link() || verify_take) return -22;
-    return ssd_submit_buffer(src, prefix + payload, prefix);
+    if (payload > 3968U*9216U || payload % 9216U) return -22;
+    return submit_dma_frame(src, prefix, payload, false);
+}
+
+int kern_ssd_submit_rcm(const void *src, size_t prefix, size_t payload)
+{
+    const uint8_t *p = (const uint8_t *)src;
+    if (g_rcm_arena && p >= g_rcm_arena && p < g_rcm_arena + g_rcm_arena_bytes)
+        return submit_dma_in(g_rcm_arena, g_rcm_arena_bytes, src, prefix, payload, true);
+    if (payload > 30U*1048576U) return -22;
+    return submit_dma_frame(src, prefix, payload, true);
+}
+
+uint32_t kern_ssd_rcm_submitted(void)
+{
+    return __atomic_load_n(&g_rtos_job_req, __ATOMIC_ACQUIRE);
+}
+
+uint32_t kern_ssd_rcm_completed(void)
+{
+    return __atomic_load_n(&g_rtos_job_ack, __ATOMIC_ACQUIRE);
+}
+
+int kern_ssd_rcm_wait_until(uint32_t target_ack)
+{
+    if (!kern_ssd_rtos_mounted()) return -22;
+    if (!__atomic_load_n(&g_rtos_wr_alive, __ATOMIC_ACQUIRE)) {
+        g_rtos_pending = false;
+        return g_rtos_last_rc;
+    }
+    uint32_t wait_start = kern_time_ms();
+    bool reported = false;
+    while ((int32_t)(__atomic_load_n(&g_rtos_job_ack, __ATOMIC_ACQUIRE) - target_ack) < 0) {
+        if (!reported && kern_time_ms() - wait_start >= 2000U) {
+            lantern_log_printf("SSD: rcm writer stalled ack=%u target=%u req=%u\n",
+                               (unsigned)g_rtos_job_ack, (unsigned)target_ack,
+                               (unsigned)g_rtos_job_req);
+            reported = true;
+        }
+        kern_sleep_ms(1);
+    }
+    return g_rtos_last_rc;
 }
 
 int kern_ssd_frame_begin(void)

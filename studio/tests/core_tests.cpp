@@ -1,5 +1,6 @@
 // Core tests: no hardware, no UI. Run with ctest or ./lb_core_tests.
 #include <random>
+#include <bit>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -26,6 +27,9 @@
 #include "core/native_usb_link.h"
 #include "core/lj92.h"
 #include "core/raw_dng.h"
+#include "core/raw_master.h"
+#include "core/raw_movies.h"
+#include "core/rcm_v8.h"
 #include "s5rv_planes.h"
 #include "s5rv_cadence.h"
 #include "core/virtual_dng.h"
@@ -70,6 +74,42 @@ static void write_file(const fs::path& p, const std::string& s) { std::ofstream(
 static std::string read_file(const fs::path& p) {
   std::ifstream f(p, std::ios::binary);
   return {std::istreambuf_iterator<char>(f), {}};
+}
+
+static void test_rcm_stripes() {
+  using namespace lb::rcm;
+  // Four category-10 differences in TL, BL, TR, BR order. The stock
+  // 1101 prefix precedes each sample and bytes are transmitted LSB first.
+  constexpr uint8_t stock[] = {0x1b,0xd0,0x06,0xbe,0x81,0x6d,0xc0};
+  uint16_t still_px[4]{};
+  CHECK(decode(stock, 56, Profile::Still14, still_px, 2, 2, 2));
+  CHECK(still_px[0]==514 && still_px[1]==518 && still_px[2]==519 && still_px[3]==515);
+  // Fixed fixture with both endpoints, negative differences and a new pair
+  // of rows. Decode the right-hand stripe without touching the left one.
+  constexpr uint8_t packed[] = {0xf8,0x7f,0xff,0x5f,0xff,0xfb,0x7f,0xff,0x0f,0x00,0x12,0x65,0x19,0x27};
+  constexpr uint16_t expected[] = {0,4095,4095,0, 1,2,2,0, 0,4093,1,4094, 0,4,0,2};
+  std::array<uint16_t,24> buf;
+  buf.fill(0xffff);
+  auto out = std::span(buf).subspan(2);
+  CHECK(decode(packed, 110, Profile::Video12, out, 6, 4, 4));
+  for (int y=0; y<4; ++y) {
+    CHECK(buf[y*6]==0xffff && buf[y*6+1]==0xffff);
+    for (int x=0; x<4; ++x) CHECK(out[y*6+x]==expected[y*4+x]);
+  }
+  CHECK(!decode(packed, 109, Profile::Video12, out, 6, 4, 4));
+  CHECK(!decode(packed, 111, Profile::Video12, out, 6, 4, 4));
+  CHECK(!decode(std::span(packed).first(13), 110, Profile::Video12, out, 6, 4, 4));
+  CHECK(!decode(packed, 110, Profile::Video12, out.first(21), 6, 4, 4));
+  CHECK(!decode(packed, 110, Profile::Video12, out, 6, 3, 4));
+  CHECK(!decode(packed, 110, Profile::Video12, out, 3, 4, 4));
+  // Largest positive then negative deltas for each CFA channel. Each is
+  // exactly 16 bits in the bounded profile (1101 + twelve data bits).
+  constexpr uint8_t extremes[] = {0xfb,0xff,0xfb,0xff,0xfb,0xff,0xfb,0xff,
+                                  0x0b,0,0x0b,0,0x0b,0,0x0b,0};
+  CHECK(decode(extremes, 128, Profile::Bounded12, out, 4, 4, 2));
+  for (int i=0; i<8; ++i) CHECK(out[i]==((i & 2) ? 0 : 4095));
+  constexpr uint8_t underflow[] = {0x02, 0}; // 01 + 0 => -1 from seed 0
+  CHECK(!decode(underflow, 9, Profile::Video12, out, 2, 2, 2));
 }
 
 static void test_sha256() {
@@ -1122,7 +1162,7 @@ static void test_modes() {
   int tested = 0, blocked = 0;
   for (auto& m : c.modes) tested += m.tested;
   for (auto& x : c.cells) blocked += !addr_allowed(x.kind, x.addr);
-  CHECK(tested == 12 && blocked == 0);  // full_height_48p is Experimental (8px center strip); 4 All-Intra modes tested (issue #3)
+  CHECK(tested == 13 && blocked == 0);  // full_height_48p is Experimental (8px center strip); 5 All-Intra modes tested (issue #3)
   auto conflict = [&](const char* a, const char* b) {
     auto m = merge_modes(c, {a, b});
     return m.conflicts.empty() ? 0 : m.conflicts[0].hard ? 2 : 1;
@@ -1946,12 +1986,44 @@ static void test_raw_dng() {
   CHECK(dng.find("Panasonic") != std::string::npos);
   CHECK(dng.find("DC-S5M2") != std::string::npos);
 
+  // Archive packed codes without linearizing them. Include a multi-block
+  // frame so reads can span block boundaries in the parallel decoder.
+  for (uint8_t codec : {0, 1, 5, 6, 15, 16, 17}) {
+    const unsigned w = codec == 6 ? 2048 : 128, h = codec == 6 ? 1536 : 32;
+    const unsigned bytes = w * h * master_sample_bits(codec) / 8;
+    std::vector<uint8_t> v(clip.begin(), clip.begin() + 96);
+    auto field = [&](size_t i, uint32_t n) {
+      for (int k = 0; k < 4; ++k) v[i + k] = uint8_t(n >> (8 * k));
+    };
+    v[21] = codec;
+    field(8, w);
+    field(12, h);
+    field(60, test_crc32(v.data(), 60));
+    field(80, bytes);
+    v.resize(96 + bytes, 0x55);
+    for (unsigned i = 0; i < bytes; i += 29) v[96+i] = uint8_t(i);
+    field(84, test_crc32(v.data()+96, bytes));
+    field(92, test_crc32(v.data()+64, 28));
+    auto source = sd.p / ("sample" + std::to_string(codec) + ".BIN");
+    write_file(source, std::string(v.begin(), v.end()));
+    auto m = convert_raw_master(source, sd.p, {});
+    CHECK(m && m->output_bytes < m->source_bytes);
+    if (!m) continue;
+    auto restored = convert_raw_master(m->path, sd.p, {});
+    CHECK(restored && read_file(restored->path) == read_file(source));
+    auto r = RawFileReader::open(m->path);
+    std::vector<uint8_t> payload(bytes);
+    CHECK(r && (*r)->read_at(96, payload.data(), payload.size()) &&
+          std::equal(payload.begin(), payload.end(), v.begin()+96));
+  }
+
   // 5) Detailed inspector, random-access decode, Bayer preview demosaic & trimmed FPS-override export
   auto det = inspect_s5rv_clip_detailed(clip_path);
   CHECK(det.ok() && det->frames.size() == 2);
   if (det.ok()) {
     CHECK(det->frames[1].dt_ms > 41.0f && det->frames[1].dt_ms < 42.5f);
     CHECK(det->compression_ratio > 1.3 && det->compression_ratio < 1.4);
+    CHECK(det->compression_ratio_12b > 0.99 && det->compression_ratio_12b < 1.05);
     auto f1 = decode_s5rv_frame_at(*det, 1);
     CHECK(f1.ok() && f1->size() == N);
     if (f1.ok()) {
@@ -2056,7 +2128,8 @@ static void test_raw_dng() {
       CHECK(gexp->frames_repeated == 1);
       for (int k = 0; k < 4; ++k) CHECK(fs::is_regular_file(gexp->out_dir / ("RAW050_00000" + std::to_string(k) + ".dng")));
       CHECK(!fs::exists(gexp->out_dir / "RAW050_000004.dng"));
-      CHECK(read_file(gexp->out_dir / "RAW050_000002.dng") == read_file(gexp->out_dir / "RAW050_000001.dng"));
+      auto first = read_file(gexp->out_dir / "RAW050_000001.dng");
+      auto repeat = read_file(gexp->out_dir / "RAW050_000002.dng");
       std::string g = read_file(gexp->out_dir / "RAW050_000000.dng");
       auto g32 = [&](size_t o) -> uint32_t {
         uint32_t v = 0;
@@ -2068,13 +2141,65 @@ static void test_raw_dng() {
       bool found = false;
       for (uint16_t t = 0; t < gn; ++t) {
         size_t e = gifd + 2 + t * 12;
+        if ((g32(e) & 0xFFFFU) == 51043) {
+          auto tc = g32(e + 8);
+          CHECK(first.at(tc) == 1 && repeat.at(tc) == 2);
+          repeat[tc] = first[tc];
+        }
         if ((g32(e) & 0xFFFFU) != 50728) continue;
         uint32_t v = g32(e + 8);
         found = g32(v) == 8000 && g32(v + 8) == 10000 && g32(v + 16) == 4000;
       }
+      CHECK(first == repeat);  // identical pixels, unique SMPTE timecodes
       CHECK(found);
       CHECK(read_file(gexp->out_dir / "manifest.json").find("\"frames_repeated\": 1") != std::string::npos);
     }
+    // Exercise both movie streams without requiring a system encoder in core tests.
+    struct TestWriter final : MovieWriter {
+      MovieSpec spec;
+      std::vector<uint32_t>& hashes;
+      TestWriter(const MovieSpec& s, std::vector<uint32_t>& h) : spec(s), hashes(h) {}
+      Status frame(const std::vector<uint16_t>& rgb, const std::function<bool()>&) override {
+        CHECK(rgb.size() == size_t(spec.width) * spec.height * 3);
+        hashes.push_back(test_crc32(reinterpret_cast<const uint8_t*>(rgb.data()), rgb.size() * 2));
+        return {};
+      }
+      Status finish(const std::function<bool()>&) override {
+        write_file(spec.path, "test movie");
+        return {};
+      }
+    };
+    RawExportOptions movie = gopt;
+    movie.start_frame = 1;
+    movie.prores = 5;
+    movie.proxy = 1;
+    std::vector<uint32_t> log, film;
+    movie.movie_writer = [&](const MovieSpec& spec) -> Result<std::unique_ptr<MovieWriter>> {
+      CHECK(spec.timecode == "00:00:00:01" && spec.reel == "RAW050");
+      CHECK(spec.fps_num == 24 && spec.fps_den == 1 && spec.audio_samples == 6000);
+      CHECK(spec.path.filename() == "RAW050.mov" && spec.width == W && spec.height == H);
+      CHECK(spec.profile == 5 || spec.profile == 1);
+      return std::unique_ptr<MovieWriter>(new TestWriter(spec, spec.profile == 5 ? log : film));
+    };
+    auto delivered = export_s5rv_to_cinemadng(gpath, sd.p / "movies", {}, movie);
+    CHECK(delivered && delivered->frames_repeated == 1);
+    CHECK(log.size() == 3 && film.size() == 3 && log[0] == log[1] && film[0] == film[1] && log != film);
+    if (delivered) {
+      CHECK(fs::exists(delivered->out_dir / "RAW050_000002.dng"));
+      CHECK(fs::exists(delivered->out_dir / "ProRes" / "RAW050.mov"));
+      CHECK(fs::exists(delivered->out_dir / "Proxy" / "RAW050.mov"));
+    }
+    movie.prores = -1;
+    movie.cinema_dng = false;
+    movie.proxy_cube = "input.cube";
+    film.clear();
+    auto only = export_s5rv_to_cinemadng(gpath, sd.p / "movies", {}, movie);
+    CHECK(only && !fs::exists(only->out_dir / "RAW050_000000.dng"));
+    CHECK(log == film);  // a custom LUT receives V-Log, unmodified by the built-in look
+    movie.movie_writer = {};
+    CHECK(!export_s5rv_to_cinemadng(gpath, sd.p / "movies", {}, movie));
+    movie.proxy = -1;
+    CHECK(!export_s5rv_to_cinemadng(gpath, sd.p / "movies", {}, movie));
     RawExportOptions nofill;
     nofill.fill_gaps = false;
     auto nexp = export_s5rv_to_cinemadng(gpath, sd.p / "gap_nofill", nullptr, nofill);
@@ -2154,6 +2279,49 @@ static void test_raw_dng() {
       }
       auto da = decode_s5rv_frame_at(*ad, 2);
       CHECK(da.ok());
+    }
+    // Masters preserve the container itself, including audio gaps, CRCs, padding and timing.
+    auto master = convert_raw_master(apath, sd.p, {});
+    CHECK(master && master->path.extension() == ".LBR");
+    if (master) {
+      auto archived = inspect_s5rv_clip_detailed(master->path);
+      CHECK(archived && archived->info.audio_gaps == 1 && archived->frames.size() == 3);
+      if (archived && ad) {
+        auto a = decode_s5rv_frame_at(*archived, 2), b = decode_s5rv_frame_at(*ad, 2);
+        CHECK(a && b && *a == *b);
+      }
+      auto restored = convert_raw_master(master->path, sd.p, {});
+      CHECK(restored && read_file(apath) == read_file(restored->path));
+      auto library = scan_raw_clips_in_folder(master->path.parent_path());
+      CHECK(library.size() == 1 && library.front().file_bytes == master->output_bytes);
+      {
+        fs::path pdir = sd.p / "prog_scan";
+        fs::create_directories(pdir);
+        fs::copy_file(master->path, pdir / master->path.filename(), fs::copy_options::overwrite_existing);
+        write_file(pdir / "NOT_RAW.BIN", std::string(128, '\x5a'));
+        std::vector<std::tuple<size_t, size_t, size_t>> prog;
+        auto plist = scan_raw_clips_in_folder(pdir, {}, [&](size_t done, size_t total, size_t found) {
+          prog.emplace_back(done, total, found);
+        });
+        CHECK(plist.size() == 1);
+        CHECK(prog.size() == 3);
+        CHECK(std::get<0>(prog.front()) == 0 && std::get<1>(prog.front()) == 2 && std::get<2>(prog.front()) == 0);
+        CHECK(std::get<0>(prog.back()) == 2 && std::get<1>(prog.back()) == 2 && std::get<2>(prog.back()) == 1);
+        CHECK(std::get<0>(prog[0]) <= std::get<0>(prog[1]) && std::get<0>(prog[1]) <= std::get<0>(prog[2]));
+      }
+      VirtualDngFs virtual_fs;
+      CHECK(virtual_fs.open(master->path.parent_path()) && virtual_fs.clip_count() == 1);
+      CHECK(export_s5rv_to_cinemadng(master->path, sd.p / "from_master"));
+      auto bytes = read_file(master->path);
+      bytes.at(16) ^= 1;
+      auto bad = sd.p / "damaged.LBR";
+      write_file(bad, bytes);
+      CHECK(!inspect_s5rv_clip(bad));
+      bytes.pop_back();
+      write_file(bad, bytes);
+      CHECK(!RawFileReader::open(bad));
+      CHECK(!convert_raw_master(apath, sd.p, [](auto&, float){ return false; }));
+      CHECK(read_file(apath) == read_file(restored->path));
     }
     auto aexp = export_s5rv_to_cinemadng(apath, sd.p / "aud_out", nullptr, RawExportOptions{});
     CHECK(aexp.ok());
@@ -3621,9 +3789,260 @@ static void test_fast_raw_studio_offload() {
   }
 }
 
+// Encode a mosaic the way RCM does, for comparing the two decoders.
+static std::vector<uint8_t> rcm_encode_test(const std::vector<uint16_t>& v, unsigned w, unsigned h,
+                                            lb::rcm::Profile prof, int clip, uint64_t& bits) {
+  const auto& codes = lb::rcm::codebook(prof);
+  std::vector<uint8_t> out;
+  bits = 0;
+  auto put = [&](uint32_t word, unsigned n) {
+    for (unsigned k = n; k-- > 0;) {
+      if (bits % 8 == 0) out.push_back(0);
+      if ((word >> k) & 1U) out.back() |= uint8_t(1U << (bits % 8));
+      ++bits;
+    }
+  };
+  for (unsigned y = 0; y < h; y += 2)
+    for (unsigned x = 0; x < w; ++x)
+      for (unsigned dy = 0; dy < 2; ++dy) {
+        const size_t p = size_t(y + dy) * w + x;
+        int pred = x >= 2 ? v[p - 2] : y ? v[p - size_t(2) * w] : 0;
+        if (clip >= 0 && pred > clip) pred = clip;
+        const int d = int(v[p]) - pred;
+        const unsigned mag = unsigned(d < 0 ? -d : d);
+        const unsigned cat = mag ? unsigned(std::bit_width(mag)) : 0U;
+        put(codes[cat].word, codes[cat].length);
+        put(d < 0 ? unsigned(d + (1 << cat) - 1) : unsigned(d), cat);
+      }
+  return out;
+}
+
+static void test_rcm_fast_decoder() {
+  using lb::rcm::Profile;
+  std::mt19937 rng(1234);
+  const struct { Profile p; int clip; unsigned max; } cases[] = {
+      {Profile::Bounded12, 4095, 4095}, {Profile::Bounded12, -1, 4095},
+      {Profile::Video12, -1, 4095}, {Profile::Still14, -1, 16383}};
+  unsigned compared = 0, errors = 0;
+  bool same = true;
+  for (const auto& c : cases) {
+    constexpr unsigned w = 96, h = 24;
+    std::vector<uint16_t> img(w * h);
+    for (unsigned i = 0; i < img.size(); ++i)
+      img[i] = uint16_t(i % 7 == 0 ? rng() % (c.max + 1) : (200 + (i % w) * 9 + rng() % 40) % (c.max + 1));
+    uint64_t bits = 0;
+    auto bytes = rcm_encode_test(img, w, h, c.p, c.clip, bits);
+    for (unsigned trial = 0; trial < 300; ++trial) {
+      auto b = bytes;
+      uint64_t n = bits;
+      if (trial % 3 == 1) b[rng() % b.size()] ^= uint8_t(1U << (rng() % 8));
+      if (trial % 3 == 2) n -= rng() % 64;
+      if (trial == 0) n = bits;
+      std::vector<uint16_t> a(w * h, 7), r(w * h, 7);
+      auto sa = lb::rcm::decode(b, n, c.p, a, w, w, h, c.clip);
+      auto sr = lb::rcm::decode_reference(b, n, c.p, r, w, w, h, c.clip);
+      if (sa.ok() != sr.ok() || (!sa.ok() && sa.error() != sr.error()) || (sa.ok() && a != r)) same = false;
+      if (trial == 0 && (!sa.ok() || a != img)) same = false;
+      errors += !sr.ok();
+      ++compared;
+    }
+  }
+  CHECK(same);
+  CHECK(compared == 1200 && errors > 300);
+}
+
+static void test_rcm_scope_at(unsigned h) {
+  constexpr unsigned w = 5952, split = 2992;
+  s5rv_rcm_pair_t pair{2U*split*h, 2, 4, 4095, 2U*(w-split)*h+1, 4056, split, 0, S5RV_RCM_PAIR_MAGIC};
+  std::vector<uint8_t> data(pair.skip + s5rv_rcm_span(pair.left_bits) + s5rv_rcm_span(pair.right_bits));
+  // All deltas zero except +1 (011 in transmission order) on the first right pixel.
+  data[pair.skip+s5rv_rcm_span(pair.left_bits)] = 6;
+  auto decode_pair = [&]() {
+    memcpy(data.data(), &pair, sizeof(pair));
+    return decode_s5rv_payload(18, data.data(), data.size(), w, h, 0);
+  };
+  auto px = decode_pair();
+  CHECK(px.ok());
+  if (px.ok()) {
+    CHECK((*px)[split-2] == 0 && (*px)[split] == 16 && (*px)[split+1] == 0);
+    CHECK((*px)[w+split] == 0 && (*px)[(h-2)*w+w-2] == 16);
+  }
+  pair.split -= 1;
+  CHECK(!decode_pair().ok());
+  pair.split += 1;
+  pair.right_bits--;
+  CHECK(!decode_pair().ok());
+  pair.right_bits++;
+  data.pop_back();
+  CHECK(!decode_pair().ok());
+}
+
+static void test_rcm_scope() {
+  test_rcm_scope_at(2496);  // 2.39:1
+  test_rcm_scope_at(3968);  // open gate
+  std::vector<uint8_t> data(4096);
+  s5rv_rcm_pair_t pair{2U*2992U*3348U, 2, 4, 4095, 2U*2960U*3348U, 4096, 2992, 0, S5RV_RCM_PAIR_MAGIC};
+  memcpy(data.data(), &pair, sizeof(pair));
+  CHECK(!decode_s5rv_payload(18, data.data(), data.size(), 5952, 3348, 0).ok());
+}
+
+void test_hw_rcm_s5rv_decode_and_export() {
+  using namespace lb;
+  auto wr_u16 = [](std::vector<uint8_t>& b, uint16_t v) {
+    b.push_back(uint8_t(v & 0xFFU)); b.push_back(uint8_t(v >> 8));
+  };
+  auto wr_u32 = [](std::vector<uint8_t>& b, uint32_t v) {
+    for (int i = 0; i < 4; ++i) b.push_back(uint8_t((v >> (8 * i)) & 0xFFU));
+  };
+  auto wr_u64 = [](std::vector<uint8_t>& b, uint64_t v) {
+    for (int i = 0; i < 8; ++i) b.push_back(uint8_t((v >> (8 * i)) & 0xFFU));
+  };
+  auto patch_crc = [](std::vector<uint8_t>& b, size_t start, size_t len) {
+    uint32_t c = raw_crc32(b.data() + start, len);
+    for (int i = 0; i < 4; ++i) b[start + len + i] = uint8_t((c >> (8 * i)) & 0xFFU);
+  };
+  auto encode_rcm = [](const std::vector<uint16_t>& px, uint32_t w, uint32_t h, bool is14, uint32_t& bits_out) {
+    const auto& tbl = lb::rcm::codebook(is14 ? lb::rcm::Profile::Still14 : lb::rcm::Profile::Bounded12);
+    const unsigned max_cat = is14 ? 14U : 12U;
+    std::vector<uint8_t> out;
+    uint64_t bitpos = 0;
+    auto push_bit = [&](uint32_t bit) {
+      size_t bi = size_t(bitpos >> 3);
+      if (bi >= out.size()) out.resize(bi + 1, 0);
+      if (bit) out[bi] |= uint8_t(1U << (bitpos & 7U));
+      ++bitpos;
+    };
+    for (uint32_t y = 0; y < h; y += 2) {
+      for (uint32_t x = 0; x < w; ++x) {
+        for (uint32_t dy = 0; dy < 2; ++dy) {
+          size_t p = size_t(y + dy) * w + x;
+          int pred = x >= 2 ? px[p - 2] : y ? px[p - size_t(2) * w] : 0;
+          int diff = int(px[p]) - pred;
+          uint32_t ad = diff < 0 ? uint32_t(-diff) : uint32_t(diff);
+          uint32_t cat = 0;
+          while (ad >= (1U << cat) && cat < max_cat) ++cat;
+          for (uint32_t i = 0; i < tbl[cat].length; ++i)
+            push_bit((tbl[cat].word >> (tbl[cat].length - 1U - i)) & 1U);
+          if (cat) {
+            uint32_t enc = diff >= 0 ? uint32_t(diff) : uint32_t(diff + (1 << cat) - 1);
+            for (uint32_t i = 0; i < cat; ++i)
+              push_bit((enc >> (cat - 1U - i)) & 1U);
+          }
+        }
+      }
+    }
+    bits_out = uint32_t(bitpos);
+    return out;
+  };
+
+  const uint32_t w = 64, h = 32;
+  fs::path tmp = fs::temp_directory_path() / "lb_hw_rcm_test";
+  std::error_code ec;
+  fs::remove_all(tmp, ec);
+  fs::create_directories(tmp, ec);
+
+  for (int mode = 0; mode < 2; ++mode) {
+    const bool is14 = (mode == 1);
+    const uint8_t codec_id = is14 ? 19 : 18;
+    const uint16_t bits_in = is14 ? 14 : 12;
+    const uint16_t clip = is14 ? 0x3FFF : 0x0FFF;
+    const unsigned sh = is14 ? 2U : 4U;
+
+    std::vector<uint8_t> file;
+    wr_u32(file, 0x56523553U); wr_u16(file, 1); wr_u16(file, 64);
+    wr_u32(file, w); wr_u32(file, h);
+    wr_u16(file, bits_in); wr_u16(file, 0);
+    file.push_back(0); file.push_back(codec_id); file.push_back(0); file.push_back(0);
+    wr_u32(file, 24000000U); wr_u32(file, 0); wr_u32(file, 0);
+    wr_u32(file, (1U << 4));  // S5RV_FLAG_TAP_SRO0_BIN
+    wr_u64(file, 1000);
+    wr_u32(file, 24000); wr_u32(file, 1001); wr_u32(file, 2398); wr_u32(file, 0);
+    patch_crc(file, 0, 60);
+
+    std::vector<std::vector<uint16_t>> refs(2, std::vector<uint16_t>(w * h));
+    for (uint32_t f = 0; f < 2; ++f) {
+      for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+          uint32_t v = (f * 31U + y * (is14 ? 180U : 45U) + x * (is14 ? 120U : 30U) +
+                        (((y & 1U) << 1) | (x & 1U)) * (is14 ? 200U : 50U)) & clip;
+          refs[f][y * w + x] = uint16_t(v);
+        }
+      uint32_t bits = 0;
+      auto bs = encode_rcm(refs[f], w, h, is14, bits);
+      std::vector<uint8_t> payload;
+      wr_u32(payload, bits);
+      payload.push_back(is14 ? 1 : 0);
+      payload.push_back(is14 ? 2 : 4);
+      wr_u16(payload, clip);
+      payload.insert(payload.end(), bs.begin(), bs.end());
+
+      size_t fh_pos = file.size();
+      wr_u32(file, 0x52463553U); wr_u32(file, f);
+      wr_u64(file, 1000 + uint64_t(f) * 1001000ULL);
+      wr_u32(file, uint32_t(payload.size()));
+      wr_u32(file, 0);
+      wr_u16(file, 24000); wr_u16(file, 0); wr_u32(file, 0);
+      patch_crc(file, fh_pos, 28);
+      file.insert(file.end(), payload.begin(), payload.end());
+    }
+    size_t eh_pos = file.size();
+    wr_u32(file, 0x4E453553U); wr_u32(file, 2); wr_u64(file, eh_pos);
+    wr_u64(file, 2002000); wr_u32(file, 0); wr_u32(file, 0);
+    patch_crc(file, eh_pos, 28);
+
+    fs::path cp = tmp / (is14 ? "RAW901.BIN" : "RAW900.BIN");
+    {
+      std::ofstream fo(cp, std::ios::binary | std::ios::trunc);
+      fo.write(reinterpret_cast<const char*>(file.data()), std::streamsize(file.size()));
+    }
+
+    auto info = inspect_s5rv_clip(cp);
+    CHECK(info.ok());
+    if (!info.ok()) continue;
+    CHECK(info->codec_id == codec_id);
+    CHECK(info->bits_in == bits_in);
+    CHECK(info->black_level == 0);
+    CHECK(info->frame_count == 2);
+    CHECK(info->codec_name == (is14 ? "HW_RCM14" : "HW_RCM12"));
+
+    auto det = inspect_s5rv_clip_detailed(cp);
+    CHECK(det.ok() && det->frames.size() == 2);
+    auto rdr = RawFileReader::open(cp);
+    CHECK(rdr.ok());
+    if (det.ok() && rdr.ok()) {
+      for (size_t f = 0; f < 2; ++f) {
+        std::vector<uint8_t> pl(det->frames[f].payload_bytes);
+        CHECK((*rdr)->read_at(det->frames[f].payload_offset, pl.data(), pl.size()));
+        auto dec = decode_s5rv_payload(codec_id, pl.data(), pl.size(), w, h, info->file_flags);
+        CHECK(dec.ok());
+        if (dec.ok()) {
+          bool exact = true;
+          for (size_t i = 0; i < w * h; ++i)
+            if ((*dec)[i] != uint16_t(refs[f][i] << sh)) { exact = false; break; }
+          CHECK(exact);
+        }
+      }
+    }
+
+    RawExportOptions o16;
+    o16.dng_bits = 16; o16.dng_lj92 = false; o16.deband = false; o16.write_audio = false;
+    o16.folder_name = is14 ? "out_rcm14_16" : "out_rcm12_16";
+    auto e16 = export_s5rv_to_cinemadng(cp, tmp, {}, o16);
+    CHECK(e16.ok() && e16->frames_exported == 2);
+
+    RawExportOptions o12;
+    o12.dng_bits = 12; o12.dng_lj92 = true; o12.deband = false; o12.write_audio = false;
+    o12.folder_name = is14 ? "out_rcm14_lj92" : "out_rcm12_lj92";
+    auto e12 = export_s5rv_to_cinemadng(cp, tmp, {}, o12);
+    CHECK(e12.ok() && e12->frames_exported == 2);
+  }
+  fs::remove_all(tmp, ec);
+}
+
 int main() {
   struct { const char* name; void (*fn)(); } tests[] = {
       {"activity log file and job details", test_log_and_jobs},
+      {"RCM linear stripes, CFA predictors and malformed streams", test_rcm_stripes},
       {"sha256", test_sha256},
       {"clip display names", test_display_file_name},
       {"updates from GitHub", test_updates},
@@ -3660,6 +4079,9 @@ int main() {
       {"anti-alias (false colour, flat noise, clipped highlights, CFA phases)", test_antialias},
       {"IMX410 1x1 SEN PDAF row auto-detection and Blue interpolation", test_pdaf_row_correction},
       {"Fast-RAW LOG7/LOG6 decode, SEN 1x1 PDAF, deband, WAV sync & DNG export", test_fast_raw_studio_offload},
+      {"Two independent hardware RCM scope stripes", test_rcm_scope},
+      {"Table RCM decoder matches the bit-serial reference", test_rcm_fast_decoder},
+      {"HW RCM12/RCM14 S5RV decode & CinemaDNG export", test_hw_rcm_s5rv_decode_and_export},
       {"leftover card driver after a pulled card", test_stale_card_driver},
       {"bench test harness (plan, faults, recovery, resume, evidence)", test_harness_suite},
   };

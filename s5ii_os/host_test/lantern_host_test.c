@@ -54,7 +54,7 @@ extern uint32_t mod_doom_last_tics(void);
 typedef struct { uint64_t addr; uint32_t val; } mmio_entry_t;
 typedef struct { uint32_t reg;  uint32_t val; int rc; } crus_entry_t;
 
-static mmio_entry_t g_mmio[512];
+static mmio_entry_t g_mmio[2048];
 static size_t       g_mmio_n = 0;
 static crus_entry_t g_crus[32];
 static size_t       g_crus_n = 0;
@@ -186,8 +186,24 @@ static char *host_read_text(const char *path)
     return buf;
 }
 
+static unsigned rcm_order, rcm_count;
+static bool rcm_bad_pitch, rcm_reader_fault, rcm_reader_fault_once, rcm_bad_second, rcm_bad_window;
+static bool rcm_scope_auto_bits;
+static unsigned rcm_wnr_writes, rcm_b2b_kicks;
+static bool rcm_bad_wnr, rcm_b2b_route_ok, rcm_b2b_missing;
+static bool rcm_bad_pg;
+static unsigned rcm_stalled_readers, rcm_stops;
+static unsigned rcm_accesses, rcm_writes, rcm_reads, rcm_reader_polls, rcm_intflg_reads;
+extern unsigned g_host_rcm_power_on, g_host_rcm_power_off, g_host_rcm_fail_acquire;
+extern unsigned g_host_rcm_res_on, g_host_rcm_res_off, g_host_rcm_no_wake;
 uint32_t lantern_mmio_read32(uintptr_t addr)
 {
+    if (addr == 0x16203600UL) ++rcm_reader_polls;
+    if ((addr & 0xffUL) == 0x14UL && ((addr >= 0x1610c800UL && addr < 0x1610d200UL) ||
+                                      (addr >= 0x16027300UL && addr < 0x16027500UL)))
+        ++rcm_intflg_reads;
+    if (addr == 0x172a3440UL || addr == 0x16208024UL || addr == 0x16208084UL || addr == 0x1610F814UL || addr == 0x16108030UL || addr == 0x16109110UL || addr == 0x16109910UL) ++rcm_intflg_reads;
+    if (addr >= 0x17284400UL && addr < 0x17284600UL) { ++rcm_accesses; ++rcm_reads; }
     for (size_t i = 0; i < g_mmio_n; i++) {
         if (g_mmio[i].addr == (uint64_t)addr) return g_mmio[i].val;
     }
@@ -196,6 +212,78 @@ uint32_t lantern_mmio_read32(uintptr_t addr)
 
 void lantern_mmio_write32(uintptr_t addr, uint32_t val)
 {
+    if (addr >= 0x17284400UL && addr < 0x17284600UL) { ++rcm_accesses; ++rcm_writes; }
+    if (val == 1) {
+        const unsigned step = addr == 0x1610C800UL ? 1 : addr == 0x1610C000UL ? 2 :
+                              addr == 0x1610C900UL ? 3 : addr == 0x1610C100UL ? 4 :
+                              addr == 0x1610F804UL ? 5 : 0;
+        if (step) { rcm_order = rcm_order * 6 + step; ++rcm_count; }
+    }
+    if (addr >= 0x172A3000UL && addr < 0x172A3400UL) ++rcm_wnr_writes;
+    if (addr == 0x172844ECUL) host_hal_set_mmio(0x172844E8UL, 0);
+    if (rcm_bad_pg && addr == 0x1620810CUL && val == 544) return;
+    if ((addr == 0x16208100UL || addr == 0x16108100UL) && !val) val = 2;
+    if (addr == 0x1610F804UL && val == 1) {
+        host_hal_set_mmio(0x16108100UL, 3);
+        if (rcm_scope_auto_bits) {
+            uint32_t sw = lantern_mmio_read32(0x172844ACUL);
+            uint32_t sh = lantern_mmio_read32(0x172844B4UL);
+            host_hal_set_mmio(0x172844D4UL, 2U * sw * sh);
+        }
+        if (!rcm_stalled_readers && !rcm_reader_fault && !rcm_reader_fault_once) {
+            host_hal_set_mmio(0x1610C814UL, 1);
+            host_hal_set_mmio(0x1610C914UL, 1);
+            host_hal_set_mmio(0x172844E8UL, 1);
+        }
+    }
+    if (rcm_bad_wnr && addr == 0x172A302CUL && val == 0x00230000U) return;
+    if (addr == 0x1620B614UL || addr == 0x1620B714UL) val = 0; /* W1C */
+    if (addr == 0x1620F804UL && val == 1) {
+        ++rcm_b2b_kicks;
+        host_hal_set_mmio(0x16208100UL, 3);
+        rcm_b2b_route_ok = lantern_mmio_read32(0x16208008UL) == 0x00200011 &&
+            lantern_mmio_read32(0x1620FC04UL) == 36 &&
+            lantern_mmio_read32(0x16208104UL) == 0x11 &&
+            lantern_mmio_read32(0x16208108UL) == 36 &&
+            lantern_mmio_read32(0x1620810CUL) == 544 &&
+            lantern_mmio_read32(0x16208110UL) == 72 &&
+            lantern_mmio_read32(0x16208114UL) == 130 &&
+            lantern_mmio_read32(0x172A3030UL) == 0x11 &&
+            lantern_mmio_read32(0x172A3028UL) == 0x021F0000 &&
+            lantern_mmio_read32(0x172A302CUL) == 0x00230000 &&
+            !lantern_mmio_read32(0x172A301CUL) && !lantern_mmio_read32(0x172A3020UL);
+        for (unsigned j = 0; j < 2; ++j) {
+            uintptr_t p = 0x1620B600UL + j * 0x100UL;
+            if (lantern_mmio_read32(p) != 1 || lantern_mmio_read32(p - 0x700) != 1)
+                rcm_b2b_route_ok = false;
+            for (unsigned i = 0; i < 16; ++i)
+                if (lantern_mmio_read32(p + 0x40 + i*4) != lantern_mmio_read32(p + 0x40 + (i&1)*4))
+                    rcm_b2b_route_ok = false;
+        }
+        host_hal_set_mmio(0x1620B614UL, 1);
+        host_hal_set_mmio(0x1620B714UL, rcm_b2b_missing ? 0 : 1);
+        host_hal_set_mmio(0x172844E8UL, 1);
+        host_hal_set_mmio(0x172844D4UL, 123456);
+        val = 3;
+    }
+    if (rcm_bad_window && addr == 0x172A3410UL && val == 0x00270000U) return;
+    if (rcm_stalled_readers && addr == 0x1610F804UL) {
+        if (val == 1) {
+            host_hal_set_mmio(0x1610C814UL, 1);
+            host_hal_set_mmio(0x1610C914UL, rcm_stalled_readers == 2 ? 1 : 0);
+            host_hal_set_mmio(0x17284414UL, 1);
+            val = 3;
+        } else if (val == 2) ++rcm_stops;
+    }
+    if ((rcm_reader_fault || rcm_reader_fault_once) && addr == 0x1610F804UL && val == 1) {
+        host_hal_set_mmio(0x1610C914UL, 0x100);
+        host_hal_set_mmio(0x1610C918UL, 3);
+        host_hal_set_mmio(0x1610C900UL, 2);
+        rcm_reader_fault_once = false;
+    }
+    if ((rcm_bad_pitch || (rcm_bad_second && rcm_count == 5)) &&
+        addr == 0x1610C980UL && val == 4096) val = 2048;
+    if (addr == 0x1610C814UL || addr == 0x1610C914UL) val = 0; /* W1C */
     host_hal_set_mmio((uint64_t)addr, val);
     /* Simulate hardware PWF completion when SRO0_PWCH0 TRG is armed to 1 */
     if ((uint64_t)addr == (S5II_IMPRO_SRO0_PWCH0_BASE + 0x00UL) && val == 1U) {
@@ -981,6 +1069,8 @@ static void test_movie_mirror(const char *sd_dir, uint8_t *rdir)
     free(data);
 }
 
+static void host_scope_idle(void *p) { ++*(unsigned *)p; }
+
 int main(int argc, char **argv)
 {
     const char *src_wad = "../freedoom1.wad";
@@ -1603,6 +1693,7 @@ int main(int argc, char **argv)
         }
         bool all_codec_ok = true;
         for (int c = 0; c < S5RV_CODEC_COUNT; c++) {
+            if (s5rv_codec_is_hw_rcm((s5rv_codec_t)c)) continue;
             const void *in_ptr = src;
             uint32_t in_stride = tw * 2U;
             uint8_t hw12_in[(128 * 32 * 3) / 2];
@@ -2497,6 +2588,36 @@ int main(int argc, char **argv)
         reset_cfg.patch_tdnr_alpha_bypass = 0;
         kern_apply_settings(&reset_cfg);
 
+        /* Issue 23 regression: applying r2y_edge onto already-patched RAM (warm resume /
+         * external apply) must still save the stock opcodes and shadow enable bit so
+         * returning to Stock restores camera sharpening cleanly. */
+        {
+            uint32_t hi0 = kern_patches_host_read_dram32(S5II_R2Y_HIGHEDGE_SHDW_VA);
+            uint32_t lo0 = kern_patches_host_read_dram32(S5II_R2Y_LOWEDGE_SHDW_VA);
+            uint32_t med0 = kern_patches_host_read_dram32(S5II_R2Y_MEDEDGE_SHDW_VA);
+            kern_cell_write(LPATCH_OP_CODE32, S5II_SW_R2Y_HIGHEDGE_VA,     0x121F7842U);
+            kern_cell_write(LPATCH_OP_CODE32, S5II_SW_R2Y_MEDEDGE_VA,      0x121F7842U);
+            kern_cell_write(LPATCH_OP_CODE32, S5II_SW_R2Y_LOWEDGE_VA,      0x121F7842U);
+            kern_cell_write(LPATCH_OP_CODE32, S5II_SW_R2Y_HIGHEDGE_CFG_VA, 0x121F7842U);
+            kern_cell_write(LPATCH_OP_CODE32, S5II_SW_R2Y_MEDEDGE_CFG_VA,  0x121F7842U);
+            kern_cell_write(LPATCH_OP_CODE32, S5II_SW_R2Y_LOWEDGE_CFG_VA,  0x121F7842U);
+            kern_patches_host_write_dram32(S5II_R2Y_HIGHEDGE_SHDW_VA, hi0 & ~1U);
+            kern_patches_host_write_dram32(S5II_R2Y_LOWEDGE_SHDW_VA,  lo0 & ~1U);
+            kern_patches_host_write_dram32(S5II_R2Y_MEDEDGE_SHDW_VA,  med0 & ~1U);
+            CHECK(kern_patches_set_by_id("r2y_edge", 1U) == 0 &&
+                  kern_patches_set_by_id("r2y_edge", 0U) == 0 &&
+                  kern_patches_host_read_code32(S5II_SW_R2Y_HIGHEDGE_VA)     == S5II_SW_R2Y_HIGHEDGE_STOCK &&
+                  kern_patches_host_read_code32(S5II_SW_R2Y_MEDEDGE_VA)      == S5II_SW_R2Y_MEDEDGE_STOCK &&
+                  kern_patches_host_read_code32(S5II_SW_R2Y_LOWEDGE_VA)      == S5II_SW_R2Y_LOWEDGE_STOCK &&
+                  kern_patches_host_read_code32(S5II_SW_R2Y_HIGHEDGE_CFG_VA) == S5II_SW_R2Y_HIGHEDGE_CFG_STOCK &&
+                  kern_patches_host_read_code32(S5II_SW_R2Y_MEDEDGE_CFG_VA)  == S5II_SW_R2Y_MEDEDGE_CFG_STOCK &&
+                  kern_patches_host_read_code32(S5II_SW_R2Y_LOWEDGE_CFG_VA)  == S5II_SW_R2Y_LOWEDGE_CFG_STOCK &&
+                  kern_patches_host_read_dram32(S5II_R2Y_HIGHEDGE_SHDW_VA)  == (hi0 | 1U) &&
+                  kern_patches_host_read_dram32(S5II_R2Y_LOWEDGE_SHDW_VA)   == (lo0 | 1U) &&
+                  kern_patches_host_read_dram32(S5II_R2Y_MEDEDGE_SHDW_VA)   == (med0 | 1U),
+                  "Issue 23: r2y_edge restores stock opcodes and shadow bits even after pre-patched apply");
+        }
+
         /* ==================================================================
          * STEP 1H: v0.6 Dedicated Camera Patches Menu & Pure Volatile Code32 Bypasses
          * ================================================================== */
@@ -3170,7 +3291,11 @@ int main(int argc, char **argv)
 
         tap_btn(LBTN_SET);
         tap_btn(LBTN_UP);    /* Home Menu -> Diagnostics */
-        tap_btn(LBTN_LEFT);  /* first diagnostic -> Exit with Memory Markers */
+        tap_btn(LBTN_LEFT);  /* first diagnostic -> RCM Replay Test */
+        tap_btn(LBTN_LEFT);  /* -> RCM Live Test */
+        tap_btn(LBTN_LEFT);  /* -> RCM Encode Test */
+        tap_btn(LBTN_LEFT);  /* -> Exit with Memory Markers */
+        tap_btn(LBTN_LEFT);  /* -> Trace RCM Still */
         tap_btn(LBTN_LEFT);  /* -> Memory Survey */
         tap_btn(LBTN_LEFT);  /* -> Trace Live Sensor */
         tap_btn(LBTN_SET);
@@ -3211,6 +3336,868 @@ int main(int argc, char **argv)
         CHECK(!kern_sensor_trace_active() && sensor_log && strstr(sensor_log, "CHANGES=3\n"),
               "Sensor UI: trace saves visible, hidden and resumed states after AF-ON");
         free(sensor_log);
+        /* Stock still trace. Stand in for a FW 3.7 front context and one
+         * completed two-stripe still. Never access a clock-gated RCM register. */
+        tap_btn(LBTN_RIGHT);
+        tap_btn(LBTN_RIGHT);
+        tap_btn(LBTN_SET);
+        CHECK(!kern_rcm_trace_active(), "RCM: missing firmware anchors refuse the trace");
+        host_hal_set_mmio(0x11D7F2140UL, 0xD2814302U);
+        host_hal_set_mmio(0x11D7F2160UL, 0x17CD48F8U);
+        host_hal_set_mmio(0x11D7F2164UL, 1);
+        static const struct { uintptr_t literal; uint32_t low; } rcm_ptrs[] = {
+            {0x11D7AC2D0UL, 0x17CCF0E8U}, {0x11D7B0FF0UL, 0x17CCFB18U},
+            {0x11D7C67C8UL, 0x17CD0550U}, {0x11D7E3190UL, 0x17CD1998U},
+            {0x11D783860UL, 0x17B796F8U}
+        };
+        for (size_t j=0; j<sizeof(rcm_ptrs)/sizeof(rcm_ptrs[0]); ++j) {
+            host_hal_set_mmio(rcm_ptrs[j].literal, rcm_ptrs[j].low);
+            host_hal_set_mmio(rcm_ptrs[j].literal+4, 1);
+        }
+        host_hal_set_mmio(0x11D78291CUL, 0xF940041CU);
+        host_hal_set_mmio(0x11D6F2194UL, 0xB9406801U);
+        host_hal_set_mmio(0x11D6F23A0UL, 0x16000000U);
+        host_hal_set_mmio(0x11D6F2140UL, 0xF904DC40U);
+        host_hal_set_mmio(0x11D782F40UL, 0xB9011822U);
+        host_hal_set_mmio(0x11DAB2580UL, 0x16000000U);
+        host_hal_set_mmio(0x11DAB2364UL, 0xB9405851U);
+        const uintptr_t ctx = 0x117CD48F8UL, fmt = 0x117B60000UL, res = 0x117B62000UL;
+        host_hal_set_mmio(ctx+0x320, (uint32_t)fmt);
+        host_hal_set_mmio(ctx+0x324, 1);
+        host_hal_set_mmio(ctx+0x3a0, (uint32_t)res);
+        host_hal_set_mmio(ctx+0x3a4, 1);
+        host_hal_set_mmio(ctx+0xa18+0x320, 0x17284400U); /* invalid format pointer */
+        host_hal_set_mmio(0x11D6F2398UL, 0x178B37DCU);
+        host_hal_set_mmio(0x11D6F239CUL, 1);
+        host_hal_set_mmio(0x11D6F1FC8UL, 0xF9449014U);
+        host_hal_set_mmio(0x11D6F2034UL, 0x3944E682U);
+        host_hal_set_mmio(0x11D6F2124UL, 0x79415421U);
+        host_hal_set_mmio(0x11DAAC6D0UL, 0xD29EA002U);
+        host_hal_set_mmio(0x11DAB0384UL, 0xD2820903U);
+        host_hal_set_mmio(0x11DA993D0UL, 0xD28406C3U);
+        host_hal_set_mmio(0x11D9EBFE8UL, 0xB9730003U);
+        host_hal_set_mmio(0x11DAA52A8UL, 0xB9008004U);
+        host_hal_set_mmio(0x11D4DFDA8UL, 0x1786FB38);
+        host_hal_set_mmio(0x11D4DFDACUL, 1);
+        host_hal_set_mmio(0x11D4177A8UL, 0x1786FB38);
+        host_hal_set_mmio(0x11D4177ACUL, 1);
+        host_hal_set_mmio(0x11D4DFD8CUL, 0x52805A02U);
+        host_hal_set_mmio(0x11D79C6A8UL, 0xF9049274U);
+        host_hal_set_mmio(0x11D4DFD78UL, 0x178A8208U);
+        host_hal_set_mmio(0x11D4DFD7CUL, 1);
+        host_hal_set_mmio(0x11D416E24UL, 0x7980A442U);
+        host_hal_set_mmio(0x11D41AC5CUL, 0x7100081FU);
+        host_hal_set_mmio(0x11D83CD68UL, 0x17CD6480U);
+        host_hal_set_mmio(0x11D83CD6CUL, 1);
+        host_hal_set_mmio(0x11D83EEC0UL, 0x17CD6480U);
+        host_hal_set_mmio(0x11D83EEC4UL, 1);
+        rcm_accesses = rcm_writes = rcm_reads = rcm_reader_polls = 0;
+        tap_btn(LBTN_SET);
+        CHECK(kern_rcm_trace_sampling(), "RCM: arm the still trace from Diagnostics");
+        uint32_t unready_route[3] = {0x00200010, 0x300, 0x11};
+        CHECK(!kern_rcm_b2b_route(unready_route) && unready_route[0] == 0x00200010 &&
+              unready_route[1] == 0x300 && unready_route[2] == 0x11,
+              "RCM: incomplete trace cannot override the diagnostic fallback");
+        CHECK(kern_movie_arm("100_PANA/PS500001.MOV") == -16 && kern_movie_direct_arm() == -16,
+              "RCM: prevent concurrent Mirror and Direct Movie");
+        tap_btn(LBTN_REC);
+        CHECK(kern_rcm_trace_active() && !rcm_accesses, "RCM: REC leaves the trace armed");
+        kern_input_host_banks(0, 0, AFON);
+        host_hal_advance_ms(700);
+        kern_input_host_banks(0, 0, 0);
+        kern_step_once();
+        kern_step_once();
+        uint32_t rcm_opens = host_hal_file_open_count();
+        host_hal_set_mmio(0x16020058UL, 1U << 28);
+        host_hal_set_mmio(fmt+0x190, 3);
+        host_hal_set_mmio(ctx+0x9a8, 3120);
+        host_hal_set_mmio(ctx+0x99c, 3120);
+        host_hal_set_mmio(ctx+0x9ac, 2888);
+        host_hal_set_mmio(res+0x190, 2);
+        host_hal_set_mmio(res+0x298, 96580706);
+        host_hal_set_mmio(res+0x29c, 90172415);
+        host_hal_set_mmio(res+0x198, 0x10000000U);
+        host_hal_set_mmio(res+0x1a0, 0x10000000U + 12072608U);
+        for (int j=0; j<3; ++j) { host_hal_advance_ms(5); kern_step_once(); }
+        /* Direct completion descriptor for slot 6. Reproduce the observed
+         * PS529380 stripe split and sizes, with the format already retired. */
+        const uintptr_t desc = 0x117B65000UL, still = 0x117CD1998UL, output = 0x117B67000UL;
+        host_hal_set_mmio(0x117B79700UL, (uint32_t)desc);
+        host_hal_set_mmio(0x117B79704UL, 1);
+        host_hal_set_mmio(desc, 1);
+        host_hal_set_mmio(desc+8, (uint32_t)still);
+        host_hal_set_mmio(desc+12, 1);
+        host_hal_set_mmio(0x16020068UL, 0x8000);
+        kern_input_host_banks(0x100, 0, 0);
+        kern_input_host_banks(0, 0, 0);
+        host_hal_advance_ms(5);
+        kern_step_once();
+        CHECK(kern_rcm_trace_delay_ms()==1, "RCM: shutter speeds up sampling");
+        host_hal_set_mmio(still+0x3a0, (uint32_t)output);
+        host_hal_set_mmio(still+0x3a4, 1);
+        /* Synthetic tile/reader setup, based on the observed PS529380
+         * 3168 + 2840 split, second input trimmed by 206. */
+        const uintptr_t plan = 0x117874188UL, stillcfg = 0x117B6B000UL;
+        host_hal_set_mmio(still+0x318, (uint32_t)stillcfg);
+        host_hal_set_mmio(still+0x31c, 1);
+        host_hal_set_mmio(stillcfg+0xc00, 1);
+        host_hal_set_mmio(stillcfg+0xc08, 7);
+        /* PS529387 and all run-18 idle snapshots have this bypass state. */
+        host_hal_set_mmio(stillcfg+0xb78, 0xaa00bbcc);
+        host_hal_set_mmio(0x172A3000UL, 0x01030000);
+        host_hal_set_mmio(0x172A301CUL, 0x111);
+        host_hal_set_mmio(0x172A3020UL, 0x111);
+        host_hal_set_mmio(0x172A3030UL, 0x10);
+        rcm_wnr_writes = 0;
+        host_hal_set_mmio(still+0x320, (uint32_t)fmt);
+        host_hal_set_mmio(still+0x324, 1);
+        /* Deliberately point outside the plan pool on the first observation. */
+        host_hal_set_mmio(still+0x920, 0x17284400U);
+        host_hal_set_mmio(plan, 4);
+        host_hal_set_mmio(plan+4, 25);
+        host_hal_set_mmio(plan+8, 1);
+        host_hal_set_mmio(plan-0x2d0, 3);
+        host_hal_set_mmio(plan-0x2d0+4, 24);
+        host_hal_set_mmio(plan-0x2d0+12, 1);
+        host_hal_set_mmio(plan+0x50, 24U << 16);
+        host_hal_set_mmio(plan+0x5c, 0x001affffU);
+        host_hal_set_mmio(plan+0x78, 1);
+        host_hal_set_mmio(plan+0x7c, 3);
+        /* v4 filled all 16 entries before reaching the SRO reader.
+         * Simulate the camera's stopped B2B channels and a late start. */
+        for (unsigned u=0; u<3; ++u) for (unsigned j=0; j<7; ++j)
+            host_hal_set_mmio(0x16203600UL+u*0x8000U+j*256U, 2);
+        host_hal_set_mmio(0x16104800UL, 2);
+        host_hal_set_mmio(0x16104840UL, 0x12340000U);
+        host_hal_set_mmio(0x16104880UL, 12032);
+        host_hal_set_mmio(0x16104884UL, 4008);
+        host_hal_set_mmio(0x16104888UL, 6364);
+        host_hal_set_mmio(0x1600F400UL, 3);
+        host_hal_set_mmio(0x1600F408UL, 2);
+        host_hal_set_mmio(0x16203780UL, 12032);
+        host_hal_set_mmio(0x16203784UL, 4008);
+        host_hal_set_mmio(0x16203788UL, 6336);
+        host_hal_set_mmio(still+0x9a8, 3168);
+        host_hal_set_mmio(still+0x9ac, 2840);
+        host_hal_set_mmio(plan+0xa8, (4008U<<16) | 3182U);
+        host_hal_set_mmio(plan+0xb8, (4008U<<16) | 3046U);
+        host_hal_set_mmio(plan+0xbc, 2962);
+
+        host_hal_set_mmio(0x16203640UL, 0x12340000U);
+        host_hal_set_mmio(0x16203680UL, 12032);
+        host_hal_set_mmio(0x16203684UL, 4008);
+        host_hal_set_mmio(0x16203688UL, 6336);
+        host_hal_set_mmio(0x16202F00UL, 1);
+        host_hal_set_mmio(0x16202F08UL, 2);
+        host_hal_set_mmio(0x16202F14UL, 4);
+        CHECK(!rcm_reader_polls, "RCM: never poll readers outside the verified encoding window");
+        host_hal_advance_ms(1);
+        kern_step_once();
+        CHECK(rcm_reader_polls == 1 && !rcm_accesses,
+              "RCM: active reader survives a rejected plan without dereferencing the pointer");
+        host_hal_set_mmio(still+0x920, (uint32_t)plan);
+        host_hal_set_mmio(still+0x924, 1);
+        /* The firmware has already advanced the cursor past the in-flight stripe. */
+        host_hal_set_mmio(plan+0x138, 0x102);
+        host_hal_set_mmio(0x16104800UL, 3);
+        host_hal_set_mmio(0x117CD6488UL, 1);
+        host_hal_set_mmio(0x1610F804UL, 3);
+        host_hal_set_mmio(0x1610FC04UL, 2004);
+        /* PS529387 uses matching detection and correction windows. */
+        host_hal_set_mmio(0x172A3040UL, 2);
+        host_hal_set_mmio(0x172A3404UL, 0x031b0000);
+        host_hal_set_mmio(0x172A3408UL, 0x07d70000);
+        host_hal_set_mmio(0x172A340CUL, 0x031b0000);
+        host_hal_set_mmio(0x172A3410UL, 0x07d70000);
+        host_hal_set_mmio(0x16208008UL, 0x100010);
+        host_hal_set_mmio(0x1620800CUL, 0x300);
+        host_hal_set_mmio(0x16208044UL, 1);
+        /* PS529381: SRO1 PRCH 0/1 read alternate rows of a 16-bit buffer. */
+        for (unsigned j=0; j<2; ++j) {
+            const uintptr_t c = 0x1610c800UL + j*0x100U;
+            host_hal_set_mmio(c, 3);
+            host_hal_set_mmio(c+4, 3);
+            host_hal_set_mmio(c+0x14, 0xdeadbeefU);
+            host_hal_set_mmio(c+0x40, 0x20000000U + j*12800U);
+            host_hal_set_mmio(c+0x44, 1);
+            host_hal_set_mmio(c+0x80, 0x6400);
+            host_hal_set_mmio(c+0x84, 2004);
+            host_hal_set_mmio(c+0x88, 6364);
+        }
+        host_hal_set_mmio(0x1610c000UL, 3);
+        host_hal_set_mmio(0x1610c008UL, 3);
+        host_hal_set_mmio(0x1610c014UL, 0x00100000U);
+        host_hal_set_mmio(0x16108004UL, 0x11U);       /* SROTOP CLKSTP */
+        host_hal_set_mmio(0x16108400UL, 0x5U);        /* FSHD0 */
+        for (int j=0; j<5; ++j) { host_hal_advance_ms(4); kern_step_once(); }
+        /* Three scans plus an idle configuration recheck on the third pass. */
+        CHECK(rcm_reader_polls==4, "RCM: bounded active and idle reader sampling");
+        host_hal_set_mmio(still+12, 1);
+        host_hal_set_mmio(still+0x99c, 206);
+        host_hal_set_mmio(plan+0x138, 2);
+        host_hal_set_mmio(plan+0x7c, 5);
+        host_hal_set_mmio(0x16104840UL, 0x12340000U+5924U);
+        host_hal_set_mmio(0x16104888UL, 6092);
+        host_hal_set_mmio(0x172A3404UL, 0x02f90000);
+        host_hal_set_mmio(0x172A340CUL, 0x02f90000);
+        for (unsigned j=0; j<2; ++j) {
+            host_hal_set_mmio(0x1610c840UL + j*0x100U, 0x20000000U + 5924U + j*12800U);
+            host_hal_set_mmio(0x1610c888UL + j*0x100U, 6092);
+        }
+        host_hal_set_mmio(0x16108400UL, 0x7U);
+        host_hal_set_mmio(output+0x190, 1);
+        host_hal_set_mmio(output+0x298, 101956103);
+        host_hal_set_mmio(0x16203640UL, 0x12340000U+5924U);
+        host_hal_set_mmio(0x16203688UL, 6092);
+        for (int j=0; j<3; ++j) { host_hal_advance_ms(4); kern_step_once(); }
+        host_hal_set_mmio(still+0x320, 0);
+        host_hal_set_mmio(still+0x324, 0);
+        host_hal_set_mmio(still+0x318, 0);
+        host_hal_set_mmio(still+0x31c, 0);
+        host_hal_set_mmio(output+0x190, 2);
+        host_hal_set_mmio(output+0x218, 3168);
+        host_hal_set_mmio(output+0x220, 2840);
+        host_hal_set_mmio(output+0x298, 101956103);
+        host_hal_set_mmio(output+0x29c, 90344964);
+        host_hal_set_mmio(output+0x198, 0x10000000U);
+        host_hal_set_mmio(output+0x1a0, 0x10000000U + 12744544U);
+        host_hal_advance_ms(1);
+        kern_step_once();
+        host_hal_set_mmio(0x16020068UL, 0);
+        host_hal_set_mmio(desc, 0);
+        host_hal_set_mmio(desc+4, 1);
+        host_hal_advance_ms(1200);
+        kern_step_once();
+        CHECK(kern_rcm_trace_delay_ms()==5, "RCM: fast sampling ends after the shutter window");
+        char rcm_msg[96];
+        CHECK(!kern_os_is_visible() && kern_rcm_trace_toggle(rcm_msg, sizeof(rcm_msg)) < 0 &&
+              host_hal_file_open_count()==rcm_opens && !rcm_writes && rcm_reads <= 2U*68U,
+              "RCM: no filesystem access or RCM writes while shooting; RCM read only once per replay stripe");
+        host_hal_advance_ms(15000);
+        kern_step_once();
+        CHECK(kern_rcm_trace_active() && !kern_rcm_trace_sampling(), "RCM: freeze after 15s hidden");
+        kern_input_host_banks(0, 0, AFON);
+        host_hal_advance_ms(700);
+        kern_input_host_banks(0, 0, 0);
+        kern_step_once();
+        tap_btn(LBTN_SET);
+        tap_btn(LBTN_SET);
+        snprintf(sensor_path, sizeof(sensor_path), "%s/DATA/RCMTRACE.TXT", sd_dir);
+        char *rcm_log = host_read_text(sensor_path);
+        CHECK(!kern_rcm_trace_active() && rcm_log && strstr(rcm_log, "CHANGES=15\n") &&
+              strstr(rcm_log, " 1 10000000 ") &&
+              strstr(rcm_log, " 0 3120 3120 2888 2 96580706 90172415 12072608 0 2 6\n"),
+              "RCM: save only changed contexts with routing, stripe geometry, bit counts and spacing");
+        CHECK(rcm_log && strstr(rcm_log, " 0 3168 206 2840 2 101956103 90344964 12744544 1 7 4\n"),
+              "RCM: indirect completion with result widths, no live format, after format teardown");
+        CHECK(rcm_log && strstr(rcm_log, "SCHEMA=rcmtrace-v5") &&
+              strstr(rcm_log, "tile=3182x4008 x=0 depth=16") &&
+              strstr(rcm_log, "PLAN=0 id=25 kind=4 unit=1 mode=3 tiles=2 cursor=1 issues=12") &&
+              strstr(rcm_log, "PLAN=1 id=25 kind=4 unit=1 mode=5 tiles=2 cursor=0 issues=10") &&
+              strstr(rcm_log, "tile=3046x4008 x=2962 depth=16") &&
+              strstr(rcm_log, "CHANNEL=0 16203700 2 00000000 00002f00 4008 6336 0") &&
+              strstr(rcm_log, "CHANNEL=1 16203600 2 00000000 00002f00 4008 6092 5924") &&
+              strstr(rcm_log, "CHANNEL=0 16202f00 1 00000002 00000004 0 0 0") &&
+              !strstr(rcm_log, "12340000") && rcm_reader_polls==8,
+              "RCM: report tile origin, reader pitch and relative span without saving buffer addresses");
+        CHECK(rcm_log && strstr(rcm_log, "channels=107 overflow=0") &&
+              strstr(rcm_log, "NODE=0 24 3 0 0 0 0 1 ") &&
+              strstr(rcm_log, "NODE=0 25 4 1 3 1 24 0 00000000 00000000 001affff ") &&
+              strstr(rcm_log, "CHANNEL=0 16104800 3 00000000 00002f00 4008 6364 0 3e 1") &&
+              strstr(rcm_log, "CHANNEL=1 16104800 3 00000000 00002f00 4008 6092 5924 3f 1") &&
+              strstr(rcm_log, "CHANNEL=1 1600f400 3 00000002") &&
+              !strstr(rcm_log, "CHANNEL=0 1620ba00"),
+              "RCM: late active reader, final unpacker and plan links survive stopped ports");
+        snprintf(sensor_path, sizeof(sensor_path), "%s/DATA/RCMREGS.TXT", sd_dir);
+        char *regs_log = host_read_text(sensor_path);
+        const char *s1 = regs_log ? strstr(regs_log, "STRIPE=1 ") : NULL;
+        CHECK(regs_log && strstr(regs_log, "SCHEMA=rcmregs-v2") &&
+              strstr(regs_log, "B2B1=0 08:00100010 0c:00000300 44:00000001") &&
+              strstr(regs_log, "B2B1=1 08:00100010 0c:00000300 44:00000001") &&
+              strstr(regs_log, "\nK9U1=0 800 ") && strstr(regs_log, "\nB2BR=0 0004 ") && strstr(regs_log, "\nRCMR1=0 ") && strstr(regs_log, "\nRCMR1=1 ") && strstr(regs_log, "\nB2BR=1 3600 ") && strstr(regs_log, "\nB2BR=1 7800 ") && strstr(regs_log, "\nK9U1=1 bf0 ") && strstr(regs_log, "\nWNR1=0 cfg_b7a=0 00:01030000 1c:00000111 20:00000111 ") &&
+              strstr(regs_log, "WNR1=1 cfg_b7a=0 00:01030000 ") && strstr(regs_log,"30:00000010 40:00000002") &&
+              strstr(regs_log, "FLR1=0 00:00000000 04:031b0000 08:07d70000 0c:031b0000 10:07d70000") &&
+              strstr(regs_log, "FLR1=1 00:00000000 04:02f90000 08:07d70000 0c:02f90000 10:07d70000") &&
+              strstr(regs_log, "4c:00000000\nAKICK=1") &&
+              strstr(regs_log, "AKICK=0 004:00000003") && strstr(regs_log,"404:000007d4") &&
+              strstr(regs_log, "SRO=0 pass=2 base=16108000\n") &&
+              strstr(regs_log, "SROR=0 0004 00000011\n") && strstr(regs_log, "SROR=0 0400 00000005 ") &&
+              strstr(regs_log, "SRO=1 pass=1 base=16108000 changed\nSROW=1 0400:00000007\nM2P=1") && s1 &&
+              strstr(regs_log, "PRCH=0 1610c800 00:00000003 04:00000003") &&
+              strstr(regs_log, "80:00006400 84:000007d4 88:000018dc") &&
+              strstr(regs_log, "PRCH=0 1610c900 ") && strstr(regs_log, " a0:12800 ") &&
+              strstr(s1, "PRCH=1 1610c800 ") && strstr(s1, "88:000017cc") &&
+              strstr(regs_log, "M2P=0 1610c000 00:00000003 04:00000000 08:00000003 14:00100000") &&
+              strstr(regs_log, "TOP=0 08:") && !strstr(regs_log, "deadbeef") &&
+              !strstr(regs_log, "20000000") && !rcm_intflg_reads && !rcm_writes,
+              "RCM: replay-chain registers per stripe, banks relative, no interrupt flags or RCM writes");
+        CHECK(regs_log && strstr(regs_log, "ISP_REFS=armed 0 0 0 ") &&
+              strstr(regs_log, "ISP_REFS=replay 0 0 1 "), "RCM: still captures ISP references independently of job resources");
+        uint32_t link_ctl[3];
+        CHECK(kern_rcm_b2b_route(link_ctl) && link_ctl[0] == 0x100010U && link_ctl[1] == 0x300 &&
+              link_ctl[2] == 1, "RCM: matching still stripes supply the direct B2B1 route");
+        host_hal_set_mmio(0x1620800CUL, 0);
+        host_hal_set_mmio(0x117CD6488UL, 0);
+        free(regs_log);
+        for (unsigned j=0; j<2; ++j) host_hal_set_mmio(0x1610c800UL + j*0x100U, 0);
+        host_hal_set_mmio(0x1610c000UL, 0);
+        for (unsigned u=0; u<3; ++u) for (unsigned j=0; j<7; ++j)
+            host_hal_set_mmio(0x16203600UL+u*0x8000U+j*256U, 0);
+        host_hal_set_mmio(0x16104800UL, 0);
+        host_hal_set_mmio(0x1600F400UL, 0);
+        host_hal_set_mmio(0x16202F00UL, 0);
+        free(rcm_log);
+        host_hal_set_mmio(0x16020058UL, 0);
+        {
+            /* RCM encode test: refuse on unknown firmware or a busy chain; otherwise
+             * program the replay chain, poll, and restore every configuration word. */
+            char em[96];
+            CHECK(kern_os_is_visible() && kern_rcm_replay_test(em, sizeof(em)) == -22,
+                  "RCM test: refuse without firmware anchors");
+            static const struct { uintptr_t a; uint32_t v; } enc_anchor[] = {
+                {0x11DADA9E8UL, 0xD2888000U}, {0x11DADAA14UL, 0xD288A081U},
+                {0x11DADAC48UL, 0xD2888300U}, {0x11DADAFE4UL, 0xD2889C81U},
+                {0x11DADAECCUL, 0xD2888381U}, {0x11D6F2194UL, 0xB9406801U},
+                {0x11D7A5794UL, 0x97FD31EFU},
+                {0x11D7A59C4UL, 0x17FFFF29U},
+                {0x11D7A5670UL, 0x97FD25FCU},
+                {0x11D6EEEB0UL, 0x35000260U},
+                {0x11D6EEF20UL, 0x290403FFU},
+                {0x11D6EEEE8UL, 0x940DD296U},
+                {0x11DA63994UL, 0xF2A2E542U},
+                {0x11D4142F0UL, 0x941A0B28U},
+                {0x11D4CB0BCUL, 0x94178969U},
+                {0x11DAA0254UL, 0xB9000402U},
+                {0x11DAA0264UL, 0xB9000802U},
+                {0x11DAA0274UL, 0xB9000C02U},
+                {0x11DAA02A4UL, 0xB9001802U},
+                {0x11DAA0220UL, 0xB900001FU},
+                {0x11DA62A88UL, 0xB9000040U},
+                {0x11DA62ABCUL, 0xB9000020U},
+                {0x11DA63998UL, 0xB9000041U},
+                {0x11D6F2214UL, 0x940DBF1BU},
+                {0x11DA62018UL, 0xB9000060U},
+                {0x11DA620C4UL, 0xB9000020U},
+                {0x11D4C7324UL, 0x9417A5C3U},
+                {0x11DAA5214UL, 0xF9002001U}, {0x11DAA52B0UL, 0xB9008402U},
+                {0x11DAACD4CUL, 0xB9000402U}, {0x11D23C158UL, 0x1E8A6E88U},
+                {0x11D23C15CUL, 1U}, {0x11D4182A0UL, 0x97D878B7U}, {0x11D41AA58UL, 0x97D86E9DU},
+                {0x11D41D158UL, 0x97D864B1U}, {0x1178AB6ECUL, 0x010000C0U},
+                {0x1178AB534UL, 0x010000C4U},
+                {0x11D417EC8UL, 0x97D879ADU},
+                {0x11D83AC9CUL, 0x321B0402U},
+                {0x11D83AEACUL, 0x362800B4U},
+                {0x11D83B830UL, 0x97F38598U},
+                {0x11D83BB74UL, 0xB920E001U},
+                {0x11D83DDCCUL, 0xB920E020U},
+                {0x11D83D7A8UL, 0x97F37D12U},
+                {0x11DA966CCUL, 0xB9000402U},
+                {0x11DA96784UL, 0xB9000862U},
+                {0x11DA9683CUL, 0xB9000846U},
+                {0x11DA9685CUL, 0xB9000C44U},
+                {0x11DA96860UL, 0xB9004403U},
+                {0x11D83AC8CUL, 0x321E0002U}, {0x11D83AD60UL, 0xA9BA53F3U},
+                {0x11D83AD80UL, 0x94077240U}, {0x11D83ADC8UL, 0x52802480U},
+                {0x11D83AE84UL, 0x361000B4U}, {0x11D83B044UL, 0xB8337820U},
+                {0x11D83BC70UL, 0xB920B001U}, {0x11D83BCFCUL, 0x97F38465U},
+                {0x11D83CF20UL, 0xA9BA53F3U}, {0x11D83CF40UL, 0x940769D0U},
+                {0x11D83D004UL, 0xB8337820U}, {0x11D83D028UL, 0x361000B4U},
+                {0x11D83D700UL, 0x97F37D3CU}, {0x11D83DD2CUL, 0xB920B020U},
+                {0x11D83CD68UL, 0x17CD6480U}, {0x11D83CD6CUL, 1},
+                {0x11D83EEC0UL, 0x17CD6480U}, {0x11D83EEC4UL, 1},
+                {0x11D4C2B8CUL, 0x9417B5BDU},
+                {0x11D4C2B9CUL, 0x9417B55DU},
+                {0x11D4C2BB0UL, 0x9417B5B4U},
+                {0x11D4C2BC0UL, 0x9417B554U},
+                {0x11D4C2BD8UL, 0x9417B812U},
+                {0x11D4C2DD4UL, 0x9417B707U},
+                {0x11DAB0A28UL, 0x16000000U},
+                {0x11DAA53D4UL, 0xB9000401U},
+                {0x11DAA53E8UL, 0xB9000402U},
+                {0x11D4CC588UL, 0x9417915EU},
+                {0x11D4C3FB0UL, 0x1EB0EAA8U},
+                {0x11D4C3FB4UL, 0x00000001U},
+                {0x11DAB0A68UL, 0x16000000U},
+                {0x11D4CC578UL, 0x53017C00U},
+                {0x11DAA55DCUL, 0xB9040402U},
+                {0x11D4C3B98UL, 0x9417B3B6U},
+                {0x11DAA5554UL, 0xB9040002U},
+                {0x11DAA5458UL, 0xB900A002U},
+                {0x11DAA54E4UL, 0xB900C802U}};
+            for (size_t j=0; j<sizeof(enc_anchor)/sizeof(enc_anchor[0]); ++j)
+                host_hal_set_mmio(enc_anchor[j].a, enc_anchor[j].v);
+            static const uint32_t template_words[0x1e0/4] = {
+                1,0,0,0x100,0,0x1000100,0,1,2,0,0x7a00,0x7a00,0x7a00,0x7a00,0x7a00,0x7a00,
+                [113]=1,[114]=1,[116]=1,[119]=0x300
+            };
+            CHECK(kern_rcm_replay_test(em, sizeof(em)) == -22 && !g_host_rcm_power_on,
+                  "RCM test: refuse missing AKICK template");
+            for (unsigned i=0; i<120; ++i) host_hal_set_mmio(0x11EB0EAA8UL + 4*i, template_words[i]);
+            host_hal_set_mmio(0x1610F804UL, 2);
+            host_hal_set_mmio(0x1610FC04UL, 123);
+            host_hal_set_mmio(0x16108100UL, 2);
+            host_hal_set_mmio(0x16108108UL, 2);
+            host_hal_set_mmio(0x1620B600UL, 2);
+            host_hal_set_mmio(0x1620B700UL, 2);
+            host_hal_set_mmio(0x16208004UL, 1);
+            host_hal_set_mmio(0x16208008UL, 0x10000);
+            host_hal_set_mmio(0x16208044UL, 1);
+            host_hal_set_mmio(0x11D83D700UL, 0);
+            CHECK(kern_rcm_replay_test(em, sizeof(em)) == -22 && !g_host_rcm_power_on,
+                  "RCM test: require the matching firmware power-off path");
+            host_hal_set_mmio(0x11D83D700UL, 0x97F37D3CU);
+            host_hal_set_mmio(0x1610C98CUL, 7);
+            host_hal_set_mmio(0x1610D180UL, 64);
+            host_hal_set_mmio(0x16108004UL, 1);           /* SRO1 clock stopped at idle */
+            host_hal_set_mmio(0x1610C900UL, 3);           /* PRCH1 owned by the camera */
+            host_hal_set_mmio(0x1610C904UL, 0x77);
+            int rr = kern_rcm_replay_test(em, sizeof(em));
+            snprintf(sensor_path, sizeof(sensor_path), "%s/DATA/RCMRPLY1.TXT", sd_dir);
+            char *tl = host_read_text(sensor_path);
+            CHECK(rr == 0 && strstr(em, "refused (4)") && tl && strstr(tl, "REFUSED busy=4") &&
+                  strstr(tl, "sro1_clkstp=00000001") &&
+                  lantern_mmio_read32(0x1610C904UL) == 0x77 && lantern_mmio_read32(0x16108004UL) == 1 &&
+                  lantern_mmio_read32(0x17284400UL) == 0,
+                  "RCM test: a running reader refuses before any chain write; SRO1 clock restored");
+            free(tl);
+            host_hal_set_mmio(0x1610C900UL, 2);
+            host_hal_set_mmio(0x16108400UL, 2);           /* FSHD0 stopped */
+            host_hal_set_mmio(0x16020058UL, 0x02E0222EU);
+            host_hal_set_mmio(0x1610C840UL, 0xCAFE0000U);
+            host_hal_set_mmio(0x17284504UL, 3);
+            host_hal_set_mmio(0x172844E4UL, 0);
+            host_hal_set_mmio(0x172844D4UL, 123456);
+            host_hal_set_mmio(0x16242800UL, 1);           /* kind 9 unit 1 held in reset */
+            rcm_order = rcm_count = rcm_accesses = 0;
+            rr = kern_rcm_replay_test(em, sizeof(em));
+            snprintf(sensor_path, sizeof(sensor_path), "%s/DATA/RCMRPLY2.TXT", sd_dir);
+            tl = host_read_text(sensor_path);
+            snprintf(sensor_path, sizeof(sensor_path), "%s/DATA/RCMRPLY2.BIN", sd_dir);
+            FILE *bf = fopen(sensor_path, "rb");
+            long bsz = -1;
+            if (bf) { fseek(bf, 0, SEEK_END); bsz = ftell(bf); fclose(bf); }
+            unsigned expected_order = 0;
+            for (unsigned k = 0; k < 10; ++k) expected_order = expected_order * 6 + k%5 + 1;
+            CHECK(tl && strstr(tl,"PG_SETUP route=sro1 rc=0 trg=2 ctl=11 pairs=36 width=544") &&
+                  strstr(tl,"PG_RUN=1 before=2 armed=2 kick=3 end=3 stopped=2") &&
+                  lantern_mmio_read32(0x16108108UL)==2 && lantern_mmio_read32(0x16108100UL)==2,
+                  "RCM test: linked replay programs its own timing and restores it");
+            CHECK(rcm_count == 10 && rcm_order == expected_order,
+                  "RCM test: both runs start reader 0, unpacker 0, reader 1, unpacker 1, then AKICK");
+            CHECK(tl && strstr(tl,"FEED=544x72 stride=2048 window=512x68 first=bounded12") &&
+                  strstr(tl, "W 01610c880 was=") && strstr(tl, "wrote=00001000 read=00001000") &&
+                  strstr(tl, "wrote=00000440 read=00000440") && strstr(tl, "wrote=00000044 read=00000044") &&
+                  strstr(tl, "RUN=1 ") && strstr(tl,"RUN=0 ") && strstr(tl,"RUN=1 ") < strstr(tl,"RUN=0 ") &&
+                  strstr(tl, "flags=1,1 kick=1") && strstr(tl,"DRAIN=1 release_us=0") &&
+                  strstr(tl,"IQ_IDLE wnr=1030000 path=10 slp=111 ce=111 clk=0 flr=0 gate=0") &&
+                  !rcm_wnr_writes && !strstr(tl,"W 0172a3030") &&
+                  strstr(tl,"W 0172a3404 was=02f90000 wrote=00870000 read=00870000") &&
+                  strstr(tl,"W 0172a3410 was=07d70000 wrote=00270000 read=00270000") &&
+                  lantern_mmio_read32(0x172A3030UL) == 0x10 && lantern_mmio_read32(0x172A3404UL) == 0x02f90000,
+                  "RCM test: video first, padded pair pitch and span, unchanged 68-row window, reader timeline");
+            CHECK(rr == 0 && strstr(em, "14 DIFF/12 DIFF") && tl &&
+                  strstr(tl, "AKICK=0 start=1 end=1 stop=2 link=c rows=36") &&
+                  strstr(tl, "AKICK=1 start=1 end=1 stop=2 link=c rows=36") &&
+                  strstr(tl, "VERIFY=0 exact=0 reference_bits=364366") &&
+                  strstr(tl, "VERIFY=1 exact=0 reference_bits=359812") &&
+                  strstr(tl, "RUN=0 still14 in_sft=2 offset=2048 huff_clip=16383 done=1 ") &&
+                  strstr(tl, "RUN=1 bounded12 in_sft=4 offset=0 huff_clip=4095 done=1 ") &&
+                  strstr(tl, " bits=123456 ") && strstr(tl, "RESOURCE sro1 id=010000c0 state=16,0") &&
+                  strstr(tl, "ISP=idle mask=964 ref=0") && strstr(tl, "\nSROT 0004 ") && strstr(tl, "STAGE pgain0 before=") && strstr(tl, "W 01602000c was=") && strstr(tl, "\nK9OPEN1 800 ") && strstr(tl, "B2B_AK_SET busy=0 cnf=12 lkcnf=c lkvsz=1 delay=0") && strstr(tl, "W 0172844fc was=00000000 wrote=00000003") && strstr(tl, "W 0172844f0 was=00000000 wrote=0000001c") && !lantern_mmio_read32(0x172844F0UL) && !(lantern_mmio_read32(0x16020068UL) & 0x8000U) && strstr(tl, "W 017284500 was=00000000 wrote=00000001") && strstr(tl, "W 01610c860 was=00000000 wrote=") && strstr(tl, "W 01610c960 was=00000000 wrote=") && strstr(tl, "W 01610c978 was=00000000 wrote=") && strstr(tl, "W 01610c848 was=00000000 wrote=") && !lantern_mmio_read32(0x1610C97CUL) && !lantern_mmio_read32(0x1610C848UL) && !lantern_mmio_read32(0x1610C860UL) && !lantern_mmio_read32(0x1610C964UL) && strstr(tl, "W 01620f804 was=00000000 wrote=00000012") && lantern_mmio_read32(0x1620F804UL) == 0 && lantern_mmio_read32(0x1620FC00UL) == 0 && strstr(tl, "\nB2BT 0004 ") && strstr(tl, "\nB2BT 3600 ") && strstr(tl, "\nSROT 3800 ") && strstr(tl, "\nK9END0 9f0 ") && strstr(tl, "\nK9END1 bf0 ") && strstr(tl, "STAGE pgain0 stopped=2") && strstr(tl, "STAGE pzsft a1=1 a2r=1 d=1 ofst=0,0,0") && strstr(tl, "STAGE pzsft stopped=2,2,2") && lantern_mmio_read32(0x16108B00UL) == 2 && strstr(tl, "\nSROT 0010 ") && strstr(tl, "ISP=on ref=1") && strstr(tl, "DOWN=on refs=1,1 k5u1 a40:") && strstr(tl, "DOWN=open k5u1 a40:00011020 a44:000331f3 804:00000011 k9u1 80c:00000001 808:") && !strstr(tl, "DOWN=retry") && strstr(tl, "DOWN=closed k5u1 a40:00000000 804:00000000 k9u1 80c:00000000 800:00000001") && strstr(tl, "DOWN=reset before=1 released=0 k9u1 800:00000001") && !lantern_mmio_read32(0x1624280CUL) && lantern_mmio_read32(0x16242800UL) == 1 &&
+                  strstr(tl, "WAKE awake=1 pitch=40,80,80") && strstr(tl, "PATH=sro1+b2b1") &&
+                  strstr(tl,"B2B=on refs=1,1") && strstr(tl,"B2B=off refs=0,0") &&
+                  strstr(tl,"B2B_ROUTE=still ctl=00100010,00000300,00000001") &&
+                  strstr(tl,"LINK=1 b2b=") && strstr(tl,"B2B_RELEASE rc=0 state=16,0") &&
+                  strstr(tl, "ISP=off ref=0") && strstr(tl, "RELEASE rc=0 state=16,0") &&
+                  g_host_rcm_res_on == 2 && g_host_rcm_res_off == 2 &&
+                  g_host_rcm_power_on == 1 && g_host_rcm_power_off == 1 &&
+                  bsz == 344064 && strstr(tl, "W 01610c840 was=cafe0000 wrote=") && rcm_accesses > 0,
+                  "RCM test: two encodes, status words and a fixed-layout BIN");
+            free(tl);
+            CHECK(lantern_mmio_read32(0x16208004UL) == 1 && lantern_mmio_read32(0x16208008UL) == 0x10000 &&
+                  lantern_mmio_read32(0x1620800CUL) == 0 && lantern_mmio_read32(0x16208044UL) == 1 &&
+                  lantern_mmio_read32(0x117CD6494UL) == 0 && lantern_mmio_read32(0x117CD6498UL) == 0,
+                  "RCM test: restore B2B1 route, local clock, clock and PD8 references");
+            CHECK(lantern_mmio_read32(0x1610F804UL) == 2 && lantern_mmio_read32(0x1610FC04UL) == 123 &&
+                  lantern_mmio_read32(0x1610F8A8UL) == 0 && lantern_mmio_read32(0x1610FC00UL) == 0 &&
+                  lantern_mmio_read32(0x1610C98CUL) == 7 && lantern_mmio_read32(0x1610D180UL) == 64 &&
+                  lantern_mmio_read32(0x16020058UL) == 0x02E0222EU &&
+                  lantern_mmio_read32(0x1610C840UL) == 0xCAFE0000U &&
+                  lantern_mmio_read32(0x16108010UL) == 0 && lantern_mmio_read32(0x1610822CUL) == 0 &&
+                  lantern_mmio_read32(0x16108004UL) == 1 &&
+                  lantern_mmio_read32(0x17284400UL) == 0 && lantern_mmio_read32(0x17284504UL) == 3 &&
+                  lantern_mmio_read32(0x17284460UL) == 0 &&
+                  lantern_mmio_read32(0x1610C800UL) == 2 && lantern_mmio_read32(0x1610C000UL) == 2,
+                  "RCM test: routing, reader addresses, encoder and clocks restored; readers stopped");
+            g_host_rcm_no_wake = 1;
+            host_hal_set_mmio(0x16020058UL, 0x12E0222EU);
+            host_hal_set_mmio(0x16020030UL, 0x00800004U);
+            rr = kern_rcm_replay_test(em, sizeof(em));
+            snprintf(sensor_path, sizeof(sensor_path), "%s/DATA/RCMRPLY3.TXT", sd_dir);
+            tl = host_read_text(sensor_path);
+            CHECK(rr == 0 && tl && strstr(tl, "awake=0") && strstr(tl, "REFUSED busy=10") &&
+                  !strstr(tl, "RUN=") && !strstr(tl, "PATH=") && strstr(tl, "ISP=off ref=0") &&
+                  g_host_rcm_res_on == 4 && g_host_rcm_res_off == 4 &&
+                  g_host_rcm_power_on == 2 && g_host_rcm_power_off == 2 &&
+                  lantern_mmio_read32(0x16020030UL) == 0x00800004U &&
+                  lantern_mmio_read32(0x16020058UL) == 0x12E0222EU &&
+                  lantern_mmio_read32(0x16108004UL) == 1 && lantern_mmio_read32(0x1610D180UL) == 64,
+                  "RCM test: failed wake releases power and preserves live view");
+            free(tl);
+            g_host_rcm_no_wake = 0;
+            host_hal_set_mmio(0x117CD6488UL, 1);
+            CHECK(kern_rcm_replay_test(em, sizeof(em)) == 0 && strstr(em,"refused (7)") &&
+                  g_host_rcm_res_on == 4 && g_host_rcm_power_on == 2,
+                  "RCM test: refuse an existing SRO1 power reference");
+            host_hal_set_mmio(0x117CD6488UL, 0);
+            g_host_rcm_fail_acquire = 1;
+            CHECK(kern_rcm_replay_test(em, sizeof(em)) == 0 && strstr(em,"refused (8)") &&
+                  g_host_rcm_res_off == 4 && g_host_rcm_power_on == 2,
+                  "RCM test: failed reservation does not touch power");
+            g_host_rcm_fail_acquire = 0;
+            host_hal_set_mmio(0x172844D4UL, 0);
+            CHECK(kern_rcm_replay_test(em, sizeof(em)) == 0 && strstr(em,"12 no data / 14 skipped") &&
+                  g_host_rcm_res_off == 6 && g_host_rcm_power_off == 3,
+                  "RCM test: zero-bit interrupt suppresses second run and releases power");
+            snprintf(sensor_path, sizeof(sensor_path), "%s/DATA/RCMRPLY6.BIN", sd_dir);
+            bf = fopen(sensor_path, "rb");
+            snprintf(sensor_path, sizeof(sensor_path), "%s/DATA/RCMRPLY6.TXT", sd_dir);
+            tl = host_read_text(sensor_path);
+            CHECK(tl && strstr(tl, "RUN=1 bounded12") && !strstr(tl,"RUN=0 ") &&
+                  strstr(tl, "dst_offset=208896") && strstr(tl, "outside_words=0"),
+                  "RCM test: no output leaves the video attempt in its original slot");
+            free(tl);
+            bool filled = bf && fseek(bf, 73728, SEEK_SET) == 0;
+            for (unsigned j = 0; filled && j < 135168; ++j) filled = fgetc(bf) == 0xA5;
+            if (bf) fclose(bf);
+            CHECK(filled, "RCM test: skipped output and guard contain only the fill pattern");
+            host_hal_set_mmio(0x1610F804UL, 3);
+            CHECK(kern_rcm_replay_test(em,sizeof(em)) == 0 && strstr(em,"refused (13)") &&
+                  lantern_mmio_read32(0x1610F804UL) == 3 && lantern_mmio_read32(0x1610FC04UL) == 123,
+                  "RCM test: leave running trigger untouched");
+            host_hal_set_mmio(0x1610F804UL, 2);
+            host_hal_set_mmio(0x1610FABCUL, 1);
+            CHECK(kern_rcm_replay_test(em,sizeof(em)) == 0 && strstr(em,"refused (14)") &&
+                  lantern_mmio_read32(0x1610FABCUL) == 1 && g_host_rcm_power_off == 5,
+                  "RCM test: refuse a nonempty trigger bank");
+            host_hal_set_mmio(0x1610FABCUL, 0);
+            g_host_rcm_fail_acquire = 2;
+            CHECK(kern_rcm_replay_test(em,sizeof(em)) == 0 && strstr(em,"refused (17)") &&
+                  g_host_rcm_res_off == g_host_rcm_res_on && g_host_rcm_power_on == 5,
+                  "RCM test: failed B2B1 reservation releases SRO1 without power");
+            g_host_rcm_fail_acquire = 0;
+            host_hal_set_mmio(0x1620AA00UL, 3);
+            CHECK(kern_rcm_replay_test(em,sizeof(em)) == 0 && strstr(em,"refused (18)") &&
+                  lantern_mmio_read32(0x1620AA00UL) == 3 && lantern_mmio_read32(0x16208008UL) == 0x10000 &&
+                  g_host_rcm_res_off == g_host_rcm_res_on && g_host_rcm_power_off == 6,
+                  "RCM test: preserve active B2B1 writer and drop both reservations");
+            host_hal_set_mmio(0x1620AA00UL, 0);
+            /* Constant zero input and zero deltas give two bits per sample.
+             * Exercise the real setup, verifier, re-arm and release on a full pair. */
+            {
+                uint16_t *src = aligned_alloc(4096, RCM_SLOT);
+                uint8_t *dst = aligned_alloc(4096, RCM_SLOT);
+                uint32_t bits = 0;
+                CHECK(kern_rcm_scope_open(1000) == -22 && kern_rcm_scope_open(0) == -22 &&
+                      kern_rcm_scope_open(3349) == -22 &&
+                      g_host_rcm_res_on == g_host_rcm_res_off,
+                      "6K RCM: refuse unsupported replay heights before taking resources");
+                int opened = kern_rcm_scope_open(RCM_HEIGHT);
+                CHECK(src && dst && !opened && lantern_mmio_read32(0x16108108UL) == 1252 &&
+                      lantern_mmio_read32(0x1610810CUL) == 3072 && lantern_mmio_read32(0x1610FC04UL) == 1252,
+                      "6K RCM: full plane timing and row pairs");
+                if (!opened && src && dst) {
+                    memset(src, 0, RCM_SLOT);
+                    memset(dst, 0, RCM_SLOT);
+                    unsigned before_kicks = rcm_count;
+                    CHECK(kern_rcm_scope_stripe(src, 8, 2992, dst, RCM_SLOT-1, &bits, true) &&
+                          kern_rcm_scope_stripe(src, 100, 2992, dst, RCM_SLOT, &bits, true) &&
+                          rcm_count == before_kicks, "6K RCM: refuse short DMA capacity and invalid crop before kick");
+                    for (unsigned side = 0; side < 2; ++side) {
+                        unsigned width = side ? 2960 : 2992;
+                        host_hal_set_mmio(0x172844D4UL, 2U*width*RCM_HEIGHT);
+                        CHECK(!kern_rcm_scope_stripe(src, side ? 12 : 8, width, dst, RCM_SLOT, &bits, true) &&
+                              bits == 2U*width*RCM_HEIGHT && lantern_mmio_read32(0x1610C880UL) == 12288 &&
+                              lantern_mmio_read32(0x1610C988UL) == 6144 &&
+                              lantern_mmio_read32(0x172844ACUL) == width &&
+                              lantern_mmio_read32(0x17284418UL) == 4, "6K RCM: verify full stripe and re-arm");
+                    }
+                    dst[bits/8-1] = 128;
+                    CHECK(kern_rcm_scope_stripe(src, 12, 2960, dst, RCM_SLOT, &bits, true) != 0,
+                          "6K RCM: reject corruption in the last byte of the right stripe");
+                }
+                CHECK(!kern_rcm_scope_close() && !kern_rcm_scope_close() &&
+                      lantern_mmio_read32(0x1610FC04UL) == 123 && lantern_mmio_read32(0x1610C840UL) == 0xCAFE0000U &&
+                      g_host_rcm_res_on == g_host_rcm_res_off && g_host_rcm_power_on == g_host_rcm_power_off,
+                      "6K RCM: restore shared resources after a failed comparison");
+                free(src);
+                free(dst);
+                host_hal_set_mmio(0x172844D4UL, 123456);
+            }
+            /* Open gate: 3968 active rows, 3976 reader rows, a larger worst-case slot. */
+            {
+                const size_t og_slot = RCM_SLOT_FOR(RCM_OG_HEIGHT);
+                uint16_t *src = aligned_alloc(4096, og_slot);
+                uint8_t *dst = aligned_alloc(4096, og_slot);
+                uint32_t bits = 0;
+                int opened = kern_rcm_scope_open(RCM_OG_HEIGHT);
+                CHECK(src && dst && !opened && lantern_mmio_read32(0x16108108UL) == 1988 &&
+                      lantern_mmio_read32(0x1610810CUL) == 3072 && lantern_mmio_read32(0x1610FC04UL) == 1988,
+                      "6K RCM open gate: reader rows and row pairs");
+                if (!opened && src && dst) {
+                    memset(src, 0, og_slot);
+                    memset(dst, 0, og_slot);
+                    unsigned before_kicks = rcm_count;
+                    CHECK(kern_rcm_scope_stripe(src, 8, 2992, dst, RCM_SLOT, &bits, true) &&
+                          kern_rcm_scope_stripe(src, 8, 2992, dst, og_slot-1, &bits, true) &&
+                          rcm_count == before_kicks, "6K RCM open gate: refuse a 2.39:1-sized slot before kick");
+                    for (unsigned side = 0; side < 2; ++side) {
+                        unsigned width = side ? 2960 : 2992;
+                        host_hal_set_mmio(0x172844D4UL, 2U*width*RCM_OG_HEIGHT);
+                        CHECK(!kern_rcm_scope_stripe(src, side ? 12 : 8, width, dst, og_slot, &bits, true) &&
+                              bits == 2U*width*RCM_OG_HEIGHT && lantern_mmio_read32(0x172844B4UL) == RCM_OG_HEIGHT &&
+                              lantern_mmio_read32(0x172844ACUL) == width,
+                              "6K RCM open gate: encode and verify 3968 rows per stripe");
+                    }
+                    unsigned idle_runs = 0;
+                    kern_rcm_scope_idle(host_scope_idle, &idle_runs);
+                    host_hal_set_mmio(0x172844D4UL, 2U*2992U*RCM_OG_HEIGHT);
+                    CHECK(!kern_rcm_scope_stripe(src, 8, 2992, dst, og_slot, &bits, false) && idle_runs == 1 &&
+                          !kern_rcm_scope_stripe(src, 8, 2992, dst, og_slot, &bits, false) && idle_runs == 1,
+                          "6K RCM: the deferred HUD runs once, during the next stripe's encode");
+                    host_hal_set_mmio(0x172844D4UL, 2U*2992U*RCM_OG_HEIGHT - 2U);
+                    CHECK(kern_rcm_scope_stripe(src, 8, 2992, dst, og_slot, &bits, true) != 0,
+                          "6K RCM open gate: reject a stripe two bits short");
+                }
+                CHECK(!kern_rcm_scope_close() && g_host_rcm_res_on == g_host_rcm_res_off &&
+                      g_host_rcm_power_on == g_host_rcm_power_off,
+                      "6K RCM open gate: release shared resources");
+                /* The next session falls back to the 2.39:1 geometry. */
+                CHECK(!kern_rcm_scope_open(RCM_HEIGHT) && lantern_mmio_read32(0x1610FC04UL) == 1252 &&
+                      !kern_rcm_scope_close(), "6K RCM: 2.39:1 geometry after an open-gate session");
+                /* Preflight PRCH1 cold-start fault on attempt 1 recovers on attempt 2. */
+                if (src && dst && !kern_rcm_scope_open(RCM_HEIGHT)) {
+                    rcm_reader_fault_once = true;
+                    host_hal_set_mmio(0x172844D4UL, 2U*2992U*RCM_HEIGHT);
+                    CHECK(!kern_rcm_scope_stripe(src, 8, 2992, dst, RCM_SLOT, &bits, true) &&
+                          !rcm_reader_fault_once && bits == 2U*2992U*RCM_HEIGHT,
+                          "6K RCM: preflight retries and recovers from cold-start PRCH1 fault");
+                    rcm_reader_fault_once = false;
+                    host_hal_set_mmio(0x1610C918UL, 0);
+                    CHECK(!kern_rcm_scope_close(), "6K RCM: close after preflight retry recovery");
+                }
+                free(src);
+                free(dst);
+                host_hal_set_mmio(0x172844D4UL, 123456);
+            }
+            /* Open gate arena pre-wrap across 30 frames with 0 retries, all 7 scope crops, and 4K 48p live B2B0. */
+            {
+                extern bool kern_raw_host_scope_wrap_check(void);
+                extern int kern_raw_host_scope_prepare(uint8_t *arena, size_t arena_bytes,
+                                                       unsigned out_w, unsigned h,
+                                                       uint8_t *left, uint8_t *right,
+                                                       unsigned seam, unsigned crop,
+                                                       unsigned *split_out, unsigned *x0_out, unsigned *x1_out);
+                extern bool kern_raw_host_live_rcm_geom(uint8_t crop, uint32_t *w, uint32_t *h);
+                CHECK(kern_raw_host_scope_wrap_check(),
+                      "6K RCM open gate: pre-wrap prevents retries across multiple 94 MiB arena wraps");
+                static const struct { unsigned w, h; const char *name; } k_crops[7] = {
+                    {5952, 3968, "FULL"}, {5952, 3348, "16:9"}, {5952, 2496, "2.39:1"},
+                    {5120, 2144, "5K 2.39:1"}, {4096, 2160, "4K DCI"},
+                    {4096, 1712, "4K 2.39:1"}, {1920, 1080, "1080p"},
+                };
+                uint8_t *arena = aligned_alloc(4096, LANTERN_RCM_TOP_SIZE);
+                uint8_t *bank = aligned_alloc(4096, (size_t)3072U * 3976U * 2U);
+                bool all_ok = (arena != NULL && bank != NULL);
+                if (all_ok) {
+                    memset(bank, 0, (size_t)3072U * 3976U * 2U);
+                    rcm_scope_auto_bits = true;
+                    for (unsigned ci = 0; ci < 7U; ++ci) {
+                        unsigned ow = k_crops[ci].w, oh = k_crops[ci].h;
+                        unsigned seam = 2988U;
+                        unsigned seam_crop = 8U + (((5952U - ow) / 2U) & ~3U);
+                        unsigned split = 0, x0 = 0, x1 = 0;
+                        unsigned expected_split = ((seam - seam_crop) + 15U) & ~15U;
+                        int prc = kern_raw_host_scope_prepare(arena, LANTERN_RCM_TOP_SIZE, ow, oh,
+                                                              bank, bank, seam, seam_crop,
+                                                              &split, &x0, &x1);
+                        if (prc == 0) {
+                            all_ok &= (split == expected_split && x0 == seam_crop &&
+                                       x1 == expected_split - (seam - seam_crop));
+                        } else {
+                            all_ok = false;
+                        }
+                        (void)kern_rcm_scope_close();
+                    }
+                    rcm_scope_auto_bits = false;
+                }
+                CHECK(all_ok, "6K RCM: scope_prepare handles all 7 crops cleanly");
+                free(arena);
+                free(bank);
+                /* 4K 48p live B2B0 (4004x2260) must not clamp to 3024x2016. */
+                host_hal_set_mmio(0x16201410UL, 0);
+                host_hal_set_mmio(0x16201414UL, 0);
+                host_hal_set_mmio(0x16201418UL, 2260U);
+                host_hal_set_mmio(0x1620141CUL, 4004U);
+                uint32_t lw = 0, lh = 0, cw = 0, ch = 0;
+                CHECK(kern_raw_host_live_rcm_geom(S5RV_CROP_FULL, &lw, &lh) && lw == 4000U && lh == 2256U &&
+                      kern_raw_host_live_rcm_geom(S5RV_CROP_239, &cw, &ch) && cw == 4000U && ch == 1672U,
+                      "4K 48p live RCM: B2B0 4004x2260 keeps native 4000x2256 and 4000x1672 crop");
+                host_hal_set_mmio(0x16201418UL, 0);
+                host_hal_set_mmio(0x1620141CUL, 0);
+                host_hal_set_mmio(0x172844D4UL, 123456);
+            }
+            rcm_count = 0;
+            rcm_bad_pitch = true;
+            CHECK(kern_rcm_replay_test(em,sizeof(em)) == 0 && strstr(em,"refused (22)") && !rcm_count &&
+                  lantern_mmio_read32(0x1610C840UL) == 0xCAFE0000U && !lantern_mmio_read32(0x17284400UL) &&
+                  g_host_rcm_res_on == g_host_rcm_res_off && g_host_rcm_power_on == g_host_rcm_power_off,
+                  "RCM test: reject second reader pitch mismatch before triggering either reader");
+            rcm_bad_pitch = false;
+            rcm_reader_fault = true;
+            host_hal_set_mmio(0x172844D4UL, 123456);
+            CHECK(kern_rcm_replay_test(em,sizeof(em)) == 0 && strstr(em,"12 reader 1 fault, bus 0/3") &&
+                  rcm_count == 5 && lantern_mmio_read32(0x1610C800UL) == 2 &&
+                  lantern_mmio_read32(0x1610C900UL) == 2 && lantern_mmio_read32(0x1610F804UL) == 2 &&
+                  g_host_rcm_res_on == g_host_rcm_res_off && g_host_rcm_power_on == g_host_rcm_power_off,
+                  "RCM test: run 16 reader fault overrides apparent completion and stops both readers");
+            snprintf(sensor_path, sizeof(sensor_path), "%s/DATA/RCMRPLY3.TXT", sd_dir);
+            tl = host_read_text(sensor_path);
+            CHECK(tl && strstr(tl,"error_mask=2") && strstr(tl,"polls=1 ") &&
+                  strstr(tl,"flags=0,100") && !strstr(tl,"RUN=0 "),
+                  "RCM test: report PRCH1 error on first poll without trying another DMA");
+            free(tl);
+            rcm_reader_fault = false;
+            host_hal_set_mmio(0x1610C918UL, 0);
+            rcm_count = 0;
+            rcm_bad_second = true;
+            rr = kern_rcm_replay_test(em, sizeof(em));
+            snprintf(sensor_path, sizeof(sensor_path), "%s/DATA/RCMRPLY4.TXT", sd_dir);
+            tl = host_read_text(sensor_path);
+            snprintf(sensor_path, sizeof(sensor_path), "%s/DATA/RCMRPLY4.BIN", sd_dir);
+            bf = fopen(sensor_path, "rb");
+            CHECK(!rr && rcm_count == 5 && tl && strstr(tl,"SKIPPED=0 setup=22") &&
+                  strstr(tl,"RUN=1 bounded12") && !strstr(tl,"RUN=0 ") && strstr(em,"14 skipped") &&
+                  bf && !fseek(bf, 208896, SEEK_SET) && fgetc(bf) == 0,
+                  "RCM test: failed follow-up setup preserves first pass and BIN");
+            if (bf) fclose(bf);
+            free(tl);
+            rcm_bad_second = false;
+            host_hal_set_mmio(0x172844D4UL, 0);
+            host_hal_set_mmio(0x172844E4UL, 0);
+            rcm_count = 0;
+            host_hal_set_mmio(0x172A3000UL, 0x01030001);
+            CHECK(!kern_rcm_replay_test(em,sizeof(em)) && strstr(em,"refused (24)") && !rcm_count &&
+                  lantern_mmio_read32(0x172A3000UL)==0x01030001 && !rcm_wnr_writes,
+                  "RCM test: refuse changed WNR control even with the bypass path selected");
+            host_hal_set_mmio(0x172A3000UL, 0x01030000);
+            host_hal_set_mmio(0x172A3030UL, 1);
+            CHECK(!kern_rcm_replay_test(em,sizeof(em)) && strstr(em,"refused (25)") && !rcm_count &&
+                  lantern_mmio_read32(0x172A3030UL)==1 && !rcm_wnr_writes,
+                  "RCM test: leave an alternate WNR route untouched");
+            host_hal_set_mmio(0x172A3030UL, 0x10);
+            for (unsigned readers = 1; readers <= 2; ++readers) {
+                rcm_stalled_readers = readers;
+                rcm_stops = rcm_count = 0;
+                rr = kern_rcm_replay_test(em, sizeof(em));
+                snprintf(sensor_path, sizeof(sensor_path), "%s/DATA/RCMRPLY%u.TXT", sd_dir, 6U+readers);
+                tl = host_read_text(sensor_path);
+                CHECK(!rr && tl && strstr(tl, readers == 2 ? "DRAIN=1 release_us=8000 trigger=2" :
+                                                             "DRAIN=1 release_us=0 trigger=0") &&
+                      !strstr(tl,"RUN=0 ") && strstr(em,"12 no data") &&
+                      rcm_stops == 1 && rcm_count == 5 && lantern_mmio_read32(0x172A3030UL)==0x10 &&
+                      lantern_mmio_read32(0x172A3404UL)==0x02f90000 && !lantern_mmio_read32(0x17284400UL),
+                      "RCM test: stop linkage early only after both reader flags, never double trigger");
+                free(tl);
+                host_hal_set_mmio(0x17284414UL,0);
+            }
+            rcm_stalled_readers = 0;
+            rcm_count = 0;
+            rcm_bad_window = true;
+            CHECK(!kern_rcm_replay_test(em,sizeof(em)) && strstr(em,"refused (26)") && !rcm_count &&
+                  !lantern_mmio_read32(0x17284400UL) && lantern_mmio_read32(0x172A3404UL)==0x02f90000 &&
+                  g_host_rcm_res_on == g_host_rcm_res_off && g_host_rcm_power_on == g_host_rcm_power_off,
+                  "RCM test: failed FLR readback disarms RCM before DMA and restores the windows");
+            rcm_bad_window = false;
+            host_hal_set_mmio(0x172A301CUL, 0x110);
+            CHECK(!kern_rcm_replay_test(em,sizeof(em)) && strstr(em,"refused (25)") && !rcm_count &&
+                  !rcm_wnr_writes, "RCM test: reject WNR memory state outside the captured bypass");
+            host_hal_set_mmio(0x172A301CUL,0x111);
+            host_hal_set_mmio(0x1620F804UL,2);
+            host_hal_set_mmio(0x1620B778UL,0xabcdef00);
+            host_hal_set_mmio(0x16208100UL,3);
+            host_hal_set_mmio(0x16208104UL,1);
+            host_hal_set_mmio(0x16208108UL,2);
+            host_hal_set_mmio(0x1620810CUL,2);
+            CHECK(!kern_rcm_encode_test(em,sizeof(em)) && strstr(em,"refused (33)") &&
+                  !rcm_b2b_kicks && lantern_mmio_read32(0x16208100UL)==3 &&
+                  lantern_mmio_read32(0x16208104UL)==1, "RCM test: preserve busy timing generator");
+            host_hal_set_mmio(0x16208100UL,2);
+            rcm_bad_pg = true;
+            CHECK(!kern_rcm_encode_test(em,sizeof(em)) && strstr(em,"refused (34)") &&
+                  !rcm_b2b_kicks && lantern_mmio_read32(0x16208108UL)==2 &&
+                  lantern_mmio_read32(0x16208104UL)==1 && !lantern_mmio_read32(0x16208110UL),
+                  "RCM test: reject failed timing readback and restore geometry without DMA");
+            rcm_bad_pg = false;
+            host_hal_set_mmio(0x172844E4UL,1);
+            CHECK(!kern_rcm_encode_test(em,sizeof(em)) && strstr(em,"refused (32)") &&
+                  !rcm_count && !rcm_b2b_kicks, "RCM test: stale completion cannot trigger direct DMA");
+            host_hal_set_mmio(0x172844E4UL,0);
+            rcm_bad_wnr = true;
+            CHECK(!kern_rcm_encode_test(em,sizeof(em)) && strstr(em,"refused (31)") &&
+                  !rcm_count && !rcm_b2b_kicks && !lantern_mmio_read32(0x17284400UL) &&
+                  lantern_mmio_read32(0x172A3030UL)==0x10 && lantern_mmio_read32(0x172A301CUL)==0x111 &&
+                  !lantern_mmio_read32(0x172A3028UL) && lantern_mmio_read32(0x1620B778UL)==0xabcdef00,
+                  "RCM test: failed WNR window readback restores the route before DMA");
+            rcm_bad_wnr = false;
+            CHECK(!kern_rcm_encode_test(em,sizeof(em)) && strstr(em,"B2B12 DIFF 123456 bits") &&
+                  !rcm_count && rcm_b2b_kicks == 1 && rcm_b2b_route_ok &&
+                  lantern_mmio_read32(0x16208100UL)==2 && lantern_mmio_read32(0x16208104UL)==1 &&
+                  lantern_mmio_read32(0x16208108UL)==2 && lantern_mmio_read32(0x1620810CUL)==2 &&
+                  lantern_mmio_read32(0x1620F804UL)==2 && lantern_mmio_read32(0x1620B778UL)==0xabcdef00 &&
+                  lantern_mmio_read32(0x172A3030UL)==0x10 && lantern_mmio_read32(0x172A3020UL)==0x111 &&
+                  !lantern_mmio_read32(0x172A3028UL) && !lantern_mmio_read32(0x172A302CUL) &&
+                  !lantern_mmio_read32(0x1620B640UL) && !lantern_mmio_read32(0x1620B77CUL),
+                  "RCM test: one direct kick, IRQ raw bit 0, reject synthetic data as non-exact, restore banks");
+            rcm_b2b_missing = true;
+            CHECK(!kern_rcm_encode_test(em,sizeof(em)) && strstr(em,"B2B12 failed") &&
+                  !rcm_count && rcm_b2b_kicks == 2 && lantern_mmio_read32(0x1620B700UL)==2 &&
+                  lantern_mmio_read32(0x1620F804UL)==2 && g_host_rcm_res_on==g_host_rcm_res_off &&
+                  g_host_rcm_power_on==g_host_rcm_power_off,
+                  "RCM test: a missing second reader completion vetoes a positive bit count");
+            rcm_b2b_missing = false;
+            host_hal_set_mmio(0x1620B778UL,0);
+            host_hal_set_mmio(0x1620F804UL,0);
+            host_hal_set_mmio(0x172844E8UL,0);
+            host_hal_set_mmio(0x172844D4UL,0);
+            host_hal_set_mmio(0x172A3000UL,0);
+            host_hal_set_mmio(0x172A301CUL,0);
+            host_hal_set_mmio(0x172A3020UL,0);
+            host_hal_set_mmio(0x172A3030UL,0);
+            host_hal_set_mmio(0x172A3040UL,0);
+            for (unsigned off = 4; off <= 16; off += 4) host_hal_set_mmio(0x172A3400UL+off,0);
+            host_hal_set_mmio(0x1620B600UL, 0);
+            host_hal_set_mmio(0x1620B700UL, 0);
+            host_hal_set_mmio(0x16208004UL, 0);
+            host_hal_set_mmio(0x16208008UL, 0);
+            host_hal_set_mmio(0x16208044UL, 0);
+            host_hal_set_mmio(0x1610F804UL, 0);
+            host_hal_set_mmio(0x1610FC04UL, 0);
+            for (unsigned i=0; i<120; ++i) host_hal_set_mmio(0x11EB0EAA8UL + 4*i, 0);
+            host_hal_set_mmio(0x1610C98CUL, 0);
+            host_hal_set_mmio(0x1610D180UL, 0);
+            for (size_t j=0; j<sizeof(enc_anchor)/sizeof(enc_anchor[0]); ++j)
+                host_hal_set_mmio(enc_anchor[j].a, 0);
+            host_hal_set_mmio(0x16020058UL, 0);
+            host_hal_set_mmio(0x16108004UL, 0);
+            host_hal_set_mmio(0x172844E4UL, 0);
+            host_hal_set_mmio(0x1610C800UL, 0);
+            host_hal_set_mmio(0x1610C900UL, 0);
+            host_hal_set_mmio(0x1610C000UL, 0);
+            host_hal_set_mmio(0x1610C100UL, 0);
+        }
+        tap_btn(LBTN_LEFT);
+        tap_btn(LBTN_LEFT);
         tap_btn(LBTN_RIGHT);
         tap_btn(LBTN_DOWN);
         tap_btn(LBTN_DISP);
@@ -3422,11 +4409,22 @@ int main(int argc, char **argv)
             CHECK(kern_textmap_set(false) == 0U, "Text map: boot gives back tags a warm resume kept");
         }
 
-        /* Issue 13: ring guard while hidden. Markers go in, are checked, and come back out. */
+        /* Issue 13 & Issue 22: ring guard is strictly opt-in (only when Memory Survey is active).
+         * Default hide must leave the 180 MiB shared ring completely untouched. */
         {
             static char rlog[262144];
+            char rw_sv_msg[96];
             kern_ringwatch_host_wad(false);
             for (unsigned i = 0; i < 722U; ++i) kern_ringwatch_host_poke(i, 0x1000U + i);
+            kern_ringwatch_arm();
+            bool default_clean = (kern_ringwatch_host_words() == 0U);
+            for (unsigned i = 0; i < 722U; ++i)
+                default_clean &= (kern_ringwatch_host_peek(i) == 0x1000U + i);
+            kern_ringwatch_disarm();
+            CHECK(default_clean, "Ring guard: default hide writes 0 markers and leaves ring untouched");
+
+            bool rw_sv_on = kern_memsurvey_toggle(rw_sv_msg, sizeof(rw_sv_msg)) == 0 && kern_memsurvey_active();
+            for (unsigned i = 0; i < 1400U; ++i) kern_ringwatch_host_poke(i, 0x1000U + i);
             kern_ringwatch_arm();
             unsigned words = kern_ringwatch_host_words();
             host_hal_advance_ms(30);
@@ -3454,8 +4452,8 @@ int main(int argc, char **argv)
             snprintf(lpath, sizeof(lpath), "\\DATA\\LBLOG%c.TXT", ok ? seq_txt[0] : '0');
             ok = ok && kern_broker_file_read(lpath, rlog, sizeof(rlog) - 1, &lgot) == 0;
             rlog[lgot] = '\0';
-            CHECK(ok && words >= 400U && words <= 722U && words_wad == words - 112U,
-                  "Ring guard: up to 722 markers, none in a cached WAD");
+            CHECK(rw_sv_on && ok && words >= 400U && words <= 1400U && words_wad == words - 112U,
+                  "Ring guard: survey-active plants markers, none in a cached WAD");
             CHECK(ok && strstr(rlog, "RING: camera wrote guarded memory") && strstr(rlog, "(=0xffffffff)") &&
                   strstr(rlog, "RING: last session ended while hidden") &&
                   strstr(rlog, "RING: after restart: 2 of ") && strstr(rlog, "all-FF 1, zero 1") &&
@@ -3463,7 +4461,7 @@ int main(int argc, char **argv)
                   strstr(rlog, "RING: changed (2 runs): 1c28a8000-1c28a8000,1c2928000-1c2928000"),
                   "Ring guard: an overwrite while hidden is logged and reported after a restart");
             kern_ringwatch_host_wad(false);
-            for (unsigned i = 0; i < 722U; ++i) kern_ringwatch_host_poke(i, 0x2000U + i);
+            for (unsigned i = 0; i < 1400U; ++i) kern_ringwatch_host_poke(i, 0x2000U + i);
             kern_ringwatch_arm();
             kern_ringwatch_disarm();
             CHECK(kern_ringwatch_host_words() == words, "Ring guard: same layout on every arm");
@@ -3472,6 +4470,8 @@ int main(int argc, char **argv)
                 for (unsigned i = 0; i < words; ++i) same &= kern_ringwatch_host_peek(i) == 0x2000U + i;
                 CHECK(same, "Ring guard: the original words come back on return");
             }
+            bool rw_sv_off = kern_memsurvey_toggle(rw_sv_msg, sizeof(rw_sv_msg)) == 0 && !kern_memsurvey_active();
+            CHECK(rw_sv_off, "Ring guard: memory survey stopped cleanly");
         }
 
         /* Memory survey: finds blank DRAM that never changes; a fault caps the next survey. */
@@ -3511,7 +4511,8 @@ int main(int argc, char **argv)
                   "Memory survey: a survey that ended in a fault stops before that block next time");
         }
 
-        /* Top-memory test: markers in the top region, around the resident block, only while the survey runs. */
+        /* Top-memory test: no markers while survey is off; ring + 343 top markers around
+         * the resident block while the survey runs, originals restored on return. */
         {
             static char tlog[262144];
             char msg[96];
@@ -3523,15 +4524,16 @@ int main(int argc, char **argv)
             (void)kern_memsurvey_toggle(msg, sizeof(msg));
             kern_ringwatch_arm();
             unsigned with_top = kern_ringwatch_host_words();
+            unsigned ring_words = with_top - 343U;
             host_hal_advance_ms(30);
             kern_ringwatch_tick();                          /* intact */
-            kern_ringwatch_host_poke(plain + 10U, 0x11111111U);
+            kern_ringwatch_host_poke(ring_words + 10U, 0x11111111U);
             host_hal_advance_ms(30);
             kern_ringwatch_tick();
             kern_ringwatch_disarm();
             (void)kern_memsurvey_toggle(msg, sizeof(msg));
-            bool top_restored = kern_ringwatch_host_peek(plain + 11U) == 0x3000U + plain + 11U &&
-                                kern_ringwatch_host_peek(plain + 10U) == 0x11111111U;
+            bool top_restored = kern_ringwatch_host_peek(ring_words + 11U) == 0x3000U + ring_words + 11U &&
+                                kern_ringwatch_host_peek(ring_words + 10U) == 0x11111111U;
             kern_log_flush_sd(true);
             char seq_txt[8] = { 0 }, lpath[32];
             size_t sgot = 0, lgot = 0;
@@ -3539,8 +4541,9 @@ int main(int argc, char **argv)
             snprintf(lpath, sizeof(lpath), "\\DATA\\LBLOG%c.TXT", ok ? seq_txt[0] : '0');
             ok = ok && kern_broker_file_read(lpath, tlog, sizeof(tlog) - 1, &lgot) == 0;
             tlog[lgot] = '\0';
-            CHECK(ok && with_top == plain + 343U && top_restored,
-                  "Top memory: 343 markers around the resident block only while the survey runs, originals come back");
+            CHECK(ok && plain == 0U && ring_words >= 400U && ring_words <= 722U &&
+                  with_top == ring_words + 343U && top_restored,
+                  "Top memory: 0 markers without survey, ring+343 markers while the survey runs, originals come back");
             CHECK(ok && strstr(tlog, "RING: camera wrote top memory 0x1e9302000 (=0x11111111)") &&
                   strstr(tlog, "guard words intact\nRING: top 0 s hidden, 0 REC presses: 1 of 343 guard words changed, "
                                "0x1e9302000..0x1e9302000") &&
@@ -4039,6 +5042,146 @@ int main(int argc, char **argv)
         CHECK(!kern_disp_plane_requested(), "Stable display: setting off");
     }
 
+    /* Issue 19: Show experimental filters experimental codecs in Direct RAW (while UI loop runs). */
+    {
+        lantern_settings_t orig = *kern_get_settings();
+        lantern_settings_t s = orig;
+        s.show_experimental = 0U;
+        s.raw_codec = S5RV_CODEC_S5R2_LL12;
+        kern_apply_settings(&s);
+        bool hit_exp_when_off = false;
+        if (kern_launch_module(5) == 0 && kern_module_status(5) == MOD_RUNNING) {
+            /* Open settings view (SET); earlier test (line 3929) left g_sel at ROW_HOME (12).
+             * Step DOWN 4 times: 12 -> 0 -> 1 -> 2 -> 3 (ROW_CODEC). */
+            tap_btn(LBTN_SET);
+            for (int r = 0; r < 4; ++r) tap_btn(LBTN_DOWN);
+            for (int step = 0; step < 12; ++step) {
+                tap_btn(LBTN_RIGHT);
+                const char *sum = kern_module_summary(5);
+                if (sum && (strstr(sum, "LOG10") || strstr(sum, "LOG8") || strstr(sum, "V30 AUTO")))
+                    hit_exp_when_off = true;
+            }
+            /* Save current codec by going Home */
+            tap_btn(LBTN_Q);
+        }
+        bool off_clean = !hit_exp_when_off &&
+                         kern_get_settings()->raw_codec != S5RV_CODEC_S5R2_LL12 &&
+                         kern_get_settings()->raw_codec != S5RV_CODEC_LOG10_RAW &&
+                         kern_get_settings()->raw_codec != S5RV_CODEC_LOG8_RAW &&
+                         kern_get_settings()->raw_codec != (0x80U | S5RV_CODEC_S5R2_V30);
+        CHECK(off_clean, "Issue 19: Show experimental=0 hides experimental codecs in Direct RAW");
+
+        s = orig;
+        s.show_experimental = 1U;
+        s.raw_codec = (0x80U | S5RV_CODEC_S5R2_LL12);
+        kern_apply_settings(&s);
+        bool reached_log10 = false;
+        if (kern_launch_module(5) == 0 && kern_module_status(5) == MOD_RUNNING) {
+            /* Open settings view (SET); g_sel is still at ROW_CODEC.
+             * From index 0 (LL12 Auto), two LEFT steps land on LOG10_RAW (index 10). */
+            tap_btn(LBTN_SET);
+            tap_btn(LBTN_LEFT);
+            tap_btn(LBTN_LEFT);
+            tap_btn(LBTN_Q);
+            reached_log10 = (kern_get_settings()->raw_codec == S5RV_CODEC_LOG10_RAW);
+        }
+        CHECK(reached_log10, "Issue 19: Show experimental=1 unlocks Fast Log codecs in Direct RAW");
+        kern_apply_settings(&orig);
+        (void)kern_settings_save_sd();
+    }
+
+    /* Hardware RCM12 / RCM14 end-to-end stream tests */
+    {
+        lantern_settings_t orig = *kern_get_settings(), s = orig;
+        s.raw_codec = S5RV_CODEC_RCM12;
+        kern_apply_settings(&s);
+        CHECK(kern_get_settings()->raw_codec == S5RV_CODEC_RCM12,
+              "HW RCM12: persists through kern_apply_settings");
+        s.raw_codec = S5RV_CODEC_RCM14;
+        kern_apply_settings(&s);
+        CHECK(kern_get_settings()->raw_codec == S5RV_CODEC_RCM14,
+              "HW RCM14: persists through kern_apply_settings");
+        kern_apply_settings(&orig);
+
+        CHECK(kern_sensor_config_error(S5RV_TAP_SEN_1X1, S5RV_REC_STREAM, S5RV_CODEC_RCM12,
+                                       S5RV_CROP_16_9, true) == NULL &&
+              kern_sensor_config_error(S5RV_TAP_SEN_1X1, S5RV_REC_BURST, S5RV_CODEC_RCM12,
+                                       S5RV_CROP_FULL, true) != NULL &&
+              kern_sensor_config_error(S5RV_TAP_SRO0_BIN, S5RV_REC_BURST, S5RV_CODEC_RCM14,
+                                       S5RV_CROP_FULL, false) != NULL &&
+              kern_sensor_config_error(S5RV_TAP_SRO0_BIN, S5RV_REC_STREAM, S5RV_CODEC_RCM12,
+                                       S5RV_CROP_FULL, false) == NULL &&
+              kern_sensor_config_error(S5RV_TAP_SRO0_BIN, S5RV_REC_STREAM, S5RV_CODEC_RCM14,
+                                       S5RV_CROP_FULL, true) == NULL,
+              "HW RCM: guard live and unsupported burst routes");
+        CHECK(!kern_sensor_config_error(S5RV_TAP_SEN_1X1, S5RV_REC_STREAM, S5RV_CODEC_RCM12,
+                                        S5RV_CROP_239, true) &&
+              !kern_sensor_config_error(S5RV_TAP_SEN_1X1, S5RV_REC_STREAM, S5RV_CODEC_RCM12,
+                                        S5RV_CROP_FULL, true) &&
+              !kern_sensor_config_error(S5RV_TAP_SEN_1X1, S5RV_REC_STREAM, S5RV_CODEC_RCM12,
+                                        S5RV_CROP_16_9, true) &&
+              !kern_sensor_config_error(S5RV_TAP_SEN_1X1, S5RV_REC_STREAM, S5RV_CODEC_RCM12,
+                                        S5RV_CROP_5K_239, true) &&
+              !kern_sensor_config_error(S5RV_TAP_SEN_1X1, S5RV_REC_STREAM, S5RV_CODEC_RCM12,
+                                        S5RV_CROP_4K_DCI, true) &&
+              !kern_sensor_config_error(S5RV_TAP_SEN_1X1, S5RV_REC_STREAM, S5RV_CODEC_RCM12,
+                                        S5RV_CROP_4K_239, true) &&
+              !kern_sensor_config_error(S5RV_TAP_SEN_1X1, S5RV_REC_STREAM, S5RV_CODEC_RCM12,
+                                        S5RV_CROP_1080P, true) &&
+              kern_sensor_config_error(S5RV_TAP_SEN_1X1, S5RV_REC_STREAM, S5RV_CODEC_RCM12,
+                                       S5RV_CROP_FULL, false) &&
+              kern_sensor_config_error(S5RV_TAP_SEN_1X1, S5RV_REC_STREAM, S5RV_CODEC_RCM12,
+                                       S5RV_CROP_239, false) &&
+              kern_sensor_config_error(S5RV_TAP_SEN_1X1, S5RV_REC_STREAM, S5RV_CODEC_RCM14,
+                                       S5RV_CROP_239, true),
+              "HW RCM: 6K replay allows all 7 crops on SSD and rejects SD/14-bit");
+
+        for (int m = 0; m < 2; ++m) {
+            const bool is14 = (m == 1);
+            lantern_raw_rec_cfg_t rcfg;
+            memset(&rcfg, 0, sizeof(rcfg));
+            rcfg.codec_id = is14 ? S5RV_CODEC_RCM14 : S5RV_CODEC_RCM12;
+            rcfg.crop_id = S5RV_CROP_FULL;
+            rcfg.rec_mode = S5RV_REC_STREAM;
+            rcfg.tap_source = S5RV_TAP_SRO0_BIN;
+            rcfg.max_frames = 2U;
+            rcfg.enable_payload_crc = 1U;
+            rcfg.enable_audio = 0U;
+            lantern_raw_rec_result_t rres;
+            memset(&rres, 0, sizeof(rres));
+            int rc = kern_raw_record(&rcfg, &rres, NULL, NULL);
+            CHECK(rc == 0 && rres.frames_recorded == 2U &&
+                  rres.sensor_hz_x100 >= 2300U && rres.sensor_hz_x100 <= 6300U,
+                  is14 ? "HW RCM14: records 2 frames with valid sensor_hz" : "HW RCM12: records 2 frames with valid sensor_hz");
+            if (rc == 0) {
+                uint8_t *buf = (uint8_t *)malloc(256U * 1024U);
+                size_t got = 0U;
+                if (buf && host_hal_file_read(rres.clip_path, buf, 256U * 1024U, &got) == 0 && got >= 64U + 32U + 8U + 32U) {
+                    s5rv_file_hdr_t fh;
+                    memcpy(&fh, buf, sizeof(fh));
+                    CHECK(fh.magic == S5RV_FILE_MAGIC && fh.codec_id == rcfg.codec_id &&
+                          fh.bits_in == (is14 ? 14U : 12U) && fh.black_level == 0U &&
+                          fh.header_crc32 == s5rv_crc32(&fh, offsetof(s5rv_file_hdr_t, header_crc32)),
+                          is14 ? "HW RCM14: valid S5RV file header" : "HW RCM12: valid S5RV file header");
+                    s5rv_frame_hdr_t fr;
+                    memcpy(&fr, buf + sizeof(fh), sizeof(fr));
+                    s5rv_rcm_hdr_t rh;
+                    memcpy(&rh, buf + sizeof(fh) + sizeof(fr), sizeof(rh));
+                    CHECK(fr.magic == S5RV_FRAME_MAGIC &&
+                          fr.header_crc32 == s5rv_crc32(&fr, offsetof(s5rv_frame_hdr_t, header_crc32)) &&
+                          rh.profile == (is14 ? 1U : 0U) &&
+                          rh.in_sft == (is14 ? 2U : 4U) &&
+                          rh.huff_clip == (is14 ? 0x3FFFU : 0x0FFFU) &&
+                          fr.payload_bytes == sizeof(rh) + (rh.bits + 7U) / 8U,
+                          is14 ? "HW RCM14: valid frame & RCM prefix" : "HW RCM12: valid frame & RCM prefix");
+                } else {
+                    CHECK(false, is14 ? "HW RCM14: readable clip" : "HW RCM12: readable clip");
+                }
+                free(buf);
+            }
+        }
+    }
+
     /* Docs only (LB_FB_DUMP_DIR set): a tour of the screens for the README, no checks. A few
      * noise reduction patches and a recording mode are on, so the lists show more than stock. */
     if (getenv("LB_FB_DUMP_DIR")) {
@@ -4469,9 +5612,9 @@ int main(int argc, char **argv)
                     host_hal_set_mmio(entry+8, (uint32_t)(d == 1 ? sensor : binned));
                     host_hal_set_mmio(entry+12, 1);
                 }
-                CHECK(kern_raw_sen_dual(msg, sizeof(msg)) == -22 && strstr(msg, "Trace Live Sensor") &&
+                CHECK(kern_raw_sen_dual(msg, sizeof(msg)) == -22 && strstr(msg, "SENDUAL.TXT") &&
                       full[0] == 0x5c && lantern_mmio_read32(S5II_IMPRO_P2M0_BASE) == 2,
-                      "Sensor: 6K MOV selection and binned standby suggest a trace, never a forced tap");
+                      "Sensor: an invalid drive request does not implicate the AF setting");
                 body = host_read_text(fpath);
                 CHECK(body && strstr(body, "MOVIE_FMT=6\nMOV_QID=0x0139") &&
                       strstr(body, "DRIVE_A_HZ100=5000\nDISPATCH_A=7\nREQUEST_MODE_A=12") &&
@@ -4479,6 +5622,36 @@ int main(int argc, char **argv)
                       strstr(body, "DISPATCH1_MODE=1\nDISPATCH7_MODE=12"),
                       "Sensor: dual report separates live mode, MOV slot, stock drive and invalid requests");
                 free(body);
+                /* #18, FW 3.7 MOV 6K25. The first selector (+110) reads 2 on
+                 * BOTH cameras. Standby uses +111 and the requested slot is 47. */
+                host_hal_set_mmio(0x11EAB4C30UL + 4*47, 7);
+                host_hal_set_mmio(0x11EAB4C30UL + 4*35, 1);
+                host_hal_set_mmio(0x1172B7D74UL, 47);
+                host_hal_set_mmio(0x1172B7DC4UL, 47);
+                host_hal_set_mmio(0x10F81FF3CUL, 1U << 16);
+                host_hal_set_mmio(0x116092950UL, 1U << 16);
+                host_hal_set_mmio(0x1172B9930UL, 0x0102U);
+                CHECK(kern_raw_sen_dual(msg, sizeof(msg)) == -22 && strstr(msg, "Continuous AF > MODE2") &&
+                      full[0] == 0x5c && lantern_mmio_read32(S5II_IMPRO_P2M0_BASE) == 2,
+                      "Sensor: binned 6K25 suggests MODE2 without starting capture");
+                body = host_read_text(fpath);
+                CHECK(body && strstr(body, "STANDBY_DRIVE=BINNED\nCONT_AF_SAVED=1\nCONT_AF_CAMERA=1\n"
+                                           "CONT_AF_SENSOR=1\nSTANDBY_INHIBIT=0"),
+                      "Sensor: the reporter's drive and all three menu copies are visible");
+                free(body);
+                host_hal_set_mmio(0x10F88882CUL, 2U << 16);
+                kern_sensor_hint(kern_sensor_live(), msg, sizeof(msg));
+                CHECK(!strstr(msg, "MODE2"), "Sensor: inhibit bit blocks the MODE2 suggestion");
+                host_hal_set_mmio(0x10F88882CUL, 0);
+                host_hal_set_mmio(0x10F81FF3CUL, 2U << 16);
+                kern_sensor_hint(kern_sensor_live(), msg, sizeof(msg));
+                CHECK(!strstr(msg, "MODE2"), "Sensor: do not suggest a setting already saved");
+                host_hal_set_mmio(0x116092950UL, 2U << 16);
+                host_hal_set_mmio(0x1172B9930UL, 0x0202U);
+                CHECK(kern_raw_sen_dual(msg, sizeof(msg)) == -22 && !strstr(msg, "MODE2"),
+                      "Sensor: MODE2 alone never authorizes a full readout");
+                host_hal_set_mmio(0x1172B7D74UL, 23);
+                host_hal_set_mmio(0x1172B7DC4UL, 0xffffffffU);
                 bool tracing_ok = !kern_sensor_trace_toggle(msg, sizeof(msg));
                 uint32_t opens_before = host_hal_file_open_count();
                 snprintf(fpath, sizeof(fpath), "%s/DATA/SENTRACE.TXT", sd_dir);
@@ -4505,7 +5678,8 @@ int main(int argc, char **argv)
                       "Sensor: no trace file access between arm and save, detects full 6K");
                 snprintf(fpath, sizeof(fpath), "%s/DATA/SENTRACE.TXT", sd_dir);
                 body = host_read_text(fpath);
-                CHECK(body && strstr(body, "STATUS=SAVED") && strstr(body, "CHANGES=3") && strstr(body, "23 5000 4294967295 0 0") &&
+                CHECK(body && strstr(body, "SCHEMA=sentrace-v5") && strstr(body, "af_saved af_camera af_sensor sb_inhibit") &&
+                      strstr(body, "0,0,0,0 2 2 2 0\n") && strstr(body, "STATUS=SAVED") && strstr(body, "CHANGES=3") && strstr(body, "23 5000 4294967295 0 0") &&
                       strstr(body, "5952x3968 11 2500 4294967295 0 1") &&
                       strstr(body, "0 6 0x0139 0 7 12 -1 -1 1 12") &&
                       strstr(body, "1 6 0x0139 0 1 1 -1 -1 1 12"),
@@ -4521,19 +5695,22 @@ int main(int argc, char **argv)
                 host_hal_set_mmio(0x11EADA6C8UL, (uint32_t)sensor + 1U);
                 kern_sensor_report(route_report, sizeof(route_report));
                 CHECK(strstr(route_report, "DISPATCH1_MODE=-1"), "Sensor: reject misaligned dispatch pointers");
-                /* FW 3.7 picks the 2x binned standby drive while the setting byte is 0. */
-                CHECK(strstr(route_report, "STANDBY_SETTING=0\nSTANDBY_FLAG12=0\nSTANDBY_FORCE=0,0,0,0\n"
-                                           "STANDBY_DRIVE=BINNED_SETTING0"),
-                      "Sensor: report names setting 0 as the binned standby cause");
-                host_hal_set_mmio(0x1172B9930UL, 0x0202U);
+                CHECK(strstr(route_report, "STANDBY_DRIVE=UNKNOWN"), "Sensor: invalid routes never report full");
+                host_hal_set_mmio(0x11EADA6C8UL, (uint32_t)sensor);
+                host_hal_set_mmio(0x1172B7D74UL, 35);
+                host_hal_set_mmio(0x1172B7DC4UL, 47);
                 kern_sensor_report(route_report, sizeof(route_report));
-                CHECK(strstr(route_report, "STANDBY_SETTING=2\n") && strstr(route_report, "STANDBY_DRIVE=FULL\n"),
-                      "Sensor: setting 2 keeps the full standby drive, as on working cameras");
+                CHECK(strstr(route_report, "STANDBY_DRIVE=MIXED"), "Sensor: disagreeing requests during transition");
+                host_hal_set_mmio(0x1172B7DC4UL, 35);
+                kern_sensor_report(route_report, sizeof(route_report));
+                CHECK(strstr(route_report, "STANDBY_DRIVE=FULL\n") && strstr(route_report, "CONT_AF_SENSOR=2"),
+                      "Sensor: both drive requests agree on the working 6K25 path");
                 host_hal_set_mmio(0x1172B9D14UL, 1U);
                 kern_sensor_report(route_report, sizeof(route_report));
-                CHECK(strstr(route_report, "STANDBY_FORCE=0,1,0,0\n") &&
-                      strstr(route_report, "STANDBY_DRIVE=BINNED_FORCED\n"),
-                      "Sensor: a forcing setting overrides setting 2");
+                CHECK(strstr(route_report, "STANDBY_FORCE=0,1,0,0\n") && strstr(route_report, "STANDBY_DRIVE=FULL\n"),
+                      "Sensor: the early selector cannot override observed drive requests in reports");
+                host_hal_set_mmio(0x10F81FF3CUL, 0);
+                host_hal_set_mmio(0x116092950UL, 0);
                 /* Issue 18 drive-state dump: inputs as hex, text masked. */
                 {
                     static char drv[2048];
@@ -5473,9 +6650,9 @@ int main(int argc, char **argv)
         kern_input_host_exposure_mask(t, 0, &k0, &k1);
         kern_input_raw_exposure(LB_EXPO_DIALS);
         kern_input_host_exposure_mask(t, ISO | HALF, &k0, &k1);
-        bool dials_ok = !(k0 & (ISO | HALF | FULL)) && k1 == 0xffffffffU && !kern_input_iso_confirm_ms();
+        bool dials_ok = (k0 & HALF) && !(k0 & (ISO | FULL)) && k1 == 0xffffffffU && !kern_input_iso_confirm_ms();
         kern_input_host_exposure_mask(t, 0, &k0, &k1);
-        CHECK(off_ok && dials_ok, "Exposure: menus keep the old masks; a take passes dials but not ISO or shutter");
+        CHECK(off_ok && dials_ok, "Exposure: menus keep the old masks; a take passes dials and half-press but not ISO or full shutter");
         const uint32_t CTRL = 0x0C000000U;   /* control dial around the four-way pad */
         /* On the host clock, which the on-screen ISO hint reads. */
         #define XM(dt, keys) do { host_hal_advance_ms(dt); kern_input_host_exposure_mask(kern_time_ms(), (keys), &k0, &k1); } while (0)
@@ -5497,7 +6674,7 @@ int main(int argc, char **argv)
         bool confirm_ok = (k0 & HALF) && !(k0 & FULL) && !kern_input_iso_confirm_ms();
         XM(100U, 0);
         CHECK(ctrl_take && idle_half && iso_ok && release_ok && ctrl_ok && confirm_ok,
-              "Exposure: the ready view passes ISO, half-press and the control dial; a take passes none; full shutter never");
+              "Exposure: ready view passes ISO, half-press and control dial; a take passes half-press only; full shutter never");
         XM(900U, ISO);
         XM(10U, 0);
         bool hint_on = kern_input_iso_confirm_ms() != 0U;
@@ -5565,6 +6742,35 @@ int main(int argc, char **argv)
         CHECK(clip == 0U && blk == 255U && top == 1U && half >= 16U && half <= 18U &&
               grey >= 80U && grey <= 82U && deep > 180U && mono,
               "Monitor: green samples map to sixteenths of a stop under clip, monotonic from black to clip");
+    }
+    /* Issue 19: optional REC Frame & Stby Clip HUD bits persist, LB_CLIP is isolated,
+     * and Show experimental filters experimental codecs in Direct RAW. */
+    {
+        lantern_settings_t orig = *kern_get_settings();
+        lantern_settings_t s = orig;
+        s.raw_hud = (uint8_t)(LRAW_HUD_DEFAULT | LRAW_HUD_REC_FRAME | LRAW_HUD_STBY_CLIP);
+        s.raw_rec_frame_crop = 1U;
+        s.raw_codec = S5RV_CODEC_S5R2_LL12;
+        s.show_experimental = 0U;
+        kern_apply_settings(&s);
+        bool hud_ok = (LRAW_HUD_DEFAULT == 0x3FU && LRAW_HUD_ALL == 0xFFU &&
+                       kern_settings_save_sd() == 0 && kern_settings_load_sd() == 0 &&
+                       kern_get_settings()->raw_hud == s.raw_hud &&
+                       kern_get_settings()->raw_rec_frame_crop == 1U);
+        CHECK(hud_ok, "Issue 19: REC Frame, REC Frame Crop and Stby Clip HUD bits round-trip through BULBCFG.TXT");
+
+        kern_raw_monitor_reset();
+        kern_raw_monitor_set_clip(true);
+        bool clip_on = (kern_raw_monitor_mode() == LB_CLIP);
+        kern_raw_monitor_take(true);
+        bool clip_muted = (kern_raw_monitor_mode() == 0U);
+        kern_raw_monitor_take(false);
+        kern_raw_monitor_set_clip(false);
+        bool clip_off = (kern_raw_monitor_mode() == 0U);
+        CHECK(clip_on && clip_muted && clip_off,
+              "Issue 19: LB_CLIP enables standby sampling only outside a take");
+        kern_apply_settings(&orig);
+        (void)kern_settings_save_sd();
     }
     kern_input_shutdown(false);
     kern_input_init(boot_p0 | LANTERN_PARAM_NO_NATIVE_KEY);

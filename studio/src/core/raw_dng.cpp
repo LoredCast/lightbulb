@@ -1,8 +1,11 @@
 // Direct Internal Bayer RAW (S5RV v1) decoder, DaVinci Resolve CinemaDNG 1.4
 // exporter, and user-friendly SD card write speed report parser.
 #include "core/raw_dng.h"
+#include "core/raw_master.h"
+#include "core/raw_movies.h"
 #include "core/card_io.h"
 #include "core/lj92.h"
+#include "core/rcm_v8.h"
 #include "s5raw2_codec.h"
 #include "s5rv_planes.h"
 #include "s5rv_cadence.h"
@@ -209,6 +212,8 @@ const char* codec_name_str(uint8_t id) {
     case 15: return "LOG7_RAW";
     case 16: return "LOG6_RAW";
     case 17: return "LOG10_RAW";
+    case 18: return "HW_RCM12";
+    case 19: return "HW_RCM14";
     default: return "UNKNOWN";
   }
 }
@@ -539,6 +544,11 @@ Result<ClipWalk> walk_clip(const fs::path& clip_path, bool keep_frames,
   info.name        = display_file_name(clip_path.filename().string());
   info.stem        = info.name.substr(0, info.name.rfind('.'));
   info.file_bytes  = fsz;
+  if (is_raw_master(clip_path)) {
+    std::error_code ec;
+    auto stored = fs::file_size(clip_path, ec);
+    if (!ec) info.file_bytes = stored;
+  }
   info.width       = rd_u32(hdr + 8);
   info.height      = rd_u32(hdr + 12);
   info.bits_in     = rd_u16(hdr + 16);
@@ -646,6 +656,7 @@ Result<ClipWalk> walk_clip(const fs::path& clip_path, bool keep_frames,
     prev_ticks = ticks;
     pos += 32 + plen;
   }
+  if (info.truncated && is_raw_master(clip_path)) return err("Damaged RAW master record");
   std::sort(w.audio.begin(), w.audio.end(),
             [](const RawAudioChunk& a, const RawAudioChunk& b) { return a.first_sample < b.first_sample; });
 
@@ -672,7 +683,7 @@ Result<ClipWalk> walk_clip(const fs::path& clip_path, bool keep_frames,
 
 }  // namespace
 
-Result<std::unique_ptr<RawFileReader>> RawFileReader::open(const fs::path& p) {
+static Result<std::unique_ptr<RawFileReader>> open_physical(const fs::path& p) {
 #ifdef __ANDROID__
   {
     std::string ps = p.generic_string();
@@ -705,6 +716,14 @@ Result<std::unique_ptr<RawFileReader>> RawFileReader::open(const fs::path& p) {
   return std::unique_ptr<RawFileReader>(std::move(r));
 }
 
+uint32_t raw_crc32(const uint8_t* p, size_t n) { return crc32_iso(p, n); }
+
+Result<std::unique_ptr<RawFileReader>> RawFileReader::open(const fs::path& p) {
+  auto file = open_physical(p);
+  if (!file || !is_raw_master(p)) return file;
+  return open_raw_master(std::move(*file));
+}
+
 Result<RawClipInfo> inspect_s5rv_clip(const fs::path& clip_path) {
   auto w = walk_clip(clip_path, false);
   if (!w) return err(w.error());
@@ -717,9 +736,9 @@ double raw_audio_sample_at_ticks(const RawClipInfo& info, uint64_t ticks) {
   return dt * kRawAudioRate + info.audio_block_frames;
 }
 
-void read_clip_audio(const RawClipDetail& clip, RawFileReader& reader, int64_t first, size_t n, int16_t* out_lr) {
+bool read_clip_audio(const RawClipDetail& clip, RawFileReader& reader, int64_t first, size_t n, int16_t* out_lr) {
   std::fill(out_lr, out_lr + n * 2, int16_t{0});
-  if (clip.audio.empty() || n == 0) return;
+  if (clip.audio.empty() || n == 0) return true;
   const int64_t last = first + static_cast<int64_t>(n);
   // First chunk that could overlap: the last one starting at or before `first`.
   auto it = std::upper_bound(clip.audio.begin(), clip.audio.end(), first,
@@ -731,11 +750,12 @@ void read_clip_audio(const RawClipDetail& clip, RawFileReader& reader, int64_t f
     int64_t a = std::max(first, c0), b = std::min(last, c1);
     if (b <= a) continue;
     buf.resize(static_cast<size_t>(b - a) * 4);
-    if (!reader.read_at(it->payload_offset + static_cast<uint64_t>(a - c0) * 4, buf.data(), buf.size())) continue;
+    if (!reader.read_at(it->payload_offset + static_cast<uint64_t>(a - c0) * 4, buf.data(), buf.size())) return false;
     int16_t* dst = out_lr + (a - first) * 2;
     for (size_t i = 0; i < static_cast<size_t>(b - a) * 2; ++i)
       dst[i] = static_cast<int16_t>(rd_u16(buf.data() + i * 2));
   }
+  return true;
 }
 
 Status write_wav_s16(const fs::path& path, const int16_t* samples, size_t frames, uint16_t channels, uint32_t rate) {
@@ -845,7 +865,7 @@ std::vector<RawClipInfo> scan_sd_raw_clips(const fs::path& sd_root,
   for (size_t i = 0; i < ents.size(); ++i) {
     if (interrupted && interrupted()) return {};
     const std::string& up = names_upper[i];
-    if (up.rfind("RAW", 0) != 0 || up.size() < 8 || up.substr(up.size() - 4) != ".BIN") continue;
+    if (up.rfind("RAW", 0) != 0 || up.size() < 8 || (up.substr(up.size() - 4) != ".BIN" && !is_raw_master(ents[i].path))) continue;
     // Stat-keyed cache: avoid re-reading every clip's headers on each 2-second card poll.
     std::string wav_up = up.substr(0, up.size() - 4) + ".WAV";
     std::string wav_cur;
@@ -879,8 +899,10 @@ std::vector<RawClipInfo> scan_sd_raw_clips(const fs::path& sd_root,
   return out;
 }
 
-std::vector<RawClipInfo> scan_raw_clips_in_folder(const fs::path& folder,
-                                                  const std::function<bool()>& interrupted) {
+std::vector<RawClipInfo> scan_raw_clips_in_folder(
+    const fs::path& folder,
+    const std::function<bool()>& interrupted,
+    const std::function<void(size_t done, size_t total, size_t found)>& on_progress) {
   std::vector<RawClipInfo> out;
   auto collect_dir = [&](const fs::path& dir) {
     struct Ent { fs::path path; uint64_t size; int64_t mtime; };
@@ -901,34 +923,47 @@ std::vector<RawClipInfo> scan_raw_clips_in_folder(const fs::path& folder,
       return v;
     };
     for (auto& e : ents) names_upper.push_back(upper(e.path.filename().string()));
+    std::vector<size_t> cands;
+    cands.reserve(ents.size());
     for (size_t i = 0; i < ents.size(); ++i) {
-      if (interrupted && interrupted()) { out.clear(); return; }
       const std::string& up = names_upper[i];
-      if (up.size() < 5 || up.substr(up.size() - 4) != ".BIN") continue;
+      if (up.size() >= 5 && (up.substr(up.size() - 4) == ".BIN" || is_raw_master(ents[i].path)))
+        cands.push_back(i);
+    }
+    const size_t total = cands.size();
+    if (on_progress) on_progress(0, total, out.size());
+    for (size_t ci = 0; ci < total; ++ci) {
+      if (interrupted && interrupted()) { out.clear(); return; }
+      const size_t i = cands[ci];
+      const std::string& up = names_upper[i];
       std::string wav_up = up.substr(0, up.size() - 4) + ".WAV";
       std::string wav_cur;
       for (size_t k = 0; k < ents.size(); ++k)
         if (names_upper[k] == wav_up) wav_cur = ents[k].path.string();
       const std::string key = ents[i].path.string();
+      bool cache_hit = false;
       {
         std::lock_guard<std::mutex> lk(g_clip_cache_mu);
         auto it = g_clip_cache.find(key);
         if (it != g_clip_cache.end() && it->second.size == ents[i].size &&
             it->second.mtime_ns == ents[i].mtime && it->second.wav_path == wav_cur) {
           if (it->second.info.frame_count > 0) out.push_back(it->second.info);
-          continue;
+          cache_hit = true;
         }
       }
-      auto clip = walk_clip(ents[i].path, false, interrupted);
-      if (interrupted && interrupted()) { out.clear(); return; }
-      if (clip) {
-        auto* info = &clip->info;
-        {
-          std::lock_guard<std::mutex> lk(g_clip_cache_mu);
-          g_clip_cache[key] = CachedClipMeta{ents[i].size, ents[i].mtime, wav_cur, *info};
+      if (!cache_hit) {
+        auto clip = walk_clip(ents[i].path, false, interrupted);
+        if (interrupted && interrupted()) { out.clear(); return; }
+        if (clip) {
+          auto* info = &clip->info;
+          {
+            std::lock_guard<std::mutex> lk(g_clip_cache_mu);
+            g_clip_cache[key] = CachedClipMeta{ents[i].size, ents[i].mtime, wav_cur, *info};
+          }
+          if (info->frame_count > 0) out.push_back(std::move(*info));
         }
-        if (info->frame_count > 0) out.push_back(std::move(*info));
       }
+      if (on_progress) on_progress(ci + 1, total, out.size());
     }
   };
   collect_dir(folder);
@@ -942,6 +977,69 @@ std::vector<RawClipInfo> scan_raw_clips_in_folder(const fs::path& folder,
   });
   return out;
 }
+
+namespace {
+Status decode_hw_rcm_into(uint8_t codec_id, const uint8_t* payload, size_t len,
+                          uint32_t width, uint32_t height,
+                          std::vector<uint16_t>& out, int threads) {
+  if (len < 8) return err("HW RCM payload too short");
+  const size_t npix = static_cast<size_t>(width) * static_cast<size_t>(height);
+  if (out.size() != npix) out.resize(npix);
+  const uint32_t bits = rd_u32(payload);
+  const uint8_t profile = payload[4];
+  const uint16_t huff_clip = rd_u16(payload + 6);
+  if (profile == 2) {
+    static_assert(sizeof(s5rv_rcm_pair_t) == 24);
+    s5rv_rcm_pair_t pair{};
+    if (codec_id != 18 || width < 64 || width > 5952 || (width & 1U) ||
+        height < 64 || height > 3968 || (height & 1U) || len < sizeof(pair))
+      return err("Unexpected two-stripe RCM geometry");
+    memcpy(&pair, payload, sizeof(pair));
+    if (pair.magic != S5RV_RCM_PAIR_MAGIC || pair.reserved || pair.clip != 4095 || pair.in_sft != 4 ||
+        pair.skip < sizeof(pair) || pair.skip > 256U * 1024U ||
+        pair.split < 16 || pair.split >= width || (pair.split & 15))
+      return err("Invalid two-stripe RCM header");
+    size_t offset = pair.skip, start[2];
+    for (unsigned side = 0; side < 2; ++side) {
+      const unsigned w = side ? width - pair.split : pair.split;
+      const uint32_t n = side ? pair.right_bits : pair.left_bits;
+      if (n < 2U * w * height || n > 16U * w * height || offset + s5rv_rcm_span(n) > len)
+        return err("Invalid RCM stripe length");
+      start[side] = offset;
+      offset += s5rv_rcm_span(n);
+    }
+    if (offset != len) return err("Unexpected trailing RCM data");
+    Status st[2];
+    auto stripe = [&](unsigned side) {
+      const unsigned x = side ? pair.split : 0;
+      const unsigned w = side ? width - x : pair.split;
+      const uint32_t n = side ? pair.right_bits : pair.left_bits;
+      st[side] = lb::rcm::decode(std::span<const uint8_t>(payload + start[side], (n + 7U) / 8U), n,
+                                 lb::rcm::Profile::Bounded12, std::span<uint16_t>(out).subspan(x),
+                                 width, w, height, -1, 4U);
+    };
+    if (threads == 1) {
+      stripe(0);
+      stripe(1);
+    } else {
+      std::thread right(stripe, 1U);
+      stripe(0);
+      right.join();
+    }
+    for (const auto& s : st)
+      if (!s.ok()) return err(s.error());
+    return {};
+  }
+  if (profile > 1 || bits == 0 ||
+      len < 8 + static_cast<size_t>((static_cast<uint64_t>(bits) + 7ULL) / 8ULL) ||
+      huff_clip == 0)
+    return err("Invalid HW RCM frame header");
+  const auto prof = profile ? lb::rcm::Profile::Still14 : lb::rcm::Profile::Bounded12;
+  const unsigned sh = profile ? 2U : 4U;
+  return lb::rcm::decode(std::span<const uint8_t>(payload + 8, len - 8), bits, prof,
+                         out, width, width, height, static_cast<int>(huff_clip), sh);
+}
+}  // namespace
 
 Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
                                                   const uint8_t* payload, size_t len,
@@ -1086,6 +1184,12 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
         }
       }
     }
+    return out;
+  }
+
+  if (codec_id == 18 || codec_id == 19) {  // HW_RCM12 / HW_RCM14
+    auto st = decode_hw_rcm_into(codec_id, payload, len, width, height, out, 0);
+    if (!st.ok()) return err(st.error());
     return out;
   }
 
@@ -1508,6 +1612,7 @@ uint16_t s5rv_white_level(uint32_t curve) {
       }
     }
   }
+  if (codec_id == 18 || codec_id == 19) return 63480U;  // optical-black-subtracted (3999 - 32) << 4
   return static_cast<uint16_t>(kSensorClip12 << 4);
 }
 
@@ -2068,7 +2173,12 @@ Result<RawClipDetail> inspect_s5rv_clip_detailed(const fs::path& clip_path) {
     det.max_encode_ms = static_cast<double>(w->max_enc_us) / 1000.0;
     double raw16_total = static_cast<double>(info.width) * static_cast<double>(info.height) * 2.0 *
                          static_cast<double>(det.frames.size());
-    if (w->total_payload > 0) det.compression_ratio = raw16_total / static_cast<double>(w->total_payload);
+    double raw12_total = static_cast<double>(info.width) * static_cast<double>(info.height) * 1.5 *
+                         static_cast<double>(det.frames.size());
+    if (w->total_payload > 0) {
+      det.compression_ratio     = raw16_total / static_cast<double>(w->total_payload);
+      det.compression_ratio_12b = raw12_total / static_cast<double>(w->total_payload);
+    }
     if (det.frames.size() >= 2 && det.frames.back().ticks > det.frames.front().ticks) {
       double dur_s = static_cast<double>(det.frames.back().ticks - det.frames.front().ticks) /
                      static_cast<double>(info.cntvct_hz);
@@ -2168,8 +2278,9 @@ int s5rv_correct_pdaf_rows(uint16_t* px, uint32_t width, uint32_t height,
   return static_cast<int>(y_mod);
 }
 
-Result<std::vector<uint16_t>> decode_s5rv_frame_at(const RawClipDetail& clip, size_t frame_idx, RawFileReader* reader,
-                                                   uint32_t* curve_out) {
+Status decode_s5rv_frame_into(const RawClipDetail& clip, size_t frame_idx,
+                              RawFileReader* reader, RawDecodeScratch& scratch,
+                              uint32_t* curve_out, int threads) {
   if (frame_idx >= clip.frames.size()) return err("Frame index out of range");
   const auto& fe = clip.frames[frame_idx];
   std::unique_ptr<RawFileReader> own;
@@ -2179,20 +2290,36 @@ Result<std::vector<uint16_t>> decode_s5rv_frame_at(const RawClipDetail& clip, si
     own = std::move(*r);
     reader = own.get();
   }
-  std::vector<uint8_t> payload(fe.payload_bytes);
-  if (!reader->read_at(fe.payload_offset, payload.data(), payload.size())) {
+  if (scratch.payload.size() < fe.payload_bytes) scratch.payload.resize(fe.payload_bytes);
+  if (!reader->read_at(fe.payload_offset, scratch.payload.data(), fe.payload_bytes)) {
     return err("Could not read frame payload");
   }
-  if ((fe.flags & 1U) && crc32_iso(payload.data(), payload.size()) != fe.payload_crc32) {
+  if ((fe.flags & 1U) && crc32_iso(scratch.payload.data(), fe.payload_bytes) != fe.payload_crc32) {
     return err("Frame payload CRC mismatch");
   }
-  auto pix = decode_s5rv_payload(s5rv_frame_codec(clip.info, fe.flags), payload.data(), payload.size(),
-                                 clip.info.width, clip.info.height, clip.info.file_flags, curve_out);
-  if (pix) {
-    (void)s5rv_correct_pdaf_rows(pix->data(), clip.info.width, clip.info.height,
-                                 clip.info.black_level, clip.info.cfa_phase, clip.info.file_flags);
+  const uint8_t codec_id = s5rv_frame_codec(clip.info, fe.flags);
+  if (codec_id == 18 || codec_id == 19) {
+    if (curve_out) *curve_out = codec_id;
+    auto st = decode_hw_rcm_into(codec_id, scratch.payload.data(), fe.payload_bytes,
+                                 clip.info.width, clip.info.height, scratch.bayer, threads);
+    if (!st.ok()) return st;
+  } else {
+    auto pix = decode_s5rv_payload(codec_id, scratch.payload.data(), fe.payload_bytes,
+                                   clip.info.width, clip.info.height, clip.info.file_flags, curve_out);
+    if (!pix) return err(pix.error());
+    scratch.bayer = std::move(*pix);
   }
-  return pix;
+  (void)s5rv_correct_pdaf_rows(scratch.bayer.data(), clip.info.width, clip.info.height,
+                               clip.info.black_level, clip.info.cfa_phase, clip.info.file_flags);
+  return {};
+}
+
+Result<std::vector<uint16_t>> decode_s5rv_frame_at(const RawClipDetail& clip, size_t frame_idx, RawFileReader* reader,
+                                                   uint32_t* curve_out) {
+  RawDecodeScratch scratch;
+  auto st = decode_s5rv_frame_into(clip, frame_idx, reader, scratch, curve_out, 0);
+  if (!st.ok()) return err(st.error());
+  return std::move(scratch.bayer);
 }
 
 RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
@@ -2203,14 +2330,23 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
                                        int wb_preset,
                                        int view_mode,
                                        uint16_t white_level,
-                                       bool full_res) {
+                                       bool full_res,
+                                       int threads,
+                                       int downsample,
+                                       std::vector<uint8_t>* reuse_rgba) {
   RawPreviewImage img;
   if (!pixels_u16le || width < 4 || height < 4) return img;
-  uint32_t pw = width / 2U;
-  uint32_t ph = height / 2U;
+  if (reuse_rgba) {
+    img.rgba = std::move(*reuse_rgba);
+    reuse_rgba->clear();
+  }
+  const bool qtr = !full_res && downsample >= 2 && width >= 8 && height >= 8;
+  uint32_t pw = qtr ? (width / 4U) : (width / 2U);
+  uint32_t ph = qtr ? (height / 4U) : (height / 2U);
   img.width = full_res ? width : pw;
   img.height = full_res ? height : ph;
-  img.rgba.resize(static_cast<size_t>(img.width) * img.height * 4U);
+  const size_t need_bytes = static_cast<size_t>(img.width) * img.height * 4U;
+  if (img.rgba.size() != need_bytes) img.rgba.resize(need_bytes);
 
   const float blk = static_cast<float>(black_level);
   const uint16_t white = white_level ? white_level : s5rv_white_level(0);
@@ -2299,12 +2435,14 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
   const float m10 = float(cm[3]), m11 = float(cm[4]), m12 = float(cm[5]);
   const float m20 = float(cm[6]), m21 = float(cm[7]), m22 = float(cm[8]);
 
+  const unsigned nt_full = threads > 0 ? static_cast<unsigned>(std::clamp(threads, 1, 8))
+                                       : std::clamp(std::thread::hardware_concurrency(), 1U, 8U);
   if (full_res) {
     // Bilinear: each colour is the 1-2-1 weighted mean of its own sites in the 3x3 around the
     // pixel, which is the site itself where it has that colour (edges mirror).
     const int chan_of[4] = {pat[0], pat[1], pat[2], pat[3]};  // 0=R 1=G 2=B per 2x2 position
     const float wbg[3] = {wb_r, wb_g, wb_b};
-    const unsigned nt = std::clamp(std::thread::hardware_concurrency(), 1U, 8U);
+    const unsigned nt = nt_full;
     std::vector<std::array<uint32_t, 64>> hists(nt);
     std::vector<uint64_t> clips(nt, 0);
     auto band = [&](unsigned t) {
@@ -2358,37 +2496,71 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
     return img;
   }
 
-  uint64_t clipped = 0;
-  uint8_t* dst = img.rgba.data();
-  for (uint32_t y = 0; y < ph; ++y) {
-    const uint16_t* r0 = pixels_u16le + static_cast<size_t>(y * 2U) * width;
-    const uint16_t* r1 = r0 + width;
-    for (uint32_t x = 0; x < pw; ++x) {
-      uint16_t p0 = r0[x * 2U], p1 = r0[x * 2U + 1U], p2 = r1[x * 2U], p3 = r1[x * 2U + 1U];
-      if (p0 >= white || p1 >= white || p2 >= white || p3 >= white) ++clipped;
-      float c[4] = {
-          std::max(0.0f, static_cast<float>(p0) - blk) * inv_range,
-          std::max(0.0f, static_cast<float>(p1) - blk) * inv_range,
-          std::max(0.0f, static_cast<float>(p2) - blk) * inv_range,
-          std::max(0.0f, static_cast<float>(p3) - blk) * inv_range,
-      };
-      float cr = std::min(c[r_idx] * wb_r, clip_lvl) * ev_gain;
-      float cg = std::min(0.5f * (c[g0_idx] + c[g1_idx]) * wb_g, clip_lvl) * ev_gain;
-      float cb = std::min(c[b_idx] * wb_b, clip_lvl) * ev_gain;
+  // Bands of rows on several threads, each with its own histogram and clip count.
+  const unsigned nt = nt_full;
+  const float sc_r = inv_range * wb_r;
+  const float sc_g = 0.5f * inv_range * wb_g;
+  const float sc_b = inv_range * wb_b;
+  const float m00e = m00 * ev_gain, m01e = m01 * ev_gain, m02e = m02 * ev_gain;
+  const float m10e = m10 * ev_gain, m11e = m11 * ev_gain, m12e = m12 * ev_gain;
+  const float m20e = m20 * ev_gain, m21e = m21 * ev_gain, m22e = m22 * ev_gain;
+  const int blk_i = static_cast<int>(black_level);
+  const uint32_t step_y = qtr ? 4U : 2U;
+  const uint32_t step_x = qtr ? 4U : 2U;
+  std::vector<std::array<uint32_t, 64>> hists(nt);
+  std::vector<uint64_t> clips(nt, 0);
+  auto band = [&](unsigned t) {
+    auto& hist = hists[t];
+    hist.fill(0);
+    uint64_t clipped = 0;
+    const uint32_t y0 = ph * t / nt, y1 = ph * (t + 1) / nt;
+    uint8_t* dst = img.rgba.data() + static_cast<size_t>(y0) * pw * 4U;
+    for (uint32_t y = y0; y < y1; ++y) {
+      const uint16_t* r0 = pixels_u16le + static_cast<size_t>(y * step_y) * width;
+      const uint16_t* r1 = r0 + width;
+      for (uint32_t x = 0; x < pw; ++x) {
+        const size_t sx = static_cast<size_t>(x) * step_x;
+        const uint16_t p0 = r0[sx], p1 = r0[sx + 1U], p2 = r1[sx], p3 = r1[sx + 1U];
+        if ((p0 | p1 | p2 | p3) >= white) {
+          if (p0 >= white || p1 >= white || p2 >= white || p3 >= white) ++clipped;
+        }
+        const uint16_t qv[4] = {p0, p1, p2, p3};
+        const float ir = static_cast<float>(std::max(0, int(qv[r_idx]) - blk_i)) * sc_r;
+        const float ig = static_cast<float>(std::max(0, int(qv[g0_idx]) - blk_i) +
+                                            std::max(0, int(qv[g1_idx]) - blk_i)) * sc_g;
+        const float ib = static_cast<float>(std::max(0, int(qv[b_idx]) - blk_i)) * sc_b;
+        const float cr = std::min(ir, clip_lvl);
+        const float cg = std::min(ig, clip_lvl);
+        const float cb = std::min(ib, clip_lvl);
 
-      float sr = std::clamp(m00 * cr + m01 * cg + m02 * cb, 0.0f, 1.0f);
-      float sg = std::clamp(m10 * cr + m11 * cg + m12 * cb, 0.0f, 1.0f);
-      float sb = std::clamp(m20 * cr + m21 * cg + m22 * cb, 0.0f, 1.0f);
+        const float sr = std::clamp(m00e * cr + m01e * cg + m02e * cb, 0.0f, 1.0f);
+        const float sg = std::clamp(m10e * cr + m11e * cg + m12e * cb, 0.0f, 1.0f);
+        const float sb = std::clamp(m20e * cr + m21e * cg + m22e * cb, 0.0f, 1.0f);
 
-      uint8_t R = tone_lut[static_cast<size_t>(sr * 4095.0f)];
-      uint8_t G = tone_lut[static_cast<size_t>(sg * 4095.0f)];
-      uint8_t B = tone_lut[static_cast<size_t>(sb * 4095.0f)];
-      dst[0] = R; dst[1] = G; dst[2] = B; dst[3] = 255;
-      dst += 4;
+        const uint8_t R = tone_lut[static_cast<size_t>(sr * 4095.0f)];
+        const uint8_t G = tone_lut[static_cast<size_t>(sg * 4095.0f)];
+        const uint8_t B = tone_lut[static_cast<size_t>(sb * 4095.0f)];
+        dst[0] = R; dst[1] = G; dst[2] = B; dst[3] = 255;
+        dst += 4;
 
-      uint32_t luma = (77U * R + 150U * G + 29U * B) >> 8;
-      img.hist_luma[std::min<size_t>(63U, luma >> 2)]++;
+        const uint32_t luma = (77U * R + 150U * G + 29U * B) >> 8;
+        hist[luma >> 2]++;
+      }
     }
+    clips[t] = clipped;
+  };
+  if (nt == 1) {
+    band(0);
+  } else {
+    std::vector<std::thread> th;
+    for (unsigned t = 1; t < nt; ++t) th.emplace_back(band, t);
+    band(0);
+    for (auto& t : th) t.join();
+  }
+  uint64_t clipped = 0;
+  for (unsigned t = 0; t < nt; ++t) {
+    clipped += clips[t];
+    for (size_t i = 0; i < 64; ++i) img.hist_luma[i] += hists[t][i];
   }
   img.clipped_pct = 100.0f * static_cast<float>(clipped) / static_cast<float>(static_cast<size_t>(pw) * ph);
   img.wb_gain_r = wb_r;
@@ -2481,6 +2653,70 @@ fs::path unused_folder(const fs::path& parent, const std::string& name) {
   return p;
 }
 
+namespace {
+// Same camera calibration and exposure convention as the player. Keep floating
+// point RGB through the matrix and a 16-bit pipe all the way to FFmpeg.
+void movie_rgb(const uint16_t* px, const RawClipInfo& c, const RawExportOptions& opt, uint32_t curve,
+               bool vlog, std::vector<uint16_t>& rgb) {
+  const auto w = c.width, h = c.height;
+  rgb.resize(size_t(w) * h * 3);
+  const auto phase = cfa_pattern_bytes(c.cfa_phase);
+  const auto daylight = s5m2_daylight_gains();
+  const float gain[] = {opt.wb_gain_r > 0 ? opt.wb_gain_r : daylight.first, 1.f,
+                        opt.wb_gain_b > 0 ? opt.wb_gain_b : daylight.second};
+  const float clip = std::min({gain[0], gain[1], gain[2]});
+  const float norm = 1.f / std::max(1.f, float(s5rv_white_level(curve)) - c.black_level);
+  const float exposure = std::exp2(opt.exposure_ev);
+  const auto matrix = cam_to_rgb(vlog ? rgb_to_xyz(.730, .280, .165, .840, .100, -.030)
+                                      : rgb_to_xyz(.640, .330, .300, .600, .150, .060));
+  static const auto tables = [] {
+    std::array<std::array<uint16_t, 65536>, 2> t{};
+    for (size_t i = 0; i < 65536; ++i) {
+      double lin = i * (5.76 / 65535.);
+      double v = lin * (1. + lin / (5.76 * 5.76)) / (1. + lin);
+      double film = v <= .0031308 ? 12.92 * v : 1.055 * std::pow(v, 1. / 2.4) - .055;
+      double log = lin < .01 ? 5.6 * lin + .125 : .241514 * std::log10(lin + .00873) + .598206;
+      t[0][i] = uint16_t(std::lround(65535 * film));
+      t[1][i] = uint16_t(std::lround(65535 * log));
+    }
+    return t;
+  }();
+  const auto& lut = tables[vlog];
+  const unsigned nt = std::clamp(std::thread::hardware_concurrency(), 1U, 8U);
+  auto band = [&](unsigned t) {
+    for (uint32_t y = h * t / nt; y < h * (t + 1) / nt; ++y) {
+      auto* row = px + size_t(y) * w;
+      auto* up = y ? row - w : row + w;
+      auto* down = y + 1 < h ? row + w : row - w;
+      auto* dst = rgb.data() + size_t(y) * w * 3;
+      for (uint32_t x = 0; x < w; ++x) {
+        uint32_t l = x ? x - 1 : 1, r = x + 1 < w ? x + 1 : x - 1;
+        unsigned site = (y & 1) * 2 + (x & 1), own = phase[site];
+        float v[3];
+        v[own] = row[x];
+        if (own == 1) {
+          v[phase[site ^ 1]] = .5f * (row[l] + row[r]);
+          v[phase[site ^ 2]] = .5f * (up[x] + down[x]);
+        } else {
+          v[1] = .25f * (row[l] + row[r] + up[x] + down[x]);
+          v[2 - own] = .25f * (up[l] + up[r] + down[l] + down[r]);
+        }
+        for (int k = 0; k < 3; ++k)
+          v[k] = std::clamp((v[k] - c.black_level) * norm * gain[k], 0.f, clip) * exposure;
+        for (int k = 0; k < 9; k += 3) {
+          double val = matrix[k] * v[0] + matrix[k + 1] * v[1] + matrix[k + 2] * v[2];
+          *dst++ = lut[size_t(std::clamp(val, 0., 1.) * 65535. + .5)];
+        }
+      }
+    }
+  };
+  std::vector<std::thread> threads;
+  for (unsigned i = 1; i < nt; ++i) threads.emplace_back(band, i);
+  band(0);
+  for (auto& thread : threads) thread.join();
+}
+}  // namespace
+
 Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
                                                  const fs::path& out_parent_dir,
                                                  const Progress& progress,
@@ -2501,12 +2737,23 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
   int32_t use_fps_den = (opt.fps_num > 0 && opt.fps_den > 0) ? opt.fps_den : info->fps_den;
 
   const bool to_card = card_backend(out_parent_dir) != nullptr;
+  if (opt.movies() && (info->width < 2 || info->height < 2 || (info->width | info->height) & 1 ||
+                       info->width > 16384 || info->height > 16384))
+    return err("Invalid Bayer frame dimensions for ProRes");
+  if (!opt.cinema_dng && !opt.movies()) return err("Choose at least one deliverable");
+  if (opt.movies() &&
+      (to_card || !opt.movie_writer || !opt.timecode || use_fps_num <= 0 || use_fps_den <= 0 ||
+       opt.proxy > 1 || (opt.prores >= 0 && (opt.prores < 3 || opt.prores > 5))))
+    return err("ProRes requires desktop FFmpeg, valid profiles, frame rate and timecode");
   const std::string folder = cinemadng_folder_name(opt.folder_name, info->stem);
   // Card-backed folders (Android Downloads) cannot be looked into: those keep the plain name.
-  fs::path seq_dir = opt.new_folder_if_exists && !to_card ? unused_folder(out_parent_dir, folder) : out_parent_dir / folder;
+  fs::path seq_dir = (opt.new_folder_if_exists || opt.movies()) && !to_card
+                         ? unused_folder(out_parent_dir, folder)
+                         : out_parent_dir / folder;
   std::error_code ec;
   if (!to_card) {
-    fs::create_directories(seq_dir, ec);
+    if (!fs::create_directories(seq_dir, ec) && opt.movies())
+      return err("Could not create a new export folder");
     if (ec) return err("Could not create output folder " + seq_dir.string());
   }
 
@@ -2526,27 +2773,34 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
 
   // Frames the camera could not keep (VSYNC overruns) leave gaps in the frame timestamps. Filling each
   // gap with the previous frame keeps the sequence at real time at the sensor's rate, so the audio,
-  // which runs in real time, stays in sync. A hard link costs no space; a copy is the fallback.
+  // which runs in real time, stays in sync. Each DNG needs its own timecode.
   const double period_ticks = (info->fps_num > 0 && info->fps_den > 0 && info->cntvct_hz > 0)
                                   ? static_cast<double>(info->cntvct_hz) * info->fps_den / info->fps_num
                                   : 0.0;
   constexpr int64_t kMaxRepeat = 240;  // a longer gap means broken timestamps, not lost frames
-  uint64_t prev_ticks = 0;
-  fs::path prev_dng;
-  std::vector<uint16_t> prev_pix;  // card folders cannot hard-link: rewrite the last frame
-  uint32_t prev_curve = info->codec_id;
+  std::vector<unsigned> copies(total_out, 1);
+  uint32_t sequence_frames = total_out;
+  if (opt.fill_gaps && period_ticks > 0) {
+    for (uint32_t i = start_f + 1; i < end_f; ++i) {
+      if (frames[i].ticks <= frames[i-1].ticks) continue;
+      auto gap = std::llround(double(frames[i].ticks - frames[i-1].ticks) / period_ticks) - 1;
+      unsigned repeat = unsigned(std::clamp<int64_t>(gap, 0, kMaxRepeat));
+      copies[i-start_f-1] += repeat;
+      sequence_frames += repeat;
+    }
+  }
   uint32_t out_idx = 0;
   const uint8_t dng_bits = (opt.dng_bits == 8 || opt.dng_bits == 10 || opt.dng_bits == 12) ? opt.dng_bits : 16;
   const bool dng_lj92 = opt.dng_lj92;
-  const bool deband = opt.deband && dng_bits != 8;
-  const uint8_t antialias = dng_bits != 8 && opt.antialias <= kAntiAliasStrong ? opt.antialias : kAntiAliasOff;
+  const bool deband = opt.deband && (!opt.cinema_dng || dng_bits != 8);
+  const uint8_t antialias = (!opt.cinema_dng || dng_bits != 8) && opt.antialias <= kAntiAliasStrong ? opt.antialias : kAntiAliasOff;
   const bool reworked = deband || antialias != kAntiAliasOff;  // pixels are no longer the codes
   const int deband_threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1U, 4U));
   std::map<uint32_t, uint32_t> bits_used;  // depth -> frames
   auto dng_name = [&](uint32_t idx) {
-    char fname[64];
-    std::snprintf(fname, sizeof(fname), "%s_%06u.dng", info->stem.c_str(), static_cast<unsigned>(idx));
-    return std::string(fname);
+    char suffix[24];
+    std::snprintf(suffix, sizeof(suffix), "_%06u.dng", static_cast<unsigned>(idx));
+    return info->stem + suffix;
   };
   // Writes one DNG; returns its size, 0 on failure (err_out says why).
   std::string err_out;
@@ -2571,6 +2825,127 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     bits_used[bps]++;
     return bytes->size();
   };
+
+  // Audio: the clip's own S5AU chunks are cut to exactly the exported range (sample-aligned to the
+  // first exported frame and as long as the DNG sequence plays at the clip's rate); older clips copy
+  // their WAV sidecar as recorded.
+  std::string wav_out_name;
+  if (opt.write_audio && opt.audio_wav_path.empty() && info->audio_in_clip && !det->audio.empty()) {
+    if (progress && !progress("Writing audio...", 0.0f)) return err("Export cancelled");
+    wav_out_name = info->stem + ".wav";
+    const double first_s = raw_audio_sample_at_ticks(*info, frames[start_f].ticks);
+    double len_sec = 0.0;
+    if (opt.fill_gaps && info->fps_num > 0) {
+      len_sec = static_cast<double>(sequence_frames) * info->fps_den / info->fps_num;
+    } else {
+      uint64_t span = frames[end_f - 1].ticks - frames[start_f].ticks;
+      len_sec = static_cast<double>(span) / info->cntvct_hz + (period_ticks > 0 ? period_ticks / info->cntvct_hz : 0.0);
+    }
+    const int64_t s0 = std::llround(first_s);
+    const uint64_t n = static_cast<uint64_t>(std::max(0.0, std::round(len_sec * kRawAudioRate)));
+    const uint64_t tc_samples = opt.timecode && use_fps_num > 0
+        ? static_cast<uint64_t>(std::llround(static_cast<double>(start_f) * use_fps_den / use_fps_num * kRawAudioRate))
+        : 0ULL;
+    WavSink sink(seq_dir / wav_out_name);
+    auto st = sink.begin(n, tc_samples, info->stem + " (" + info->codec_name + ")");
+    std::vector<int16_t> blk;
+    for (uint64_t done = 0; st && done < n;) {
+      if (progress && !progress("Writing audio...", 0.0f)) return err("Export cancelled");
+      size_t take = static_cast<size_t>(std::min<uint64_t>(n - done, kRawAudioRate));
+      blk.resize(take * 2);
+      if (!read_clip_audio(*det, **rd, s0 + static_cast<int64_t>(done), take, blk.data()))
+        return err("Could not read RAW audio. Check the source file.");
+      st = sink.add(blk.data(), take);
+      done += take;
+    }
+    if (st) st = sink.finish();
+    if (st) {
+      rep.audio_copied = true;
+      rep.audio_samples = n;
+      rep.bytes_written += sink.bytes();
+    } else {
+      if (opt.movies()) return err(st.error());
+      wav_out_name.clear();
+    }
+  } else if (opt.write_audio) {
+    fs::path wav_src = !opt.audio_wav_path.empty() ? opt.audio_wav_path : info->audio_wav_path;
+    if (!wav_src.empty()) {
+      wav_out_name = info->stem + ".wav";
+      fs::path wav_dst = seq_dir / wav_out_name;
+      bool ok = false;
+      if (card_backend(wav_src) || to_card) {
+        std::vector<uint8_t> bytes;
+        if (auto* b = card_backend(wav_src)) {
+          if (auto r = b->read(wav_src.generic_string(), size_t(1) << 31)) bytes.assign(r->begin(), r->end());
+        } else if (auto r2 = RawFileReader::open(wav_src)) {
+          bytes.resize(static_cast<size_t>((*r2)->size()));
+          if (!(*r2)->read_at(0, bytes.data(), bytes.size())) bytes.clear();
+        }
+        ok = !bytes.empty() && write_bytes(wav_dst, bytes);
+        if (ok) rep.bytes_written += bytes.size();
+      } else {
+        fs::copy_file(wav_src, wav_dst, fs::copy_options::overwrite_existing, ec);
+        ok = !ec;
+        if (ok) rep.bytes_written += fs::file_size(wav_dst, ec);
+      }
+      if (ok) rep.audio_copied = true;
+      else if (opt.movies()) return err("Could not copy audio sidecar");
+      else wav_out_name.clear();
+    }
+  }
+
+  const int base = std::max(1, int(std::lround(double(use_fps_num)/std::max(1,use_fps_den))));
+  char tc[40];
+  std::snprintf(tc, sizeof(tc), "%02u:%02u:%02u:%02u", (start_f / base / 3600) % 24,
+                (start_f / base / 60) % 60, (start_f / base) % 60, start_f % base);
+  std::vector<std::unique_ptr<MovieWriter>> movies;
+  std::vector<MovieSpec> specs;
+  std::vector<uint16_t> rgb;
+  nlohmann::json mov_info = nlohmann::json::array();
+  for (int profile : {opt.prores, opt.proxy}) {
+    if (profile < 0) continue;
+    const bool proxy = profile <= 1;
+    const auto dir = seq_dir / (proxy ? "Proxy" : "ProRes");
+    if (!fs::create_directory(dir, ec)) return err("Could not create " + dir.string());
+    const uint32_t w = proxy ? std::min(2048U, info->width) : info->width;
+    const uint32_t h = std::max(2U, uint32_t(std::lround(double(info->height) * w / info->width / 2)) * 2);
+    const double native = double(info->fps_num) / std::max(1, info->fps_den);
+    const double speed = native > 0 ? (double(use_fps_num) / use_fps_den) / native : 1.;
+    const bool embedded = info->audio_in_clip && opt.audio_wav_path.empty();
+    const double offset =
+        embedded
+            ? 0.
+            : std::max(0., double(frames[start_f].ticks) - double(frames.front().ticks)) / info->cntvct_hz;
+    MovieSpec spec{dir / (info->stem + ".mov"),
+                   wav_out_name.empty() ? fs::path{} : seq_dir / wav_out_name,
+                   proxy ? opt.proxy_cube : fs::path{},
+                   info->stem,
+                   tc,
+                   info->width,
+                   info->height,
+                   w,
+                   h,
+                   use_fps_num,
+                   use_fps_den,
+                   profile,
+                   offset,
+                   speed,
+                   std::llround(double(sequence_frames) * 48000 * use_fps_den / use_fps_num)};
+    auto writer = opt.movie_writer(spec);
+    if (!writer) return err(writer.error());
+    movies.push_back(std::move(*writer));
+    specs.push_back(spec);
+    mov_info.push_back({{"file", spec.path.lexically_relative(seq_dir).generic_string()},
+                        {"profile", profile},
+                        {"width", w},
+                        {"height", h},
+                        {"reel", info->stem},
+                        {"timecode", tc},
+                        {"frames", sequence_frames},
+                        {"exposure_ev", opt.exposure_ev},
+                        {"look", proxy ? (spec.cube.empty() ? "Studio filmic" : spec.cube.filename().string())
+                                       : "V-Log / V-Gamut"}});
+  }
 
   for (uint32_t i = start_f; i < end_f; ++i) {
     const auto& fe = frames[i];
@@ -2599,112 +2974,48 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
       s5rv_antialias(pix->data(), fcurve, info->width, info->height, info->black_level, info->cfa_phase,
                      antialias, deband_threads);
 
-    if (opt.fill_gaps && period_ticks > 0 && !prev_dng.empty() && fe.ticks > prev_ticks) {
-      int64_t missing = std::llround(static_cast<double>(fe.ticks - prev_ticks) / period_ticks) - 1;
-      missing = std::clamp<int64_t>(missing, 0, kMaxRepeat);
-      for (int64_t k = 0; k < missing; ++k) {
-        std::string rname = dng_name(out_idx);
-        fs::path rpath = seq_dir / rname;
-        bool linked = false;
-        if (!to_card) {
-          fs::remove(rpath, ec);
-          fs::create_hard_link(prev_dng, rpath, ec);
-          linked = !ec;
-          ec.clear();
-        }
-        if (!linked) {
-          uint64_t n = write_dng(rpath, prev_pix.data(), prev_curve, out_idx);
-          if (n == 0) return err(err_out);
-          rep.bytes_written += n;
-        }
-        j_frames.push_back({{"seq", out_idx}, {"repeat_of", prev_dng.filename().string()}, {"file", rname}});
-        ++out_idx;
-        rep.frames_repeated++;
-      }
+    const auto cancelled = [&] {
+      return progress && !progress("Encoding ProRes frame " + std::to_string(src_idx + 1) + " of " +
+                                       std::to_string(total_out),
+                                   .97f * src_idx / total_out);
+    };
+    bool have_log = false;
+    for (size_t m = 0; m < movies.size(); ++m) {
+      bool vlog = specs[m].profile >= 3 || !specs[m].cube.empty();
+      if (!have_log || !vlog) movie_rgb(pix->data(), *info, opt, fcurve, vlog, rgb);
+      have_log = vlog;
+      for (unsigned k = 0; k < copies[src_idx]; ++k) LB_TRY(movies[m]->frame(rgb, cancelled));
     }
-
-    std::string fname = dng_name(out_idx);
-    fs::path dng_path = seq_dir / fname;
-    uint64_t nbytes = write_dng(dng_path, pix->data(), fcurve, out_idx);
-    if (nbytes == 0) return err(err_out);
-
-    rep.frames_exported++;
-    rep.bytes_written += nbytes;
-    j_frames.push_back({{"seq", out_idx}, {"source_seq", fe.seq}, {"ticks", fe.ticks},
-                        {"payload_bytes", fe.payload_bytes}, {"file", fname}});
-    ++out_idx;
-    prev_ticks = fe.ticks;
-    prev_dng = dng_path;
-    prev_curve = fcurve;
-    if (to_card && opt.fill_gaps) prev_pix = std::move(*pix);
+    for (unsigned k = 0; k < copies[src_idx]; ++k) {
+      if (k && progress && !progress("Filling dropped frames", .97f * src_idx / total_out))
+        return err("Export cancelled");
+      nlohmann::json entry = {
+          {"seq", out_idx}, {"source_seq", fe.seq}, {"ticks", fe.ticks}, {"payload_bytes", fe.payload_bytes}};
+      if (opt.cinema_dng) {
+        auto name = dng_name(out_idx);
+        uint64_t nbytes = write_dng(seq_dir / name, pix->data(), fcurve, out_idx);
+        if (!nbytes) return err(err_out);
+        rep.bytes_written += nbytes;
+        entry["file"] = name;
+        if (k) entry["repeat_of"] = dng_name(out_idx - k);
+      }
+      if (k) ++rep.frames_repeated;
+      j_frames.push_back(std::move(entry));
+      ++out_idx;
+    }
+    ++rep.frames_exported;
   }
-
-  // Audio: the clip's own S5AU chunks are cut to exactly the exported range (sample-aligned to the
-  // first exported frame and as long as the DNG sequence plays at the clip's rate); older clips copy
-  // their WAV sidecar as recorded.
-  std::string wav_out_name;
-  if (opt.write_audio && opt.audio_wav_path.empty() && info->audio_in_clip && !det->audio.empty()) {
-    if (progress) progress("Writing audio...", 0.98f);
-    wav_out_name = info->stem + ".wav";
-    const double first_s = raw_audio_sample_at_ticks(*info, frames[start_f].ticks);
-    double len_sec = 0.0;
-    if (opt.fill_gaps && info->fps_num > 0) {
-      len_sec = static_cast<double>(out_idx) * info->fps_den / info->fps_num;
-    } else {
-      uint64_t span = frames[end_f - 1].ticks - frames[start_f].ticks;
-      len_sec = static_cast<double>(span) / info->cntvct_hz + (period_ticks > 0 ? period_ticks / info->cntvct_hz : 0.0);
-    }
-    const int64_t s0 = std::llround(first_s);
-    const uint64_t n = static_cast<uint64_t>(std::max(0.0, std::round(len_sec * kRawAudioRate)));
-    const uint64_t tc_samples = opt.timecode && use_fps_num > 0
-        ? static_cast<uint64_t>(std::llround(static_cast<double>(start_f) * use_fps_den / use_fps_num * kRawAudioRate))
-        : 0ULL;
-    WavSink sink(seq_dir / wav_out_name);
-    auto st = sink.begin(n, tc_samples, info->stem + " (" + info->codec_name + ")");
-    std::vector<int16_t> blk;
-    for (uint64_t done = 0; st && done < n;) {
-      size_t take = static_cast<size_t>(std::min<uint64_t>(n - done, kRawAudioRate));
-      blk.resize(take * 2);
-      read_clip_audio(*det, **rd, s0 + static_cast<int64_t>(done), take, blk.data());
-      st = sink.add(blk.data(), take);
-      done += take;
-    }
-    if (st) st = sink.finish();
-    if (st) {
-      rep.audio_copied = true;
-      rep.audio_samples = n;
-      rep.bytes_written += sink.bytes();
-    } else {
-      wav_out_name.clear();
-    }
-  } else if (opt.write_audio) {
-    fs::path wav_src = !opt.audio_wav_path.empty() ? opt.audio_wav_path : info->audio_wav_path;
-    if (!wav_src.empty()) {
-      wav_out_name = info->stem + ".wav";
-      fs::path wav_dst = seq_dir / wav_out_name;
-      bool ok = false;
-      if (card_backend(wav_src) || to_card) {
-        std::vector<uint8_t> bytes;
-        if (auto* b = card_backend(wav_src)) {
-          if (auto r = b->read(wav_src.generic_string(), size_t(1) << 31)) bytes.assign(r->begin(), r->end());
-        } else if (auto r2 = RawFileReader::open(wav_src)) {
-          bytes.resize(static_cast<size_t>((*r2)->size()));
-          if (!(*r2)->read_at(0, bytes.data(), bytes.size())) bytes.clear();
-        }
-        ok = !bytes.empty() && write_bytes(wav_dst, bytes);
-        if (ok) rep.bytes_written += bytes.size();
-      } else {
-        fs::copy_file(wav_src, wav_dst, fs::copy_options::overwrite_existing, ec);
-        ok = !ec;
-        if (ok) rep.bytes_written += fs::file_size(wav_dst, ec);
-      }
-      if (ok) rep.audio_copied = true;
-      else wav_out_name.clear();
-    }
+  for (size_t i = 0; i < movies.size(); ++i) {
+    LB_TRY(movies[i]->finish([&] { return progress && !progress("Finalizing ProRes", .99f); }));
+    auto bytes = fs::file_size(specs[i].path, ec);
+    if (ec || !bytes) return err("Missing ProRes output");
+    rep.bytes_written += bytes;
   }
 
   nlohmann::json manifest = {
       {"source", clip_path.filename().string()},
+      {"cinema_dng", opt.cinema_dng},
+      {"movies", mov_info},
       {"camera", "Panasonic DC-S5M2"},
       {"width", info->width},
       {"height", info->height},
@@ -2736,7 +3047,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
   }
   {
     std::string js = manifest.dump(2) + "\n";
-    (void)write_bytes(seq_dir / "manifest.json", std::vector<uint8_t>(js.begin(), js.end()));
+    LB_TRY(write_bytes(seq_dir / "manifest.json", std::vector<uint8_t>(js.begin(), js.end())));
   }
   if (progress) progress("Done", 1.0f);
   return rep;

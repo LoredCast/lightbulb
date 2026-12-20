@@ -20,6 +20,7 @@
  */
 
 #include "lb_ssd.h"
+#include "lb_sensor.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -96,6 +97,7 @@ void kern_raw_rec_init(void *frame_pool, size_t frame_pool_bytes,
 typedef struct {
     const uint8_t *raw, *right;
     bool words;
+    bool unshifted;          /* RCM does the 16-to-12 shift instead of P2M. */
     uint32_t       step;       /* Packed 12-bit or 16-bit container stride in bytes */
     uint32_t       offset;     /* bit-identical seam offset in SEN0/1 (2988) */
     uint32_t       crop_x;     /* even starting column in SEN0/1 */
@@ -1446,6 +1448,320 @@ static size_t enc_frame(s5rv_codec_t codec, uint32_t flags, const uint16_t *src,
     return enc_frame_ex(codec, flags, src, width, height, stride, out, out_cap, stats, false, true, NULL, NULL);
 }
 
+/* ============================================================================
+ * Live Hardware RCM Stream Encoder (B2B0 -> WNR0(+0x30|=0x10) -> STAT.RCM)
+ * Verified in RCM Runs 43-44: exact 23.98p cadence, 0% CPU, 0 AXI errors.
+ * ============================================================================ */
+#define RCM_STAT_BASE   0x16020000UL
+#define RCM_BASE        0x17284400UL
+#define RCM_WNR0_BASE   0x172A2000UL
+#define RCM_B2B0_BASE   0x16200000UL
+
+typedef struct {
+    uint16_t word;
+    uint8_t  len;
+} rcm_code_t;
+
+static const rcm_code_t k_rcm_still14[17] = {
+    {62,6},{126,7},{61,6},{28,5},{12,4},{4,3},{2,3},{0,2},{3,3},{5,3},
+    {13,4},{29,5},{60,6},{254,8},{255,8},{4094,12},{4095,12}
+};
+static const rcm_code_t k_rcm_bounded12[17] = {
+    {0,2},{1,2},{2,2},{12,4},{58,6},{59,6},{60,6},{124,7},{125,7},{126,7},
+    {61,6},{28,5},{13,4},{1016,10},{1017,10},{1018,10},{1019,10}
+};
+
+typedef struct {
+    uint32_t hstart;
+    uint32_t vstart;
+    uint32_t w_px;
+    uint32_t h_px;
+} rcm_geom_t;
+
+typedef struct {
+    uint32_t old_ctl2;
+    uint32_t old_wnrp;
+    uint32_t old_rcm[68];
+    bool     active;
+} rcm_saved_t;
+
+static bool read_live_rcm_geom(rcm_geom_t *rg, s5rv_crop_t crop)
+{
+    memset(rg, 0, sizeof(*rg));
+#ifndef LANTERN_HOST_TEST
+    uint32_t b2b_vstart = lantern_mmio_read32(RCM_B2B0_BASE + 0x1410UL) & 0xFFFFU;
+    uint32_t b2b_hstart = lantern_mmio_read32(RCM_B2B0_BASE + 0x1414UL) & 0xFFFFU;
+    uint32_t b2b_h      = lantern_mmio_read32(RCM_B2B0_BASE + 0x1418UL) & 0xFFFFU;
+    uint32_t b2b_w      = lantern_mmio_read32(RCM_B2B0_BASE + 0x141CUL) & 0xFFFFU;
+    uint32_t fw         = b2b_w & ~15U;
+    uint32_t fh         = b2b_h & ~15U;
+    if (fw > 4096U) fw = 4096U;
+    if (fh > 2304U) fh = 2304U;
+    if (fw < 512U || fh < 256U) return false;
+#else
+    uint32_t b2b_vstart = lantern_mmio_read32(RCM_B2B0_BASE + 0x1410UL) & 0xFFFFU;
+    uint32_t b2b_hstart = lantern_mmio_read32(RCM_B2B0_BASE + 0x1414UL) & 0xFFFFU;
+    uint32_t b2b_h      = lantern_mmio_read32(RCM_B2B0_BASE + 0x1418UL) & 0xFFFFU;
+    uint32_t b2b_w      = lantern_mmio_read32(RCM_B2B0_BASE + 0x141CUL) & 0xFFFFU;
+    uint32_t fw, fh;
+    if (b2b_w >= 512U && b2b_h >= 256U) {
+        fw = b2b_w & ~15U;
+        fh = b2b_h & ~15U;
+        if (fw > 4096U) fw = 4096U;
+        if (fh > 2304U) fh = 2304U;
+    } else {
+        b2b_hstart = 0U;
+        b2b_vstart = 44U;
+        fw = (g_raw_pool_cap >= 32U * 1048576U) ? 2976U : 128U;
+        fh = (g_raw_pool_cap >= 32U * 1048576U) ? 1984U : 64U;
+    }
+#endif
+
+    uint32_t tw = fw, th = fh;
+    if (crop == S5RV_CROP_16_9) {
+        th = (fw * 9U) / 16U;
+    } else if (crop == S5RV_CROP_239 || crop == S5RV_CROP_5K_239 || crop == S5RV_CROP_4K_239) {
+        th = (fw * 100U) / 239U;
+    } else if (crop == S5RV_CROP_4K_DCI) {
+        th = (fw * 135U) / 256U;
+    } else if (crop == S5RV_CROP_1080P) {
+        tw = (fw > 1920U) ? 1920U : fw;
+        th = (fh > 1080U) ? 1080U : fh;
+    }
+
+    if (tw > fw) tw = fw;
+    if (th > fh) th = fh;
+    tw &= ~15U;
+    th &= ~3U;
+    if (tw < 64U) tw = (fw & ~15U);
+    if (th < 32U) th = (fh & ~3U);
+
+    uint32_t dx = ((fw - tw) / 2U) & ~1U;
+    uint32_t dy = ((fh - th) / 2U) & ~1U;
+    rg->hstart = (b2b_hstart + dx) & ~1U;
+    rg->vstart = (b2b_vstart + dy) & ~1U;
+    rg->w_px   = tw;
+    rg->h_px   = th;
+    return (rg->w_px >= 64U && rg->h_px >= 32U);
+}
+
+#ifndef LANTERN_HOST_TEST
+static int rcm_live_busy_reason(uint32_t *st04_out, uint32_t *st68_out, uint32_t *rcm00_out)
+{
+    uint32_t st04  = lantern_mmio_read32(RCM_STAT_BASE + 0x04UL);
+    uint32_t st68  = lantern_mmio_read32(RCM_STAT_BASE + 0x68UL);
+    uint32_t rcm00 = lantern_mmio_read32(RCM_BASE + 0x00UL);
+    if (st04_out)  *st04_out  = st04;
+    if (st68_out)  *st68_out  = st68;
+    if (rcm00_out) *rcm00_out = rcm00;
+    if (st04 != 0U) return 1;
+    if ((st68 & 0x8000U) != 0U) return 2;
+    if ((rcm00 & 1U) != 0U) return 3;
+    return 0;
+}
+
+static void rcm_live_start(rcm_saved_t *sv, bool is14, uint32_t hstart, uint32_t vstart,
+                           uint32_t w, uint32_t h)
+{
+    const rcm_code_t *tbl = is14 ? k_rcm_still14 : k_rcm_bounded12;
+    const uint32_t in_sft = is14 ? 2U : 4U;
+    const uint32_t clip   = is14 ? 0x3FFFU : 0x0FFFU;
+
+    sv->old_ctl2 = lantern_mmio_read32(RCM_STAT_BASE + 0x58UL);
+    sv->old_wnrp = lantern_mmio_read32(RCM_WNR0_BASE + 0x30UL);
+    for (unsigned k = 0; k < 68U; ++k)
+        sv->old_rcm[k] = lantern_mmio_read32(RCM_BASE + 4U * k);
+
+    lantern_mmio_write32(RCM_BASE + 0xF8UL, 0U);
+    lantern_mmio_write32(RCM_BASE + 0xFCUL, 3U);
+    lantern_mmio_write32(RCM_BASE + 0x100UL, 1U);
+    lantern_mmio_write32(RCM_BASE + 0xF4UL, 0U);
+    lantern_mmio_write32(RCM_BASE + 0x1CUL, 0U);
+    for (unsigned k = 0; k < 5U; ++k) lantern_mmio_write32(RCM_BASE + 0x20UL + 4U * k, 0U);
+    for (unsigned k = 0; k < 6U; ++k) lantern_mmio_write32(RCM_BASE + 0x34UL + 4U * k, 0U);
+    lantern_mmio_write32(RCM_BASE + 0x4CUL, 0xFFFFU);
+    for (unsigned k = 0; k < 4U; ++k) lantern_mmio_write32(RCM_BASE + 0x50UL + 4U * k, 0U);
+    for (unsigned k = 0; k < 17U; ++k)
+        lantern_mmio_write32(RCM_BASE + 0x60UL + 4U * k,
+                             (uint32_t)tbl[k].word | ((uint32_t)tbl[k].len << 16));
+    lantern_mmio_write32(RCM_BASE + 0xA4UL, clip);
+    lantern_mmio_write32(RCM_BASE + 0x18UL, in_sft);
+    lantern_mmio_write32(RCM_BASE + 0xA8UL, hstart);
+    lantern_mmio_write32(RCM_BASE + 0xB0UL, vstart);
+    lantern_mmio_write32(RCM_BASE + 0xACUL, w);
+    lantern_mmio_write32(RCM_BASE + 0xB4UL, h);
+    lantern_mmio_write32(RCM_BASE + 0xF0UL, 0x1CU);
+    lantern_mmio_write32(RCM_BASE + 0x104UL, 2U);
+    lantern_mmio_write32(RCM_BASE + 0x108UL, 1U);
+    lantern_mmio_write32(RCM_BASE + 0x04UL, 0U);
+    lantern_mmio_write32(RCM_BASE + 0x00UL, 1U);
+    lantern_mmio_write32(RCM_WNR0_BASE + 0x30UL, sv->old_wnrp | 0x10U);
+    lantern_mmio_write32(RCM_STAT_BASE + 0x58UL, sv->old_ctl2 & ~(1U << 28));
+    __asm__ volatile("dsb sy" ::: "memory");
+    sv->active = true;
+}
+
+static void rcm_live_arm(uint64_t pa)
+{
+    lantern_mmio_write32(RCM_BASE + 0xBCUL, (uint32_t)pa);
+    lantern_mmio_write32(RCM_BASE + 0xC0UL, (uint32_t)(pa >> 32) & 15U);
+    lantern_mmio_write32(RCM_BASE + 0xECUL, 0x1FU);
+    lantern_mmio_write32(RCM_BASE + 0x0CUL, 1U);
+    (void)lantern_mmio_read32(RCM_BASE + 0x0CUL);
+    lantern_mmio_write32(RCM_BASE + 0x0CUL, 0U);
+    (void)lantern_mmio_read32(RCM_BASE + 0x0CUL);
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static bool rcm_live_wait(uint32_t timeout_ms, uint32_t *bits_out, uint32_t *axi0_out,
+                          uint32_t *axi1_out, uint32_t *hw_us_out, uint64_t *t_done_out)
+{
+    uint64_t t_arm = lantern_cntvct(), t_busy = 0ULL, t_done = t_arm;
+    uint64_t deadline = t_arm + (uint64_t)timeout_ms * S5II_TICKS_PER_MS;
+    uint32_t polls = 0U;
+    bool done = false;
+    do {
+        ++polls;
+        uint64_t now = lantern_cntvct();
+        uint32_t irq = lantern_mmio_read32(RCM_BASE + 0xE4UL) | lantern_mmio_read32(RCM_BASE + 0xE8UL);
+        uint32_t st  = lantern_mmio_read32(RCM_BASE + 0x14UL);
+        uint32_t bits = lantern_mmio_read32(RCM_BASE + 0xD4UL);
+        if (!t_busy && st == 1U) t_busy = now;
+        if ((irq & 0x1FU) && !st && bits) {
+            done = true;
+            t_done = now;
+            break;
+        }
+        t_done = now;
+        if (polls >= 64U || now - t_arm >= (S5II_TICKS_PER_MS / 4U)) {
+            kern_raw_keepalive_tick();
+            kern_sleep_ms(1);
+        }
+    } while (lantern_cntvct() < deadline);
+
+    if (bits_out)   *bits_out   = lantern_mmio_read32(RCM_BASE + 0xD4UL);
+    if (axi0_out)   *axi0_out   = lantern_mmio_read32(RCM_BASE + 0xDCUL);
+    if (axi1_out)   *axi1_out   = lantern_mmio_read32(RCM_BASE + 0xE0UL);
+    if (hw_us_out)  *hw_us_out  = t_busy ? (uint32_t)((t_done - t_busy) / S5II_TICKS_PER_US) : 0U;
+    if (t_done_out) *t_done_out = t_done;
+    return done;
+}
+
+static void rcm_live_stop(rcm_saved_t *sv, bool wait_idle)
+{
+    if (!sv || !sv->active) return;
+    lantern_mmio_write32(RCM_STAT_BASE + 0x58UL, sv->old_ctl2);
+    lantern_mmio_write32(RCM_WNR0_BASE + 0x30UL, sv->old_wnrp);
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    bool idle = (lantern_mmio_read32(RCM_BASE + 0x14UL) == 0U);
+    if (wait_idle && !idle) {
+        uint64_t end = lantern_cntvct() + 50ULL * S5II_TICKS_PER_MS;
+        while (lantern_cntvct() < end) {
+            if (lantern_mmio_read32(RCM_BASE + 0x14UL) == 0U) { idle = true; break; }
+            kern_sleep_ms(1);
+        }
+    }
+    if (!idle) lantern_mmio_write32(RCM_BASE + 0x10UL, 1U);
+    lantern_mmio_write32(RCM_BASE + 0xECUL, 0x1FU);
+    lantern_mmio_write32(RCM_BASE + 0x00UL, 0U);
+    lantern_mmio_write32(RCM_BASE + 0x04UL, 0U);
+    lantern_mmio_write32(RCM_BASE + 0x108UL, 0U);
+    lantern_mmio_write32(RCM_BASE + 0x104UL, 3U);
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    static const uint16_t rest_off[] = {
+        0x18,0x1c,0x20,0x24,0x28,0x2c,0x30,0x34,0x38,0x3c,0x40,0x44,0x48,0x4c,
+        0x50,0x54,0x58,0x5c,0x60,0x64,0x68,0x6c,0x70,0x74,0x78,0x7c,0x80,0x84,
+        0x88,0x8c,0x90,0x94,0x98,0x9c,0xa0,0xa4,0xa8,0xac,0xb0,0xb4,0xbc,0xc0,
+        0xf0,0xf4,0xf8,0xfc,0x100,0x104,0x108
+    };
+    for (unsigned k = 0; k < sizeof(rest_off) / sizeof(rest_off[0]); ++k)
+        lantern_mmio_write32(RCM_BASE + rest_off[k], sv->old_rcm[rest_off[k] / 4U]);
+    __asm__ volatile("dsb sy" ::: "memory");
+    sv->active = false;
+}
+#else
+static int rcm_live_busy_reason(uint32_t *st04_out, uint32_t *st68_out, uint32_t *rcm00_out)
+{
+    if (st04_out)  *st04_out  = 0U;
+    if (st68_out)  *st68_out  = 0U;
+    if (rcm00_out) *rcm00_out = 0U;
+    return 0;
+}
+static void rcm_live_start(rcm_saved_t *sv, bool is14, uint32_t hstart, uint32_t vstart,
+                           uint32_t w, uint32_t h)
+{
+    (void)is14; (void)hstart; (void)vstart; (void)w; (void)h;
+    if (sv) sv->active = true;
+}
+static void rcm_live_arm(uint64_t pa) { (void)pa; }
+static void rcm_live_stop(rcm_saved_t *sv, bool wait_idle)
+{
+    (void)wait_idle;
+    if (sv) sv->active = false;
+}
+
+static bool rcm_host_synth_frame(bool is14, uint32_t w, uint32_t h, uint32_t frame_idx,
+                                 uint8_t *dst, size_t cap, uint32_t *bits_out)
+{
+    const rcm_code_t *tbl = is14 ? k_rcm_still14 : k_rcm_bounded12;
+    const uint32_t max_val = is14 ? 16383U : 4095U;
+    const uint32_t shift_max = is14 ? 14U : 12U;
+    uint32_t prev_pair[2][2] = {{0U, 0U}, {0U, 0U}};
+    size_t max_bits = cap * 8U;
+    size_t bitpos = 0U;
+    memset(dst, 0, cap);
+
+    /* Keep only two row pairs in stack/static workspace? We only need left-2 and up-2:
+     * synthesize a separable RGGB gradient f(x, y) so predictor-up is exact without allocation. */
+    uint32_t y_base = (frame_idx * 17U) & 0xFFU;
+    for (uint32_t y = 0U; y < h; y += 2U) {
+        for (uint32_t x = 0U; x < w; ++x) {
+            for (uint32_t dy = 0U; dy < 2U; ++dy) {
+                uint32_t py = y + dy;
+                uint32_t ch = ((py & 1U) << 1) | (x & 1U);
+                uint32_t val = (y_base + py * (is14 ? 64U : 16U) + x * (is14 ? 48U : 12U) + ch * (is14 ? 120U : 30U));
+                if (val > max_val) val = max_val;
+                uint32_t pred = 0U;
+                if (x >= 2U) {
+                    uint32_t px = x - 2U;
+                    pred = (y_base + py * (is14 ? 64U : 16U) + px * (is14 ? 48U : 12U) + ch * (is14 ? 120U : 30U));
+                    if (pred > max_val) pred = max_val;
+                } else if (y > 0U) {
+                    uint32_t upy = py - 2U;
+                    pred = (y_base + upy * (is14 ? 64U : 16U) + x * (is14 ? 48U : 12U) + ch * (is14 ? 120U : 30U));
+                    if (pred > max_val) pred = max_val;
+                }
+                (void)prev_pair;
+                int32_t diff = (int32_t)val - (int32_t)pred;
+                uint32_t ad = (diff < 0) ? (uint32_t)(-diff) : (uint32_t)diff;
+                uint32_t cat = 0U;
+                while (ad >= (1U << cat) && cat < shift_max) ++cat;
+                uint32_t clen = tbl[cat].len;
+                uint32_t cword = tbl[cat].word;
+                if (bitpos + clen + cat > max_bits) return false;
+                for (uint32_t i = 0U; i < clen; ++i) {
+                    if ((cword >> (clen - 1U - i)) & 1U)
+                        dst[bitpos >> 3] |= (uint8_t)(1U << (bitpos & 7U));
+                    ++bitpos;
+                }
+                if (cat > 0U) {
+                    uint32_t enc = (diff >= 0) ? (uint32_t)diff : (uint32_t)(diff + ((int32_t)1 << cat) - 1);
+                    for (uint32_t i = 0U; i < cat; ++i) {
+                        if ((enc >> (cat - 1U - i)) & 1U)
+                            dst[bitpos >> 3] |= (uint8_t)(1U << (bitpos & 7U));
+                        ++bitpos;
+                    }
+                }
+            }
+        }
+    }
+    if (bits_out) *bits_out = (uint32_t)bitpos;
+    return (bitpos > 0U);
+}
+#endif
+
 static inline size_t align_up_sz(size_t v, size_t a)
 {
     return (v + (a - 1U)) & ~(a - 1U);
@@ -2112,7 +2428,7 @@ static volatile uint64_t g_aud_first_ticks   = 0; /* CNTVCT at the first audio b
 static volatile uint64_t g_aud_last_ticks    = 0; /* CNTVCT at the latest audio block */
 static volatile uint8_t  g_aud_peak_hold     = 0;
 static volatile uint8_t  g_aud_peak_hold_r   = 0;
-static char              g_txt_readout[512];
+static char              g_txt_readout[768];
 static uint32_t          g_txt_audio_chunks  = 0; /* for the clip TXT of the segment being closed */
 static uint8_t           g_txt_audio_4ch     = 0;
 static uint8_t           g_txt_enc_cores     = 1;
@@ -2127,6 +2443,9 @@ static uint32_t          g_txt_hud_skips     = 0;  /* redraws put off because th
 static uint32_t          g_txt_hud_max_us    = 0;
 static uint32_t          g_txt_loop_max_us   = 0;  /* frame done -> back waiting for the next one */
 static uint32_t          g_txt_scope_steps, g_txt_scope_max_us, g_txt_scope_samples, g_txt_scope_modes;
+static char              g_txt_date_time[24];
+static uint16_t          g_txt_temp_start_dc, g_txt_temp_max_dc, g_txt_soc_max_dc;
+static uint32_t          g_txt_fan_state;
 static uint32_t          g_txt_scope_forced;
 /* Key packets during the take (see kern_input_key_counts) and the key that ended it. */
 static uint32_t          g_txt_keys0[5];
@@ -2711,8 +3030,11 @@ static void sen_sparse_stats(const enc_sen_src_t *sen, unsigned width, unsigned 
             (void)sensor_only;
 #endif
             for (uint32_t x = 0; x < width; x += x_step) {
-                uint32_t p12 = (x < left_px) ? hw12p_read_px(pl, sen->crop_x + x)
-                                             : hw12p_read_px(pr, x - left_px);
+                const uint8_t *row = x < left_px ? pl : pr;
+                unsigned col = x < left_px ? sen->crop_x + x : x - left_px;
+                uint32_t p12 = sen->words ? ((const uint16_t *)row)[col] >> (sen->unshifted ? 4 : 0)
+                                          : hw12p_read_px(row, col);
+                p12 &= 4095U;
                 stats->hist16[hlut[p12] >> 2]++;
                 stats->sample_count++;
                 if (p12 >= S5RV_CLIP_12B) stats->clipped_count++;
@@ -3195,6 +3517,16 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
                                     "S5R2_K_MIN=%u\nS5R2_K_MAX=%u\n",
                                     (unsigned)g_txt_s5r2_k_min, (unsigned)g_txt_s5r2_k_max);
         if (pos > cap) pos = cap;
+        if (pos < cap && g_txt_date_time[0])
+            pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
+                                    "DATE_TIME=%s\n", g_txt_date_time);
+        if (pos > cap) pos = cap;
+        if (pos < cap && (g_txt_temp_start_dc || g_txt_temp_max_dc || g_txt_soc_max_dc))
+            pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
+                                    "TEMP_BODY_START_DC=%u\nTEMP_BODY_MAX_DC=%u\nTEMP_SOC_MAX_DC=%u\nFAN_STATE=%u\n",
+                                    (unsigned)g_txt_temp_start_dc, (unsigned)g_txt_temp_max_dc,
+                                    (unsigned)g_txt_soc_max_dc, (unsigned)g_txt_fan_state);
+        if (pos > cap) pos = cap;
         if (pos < cap && cfg->codec_id == S5RV_CODEC_S5R2_LL12)
             pos += (size_t)snprintf(g_raw_txt + pos, cap - pos, "LOSSLESS_FRAMES=%u\n",
                                     (unsigned)(cfg->auto_quality && cfg->rec_mode == S5RV_REC_STREAM ? g_txt_ll_frames : frames));
@@ -3458,11 +3790,12 @@ static bool sen_wait_open_gate(void)
 typedef struct {
     uint8_t *left, *right;
     unsigned step;
+    bool unshifted;
 } sen_bank_t;
 
 static sen_bank_t sen_packed_bank(uint8_t *raw, unsigned h)
 {
-    return (sen_bank_t){raw, raw + (size_t)SEN_STEP*h, SEN_STEP};
+    return (sen_bank_t){raw, raw + (size_t)SEN_STEP*h, SEN_STEP, false};
 }
 
 static int sen_dual_start(sen_bank_t bank, unsigned vstart, unsigned sen_h,
@@ -3480,7 +3813,7 @@ static int sen_dual_start(sen_bank_t bank, unsigned vstart, unsigned sen_h,
     lane.w_px = SEN_W;
     lane.h_half = sen_h / 2U;
     lane.p2m_ctl = words ? 0x300 : 0x200;
-    lane.p2m_bsft = 4;
+    lane.p2m_bsft = bank.unshifted ? 0U : 4U;
     lane.p2m_clph = 0xffff;
     lane.pw_dw = words ? 1 : 0;
     lane.row_stride = bank.step;
@@ -3615,6 +3948,10 @@ static int sen_dual_finish(sen_bank_t bank, unsigned vstart, unsigned sen_h,
                     unsigned bits = q[0] | (q[1]<<8) | (q[2]<<16);
                     ((uint16_t *)p)[x-2] = bits & 4095;
                     ((uint16_t *)p)[x-1] = bits >> 12;
+                    if (bank.unshifted) {
+                        ((uint16_t *)p)[x-2] <<= 4;
+                        ((uint16_t *)p)[x-1] <<= 4;
+                    }
                     if (host_bad_word_probe) ((uint16_t *)p)[x-1] |= 0xf000;
                 }
             }
@@ -3826,7 +4163,7 @@ static bool g_scope_only;  /* the current progress callback draws only the scope
  * lagged by seconds (RAW373: 19 samples in 27 s) and its steps cost frames. */
 static bool g_mon_take;
 
-static uint32_t mon_now(void) { return g_monitor & (g_mon_take ? ~(uint32_t)LB_FALSE : ~0U); }
+static uint32_t mon_now(void) { return g_monitor & (g_mon_take ? ~(uint32_t)(LB_FALSE | LB_CLIP) : ~0U); }
 
 void kern_raw_monitor_take(bool on)
 {
@@ -3853,8 +4190,16 @@ void kern_raw_monitor_toggle(uint32_t bit)
                        (g_mon_take && (g_monitor & LB_FALSE)) ? " (after the take)" : "");
 }
 
+void kern_raw_monitor_set_clip(bool on)
+{
+    uint32_t next = on ? (g_monitor | LB_CLIP) : (g_monitor & ~(uint32_t)LB_CLIP);
+    if (next == g_monitor) return;
+    g_monitor = next;
+    if (!g_monitor) g_scope.valid = g_scope.fresh = g_preview_failed = false;
+}
+
 bool kern_raw_monitor_scope_only(void) { return g_scope_only; }
-bool kern_raw_monitor_needs_draw(void) { return g_mon_dirty || (mon_now() && g_scope.fresh); }
+bool kern_raw_monitor_needs_draw(void) { return g_mon_dirty || ((mon_now() & (LB_WAVE | LB_FALSE)) && g_scope.fresh); }
 void kern_raw_monitor_drawn(void) { g_mon_dirty = false; g_scope.fresh = false; }
 
 uint32_t kern_raw_monitor_mode(void) { return mon_now(); }
@@ -3934,7 +4279,7 @@ static void monitor_sample(const uint8_t *base, const enc_sen_src_t *sen,
             const uint8_t *src = col < split ? a : b;
             unsigned px = col < split ? crop + col : col - split;
             unsigned v = packed ? hw12p_read_px(src, px) :
-                         ((const uint16_t *)src)[px] >> (sen ? 0 : 4);
+                         ((const uint16_t *)src)[px] >> (sen && !sen->unshifted ? 0 : 4);
             g_scope.under[y][x] = scope_code(v, black);
         }
     }
@@ -3951,7 +4296,7 @@ void kern_raw_monitor_preview(uint8_t tap, uint8_t crop)
     g_scope.valid = false;
     if (!g_monitor || g_preview_failed || !g_raw_pool || stream_writer ||
         g_enc_job.stage_base || kern_movie_active() || kern_ssd_busy() ||
-        kern_sensor_trace_active() || crop >= S5RV_CROP_COUNT) return;
+        kern_capture_trace_active() || crop >= S5RV_CROP_COUNT) return;
     sro_geom_t g;
     if (!read_live_b2b0_geom(&g, false)) return;
     const uintptr_t p = S5II_IMPRO_SRO0_P2M0_BASE, w = S5II_IMPRO_SRO0_PWCH0_BASE;
@@ -4035,9 +4380,11 @@ static bool sen_words_ok(sen_bank_t bank, unsigned h, unsigned seam, uint64_t re
         const uint16_t *r = (const uint16_t *)(bank.right + (size_t)y*bank.step);
         if (memcmp(l+seam, r, 2*(SEN_W-seam))) return false;
         for (unsigned x=16; x<2960; x+=61) {
-            if (!(y & 15U)) total += l[x]+r[x];
-            if (l[x] > peak) peak = l[x];
-            if (r[x] > peak) peak = r[x];
+            unsigned shift = bank.unshifted ? 4U : 0U;
+            unsigned a = l[x] >> shift, b = r[x] >> shift;
+            if (!(y & 15U)) total += a+b;
+            if (a > peak) peak = a;
+            if (b > peak) peak = b;
         }
     }
     /* Gross shift errors can preserve a perfect seam. A sudden change
@@ -4060,7 +4407,7 @@ static bool sen_spare_bank(sen_bank_t *out, unsigned step, unsigned h)
     uint8_t *r = (uint8_t *)LANTERN_DOOM_ARENA_BASE;
     memset((void *)LANTERN_WAD_BASE, 0, 64);
 #endif
-    *out = (sen_bank_t){l,r,step};
+    *out = (sen_bank_t){l,r,step,false};
     sen_dma_prepare_bytes(l, bytes);
     sen_dma_prepare_bytes(r, bytes);
     return true;
@@ -4103,13 +4450,17 @@ int kern_raw_sen_dual(char *detail, size_t cap)
             if (kern_broker_file_close(fd) || bytes != 2*SEN_BYTES) rc = -5;
         }
     }
+    lb_sensor_t live_pre = kern_sensor_live();
     int n = snprintf(line, sizeof(line),
         "SCHEMA=sendual-v1\nRC=%d\nPAIR_GEOM=3072x3968\nROW_STRIDE=4608\nCROP_ORIGIN=0,32\n"
         "FORMAT=HW12P\nPAIRS=01,23\nFLAGS=%x,%x,%x,%x\nBUS=%x\nMS=%u\nSPREAD_US=%u\n"
-        "FLAT=%u,%u\nBLANK=%u,%u\nOFFSET=%u\nLEFT_SKIP=%u\nRIGHT_VALID=%u\nCROP=%u\nMATCH=%u\nCRC32=%08x\n",
+        "FLAT=%u,%u\nBLANK=%u,%u\nOFFSET=%u\nLEFT_SKIP=%u\nRIGHT_VALID=%u\nCROP=%u\nMATCH=%u\nCRC32=%08x\n"
+        "LIVE_MODE=%d\nLIVE_RAW=%ux%u\nLIVE_BIN=%08x\nLIVE_CROP=%ux%u\n",
         rc, s.flags[0], s.flags[1], s.flags[2], s.flags[3], s.bus, s.ms, s.spread,
         s.flat[0], s.flat[1], s.blank[0], s.blank[1], s.offset,
-        s.left_skip, s.right_valid, s.crop, (unsigned)joined, crc);
+        s.left_skip, s.right_valid, s.crop, (unsigned)joined, crc,
+        live_pre.mode, (unsigned)live_pre.width, (unsigned)live_pre.height,
+        (unsigned)live_pre.bin, (unsigned)live_pre.crop_w, (unsigned)live_pre.crop_h);
     if (n > 0 && (size_t)n < sizeof(line))
         n += (int)kern_raw_readout(line + n, sizeof(line) - (size_t)n);
     if (n > 0 && (size_t)n < sizeof(line))
@@ -4128,8 +4479,286 @@ int kern_raw_sen_dual(char *detail, size_t cap)
 }
 
 /* Keep standby guidance and recorder validation identical. */
+/* One word-format sensor bank lives in the frame pool, the other in the
+ * existing spare arena. The compressed frame can grow beyond 16 MiB.
+ * Start the next left stripe in free space while xHCI consumes its peer.
+ * If noise defeats the short slot, wait and retry with the full arena. */
+#define RCM_PREFIX (256U * 1024U)
+#define RCM_ALT (16U * 1048576U)
+#define RCM_ARENA (39U * 1048576U)
+_Static_assert(RCM_PREFIX + RCM_SLOT <= RCM_ALT && RCM_ALT * 2 <= RCM_ARENA,
+               "RCM slots must each hold a whole left stripe");
+/* Open gate: two 23.3 MiB word banks leave no room for the output in the
+ * frame pool, so it goes to the top-memory arena. Each slot holds a
+ * worst-case left and right stripe. RAW391 had a 24 MiB low slot: every
+ * low frame waited for the SSD before its right stripe (36.4 ms average
+ * against 33.8 ms of encoding, 33 drops). */
+#define RCM_OG_ALT (47U * 1048576U)
+_Static_assert(RCM_PREFIX + 2U * (size_t)RCM_SLOT_FOR(RCM_OG_HEIGHT) <= RCM_OG_ALT &&
+               RCM_OG_ALT * 2U <= LANTERN_RCM_TOP_SIZE,
+               "open-gate RCM slots must each hold a whole worst-case frame");
+_Static_assert(SEN_W == RCM_STRIDE && sizeof(s5rv_rcm_pair_t) == 24, "RCM format");
+
+typedef struct {
+    uint8_t *arena;
+    size_t arena_bytes, slot, wr_off;
+    unsigned out_w, h, split, x[2];
+    unsigned retries;
+    struct { size_t start, end; uint32_t seq; } inflight[8];
+    unsigned in_head, in_tail;
+} scope_stream_t;
+
+/* 6K RCM: the HUD runs during the next frame's left stripe, while the CPU
+ * would only wait for the encoder. RAW393 lost 5 frames, each right after a
+ * HUD draw of up to 6.3 ms on top of 35.8 ms of encoding. */
+typedef struct {
+    lantern_raw_rec_cb_t cb;
+    void *ctx;
+    lantern_raw_rec_progress_t prog;
+    bool stop;
+    uint32_t us, draws;
+} scope_hud_t;
+
+static void scope_hud_draw(void *p)
+{
+    scope_hud_t *h = (scope_hud_t *)p;
+    const uint64_t t0 = lantern_cntvct();
+    if (!h->cb(&h->prog, h->ctx)) h->stop = true;
+    const uint64_t t1 = lantern_cntvct();
+    h->us = (uint32_t)((t1 > t0 ? t1 - t0 : 0ULL) / S5II_TICKS_PER_US);
+    h->draws++;
+}
+
+/* The open-gate output arena (top memory; a host buffer in tests). */
+static uint8_t *rcm_og_arena(void)
+{
+#ifdef LANTERN_HOST_TEST
+    static _Alignas(4096) uint8_t p[LANTERN_RCM_TOP_SIZE];
+    return p;
+#else
+    return (uint8_t *)LANTERN_RCM_TOP_BASE;
+#endif
+}
+
+/* RCM writes directly to DRAM. Clear unused bits and the final partial
+ * block through the uncached alias, never a dirty line of sensor data. */
+static void scope_pad(uint8_t *dst, uint32_t bits)
+{
+#ifndef LANTERN_HOST_TEST
+    dst += LANTERN_UNCACHED_DELTA;
+#endif
+    size_t n = (bits + 7U)/8U;
+    if (bits & 7U) dst[n-1] &= (uint8_t)((1U << (bits & 7U))-1U);
+    memset(dst+n, 0, s5rv_rcm_span(bits)-n);
+#ifndef LANTERN_HOST_TEST
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
+}
+
+static int scope_prepare(scope_stream_t *stream, uint8_t *arena, size_t arena_bytes,
+                         unsigned out_w, unsigned h, sen_bank_t bank, unsigned seam, unsigned crop)
+{
+    if (!arena || h < 1080U || h > RCM_OG_HEIGHT || (h & 3U) ||
+        out_w < 64U || out_w > SEN_OUT || (out_w & 15U) ||
+        !s5rv_plane_valid(SEN_OUT, h, seam, crop > (((SEN_OUT - out_w) / 2U) & ~3U) ?
+                          crop - (((SEN_OUT - out_w) / 2U) & ~3U) : 0U))
+        return -22;
+    unsigned left_x = crop;
+    if (left_x >= seam || (left_x & 1U)) return -22;
+    unsigned active_left = seam - left_x;
+    unsigned split = align_up_u32(active_left, 16U);
+    if (split < 64U || split >= out_w) return -22;
+    unsigned right_w = out_w - split;
+    unsigned right_x = split - active_left;
+    if (right_w < 64U || (right_x & 1U) || left_x + split > SEN_W || right_x + right_w > SEN_W)
+        return -22;
+    size_t slot = RCM_SLOT_FOR(h);
+    if (RCM_PREFIX + 2U * slot > arena_bytes) return -22;
+    memset(stream, 0, sizeof(*stream));
+    stream->arena = arena;
+    stream->arena_bytes = arena_bytes;
+    stream->slot = slot;
+    stream->out_w = out_w;
+    stream->h = h;
+    stream->split = split;
+    stream->x[0] = left_x;
+    stream->x[1] = right_x;
+    int rc = kern_rcm_scope_open(h);
+    if (rc) return rc;
+    uint32_t bits[2] = {0};
+    for (unsigned k = 0; k < 2; ++k) {
+        const uint16_t *src = (const uint16_t *)(k ? bank.right : bank.left);
+        rc = kern_rcm_scope_stripe(src, stream->x[k], k ? right_w : split,
+                                   arena + RCM_PREFIX, arena_bytes - RCM_PREFIX, &bits[k], true);
+        if (rc) return rc;
+    }
+    lantern_log_printf("RCMSCOPE: preflight OK %ux%u split=%u x=%u,%u left=%u right=%u\n",
+                       out_w, h, split, left_x, right_x, bits[0], bits[1]);
+    return 0;
+}
+
+static void scope_reap(scope_stream_t *stream)
+{
+    uint32_t done = kern_ssd_rcm_completed();
+    while (stream->in_head != stream->in_tail &&
+           (int32_t)(done - stream->inflight[stream->in_head & 7U].seq) >= 0) {
+        stream->in_head++;
+    }
+}
+
+static int scope_wait_free(scope_stream_t *stream, async_writer_t *aw, size_t start, size_t end)
+{
+    scope_reap(stream);
+    for (;;) {
+        bool clash = (unsigned)(stream->in_tail - stream->in_head) >= 7U;
+        if (!clash) {
+            for (unsigned i = stream->in_head; i != stream->in_tail; ++i) {
+                size_t s = stream->inflight[i & 7U].start;
+                size_t e = stream->inflight[i & 7U].end;
+                if (start < e && s < end) { clash = true; break; }
+            }
+        }
+        if (!clash) return aw->io_err;
+        if (stream->in_head == stream->in_tail) return aw->io_err;
+        uint32_t target = stream->inflight[stream->in_head & 7U].seq;
+        uint64_t t = lantern_cntvct();
+        int rc = kern_ssd_rcm_wait_until(target);
+        aw->sd_wait_ticks += lantern_cntvct() - t;
+        if (rc && !aw->io_err) aw->io_err = rc;
+        stream->in_head++;
+        scope_reap(stream);
+        if (aw->io_err) return aw->io_err;
+    }
+}
+
+static inline bool scope_offset_needs_wrap(size_t offset, size_t slot, size_t arena_bytes)
+{
+    return offset + RCM_PREFIX + 2U * slot > arena_bytes;
+}
+
+static size_t stream_scope(scope_stream_t *stream, async_writer_t *aw, const enc_sen_src_t *sen,
+                           uint32_t seq, uint64_t ticks, uint16_t prev_us,
+                           s5rv_exposure_stats_t *stats, uint64_t *encode_ticks)
+{
+    size_t used = aw->wr_len + sizeof(s5rv_frame_hdr_t);
+    size_t prefix = align_up_sz(used + sizeof(s5rv_rcm_pair_t), 4096U);
+    if (prefix > RCM_PREFIX || aw->queued || aw->async_inflight || aw->io_err || !sen->words) return 0;
+    uint64_t t0 = lantern_cntvct();
+    s5rv_rcm_pair_t d = {0, 2, 4, 4095, 0, (uint32_t)(prefix - used), (uint16_t)stream->split,
+                         0, S5RV_RCM_PAIR_MAGIC};
+    size_t offset = stream->wr_off;
+    if (scope_offset_needs_wrap(offset, stream->slot, stream->arena_bytes)) offset = 0;
+    if (scope_wait_free(stream, aw, offset, offset + RCM_PREFIX + stream->slot)) return 0;
+    uint8_t *left;
+    size_t left_len, available;
+    for (;;) {
+        left = stream->arena + offset + RCM_PREFIX;
+        available = stream->arena_bytes - offset - RCM_PREFIX;
+        if (kern_rcm_scope_stripe((const uint16_t *)sen->raw, stream->x[0], stream->split,
+                                  left, available, &d.left_bits, false)) return 0;
+        left_len = s5rv_rcm_span(d.left_bits);
+        if (offset + RCM_PREFIX + left_len + stream->slot <= stream->arena_bytes) break;
+        if (!offset) return 0;
+        /* Wrap cleanly: drain in-flight queue before retrying at offset 0. */
+        if (aw_finish_plane(aw)) return 0;
+        stream->in_head = stream->in_tail = 0;
+        ++stream->retries;
+        offset = 0;
+    }
+    if (scope_wait_free(stream, aw, offset + RCM_PREFIX + left_len,
+                        offset + RCM_PREFIX + left_len + stream->slot)) return 0;
+    if (kern_rcm_scope_stripe((const uint16_t *)sen->right, stream->x[1], stream->out_w - stream->split,
+                              left + left_len, available - left_len, &d.right_bits, false)) return 0;
+    scope_pad(left, d.left_bits);
+    scope_pad(left + left_len, d.right_bits);
+    size_t bytes = left_len + s5rv_rcm_span(d.right_bits);
+    uint8_t *base = left - prefix;
+    memcpy(base, aw->slot[aw->wr_idx], aw->wr_len);
+    s5rv_frame_hdr_t fr = {0};
+    fr.magic = S5RV_FRAME_MAGIC;
+    fr.seq = seq;
+    fr.ticks = ticks;
+    fr.payload_bytes = (uint32_t)(bytes + d.skip);
+    fr.encode_us = prev_us;
+    fr.header_crc32 = s5rv_crc32(&fr, offsetof(s5rv_frame_hdr_t, header_crc32));
+    memcpy(base + aw->wr_len, &fr, sizeof(fr));
+    memcpy(base + used, &d, sizeof(d));
+    memset(base + used + sizeof(d), 0, d.skip - sizeof(d));
+    sen_sparse_stats(sen, stream->out_w, stream->h, stats, true);
+    *encode_ticks = lantern_cntvct() - t0;
+    int rc = kern_ssd_submit_rcm(base, prefix, bytes);
+    if (rc) { aw->io_err = rc; return 0; }
+    size_t bstart = (size_t)(base - stream->arena);
+    size_t bend = bstart + prefix + bytes;
+    unsigned ti = stream->in_tail++ & 7U;
+    stream->inflight[ti].start = bstart;
+    stream->inflight[ti].end = bend;
+    stream->inflight[ti].seq = kern_ssd_rcm_submitted();
+    stream->wr_off = align_up_sz(bend, 4096U);
+    aw->plane_bytes += prefix + bytes;
+    aw->wr_len = 0;
+    return fr.payload_bytes;
+}
+
+#ifdef LANTERN_HOST_TEST
+bool kern_raw_host_live_rcm_geom(uint8_t crop, uint32_t *w, uint32_t *h)
+{
+    rcm_geom_t rg;
+    if (!read_live_rcm_geom(&rg, (s5rv_crop_t)crop)) return false;
+    if (w) *w = rg.w_px;
+    if (h) *h = rg.h_px;
+    return true;
+}
+
+int kern_raw_host_scope_prepare(uint8_t *arena, size_t arena_bytes, unsigned out_w, unsigned h,
+                                uint8_t *left, uint8_t *right, unsigned seam, unsigned crop,
+                                unsigned *split_out, unsigned *x0_out, unsigned *x1_out)
+{
+    scope_stream_t st;
+    sen_bank_t bank = {left, right, SEN_W * 2U, true};
+    int rc = scope_prepare(&st, arena, arena_bytes, out_w, h, bank, seam, crop);
+    if (!rc) {
+        if (split_out) *split_out = st.split;
+        if (x0_out) *x0_out = st.x[0];
+        if (x1_out) *x1_out = st.x[1];
+    }
+    return rc;
+}
+
+bool kern_raw_host_scope_wrap_check(void)
+{
+    const size_t arena_bytes = LANTERN_RCM_TOP_SIZE;
+    const size_t slot = RCM_SLOT_FOR(RCM_OG_HEIGHT);
+    size_t off = 0;
+    unsigned wraps = 0, retries = 0;
+    for (unsigned f = 0; f < 30U; ++f) {
+        /* Realistic OG compressed frame sizes cycling 10..15 MiB */
+        size_t left_len = (5U + (f % 4U)) * 1024U * 1024U;
+        size_t frame_bytes = left_len + (5U + ((f + 1U) % 3U)) * 1024U * 1024U;
+        if (scope_offset_needs_wrap(off, slot, arena_bytes)) {
+            off = 0;
+            ++wraps;
+        }
+        if (off + RCM_PREFIX + left_len + slot > arena_bytes) {
+            ++retries;
+            return false;
+        }
+        off = align_up_sz(off + RCM_PREFIX + frame_bytes, 4096U);
+    }
+    return wraps >= 2U && retries == 0U;
+}
+#endif
+
 const char *kern_sensor_config_error(uint8_t tap, uint8_t mode, uint8_t codec, uint8_t crop, bool ssd)
 {
+    if (s5rv_codec_is_hw_rcm((s5rv_codec_t)codec)) {
+        if (tap == S5RV_TAP_SEN_1X1 && codec == S5RV_CODEC_RCM12)
+            return mode == S5RV_REC_STREAM && ssd && crop < S5RV_CROP_COUNT ?
+                NULL : "6K RCM needs Stream and USB SSD";
+        if (tap != S5RV_TAP_SRO0_BIN || mode != S5RV_REC_STREAM)
+            return "HW RCM requires SRO0 Binned Stream";
+        return NULL;
+    }
     if (tap == S5RV_TAP_SRO0_BIN) return NULL;
     if (mode != S5RV_REC_STREAM) return "6K tap needs Stream mode";
     if (tap == S5RV_TAP_SEN_1X1 && !ssd && crop != S5RV_CROP_1080P)
@@ -4139,7 +4768,7 @@ const char *kern_sensor_config_error(uint8_t tap, uint8_t mode, uint8_t codec, u
     return s5rv_codec_is_fast_raw((s5rv_codec_t)codec) ? NULL : "6K needs S5RAW 2 or Direct RAW";
 }
 
-int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *out,
+static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *out,
                     lantern_raw_rec_cb_t cb, void *cb_ctx)
 {
     if (!cfg || !g_raw_pool || g_raw_pool_cap < 65536U || !g_raw_txt || g_raw_txt_cap < 4096U)
@@ -4190,6 +4819,21 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         s5r2_set_encode_noise_model(im);
     }
 
+    const bool hw_rcm     = s5rv_codec_is_hw_rcm((s5rv_codec_t)cfg->codec_id);
+    const bool rcm14      = (cfg->codec_id == S5RV_CODEC_RCM14);
+    const bool scope      = hw_rcm && cfg->tap_source == S5RV_TAP_SEN_1X1;
+    uint32_t   scope_h    = 0U;
+    scope_stream_t replay = {0};
+    bool replay_failed = false;
+    const char *invalid = hw_rcm ? kern_sensor_config_error(cfg->tap_source, cfg->rec_mode, cfg->codec_id,
+                                                          cfg->crop_id, cfg->usb_ssd) : NULL;
+    if (invalid || (scope && (!kern_ssd_rtos_mounted() || kern_ssd_slow_link()))) {
+        res.stop_reason = 4U;
+        snprintf(res.detail, sizeof(res.detail), "%s", invalid ? invalid : "6K RCM needs USB 3 SSD");
+        if (out) *out = res;
+        return -22;
+    }
+
     const bool tap_1x1    = (cfg->tap_source == S5RV_TAP_SEN_1X1);
     const bool tap_sen3k  = (cfg->tap_source == S5RV_TAP_SEN_3K);
     const bool tap_sen    = tap_1x1 || tap_sen3k;
@@ -4197,23 +4841,60 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     g_tap_pwch0    = tap_sen ? S5II_IMPRO_PWCH0_BASE : S5II_IMPRO_SRO0_PWCH0_BASE;
     g_txt_tap_name = tap_sen3k ? "SEN_6K3K" : (tap_1x1 ? "SEN_1X1" : "SRO0_BIN");
 
-    if (sro_pair_is_busy()) {
+    if (hw_rcm && !scope) {
+        uint32_t st04 = 0U, st68 = 0U, rcm00 = 0U;
+        int busy_why = rcm_live_busy_reason(&st04, &st68, &rcm00);
+        if (busy_why) {
+            static const char *const k_why[4] = {
+                "REFUSED: STAT/RCM busy",
+                "REFUSED: STAT clk stopped",
+                "REFUSED: RCM IRQ busy",
+                "REFUSED: RCM active",
+            };
+            lantern_log_printf("RAWREC: live RCM busy why=%d stat04=0x%08x stat68=0x%08x rcm00=0x%08x\n",
+                               busy_why, (unsigned)st04, (unsigned)st68, (unsigned)rcm00);
+            res.stop_reason = 4U;
+            snprintf(res.detail, sizeof(res.detail), "%s",
+                     (busy_why >= 1 && busy_why <= 3) ? k_why[busy_why] : k_why[0]);
+            if (out) *out = res;
+            return -16;
+        }
+    } else if (sro_pair_is_busy()) {
         res.stop_reason = 4U;
-        snprintf(res.detail, sizeof(res.detail), tap_sen ? "REFUSED: SEN_PWCH busy" : "REFUSED: SRO0_PWCH busy");
+        snprintf(res.detail, sizeof(res.detail),
+                 tap_sen ? "REFUSED: SEN_PWCH busy" : "REFUSED: SRO0_PWCH busy");
         if (out) *out = res;
         return -16;
     }
 
     sro_geom_t g;
+    memset(&g, 0, sizeof(g));
+    rcm_geom_t rcm_g;
+    memset(&rcm_g, 0, sizeof(rcm_g));
     bool sensor_ready = !tap_sen || sen_wait_open_gate();
     kern_raw_readout(g_txt_readout, sizeof(g_txt_readout));
     const bool fast_raw   = s5rv_codec_is_fast_raw((s5rv_codec_t)cfg->codec_id);
-    const bool fast_direct = fast_raw && tap_1x1 && (cfg->rec_mode == S5RV_REC_STREAM);
-    bool s5r2_usb = cfg->usb_ssd && (s5r2_codec_is_s5r2((s5rv_codec_t)cfg->codec_id) || fast_raw);
+    const bool fast_direct = scope || (fast_raw && tap_1x1 && cfg->rec_mode == S5RV_REC_STREAM);
+    bool s5r2_usb = cfg->usb_ssd && (s5r2_codec_is_s5r2((s5rv_codec_t)cfg->codec_id) || fast_raw || hw_rcm);
     uint32_t sen_vstart = 32U;
     uint32_t sen_h      = SEN_H;
     uint32_t sen_in_w   = SEN_OUT;
-    if (tap_sen) {
+    if (hw_rcm && !scope) {
+        if (!read_live_rcm_geom(&rcm_g, (s5rv_crop_t)cfg->crop_id)) {
+            res.stop_reason = 4U;
+            snprintf(res.detail, sizeof(res.detail), "ERR RCM B2B0 geometry unavailable");
+            if (out) *out = res;
+            return -22;
+        }
+        g.w_px       = rcm_g.w_px;
+        g.h_half     = rcm_g.h_px / 2U;
+        g.hstart     = rcm_g.hstart;
+        g.vstart     = rcm_g.vstart;
+        g.p2m_ctl    = 0U;
+        g.p2m_ofs    = 0U;
+        g.row_stride = rcm_g.w_px * 2U;
+        g.pair_lsize = g.row_stride * 2U;
+    } else if (tap_sen) {
         if (!sensor_ready || !read_live_sen_1x1_geom(&g) || !sen_mode_ok()) {
             res.stop_reason = 4U;
             lb_sensor_t live = kern_sensor_live();
@@ -4300,6 +4981,10 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
 #endif
 
     uint32_t height = g.h_half * 2U;
+    if (scope) {
+        scope_h = sen_h;
+        if (sen_h + 8U <= SEN_H) sen_h += 8U; /* extra reader margin rows, active crop unchanged */
+    }
     const bool dual = tap_sen;
     const size_t sen_half_bytes = (size_t)SEN_STEP * sen_h;
     res.width_px     = g.w_px;
@@ -4323,9 +5008,13 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         }
         if (band_bound > enc_bound) enc_bound = band_bound;
     }
-    size_t scratch_cap = align_up_sz(enc_bound + 4096U, 4096U);
+    size_t scratch_cap = hw_rcm ? 0U : align_up_sz(enc_bound + 4096U, 4096U);
     size_t bank_bytes  = dual ? align_up_sz(sen_half_bytes, 4096U)
+                              : hw_rcm ? align_up_sz(enc_bound + 4096U, 4096U)
                               : align_up_sz((size_t)g.pair_lsize * (size_t)g.h_half, 4096U);
+    /* The RCM writer has no bank limit register. Keep its full codeword
+     * bound (16 or 22 bits/sample) and let the pool check refuse undersized
+     * configurations before DMA. A post-capture size check is too late. */
 
     /* Audio drains into S5AU chunks every 0.25 s, so 4 MiB (~21.8 s headroom) is ample and leaves
      * up to 32 MiB (8 x 4 MiB) for the non-blocking SD write ring to absorb wear-leveling stalls! */
@@ -4355,8 +5044,8 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     /* RAW220/226 measured 117-120 ms of worker conversion per scope
      * frame in words vs 81-84 ms packed. Keep the two-bank pipeline but
      * avoid moving 33% more sensor bytes for oversampling. */
-    const bool word_candidate = !fast_direct && dual && tap_1x1 && sen_h <= 2496 &&
-        words_bytes + scratch_cap + 2U*stage_cap + aud_cap + 4096 <= g_raw_pool_cap;
+    const bool word_candidate = scope || (!fast_direct && dual && tap_1x1 && sen_h <= 2496 &&
+        words_bytes + scratch_cap + 2U*stage_cap + aud_cap + 4096 <= g_raw_pool_cap);
     const bool striped = !fast_direct && wide && !word_candidate;
     if (fast_direct) {
         scratch_cap = 0U;
@@ -4382,6 +5071,12 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         aud_cap = plane_audio;
         capture_bytes = plane_banks * plane_stride;
     } else planes = false;
+    if (scope) {
+        stage_cap = RCM_PREFIX;
+        if (aud_cap) aud_cap = 1048576U;
+        capture_bytes = words_bytes;
+        bank_bytes = words_bytes/2;
+    }
     sen_bank_t dual_banks[3] = {0};
     bool dual_db = false;
     const bool queue_fit = !dual && !wide && cfg->rec_mode == S5RV_REC_STREAM &&
@@ -4390,7 +5085,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     if (queue_fit) capture_bytes = SRO_QUEUE_BANKS*bank_bytes;
     uint32_t stage_slots = 2U;
     uint32_t max_slots = (cfg->usb_ssd && kern_ssd_rtos_mounted()) ? AW_SLOTS_MAX : 8U;
-    if (!planes && cfg->rec_mode == S5RV_REC_STREAM && g_raw_pool_cap >= 48U * 1048576U) {
+    if (!planes && !scope && cfg->rec_mode == S5RV_REC_STREAM && g_raw_pool_cap >= 48U * 1048576U) {
         size_t need_min = scratch_cap + capture_bytes + aud_cap + 4096U;
         if (g_raw_pool_cap > need_min) {
             uint32_t fit = (uint32_t)((g_raw_pool_cap - need_min) / stage_cap);
@@ -4400,7 +5095,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     }
 
     size_t stage_total = (size_t)stage_slots * stage_cap;
-    if ((!wide && !fast_direct && scratch_cap == 0U) || (stage_total + scratch_cap) >= g_raw_pool_cap) {
+    if ((!wide && !fast_direct && !hw_rcm && scratch_cap == 0U) || (stage_total + scratch_cap) >= g_raw_pool_cap) {
         snprintf(res.detail, sizeof(res.detail), "Frame pool too small for %ux%u", (unsigned)g.w_px, (unsigned)height);
         if (out) *out = res;
         return -12;
@@ -4432,7 +5127,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     sro_saved_ch_t sv0, sv1;
     uintptr_t p2m0  = g_tap_p2m0;
     uintptr_t pwch0 = g_tap_pwch0;
-    if (!dual) {
+    if (!dual && !hw_rcm) {
         sro_save_ch(p2m0, pwch0, &sv0);
         sro_save_ch(p2m0 + 0x100UL, pwch0 + 0x100UL, &sv1);
     }
@@ -4453,7 +5148,11 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
      * during 2 warmup V-blanks so S5RV header carries exact sensor rational FPS! */
     uint32_t sensor_hz_x100 = 2400U;
     uint32_t fps_num = 24U, fps_den = 1U;
-    if (dual) {
+    if (hw_rcm && !scope) {
+        /* Read live camera cadence passively from hardware without touching SRO0/SEN;
+         * RCM frame timestamps refine fps_num/fps_den automatically via s5rv_cadence_resolve(). */
+        snap_sensor_hz_rational(sensor_hz_x100, &fps_num, &fps_den);
+    } else if (dual) {
         sen_dual_t first, second;
         /* Invalidate DMA buffer cleanly without a slow 36 MB CPU memset; sen_dual_layout_ex
          * verifies textured overlap across all rows! */
@@ -4475,17 +5174,45 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         seam      = second.offset;
         seam_crop = second.crop + (((SEN_OUT - sen_in_w) / 2U) & ~3U);
         if (word_candidate) {
-            sen_bank_t word = {ring, ring + words_bytes/2, SEN_W*2};
+            sen_bank_t word = {ring, ring + words_bytes/2, SEN_W*2, scope};
             sen_dual_t probe;
             uint64_t reference = sen_reference_level(ring, sen_h);
             if (!sen_dual_capture_ex(word, sen_vstart, sen_h, &probe, 0, false) &&
                 sen_words_ok(word, sen_h, seam, reference)) {
                 dual_banks[0] = word;
                 g.p2m_ctl = 0x300;
+                if (scope) g.p2m_bsft = 0;
                 g.pw_dw = 1;
             }
         }
-        if (planes) {
+        if (scope) {
+            int check = -22;
+            const char *step = "12-bit input";
+            if (dual_banks[0].step == SEN_W*2) {
+                step = "spare bank";
+                if (sen_spare_bank(&dual_banks[1], SEN_W*2, sen_h)) {
+                    dual_banks[1].unshifted = true;
+                    step = "encode check";
+                    uint8_t *arena = rcm_og_arena();
+                    size_t arena_bytes = LANTERN_RCM_TOP_SIZE;
+                    if (arena) {
+                        sen_dma_prepare_bytes(arena, arena_bytes);
+                        kern_ssd_set_rcm_arena(arena, arena_bytes);
+                    }
+                    check = scope_prepare(&replay, arena, arena_bytes,
+                                          sen_in_w, scope_h,
+                                          dual_banks[0], seam, seam_crop);
+                }
+            }
+            if (check) {
+                res.stop_reason = 4;
+                snprintf(res.detail, sizeof(res.detail), "6K RCM %s failed (%d)", step, check);
+                lantern_log_printf("RCMSCOPE: %s seam=%u crop=%u\n", res.detail, seam, seam_crop);
+                if (out) *out = res;
+                return -5;
+            }
+            dual_db = true;
+        } else if (planes) {
             for (unsigned i = 1; i < plane_banks; ++i)
                 dual_banks[i] = sen_packed_bank(ring + i * plane_stride, sen_h);
             dual_db = true;
@@ -4493,7 +5220,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             size_t bytes = 2U * dual_banks[0].step * sen_h;
             if (ring_cap >= 2U*bytes) {
                 sen_dma_prepare_bytes(ring+bytes, bytes);
-                dual_banks[1] = (sen_bank_t){ring+bytes, ring+bytes+bytes/2, dual_banks[0].step};
+                dual_banks[1] = (sen_bank_t){ring+bytes, ring+bytes+bytes/2, dual_banks[0].step, false};
                 dual_db = true;
             } else {
                 dual_db = sen_spare_bank(&dual_banks[1], dual_banks[0].step, sen_h);
@@ -4511,11 +5238,19 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             snprintf(g_txt_readout + used, sizeof(g_txt_readout)-used,
                      "SEN_PLANES=1\nSEN_NATIVE_BYTES=%u\n", (unsigned)dual_bank_stride);
         }
+        if (scope) {
+            used = strlen(g_txt_readout);
+            snprintf(g_txt_readout+used, sizeof(g_txt_readout)-used,
+                     "RCM_PAIR=1\nRCM_SHIFT=4\nRCM_SPLIT=%u\nRCM_WINDOW_X=%u,%u\nRCM_WIDTH=%u\nRCM_HEIGHT=%u\nRCM_ARENA=TOP\n",
+                     replay.split, replay.x[0], replay.x[1], replay.out_w, replay.h);
+        }
         if (ssd_starting) ssd_stage("SENSOR_SYNCED", 0);
         uint64_t dt = second.ticks - first.ticks;
         if (dt >= 200000 && dt <= 4000000)
             sensor_hz_x100 = (uint32_t)((S5II_CNTVCT_HZ * 100ULL + dt/2)/dt);
         snap_sensor_hz_rational(sensor_hz_x100, &fps_num, &fps_den);
+        if (sensor_hz_x100 < 2300U || sensor_hz_x100 > 6300U)
+            sensor_hz_x100 = (fps_num * 100U + fps_den / 2U) / fps_den;
     } else {
         sro_configure_regs(&g, va_to_dma_pa(ring));
         uint64_t tw0 = 0ULL, tw1 = 0ULL;
@@ -4543,6 +5278,8 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             }
         }
         snap_sensor_hz_rational(sensor_hz_x100, &fps_num, &fps_den);
+        if (sensor_hz_x100 < 2300U || sensor_hz_x100 > 6300U)
+            sensor_hz_x100 = (fps_num * 100U + fps_den / 2U) / fps_den;
     }
     res.sensor_hz_x100 = sensor_hz_x100;
     res.fps_num        = fps_num;
@@ -4554,7 +5291,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                          : (cfg->split_bytes >= 16384ULL) ? cfg->split_bytes : S5RV_DEFAULT_SPLIT_BYTES;
     uint32_t clip_idx = pick_next_clip_index();
     if (clip_idx == RAW_CLIP_INDEX_NONE) {
-        if (!dual) restore_rec_pair(p2m0, pwch0, &sv0, &sv1);
+        if (!dual && !hw_rcm) restore_rec_pair(p2m0, pwch0, &sv0, &sv1);
         res.stop_reason = 3U;
         snprintf(res.detail, sizeof(res.detail), "Card full of clips: RAW000-RAW999 exist");
         lantern_log_printf("RAWREC: refused, no free RAWnnn.BIN index\n");
@@ -4624,7 +5361,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     if (ssd_starting) ssd_stage(fd < 1 ? "OPEN_FAILED" : "SSD_OPEN", fd < 1 ? fd : 0);
     if (fd < 1) {
         if (audio_started) kern_broker_audrec_stop();
-        if (!dual) restore_rec_pair(p2m0, pwch0, &sv0, &sv1);
+        if (!dual && !hw_rcm) restore_rec_pair(p2m0, pwch0, &sv0, &sv1);
         res.stop_reason = 3U;
         snprintf(res.detail, sizeof(res.detail), "%s open RAW%03u failed rc=%d", cfg->usb_ssd ? "SSD" : "SD", (unsigned)clip_idx, fd);
         if (out) *out = res;
@@ -4634,7 +5371,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
 
     async_writer_t aw;
     aw_init(&aw, fd, stage_base, stage_slots, stage_cap, 0ULL);
-    aw.plane_mode = planes;
+    aw.plane_mode = planes || scope;
 
     uint64_t t_rec_start = lantern_cntvct();
     uint64_t t_seg_start = t_rec_start;
@@ -4647,8 +5384,8 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     fhdr.header_bytes = (uint16_t)sizeof(s5rv_file_hdr_t);
     fhdr.width        = g.w_px;
     fhdr.height       = height;
-    fhdr.bits_in      = (wide || dual || cfg->codec_id == S5RV_CODEC_HW12P) ? 12U : 16U;
-    fhdr.black_level  = (uint16_t)(g.p2m_ofs & 0x7FFFU);
+    fhdr.bits_in      = hw_rcm ? (rcm14 ? 14U : 12U) : ((wide || dual || cfg->codec_id == S5RV_CODEC_HW12P) ? 12U : 16U);
+    fhdr.black_level  = hw_rcm && !scope ? 0U : (uint16_t)(g.p2m_ofs & 0x7FFFU);
     fhdr.cfa_phase    = 0U; /* RGGB proven in Gate G2 */
     fhdr.codec_id     = cfg->codec_id;
     fhdr.rec_mode     = cfg->rec_mode;
@@ -4671,7 +5408,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     if (aw_append(&aw, &fhdr, sizeof(fhdr)) != 0) {
         if (audio_started) kern_broker_audrec_stop();
         (void)clip_close(fd);
-        if (!dual) restore_rec_pair(p2m0, pwch0, &sv0, &sv1);
+        if (!dual && !hw_rcm) restore_rec_pair(p2m0, pwch0, &sv0, &sv1);
         res.stop_reason = 3U;
         snprintf(res.detail, sizeof(res.detail), "Clip header write failed");
         if (out) *out = res;
@@ -4702,7 +5439,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     uint32_t seg_audio_chunks0 = 0; /* ad.chunks when the current segment started */
     uint8_t  last_hist16[16];
     memset(last_hist16, 0, sizeof(last_hist16));
-    const uint32_t enc_cores = enc_pool_start(planes);
+    const uint32_t enc_cores = hw_rcm ? 0U : enc_pool_start(planes);
 
     /* AUTO quality:
      *  - Legacy LOG codecs: step down LOG9 -> LOG8 -> LOG7 -> LOG6.
@@ -4847,6 +5584,8 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 prog.elapsed_ms     = el_ms;
                 prog.last_enc_us    = enc_us;
                 prog.bytes_written  = logical_bytes;
+                if (s5rv_cadence_resolve(&cadence, S5II_CNTVCT_HZ, &fps_num, &fps_den))
+                    sensor_hz_x100 = (fps_num * 100U + fps_den / 2U) / fps_den;
                 prog.sensor_hz_x100 = sensor_hz_x100;
                 prog.clip_pct_x10   = last_clip_pct_x10;
                 prog.rem_sec        = 0xFFFFU;
@@ -4855,6 +5594,267 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 (void)cb(&prog, cb_ctx);
             }
         }
+    } else if (hw_rcm && !scope) {
+        /* ==================== LIVE HARDWARE RCM STREAM (0% CPU) ==================== */
+        uint8_t *banks[2] = { ring, ring + bank_bytes };
+        uint64_t bpas[2]  = { va_to_dma_pa(banks[0]), va_to_dma_pa(banks[1]) };
+        uint32_t cur = 0U;
+        uint32_t max_f = cfg->max_frames;
+        uint32_t timeouts_in_row = 0U;
+        bool     rcm_hz_snapped = false;
+        uint64_t last_hud_ticks = lantern_cntvct();
+        uint8_t  hud_vu_pct = 0U, hud_vu_pct_r = 0U;
+        uint32_t hud_vu_epoch = 0U;
+        (void)hud_vu_epoch;
+        rcm_saved_t rcm_sv;
+        memset(&rcm_sv, 0, sizeof(rcm_sv));
+
+#ifndef LANTERN_HOST_TEST
+        lantern_dc_civac_range((uintptr_t)ring, 2U * bank_bytes);
+        __asm__ volatile("dsb sy" ::: "memory");
+#endif
+        stream_writer = &aw;
+        kern_disp_plane_set_nonblock(true);
+        rcm_live_start(&rcm_sv, rcm14, rcm_g.hstart, rcm_g.vstart, rcm_g.w_px, rcm_g.h_px);
+        rcm_live_arm(bpas[0]);
+
+        while (max_f == 0U || frames < max_f) {
+            uint32_t bits = 0U, axi0 = 0U, axi1 = 0U, hw_us = 0U;
+            uint64_t t_done = 0ULL;
+            bool ok = false;
+#ifndef LANTERN_HOST_TEST
+            ok = rcm_live_wait(220U, &bits, &axi0, &axi1, &hw_us, &t_done);
+#else
+            t_done = lantern_cntvct() + (uint64_t)(frames + 1U) * (S5II_CNTVCT_HZ / 24ULL);
+            ok = rcm_host_synth_frame(rcm14, rcm_g.w_px, rcm_g.h_px, frames, banks[cur], bank_bytes, &bits);
+            hw_us = 24000U;
+#endif
+            if (!ok) {
+                g_txt_timeouts++;
+                if (++timeouts_in_row >= 5U) {
+                    res.stop_reason = 1U;
+                    break;
+                }
+                rcm_live_arm(bpas[cur]);
+                continue;
+            }
+            timeouts_in_row = 0U;
+
+            bool user_stop = poll_user_stop_btn();
+            bool will_cont = !user_stop && (max_f == 0U || (frames + 1U) < max_f);
+            uint32_t next = cur ^ 1U;
+            uint32_t used_bytes = (uint32_t)((((uint64_t)bits + 255U) / 256U) * 32U);
+            uint32_t stream_bytes = (bits + 7U) / 8U;
+            if (axi0 || axi1 || bits == 0U || used_bytes > bank_bytes || stream_bytes > bank_bytes) {
+                res.stop_reason = 2U;
+                lantern_log_printf("RAWREC: RCM error axi=%08x,%08x bits=%u bank=%u\n",
+                                   (unsigned)axi0, (unsigned)axi1, (unsigned)bits, (unsigned)bank_bytes);
+                break;
+            }
+            if (will_cont) rcm_live_arm(bpas[next]);
+
+#ifndef LANTERN_HOST_TEST
+            kern_raw_keepalive_tick();
+            lantern_dc_ivac_range((uintptr_t)banks[cur], used_bytes);
+            __asm__ volatile("dsb sy" ::: "memory");
+#else
+            if (audio_started) {
+                int16_t spcm[2048];
+                for (uint32_t k = 0U; k < 1024U; k++) {
+                    int16_t s = (int16_t)(((k * 64U) & 0x3FFFU) - 8192);
+                    spcm[k * 2U + 0U] = s;
+                    spcm[k * 2U + 1U] = s;
+                }
+                raw_audrec_cb(spcm, 1024U, 48000U);
+            }
+#endif
+            uint64_t e0 = lantern_cntvct();
+            s5rv_rcm_hdr_t rh;
+            rh.bits      = bits;
+            rh.profile   = rcm14 ? 1U : 0U;
+            rh.in_sft    = rcm14 ? 2U : 4U;
+            rh.huff_clip = rcm14 ? 0x3FFFU : 0x0FFFU;
+
+            uint32_t plen = (uint32_t)sizeof(rh) + stream_bytes;
+            uint32_t pcrc = 0U;
+            if (cfg->enable_payload_crc) {
+                pcrc = s5rv_crc32_extend(0xFFFFFFFFU, &rh, sizeof(rh));
+                pcrc = s5rv_crc32_extend(pcrc, banks[cur], stream_bytes);
+                pcrc = ~pcrc;
+            }
+            uint64_t e1 = lantern_cntvct();
+            uint32_t cpu_us = (uint32_t)((e1 > e0 ? e1 - e0 : 0ULL) / S5II_TICKS_PER_US);
+            sum_enc_us += cpu_us;
+            if (cpu_us > max_enc_us) max_enc_us = cpu_us;
+
+            s5rv_frame_hdr_t fr;
+            memset(&fr, 0, sizeof(fr));
+            fr.magic         = S5RV_FRAME_MAGIC;
+            fr.seq           = seg_frames;
+            fr.ticks         = t_done;
+            fr.payload_bytes = plen;
+            fr.payload_crc32 = pcrc;
+            fr.encode_us     = (hw_us > 65535U) ? 65535U : (uint16_t)hw_us;
+            fr.flags         = (uint16_t)(cfg->enable_payload_crc ? S5RV_FRAME_FLAG_CRC : 0U);
+            fr.header_crc32  = s5rv_crc32(&fr, offsetof(s5rv_frame_hdr_t, header_crc32));
+
+            uint64_t wait_before = aw.sd_wait_ticks;
+            int app_rc = aw_append(&aw, &fr, sizeof(fr));
+            if (!app_rc) app_rc = aw_append(&aw, &rh, sizeof(rh));
+            if (!app_rc) app_rc = aw_append(&aw, banks[cur], stream_bytes);
+            if (app_rc != 0) {
+                res.stop_reason = 3U;
+                break;
+            }
+            logical_bytes += sizeof(fr) + plen;
+            aw_mark_frame(&aw, logical_bytes);
+            if (audio_started) logical_bytes += aud_drain(&aw, &ad, false);
+            aw_pump(&aw);
+            g_stream_wait_ticks += (aw.sd_wait_ticks - wait_before);
+            ++g_stream_frames;
+
+            if (frames == 0U) first_frame_ticks = t_done;
+            else dropped += frames_skipped(last_frame_ticks, t_done, period_ticks);
+            if (seg_frames == 0U) {
+                seg_first_ticks = t_done;
+                seg_first_bytes = logical_bytes;
+            }
+            if (frames) s5rv_cadence_add(&cadence, t_done - last_frame_ticks, S5II_CNTVCT_HZ);
+            last_frame_ticks = t_done;
+            frames++;
+            seg_frames++;
+            cur = next;
+
+            uint64_t now = lantern_cntvct();
+            uint64_t dt  = (now > t_rec_start) ? (now - t_rec_start) : 1ULL;
+            uint64_t seg_dt = (now > t_seg_start) ? (now - t_seg_start) : 1ULL;
+            uint32_t el_ms = (uint32_t)(dt / S5II_TICKS_PER_MS);
+            uint32_t fps10 = (frames >= 2U && last_frame_ticks > first_frame_ticks)
+                ? measured_fps10(frames - 1U, last_frame_ticks - first_frame_ticks)
+                : measured_fps10(frames, dt);
+            uint64_t grand_bytes = total_all_bytes + logical_bytes;
+            uint64_t seg_iv_ticks = (seg_frames >= 2U && last_frame_ticks > seg_first_ticks)
+                                        ? (last_frame_ticks - seg_first_ticks) : 0ULL;
+            uint64_t seg_iv_bytes = (seg_frames >= 2U && logical_bytes > seg_first_bytes)
+                                        ? (logical_bytes - seg_first_bytes) : 0ULL;
+            uint32_t mbps10 = (seg_iv_ticks > 0ULL && seg_iv_bytes > 0ULL)
+                ? (uint32_t)((seg_iv_bytes * 240ULL) / seg_iv_ticks)
+                : (uint32_t)((grand_bytes * 240ULL) / dt);
+
+            if (will_cont && split_limit != S5RV_SPLIT_NEVER &&
+                (logical_bytes + (uint64_t)plen + 128ULL) >= split_limit && seg_idx < 99U) {
+                s5rv_end_hdr_t seg_end;
+                memset(&seg_end, 0, sizeof(seg_end));
+                seg_end.magic        = S5RV_END_MAGIC;
+                seg_end.frame_count  = seg_frames;
+                seg_end.total_bytes  = logical_bytes;
+                seg_end.end_ticks    = now;
+                seg_end.dropped      = dropped;
+                seg_end.footer_crc32 = s5rv_crc32(&seg_end, offsetof(s5rv_end_hdr_t, footer_crc32));
+                (void)aw_append(&aw, &seg_end, sizeof(seg_end));
+                logical_bytes += sizeof(seg_end);
+
+                int s_frc = aw_finish(&aw);
+                if (s_frc && fd == RAW_SSD_FD && kern_ssd_rtos_mounted()) kern_exfat_fail_raw(s_frc);
+                (void)clip_close(fd);
+                total_all_bytes += aw.total_written;
+
+                g_txt_audio_chunks = ad.chunks - seg_audio_chunks0;
+                g_txt_audio_4ch    = ad.four_ch ? 1U : 0U;
+                seg_audio_chunks0  = ad.chunks;
+                if (s5rv_cadence_resolve(&cadence, S5II_CNTVCT_HZ, &fps_num, &fps_den))
+                    sensor_hz_x100 = (fps_num * 100U + fps_den / 2U) / fps_den;
+                write_clip_sidecar_txt(txt_req, res.clip_path, cfg,
+                                       res.width_px, res.height_lines, seg_frames, dropped,
+                                       (uint32_t)(seg_dt / S5II_TICKS_PER_MS), fps10,
+                                       sensor_hz_x100, fps_num, fps_den,
+                                       frames ? (uint32_t)(sum_enc_us / frames) : 0U, max_enc_us,
+                                       aw.total_written, (uint32_t)((aw.total_written * 240ULL) / seg_dt),
+                                       (uint32_t)(aw.sd_wait_ticks / S5II_TICKS_PER_MS), overruns,
+                                       0U, seg_idx, t_seg_start, seg_first_ticks, now, 0U,
+                                       res.wav_path, (uint32_t)ad.payload_bytes,
+                                       __atomic_load_n(&g_aud_cb_hits, __ATOMIC_ACQUIRE),
+                                       res.txt_path, sizeof(res.txt_path));
+                uint32_t next_idx = pick_next_clip_index();
+                if (next_idx == RAW_CLIP_INDEX_NONE) { fd = -1; res.stop_reason = 3U; break; }
+                clip_idx = next_idx;
+                snprintf(bin_req, sizeof(bin_req), "\\DATA\\RAW%03u.BIN", (unsigned)clip_idx);
+                snprintf(txt_req, sizeof(txt_req), "\\DATA\\RAW%03u.TXT", (unsigned)clip_idx);
+                actual_bin[0] = '\0';
+                fd = clip_open(cfg->usb_ssd, clip_idx, bin_req, actual_bin, sizeof(actual_bin));
+                if (fd < 1) { res.stop_reason = 3U; break; }
+                seg_idx++;
+                strncpy(res.clip_path, actual_bin[0] ? actual_bin : bin_req, sizeof(res.clip_path) - 1);
+                aw_init(&aw, fd, stage_base, stage_slots, stage_cap, aw.sd_wait_ticks);
+                t_seg_start = lantern_cntvct();
+                seg_frames = 0U;
+                seg_first_ticks = 0ULL;
+                seg_first_bytes = 0ULL;
+                fhdr.flags = (cfg->enable_payload_crc ? S5RV_FLAG_PAYLOAD_CRC : 0U) | S5RV_FLAG_SPLIT_CONT |
+                             (audio_started ? S5RV_FLAG_AUDIO_CHUNKS : 0U) | S5RV_FLAG_TAP_SRO0_BIN;
+                fhdr.start_ticks = t_seg_start;
+                fhdr.sensor_meta = (sensor_hz_x100 & 0x00FFFFFFU) | ((uint32_t)seg_idx << 24);
+                fhdr.header_crc32 = s5rv_crc32(&fhdr, offsetof(s5rv_file_hdr_t, header_crc32));
+                if (aw_append(&aw, &fhdr, sizeof(fhdr)) != 0) { res.stop_reason = 3U; break; }
+                logical_bytes = sizeof(fhdr);
+            }
+
+            if (cb && ((frames <= 2U) || (frames % 6U) == 0U || !will_cont ||
+                       (now - last_hud_ticks) >= 500ULL * S5II_TICKS_PER_MS)) {
+                if (s5rv_cadence_resolve(&cadence, S5II_CNTVCT_HZ, &fps_num, &fps_den)) {
+                    sensor_hz_x100 = (fps_num * 100U + fps_den / 2U) / fps_den;
+                    rcm_hz_snapped = true;
+                } else if (!rcm_hz_snapped && frames >= 4U && last_frame_ticks > first_frame_ticks) {
+                    uint64_t span = last_frame_ticks - first_frame_ticks;
+                    uint32_t est_hz = (uint32_t)(((uint64_t)(frames - 1U) * S5II_CNTVCT_HZ * 100ULL + (span >> 1)) / span);
+                    if (est_hz >= 2300U && est_hz <= 6300U) {
+                        snap_sensor_hz_rational(est_hz, &fps_num, &fps_den);
+                        sensor_hz_x100 = (fps_num * 100U + fps_den / 2U) / fps_den;
+                        rcm_hz_snapped = true;
+                    }
+                }
+                lantern_raw_rec_progress_t prog;
+                memset(&prog, 0, sizeof(prog));
+                prog.frames         = frames;
+                prog.dropped        = dropped;
+                prog.elapsed_ms     = el_ms;
+                prog.fps_x10        = fps10;
+                prog.last_enc_us    = cpu_us;
+                prog.sd_mbps_x10    = mbps10;
+                prog.bytes_written  = grand_bytes;
+                prog.sensor_hz_x100 = sensor_hz_x100;
+                prog.rem_sec        = 0xFFFFU;
+                prog.segment_idx    = seg_idx;
+                prog.audio_active     = audio_started ? 1U : 0U;
+                prog.audio_peak_pct   = hud_vu_pct;
+                prog.audio_peak_r_pct = hud_vu_pct_r;
+                prog.codec_now        = cfg->codec_id;
+                prog.audio_rem_sec    = 0xFFFFU;
+                prog.clip_idx         = (uint16_t)clip_idx;
+                prog.split_on         = (split_limit != S5RV_SPLIT_NEVER) ? 1U : 0U;
+                {
+                    uint16_t bdc = 0U, sdc = 0U;
+                    uint32_t fst = 0U;
+                    if (kern_thermal_read(&bdc, &sdc, &fst)) {
+                        prog.temp_body_dc = bdc;
+                        prog.temp_soc_dc  = sdc;
+                        prog.fan_state    = (uint8_t)(fst & 0xFFU);
+                        if (bdc > g_txt_temp_max_dc) g_txt_temp_max_dc = bdc;
+                        if (sdc > g_txt_soc_max_dc)  g_txt_soc_max_dc  = sdc;
+                        g_txt_fan_state = fst;
+                    }
+                }
+                cb(&prog, cb_ctx);
+                last_hud_ticks = lantern_cntvct();
+                g_txt_hud_draws++;
+            }
+            kern_raw_keepalive_tick();
+            if (!will_cont) break;
+        }
+
+        stream_writer = NULL;
+        kern_disp_plane_set_nonblock(false);
+        rcm_live_stop(&rcm_sv, true);
     } else {
         /* ==================== STREAM MODE (Zero-Tear V-Blank Locked + 3.5 GiB Split) ==================== */
         uint8_t *banks[SRO_QUEUE_BANKS] = { ring, ring + bank_bytes, queue_fit ? ring + 2U*bank_bytes : NULL };
@@ -4872,6 +5872,9 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         uint32_t last_scope_frame = 0U - 3U;
         uint64_t last_hud_ticks = lantern_cntvct();
         bool     hud_owed = false, previous_hud = false;
+        scope_hud_t scope_hud;
+        memset(&scope_hud, 0, sizeof(scope_hud));
+        uint32_t scope_slow_logs = 0U;
         uint32_t hud_put_off = 0U;
         /* BRICE2 predictor of the S5RAW 2 codecs: a take starts on LEFT, as fast as the rows
          * before BRICE2. While a frame's work leaves room it steps up to AVG, then MED (each
@@ -4896,6 +5899,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
         if (dual) {
             sen_src.step       = dual_banks[0].step;
             sen_src.words      = sen_src.step != SEN_STEP;
+            sen_src.unshifted  = dual_banks[0].unshifted;
             sen_src.offset     = seam;
             sen_src.crop_x     = seam_crop;
             sen_src.sen_y0     = 0U;
@@ -5048,7 +6052,10 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             }
             uint64_t stripe_ticks = 0;
             uint32_t stripe_crc = 0;
-            size_t plen = planes ?
+            size_t plen = scope ?
+                stream_scope(&replay, &aw, &sen_src, seg_frames, t_done,
+                             prev_fast_enc_us, &exp_st, &stripe_ticks) :
+                planes ?
                 stream_sensor_planes(&aw, &sen_src, g.w_px, height, seg_frames, t_done,
                                      prev_fast_enc_us, &exp_st, &stripe_ticks) :
                 fast_direct ?
@@ -5068,6 +6075,13 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             sum_enc_us += enc_us;
             if (enc_us > max_enc_us) max_enc_us = enc_us;
             if (plen == 0U) {
+                /* No part of this frame was submitted. Retain the previous
+                 * write and finalize its footer on an encoder failure. */
+                if (scope && !aw.io_err) {
+                    replay_failed = true;
+                    res.stop_reason = 4U;
+                    break;
+                }
                 if ((fast_direct || striped) && !aw.io_err) aw.io_err = -5;
                 res.stop_reason = 3U;
                 break;
@@ -5119,7 +6133,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 break;
             }
             logical_bytes += sizeof(s5rv_frame_hdr_t) + plen;
-            if (!planes && !striped) aw_mark_frame(&aw, logical_bytes);
+            if (!planes && !scope && !striped) aw_mark_frame(&aw, logical_bytes);
             if (audio_started) logical_bytes += aud_drain(&aw, &ad, false);
             aw_pump(&aw);
             const uint64_t t_app = lantern_cntvct();
@@ -5354,7 +6368,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
 
                 uint64_t prev_wait = aw.sd_wait_ticks;
                 aw_init(&aw, fd, stage_base, stage_slots, stage_cap, prev_wait);
-                aw.plane_mode = planes;
+                aw.plane_mode = planes || scope;
 
                 t_seg_start = lantern_cntvct();
                 seg_frames  = 0U;
@@ -5374,8 +6388,17 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 lantern_log_printf("RAWREC: auto-split -> seg %u (%s)\n", (unsigned)seg_idx, res.clip_path);
             }
 
+            if (scope && enc_us > 38000U && scope_slow_logs < 8U) {
+                scope_slow_logs++;
+                lantern_log_printf("RAWREC: slow scope F%u enc=%u us hud=%u us drop=%u\n",
+                                   (unsigned)frames, (unsigned)enc_us,
+                                   (unsigned)scope_hud.us, (unsigned)dropped);
+            }
+            if (scope && scope_hud.stop) break;  /* a deferred draw asked to stop */
+            if (scope && scope_hud.us > g_txt_hud_max_us) g_txt_hud_max_us = scope_hud.us;
             bool hud_now = false;
-            if (cb && (striped || hud_owed || (frames <= 2U) || (frames % 6U) == 0U || !will_cont ||
+            const uint32_t hud_every = (scope && (g.h_half * 2U) > 3000U) ? 12U : 6U;
+            if (cb && (striped || hud_owed || (frames <= 2U) || (frames % hud_every) == 0U || !will_cont ||
                        (lantern_cntvct() - last_hud_ticks) >= 500ULL * S5II_TICKS_PER_MS)) {
                 uint64_t t_h = lantern_cntvct();
                 uint64_t spent = (t_h > t_done) ? (t_h - t_done) : 0ULL;
@@ -5390,7 +6413,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                     if (draw_budget < 5000ULL*S5II_TICKS_PER_US) draw_budget = 5000ULL*S5II_TICKS_PER_US;
                     if (draw_budget > 6500ULL*S5II_TICKS_PER_US) draw_budget = 6500ULL*S5II_TICKS_PER_US;
                 }
-                if (striped || !will_cont || (max_f && max_f <= 3U) ||
+                if (striped || !will_cont || (max_f && max_f <= 3U) || scope ||
                     (t_h - last_hud_ticks) >= force_ms * S5II_TICKS_PER_MS ||
                     spent + draw_budget + 2ULL * S5II_TICKS_PER_MS < frame_ticks) {
                     hud_now = true;
@@ -5428,6 +6451,8 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 prog.last_enc_us    = enc_us;
                 prog.sd_mbps_x10    = mbps10;
                 prog.bytes_written  = grand_bytes;
+                if (s5rv_cadence_resolve(&cadence, S5II_CNTVCT_HZ, &fps_num, &fps_den))
+                    sensor_hz_x100 = (fps_num * 100U + fps_den / 2U) / fps_den;
                 prog.sensor_hz_x100 = sensor_hz_x100;
                 prog.clip_pct_x10   = last_clip_pct_x10;
                 prog.rem_sec        = rem_sec;
@@ -5441,6 +6466,18 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                 prog.audio_peak_r_pct = hud_vu_pct_r;
                 prog.clip_idx       = (uint16_t)clip_idx;
                 prog.split_on       = (split_limit != S5RV_SPLIT_NEVER) ? 1U : 0U;
+                {
+                    uint16_t bdc = 0U, sdc = 0U;
+                    uint32_t fst = 0U;
+                    if (kern_thermal_read(&bdc, &sdc, &fst)) {
+                        prog.temp_body_dc = bdc;
+                        prog.temp_soc_dc  = sdc;
+                        prog.fan_state    = (uint8_t)(fst & 0xFFU);
+                        if (bdc > g_txt_temp_max_dc) g_txt_temp_max_dc = bdc;
+                        if (sdc > g_txt_soc_max_dc)  g_txt_soc_max_dc  = sdc;
+                        g_txt_fan_state = fst;
+                    }
+                }
                 if (audio_started) {
                     /* audio_full now means "some audio was lost" (the ring ran over because
                      * the card stalled); audio_rem_sec is the ring headroom left. */
@@ -5454,7 +6491,15 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                     }
                 }
                 memcpy(prog.hist16, last_hist16, sizeof(prog.hist16));
-                const bool go_on = cb(&prog, cb_ctx);
+                bool go_on = true;
+                if (scope && will_cont) {
+                    scope_hud.cb = cb;
+                    scope_hud.ctx = cb_ctx;
+                    scope_hud.prog = prog;
+                    kern_rcm_scope_idle(scope_hud_draw, &scope_hud);
+                } else {
+                    go_on = cb(&prog, cb_ctx);
+                }
                 const uint64_t t_hud1 = lantern_cntvct();
                 const uint64_t c = (t_hud1 > t_hud0) ? (t_hud1 - t_hud0) : 0ULL;
                 hud_cost = (c > hud_cost) ? c : (hud_cost * 7ULL + c) / 8ULL;
@@ -5542,11 +6587,20 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
             if (!will_cont) break;
             if (dual && poll_user_stop_btn()) break;
         }
+        if (scope) {
+            kern_rcm_scope_idle(NULL, NULL);  /* a HUD still pending has nothing to run it */
+            if (scope_hud.us > g_txt_hud_max_us) g_txt_hud_max_us = scope_hud.us;
+        }
 
         if (queued_sro) {
             sro_queue_stop();
             size_t used = strlen(g_txt_readout);
             snprintf(g_txt_readout+used, sizeof(g_txt_readout)-used, "SRO_QUEUE_FULL=%u\n", sro_q.stalls);
+        }
+        if (scope) {
+            size_t used = strlen(g_txt_readout);
+            snprintf(g_txt_readout + used, sizeof(g_txt_readout)-used,
+                     "RCM_REENCODES=%u\nRCM_FAILED=%u\n", replay.retries, (unsigned)replay_failed);
         }
         stream_writer = NULL;
         /* Unconditionally stop & restore active tap channels! */
@@ -5590,7 +6644,7 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     /* Append S5EN end-of-clip footer and flush remaining bytes */
     uint64_t t_rec_end = lantern_cntvct();
     int frc = fd < 1 && res.stop_reason == 3U ? -5 : 0;
-    if (planes && fd >= 1) (void)aw_finish_plane(&aw);
+    if ((planes || scope) && fd >= 1) (void)aw_finish_plane(&aw);
     if (fd >= 1 && audio_started) {
         /* Everything still in the ring goes into the last segment. */
         for (int i = 0; i < 4096 && aw.io_err == 0; i++) {
@@ -5702,7 +6756,8 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     if (frc != 0)
         snprintf(res.detail, sizeof(res.detail), "%s recording failed rc=%d", cfg->usb_ssd ? "SSD" : "SD", frc);
     if (res.stop_reason == 4U) {
-        snprintf(res.detail, sizeof(res.detail), "SEN sync/seam lost at %uF. Run SEN DUAL.", (unsigned)frames);
+        snprintf(res.detail, sizeof(res.detail), replay_failed ? "6K RCM stopped at %uF. Check LBLOG." :
+                 "SEN sync/seam lost at %uF. Run SEN DUAL.", (unsigned)frames);
         frc = -22;
     }
     if (fat32_stop)
@@ -5714,4 +6769,54 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
     kern_log_flush_sd(true);
     if (out) *out = res;
     return frc;
+}
+
+/* Release the replay path even on file-open, split, or early preflight errors. */
+int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *out,
+                    lantern_raw_rec_cb_t cb, void *cb_ctx)
+{
+    g_txt_date_time[0]  = '\0';
+    g_txt_temp_start_dc = 0U;
+    g_txt_temp_max_dc   = 0U;
+    g_txt_soc_max_dc    = 0U;
+    g_txt_fan_state     = 0U;
+    (void)kern_rtc_dos_timestamp(NULL, g_txt_date_time, sizeof(g_txt_date_time));
+    {
+        uint16_t bdc = 0U, sdc = 0U;
+        uint32_t fst = 0U;
+        if (kern_thermal_read(&bdc, &sdc, &fst)) {
+            g_txt_temp_start_dc = bdc;
+            g_txt_temp_max_dc   = bdc;
+            g_txt_soc_max_dc    = sdc;
+            g_txt_fan_state     = fst;
+        }
+    }
+    bool fan_boosted = false;
+    if (cfg && cfg->fan_boost) {
+        fan_boosted = kern_fan_boost_set(true);
+        lantern_log_printf("THERM: fan boost FAST requested -> %s (start=%u.%uC soc=%u.%uC)\n",
+                           fan_boosted ? "ok" : "unavailable",
+                           (unsigned)(g_txt_temp_start_dc / 10U), (unsigned)(g_txt_temp_start_dc % 10U),
+                           (unsigned)(g_txt_soc_max_dc / 10U), (unsigned)(g_txt_soc_max_dc % 10U));
+    }
+    int rc = raw_record_impl(cfg, out, cb, cb_ctx);
+    if (fan_boosted) {
+        (void)kern_fan_boost_set(false);
+        lantern_log_printf("THERM: fan restored to NORMAL (max=%u.%uC soc_max=%u.%uC)\n",
+                           (unsigned)(g_txt_temp_max_dc / 10U), (unsigned)(g_txt_temp_max_dc % 10U),
+                           (unsigned)(g_txt_soc_max_dc / 10U), (unsigned)(g_txt_soc_max_dc % 10U));
+    }
+    if (cfg && cfg->tap_source == S5RV_TAP_SEN_1X1 && cfg->codec_id == S5RV_CODEC_RCM12) {
+        kern_ssd_set_rcm_arena(NULL, 0);
+        int release = kern_rcm_scope_close();
+        kern_log_flush_sd(true);
+        if (release) {
+            if (out) {
+                out->stop_reason = 4;
+                snprintf(out->detail, sizeof(out->detail), "RCM restore error %d", release);
+            }
+            return -5;
+        }
+    }
+    return rc;
 }

@@ -9,6 +9,7 @@
 #define LB_SCOPE_H 48U
 #define LB_WAVE 1U
 #define LB_FALSE 2U
+#define LB_CLIP 4U
 
 typedef struct {
     /* Green, in stops below the sensor clip: 0 = clipped, otherwise
@@ -40,6 +41,7 @@ void kern_input_host_exposure_mask(uint32_t now, uint32_t b0, uint32_t *keep0, u
 void kern_input_host_exposure_press(uint32_t b0_press, uint32_t b1_press, uint32_t keep0);
 #endif
 void kern_raw_monitor_toggle(uint32_t bit);
+void kern_raw_monitor_set_clip(bool on);
 void kern_raw_monitor_reset(void);
 uint32_t kern_raw_monitor_mode(void);
 const lb_scope_t *kern_raw_monitor_samples(void);

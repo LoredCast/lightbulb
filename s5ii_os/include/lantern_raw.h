@@ -39,7 +39,9 @@ typedef enum {
     S5RV_CODEC_LOG7_RAW   = 15, /* Ultra-fast 12->7-bit PWL packed Log-RAW (NO DPCM, 0.875 B/px) */
     S5RV_CODEC_LOG6_RAW   = 16, /* Ultra-fast 12->6-bit PWL packed Log-RAW (NO DPCM, 0.75 B/px) */
     S5RV_CODEC_LOG10_RAW  = 17, /* ARRI-style 12->10-bit PWL packed Log-RAW (1:1 shadows, 1.25 B/px, >82 dB) */
-    S5RV_CODEC_COUNT      = 18,
+    S5RV_CODEC_RCM12      = 18, /* Hardware RCM 12-bit lossless (B2B0->WNR0->RCM, in_sft=4, bounded12, 0% CPU) */
+    S5RV_CODEC_RCM14      = 19, /* Hardware RCM 14-bit lossless (B2B0->WNR0->RCM, in_sft=2, still14, 0% CPU) */
+    S5RV_CODEC_COUNT      = 20,
 } s5rv_codec_t;
 
 typedef enum {
@@ -135,6 +137,14 @@ typedef struct {
     uint32_t header_crc32;  /* +0x1C: CRC-32/ISO-HDLC over bytes 0..27 */
 } s5rv_frame_hdr_t;
 
+/* 8-byte little-endian prefix inside payload of S5RV_CODEC_RCM12 / RCM14 frames. */
+typedef struct {
+    uint32_t bits;          /* exact hardware bitstream bit count from RCM + 0xD4 */
+    uint8_t  profile;       /* 0 = Bounded12, 1 = Still14, 2 = s5rv_rcm_pair_t */
+    uint8_t  in_sft;        /* 4 (12-bit) or 2 (14-bit) */
+    uint16_t huff_clip;     /* 0x0FFF (12-bit) or 0x3FFF (14-bit) */
+} s5rv_rcm_hdr_t;
+
 /* Audio chunk, interleaved between frames when S5RV_FLAG_AUDIO_CHUNKS is set.
  * Payload: 16-bit LE stereo PCM at S5RV_AUDIO_RATE_HZ. Sample n of the take
  * (first_sample + i) was captured at about
@@ -163,11 +173,13 @@ typedef struct {
 #ifndef __cplusplus
 _Static_assert(sizeof(s5rv_file_hdr_t)  == 64, "s5rv_file_hdr_t must be 64 B");
 _Static_assert(sizeof(s5rv_frame_hdr_t) == 32, "s5rv_frame_hdr_t must be 32 B");
+_Static_assert(sizeof(s5rv_rcm_hdr_t)   == 8,  "s5rv_rcm_hdr_t must be 8 B");
 _Static_assert(sizeof(s5rv_end_hdr_t)   == 32, "s5rv_end_hdr_t must be 32 B");
 _Static_assert(sizeof(s5rv_audio_hdr_t) == 32, "s5rv_audio_hdr_t must be 32 B");
 #else
 static_assert(sizeof(s5rv_file_hdr_t)  == 64, "s5rv_file_hdr_t must be 64 B");
 static_assert(sizeof(s5rv_frame_hdr_t) == 32, "s5rv_frame_hdr_t must be 32 B");
+static_assert(sizeof(s5rv_rcm_hdr_t)   == 8,  "s5rv_rcm_hdr_t must be 8 B");
 static_assert(sizeof(s5rv_end_hdr_t)   == 32, "s5rv_end_hdr_t must be 32 B");
 static_assert(sizeof(s5rv_audio_hdr_t) == 32, "s5rv_audio_hdr_t must be 32 B");
 #endif
@@ -213,6 +225,7 @@ int      s5rv_codec_decode_ex(s5rv_codec_t codec, uint32_t flags,
  * encode. row_bound is the room one row may need (band buffers are sized rows * row_bound). */
 bool     s5rv_codec_is_dpcm(s5rv_codec_t codec);
 bool     s5rv_codec_is_fast_raw(s5rv_codec_t codec);
+bool     s5rv_codec_is_hw_rcm(s5rv_codec_t codec);
 size_t   s5rv_codec_fast_row_bytes(s5rv_codec_t codec, uint32_t width);
 const uint8_t *s5rv_codec_pwl_lut(s5rv_codec_t codec);
 const uint16_t *s5rv_codec_pwl10_lut(void);

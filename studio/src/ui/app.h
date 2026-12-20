@@ -19,6 +19,7 @@
 #include "core/jobs.h"
 #include "core/log.h"
 #include "core/raw_dng.h"
+#include "core/raw_master.h"
 #include "core/raw_prefetch.h"
 #include "core/sd_card.h"
 #include "core/settings.h"
@@ -130,6 +131,10 @@ class App {
   int raw_view_mode_ = 0;      // 0=LUT (Rec.709), 1=V-Log
   bool raw_look_dirty_ = false;
   std::string raw_last_seen_newest_;  // auto-select newly recorded clip on card rescan
+  bool raw_export_dng_ = true;
+  int raw_prores_ = 0, raw_proxy_ = 0;
+  std::filesystem::path raw_proxy_cube_;
+  std::optional<MasterReport> raw_master_;
   bool raw_export_audio_ = true;      // write <STEM>.wav next to the DNGs
   bool raw_export_fill_gaps_ = true;  // repeat the last frame over dropped frames
   int raw_export_dng_bits_ = 12;      // 16, 12, 10 (LJ92) or 8
@@ -147,6 +152,9 @@ class App {
   std::filesystem::path raw_folder_path_;             // user-opened folder (e.g. mounted USB-C SSD)
   std::vector<RawClipInfo> raw_folder_clips_;         // scanned S5RV clips in raw_folder_path_
   bool raw_folder_scanning_ = false;                  // background scan of raw_folder_path_ in progress
+  std::atomic<size_t> raw_folder_scan_done_{0};
+  std::atomic<size_t> raw_folder_scan_total_{0};
+  std::atomic<size_t> raw_folder_scan_found_{0};
   int raw_export_fps_idx_ = 0; // 0=Auto, 1=23.976, 2=24, 3=25, 4=29.97, 5=30
   int raw_trim_in_ = 0;
   int raw_trim_out_ = 0;       // inclusive in UI (0..N-1)
@@ -282,6 +290,9 @@ class App {
   float raw_fs_zoom_ = 1.f;
   ImVec2 raw_fs_pan_{0, 0};
   bool raw_fs_full_ = false;  // fullscreen is zoomed in: decode paused frames at full resolution
+  bool raw_full_inspect_ = false;  // force full native sensor resolution when paused
+  float raw_vp_zoom_ = 1.f;        // windowed player zoom (1 = fit)
+  ImVec2 raw_vp_pan_{0.f, 0.f};    // windowed player pan in screen px
   bool raw_fs_window_ = false;
   bool raw_sidecar_open_ = false;
   bool compact_ = false;         // column < 470 px: phone-sized, single column everything
@@ -319,6 +330,7 @@ class App {
                          std::function<Status(Camera&, TestSession&)> fn);
   void open_raw_clip(const std::filesystem::path& clip_path);
   void pick_raw_clip();
+  void save_raw_master(const RawClipInfo& clip);
   void pick_raw_folder();
   void open_raw_folder(const std::filesystem::path& folder_path, bool auto_open_first = true);
   void vdng_mount(const std::filesystem::path& source_dir, const std::filesystem::path& mount_dir);

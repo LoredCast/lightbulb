@@ -542,6 +542,12 @@ void     home_ui_render(void);
 bool     home_ui_is_idle(void);
 
 /* ---------- Host-Test HAL ---------- */
+/* Real wall-clock DOS timestamp (exFAT directory entries) & ISO string */
+uint32_t kern_rtc_dos_timestamp(uint8_t *out_10ms, char *iso_buf, size_t iso_cap);
+/* Read-only thermal sensors (tenths of deg C) & fan state; optional fan boost (FAST/NORMAL). */
+bool     kern_thermal_read(uint16_t *body_dc, uint16_t *soc_dc, uint32_t *fan_state);
+bool     kern_fan_boost_set(bool fast);
+
 #ifdef LANTERN_HOST_TEST
 void     kern_disp_plane_host_buffer(uint32_t *first_frame);
 uint16_t kern_patches_host_read_tdnr0(void);

@@ -23,6 +23,7 @@
 #endif
 
 #include "core/card_io.h"
+#include "core/raw_movies.h"
 #include "core/sha256.h"
 #include "core/log.h"
 #include "platform/platform.h"
@@ -621,6 +622,15 @@ RawExportOptions App::raw_export_options(bool whole_clip) const {
   opt.antialias = static_cast<uint8_t>(std::clamp(settings_.raw_export_antialias, 0, 2));
   opt.iso = static_cast<uint32_t>(std::max(0, settings_.raw_export_iso));
   opt.folder_name = settings_.raw_export_folder;
+#ifndef __ANDROID__
+  opt.cinema_dng = raw_export_dng_;
+  opt.prores = raw_prores_ ? 6 - raw_prores_ : -1;
+  opt.proxy = raw_proxy_ - 1;
+  opt.proxy_cube = raw_proxy_cube_;
+  opt.exposure_ev = raw_exposure_ev_;
+  opt.movie_writer = start_ffmpeg;
+  if (opt.movies() && opt.folder_name == "{clip}_CinemaDNG") opt.folder_name = "{clip}_Export";
+#endif
   return opt;
 }
 
@@ -801,6 +811,9 @@ void App::open_raw_clip(const fs::path& clip_path) {
   raw_attached_wav_.clear();
   raw_audio_.reset();
   last_raw_export_.reset();
+  raw_master_.reset();
+  raw_vp_zoom_ = 1.f;
+  raw_vp_pan_ = {0.f, 0.f};
 
   const uint64_t gen = ++raw_load_gen_;
   raw_loading_ = true;
@@ -926,12 +939,28 @@ void App::pick_raw_folder() {
 void App::open_raw_folder(const fs::path& folder_path, bool auto_open_first) {
   if (folder_path.empty()) return;
   raw_folder_path_ = folder_path;
+  raw_folder_clips_.clear();
   raw_folder_scanning_ = true;
+  raw_folder_scan_done_.store(0, std::memory_order_relaxed);
+  raw_folder_scan_total_.store(0, std::memory_order_relaxed);
+  raw_folder_scan_found_.store(0, std::memory_order_relaxed);
+  if (auto_open_first) raw_panel_ = 1;
   raw_clip_error_.clear();
   raw_io_.submit(
       "Scanning folder for RAW clips",
       [this, folder_path, auto_open_first](JobContext& ctx) -> Status {
-        auto clips = scan_raw_clips_in_folder(folder_path, [&] { return ctx.cancelled(); });
+        auto clips = scan_raw_clips_in_folder(
+            folder_path,
+            [&] { return ctx.cancelled(); },
+            [&](size_t done, size_t total, size_t found) {
+              raw_folder_scan_done_.store(done, std::memory_order_relaxed);
+              raw_folder_scan_total_.store(total, std::memory_order_relaxed);
+              raw_folder_scan_found_.store(found, std::memory_order_relaxed);
+              float frac = total ? static_cast<float>(done) / static_cast<float>(total) : 0.f;
+              ctx.progress("Scanning " + std::to_string(done) + " / " + std::to_string(total) +
+                               " files (" + std::to_string(found) + " clips)",
+                           frac);
+            });
         if (ctx.cancelled()) {
           ctx.post([this] { raw_folder_scanning_ = false; });
           return {};
@@ -942,7 +971,7 @@ void App::open_raw_folder(const fs::path& folder_path, bool auto_open_first) {
           raw_folder_scanning_ = false;
           raw_folder_clips_ = std::move(*shared);
           if (raw_folder_clips_.empty()) {
-            raw_clip_error_ = "No S5RV .BIN RAW clips found in " + folder_path.filename().string();
+            raw_clip_error_ = "No RAW clips found in " + folder_path.filename().string();
           } else {
             raw_clip_error_.clear();
             bool cur_in_folder = raw_clip_ && std::any_of(
@@ -955,6 +984,7 @@ void App::open_raw_folder(const fs::path& folder_path, bool auto_open_first) {
         });
         return {};
       },
+      true,
       true);
 }
 
@@ -1386,6 +1416,9 @@ void App::draw_raw_fullscreen() {
       if (raw_fs_zoom_ > 1.001f)
         std::snprintf(zoom_s, sizeof zoom_s, "   %d%%%s", zoom_pct,
                       raw_gl_w_ < info.width ? (raw_playing_ ? " (half res while playing)" : " (loading full res)") : "");
+      else if (raw_full_inspect_ && !raw_playing_)
+        std::snprintf(zoom_s, sizeof zoom_s, "%s",
+                      raw_gl_w_ < info.width ? "   (loading full res)" : "   (full res)");
       std::snprintf(meta, sizeof meta, "%ux%u   %s   %s%s   %.2f fps%s", info.width, info.height, info.codec_name.c_str(),
                     raw_view_mode_ == 1 ? "V-Log" : "LUT", raw_desqueeze_ ? " 1.6x" : "", info.fps_measured, zoom_s);
       ImGui::PushFont(fonts().mono, size::Small);
@@ -1515,7 +1548,7 @@ void App::tab_raw() {
         for (fs::directory_iterator it(raw_dir_clips_for_, ec), end; !ec && it != end; it.increment(ec)) {
           std::string ext = it->path().extension().string();
           for (auto& ch : ext) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-          if (ext != ".BIN" || !it->is_regular_file(ec)) continue;
+          if ((ext != ".BIN" && ext != ".LBR") || !it->is_regular_file(ec)) continue;
           found.push_back({it->last_write_time(ec), it->path()});
         }
         std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first : a.second > b.second; });
@@ -1581,6 +1614,50 @@ void App::tab_raw() {
       raw_trim_out_ = max_idx;
     } else if (ImGui::IsKeyPressed(ImGuiKey_F, false)) {
       raw_fullscreen_ = !raw_fullscreen_;
+    } else if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+      ImGuiIO& io = ImGui::GetIO();
+      const float fb_scale = std::max(1.0f, io.DisplayFramebufferScale.x);
+      if (raw_fullscreen_) {
+        if (raw_fs_zoom_ > 1.001f) {
+          raw_fs_zoom_ = 1.f;
+          raw_fs_pan_ = {0.f, 0.f};
+          raw_fs_full_ = false;
+        } else {
+          raw_set_playing(false);
+          ImVec2 as = ImGui::GetMainViewport()->Size;
+          float aspect = float(std::max(1u, raw_gl_h_)) /
+                         (float(std::max(1u, raw_gl_w_)) * (raw_desqueeze_ ? 1.6f : 1.f));
+          float fit_w = as.x, fit_h = fit_w * aspect;
+          if (fit_h > as.y) { fit_h = as.y; fit_w = fit_h / aspect; }
+          float px_per_sensor_fit = fit_w * fb_scale / static_cast<float>(std::max(1u, raw_clip_->info.width));
+          float z_one = 1.f / std::max(0.01f, px_per_sensor_fit);
+          while (z_one < 1.5f) z_one *= 2.f;
+          raw_fs_zoom_ = std::min(std::max(8.f, 16.f / std::max(0.01f, px_per_sensor_fit)), z_one);
+          raw_fs_pan_ = {0.f, 0.f};
+          raw_fs_full_ = true;
+          raw_full_inspect_ = true;
+        }
+        raw_look_dirty_ = true;
+      } else {
+        if (raw_vp_zoom_ > 1.001f) {
+          raw_vp_zoom_ = 1.f;
+          raw_vp_pan_ = {0.f, 0.f};
+          raw_full_inspect_ = false;
+        } else {
+          raw_set_playing(false);
+          raw_full_inspect_ = true;
+          float avail_w = std::max(100.f, col_w_ - 32.f * sc);
+          float aspect = float(std::max(1u, raw_gl_h_)) /
+                         (float(std::max(1u, raw_gl_w_)) * (raw_desqueeze_ ? 1.6f : 1.f));
+          float fit_w = avail_w, fit_h = fit_w * aspect;
+          float max_h = 490 * sc;
+          if (fit_h > max_h) { fit_h = max_h; fit_w = fit_h / aspect; }
+          float z_one = std::max(1.f, static_cast<float>(raw_clip_->info.width) / std::max(1.f, fit_w * fb_scale));
+          raw_vp_zoom_ = std::max(1.5f, z_one);
+          raw_vp_pan_ = {0.f, 0.f};
+        }
+        raw_look_dirty_ = true;
+      }
     } else if (ImGui::IsKeyPressed(ImGuiKey_D, false)) {
       raw_desqueeze_ = !raw_desqueeze_;
     } else if (ImGui::IsKeyPressed(ImGuiKey_L, false)) {
@@ -1635,9 +1712,12 @@ void App::tab_raw() {
     // De-band costs ~0.1 s per 3K frame: paused frames and the export get it, playback skips it.
     // Zoomed in fullscreen and paused: every sensor pixel, for checking focus and noise.
     // Anti-alias (an export setting) is shown on paused frames too, so it can be judged zoomed in.
+    const bool want_full = !raw_playing_ &&
+        (raw_full_inspect_ || (raw_fullscreen_ && raw_fs_full_) || raw_vp_zoom_ > 1.001f);
     RawLook look{raw_exposure_ev_, raw_wb_preset_, raw_view_mode_, raw_deband_ && !raw_playing_,
                  static_cast<uint8_t>(raw_playing_ ? 0 : std::clamp(settings_.raw_export_antialias, 0, 2)),
-                 raw_fullscreen_ && raw_fs_full_ && !raw_playing_};
+                 want_full,
+                 raw_playing_ && raw_clip_->info.width >= 4000U};
     if (raw_gl_w_ > 0 && look.full != (raw_gl_w_ >= raw_clip_->info.width)) raw_look_dirty_ = true;
     if (raw_decoded_idx_ != raw_frame_idx_ || raw_look_dirty_ || raw_playing_) {
       std::vector<int> want{raw_frame_idx_};
@@ -1656,6 +1736,7 @@ void App::tab_raw() {
                    ? raw_decoded_idx_ + 1
                    : raw_frame_idx_;
       if (auto got = raw_prefetch_->newest_ready(lo, raw_frame_idx_, look)) {
+        raw_prefetch_->recycle(std::move(raw_preview_.rgba));
         raw_preview_ = std::move(got->second);
         raw_decoded_idx_ = got->first;
         upload_rgba_texture(raw_gl_tex_, raw_gl_w_, raw_gl_h_, raw_preview_);
@@ -1676,11 +1757,47 @@ void App::tab_raw() {
   // =========================================================================
   // 1. FEATURED CINEMA PLAYER (with non-blocking async loading indicator)
   // =========================================================================
+  auto draw_folder_scan_banner = [&](bool compact_row) {
+    const size_t done  = raw_folder_scan_done_.load(std::memory_order_relaxed);
+    const size_t total = raw_folder_scan_total_.load(std::memory_order_relaxed);
+    const size_t found = raw_folder_scan_found_.load(std::memory_order_relaxed);
+    std::string fname = raw_folder_path_.filename().string();
+    if (fname.empty()) fname = raw_folder_path_.string();
+    Spinner(compact_row ? 6 : 7);
+    ImGui::SameLine(0, 8 * sc);
+    if (total > 0) {
+      if (compact_row)
+        TextSmallDim("Scanning %s (%zu/%zu, %zu clips)...", fname.c_str(), done, total, found);
+      else
+        TextDim("Scanning %s... (%zu / %zu files, %zu clips found)", fname.c_str(), done, total, found);
+    } else {
+      if (compact_row)
+        TextSmallDim("Scanning %s (listing files)...", fname.c_str());
+      else
+        TextDim("Scanning %s... (listing files)", fname.c_str());
+    }
+    ImGui::SameLine(0, 12 * sc);
+    if (LinkButton("Cancel", Icon::Close)) raw_io_.cancel();
+    if (total > 0) {
+      VSpace(4);
+      char ov[48];
+      std::snprintf(ov, sizeof ov, "%zu / %zu", done, total);
+      Progress(static_cast<float>(done) / static_cast<float>(total),
+               {ImGui::GetContentRegionAvail().x, compact_row ? 6.f * sc : 8.f * sc},
+               compact_row ? nullptr : ov);
+    }
+  };
+
   if (raw_loading_ && !raw_clip_) {
     BeginCard("raw_loading_card");
     Spinner(7);
     ImGui::SameLine(0, 10 * sc);
     TextDim("Loading %s...", raw_loading_name_.c_str());
+    EndCard();
+    VSpace(10);
+  } else if (raw_folder_scanning_ && !raw_clip_) {
+    BeginCard("raw_folder_loading_card");
+    draw_folder_scan_banner(false);
     EndCard();
     VSpace(10);
   }
@@ -1692,6 +1809,9 @@ void App::tab_raw() {
       ImGui::SameLine(0, 8 * sc);
       TextSmallDim("Loading %s...", raw_loading_name_.c_str());
       VSpace(4);
+    } else if (raw_folder_scanning_) {
+      draw_folder_scan_banner(true);
+      VSpace(4);
     }
 
     // Header: the name with its CRC pill (a chip that never wraps), then the numbers, inline when they fit.
@@ -1702,7 +1822,7 @@ void App::tab_raw() {
     {
       char t[96];
       std::snprintf(t, sizeof t, "%ux%u", info.width, info.height); meta.push_back(t);
-      std::snprintf(t, sizeof t, "%s (%.1f:1)", info.codec_name.c_str(), raw_clip_->compression_ratio); meta.push_back(t);
+      std::snprintf(t, sizeof t, "%s (%.1f:1 vs 12b)", info.codec_name.c_str(), raw_clip_->compression_ratio_12b); meta.push_back(t);
       if (raw_clip_->iso) { std::snprintf(t, sizeof t, "ISO %u", static_cast<unsigned>(raw_clip_->iso)); meta.push_back(t); }
       std::snprintf(t, sizeof t, "%.2f fps", info.fps_measured); meta.push_back(t);
       std::snprintf(t, sizeof t, "%.1f MB/s", raw_clip_->avg_mbps); meta.push_back(t);
@@ -1799,17 +1919,88 @@ void App::tab_raw() {
       ImGui::SetNextItemAllowOverlap();
       ImGui::InvisibleButton("##raw_viewport", {img_w, img_h});
       bool vp_hov = ImGui::IsItemHovered();
+      ImGuiIO& io = ImGui::GetIO();
+      const float fb_scale = std::max(1.0f, io.DisplayFramebufferScale.x);
+      const float px_per_sensor_fit = img_w * fb_scale / static_cast<float>(std::max(1u, info.width));
+      const float z_one = std::max(1.f, 1.f / std::max(0.01f, px_per_sensor_fit));
+      const float z_max = std::max(4.f, z_one * 4.f);
+      ImVec2 vc{p0.x + img_w * 0.5f, p0.y + img_h * 0.5f};
+      auto vp_zoom_at = [&](float mul, ImVec2 at) {
+        float prev = raw_vp_zoom_;
+        float z = std::clamp(raw_vp_zoom_ * mul, 1.f, z_max);
+        float k = z / prev;
+        ImVec2 c{vc.x + raw_vp_pan_.x, vc.y + raw_vp_pan_.y};
+        c = {at.x - (at.x - c.x) * k, at.y - (at.y - c.y) * k};
+        raw_vp_pan_ = {c.x - vc.x, c.y - vc.y};
+        raw_vp_zoom_ = z;
+        if (z > 1.001f && raw_playing_) raw_set_playing(false);
+        if ((prev > 1.001f) != (z > 1.001f)) raw_look_dirty_ = true;
+      };
+      if (vp_hov && io.MouseWheel != 0.f) {
+        vp_zoom_at(std::pow(1.15f, io.MouseWheel), io.MousePos);
+      }
+      if (ImGui::IsItemActive() && raw_vp_zoom_ > 1.001f && ImGui::IsMouseDragging(0, 4 * sc)) {
+        raw_vp_pan_.x += io.MouseDelta.x;
+        raw_vp_pan_.y += io.MouseDelta.y;
+      }
+      static bool vp_skip_release = false;
       if (vp_hov && ImGui::IsMouseDoubleClicked(0)) {
+        vp_skip_release = true;
         raw_fullscreen_ = true;
-      } else if (ImGui::IsItemClicked()) {
-        raw_set_playing(!raw_playing_);
+      } else if (ImGui::IsItemDeactivated()) {
+        bool tap = io.MouseDragMaxDistanceSqr[0] < (8 * sc) * (8 * sc);
+        if (tap && !vp_skip_release) {
+          raw_set_playing(!raw_playing_);
+        }
+        vp_skip_release = false;
+      }
+      if (raw_vp_zoom_ <= 1.001f) {
+        raw_vp_zoom_ = 1.f;
+        raw_vp_pan_ = {0.f, 0.f};
+      }
+      float draw_w = img_w * raw_vp_zoom_;
+      float draw_h = img_h * raw_vp_zoom_;
+      float max_px = std::max(0.f, (draw_w - img_w) * 0.5f);
+      float max_py = std::max(0.f, (draw_h - img_h) * 0.5f);
+      raw_vp_pan_.x = std::clamp(raw_vp_pan_.x, -max_px, max_px);
+      raw_vp_pan_.y = std::clamp(raw_vp_pan_.y, -max_py, max_py);
+      ImVec2 d0{vc.x + raw_vp_pan_.x - draw_w * 0.5f, vc.y + raw_vp_pan_.y - draw_h * 0.5f};
+      if (raw_vp_zoom_ > 1.001f) {
+        d0 = {std::round(d0.x * fb_scale) / fb_scale, std::round(d0.y * fb_scale) / fb_scale};
       }
       auto* dl = ImGui::GetWindowDrawList();
       float vid_rad = 10.0f * sc;
-      set_texture_sharp(raw_gl_tex_, false);
-      dl->AddImageRounded(static_cast<ImTextureID>(static_cast<uintptr_t>(raw_gl_tex_)),
-                          p0, p1, {0.0f, 0.0f}, {1.0f, 1.0f}, IM_COL32_WHITE, vid_rad);
+      const float px_per_texel = draw_w * fb_scale / static_cast<float>(raw_gl_w_);
+      set_texture_sharp(raw_gl_tex_, raw_vp_zoom_ > 1.001f && px_per_texel >= 1.5f);
+      if (raw_vp_zoom_ > 1.001f) {
+        dl->PushClipRect(p0, p1, true);
+        dl->AddImage(static_cast<ImTextureID>(static_cast<uintptr_t>(raw_gl_tex_)),
+                     d0, {d0.x + draw_w, d0.y + draw_h});
+        dl->PopClipRect();
+      } else {
+        dl->AddImageRounded(static_cast<ImTextureID>(static_cast<uintptr_t>(raw_gl_tex_)),
+                            p0, p1, {0.0f, 0.0f}, {1.0f, 1.0f}, IM_COL32_WHITE, vid_rad);
+      }
       dl->AddRect(p0, p1, col::Line, vid_rad, 0, 1.0f);
+      if ((raw_vp_zoom_ > 1.001f || raw_full_inspect_) && !raw_playing_) {
+        char badge[64];
+        const bool is_full = raw_gl_w_ >= info.width;
+        if (raw_vp_zoom_ > 1.001f) {
+          int zp = static_cast<int>(std::lround(100.0 * raw_vp_zoom_ * px_per_sensor_fit));
+          if (is_full) std::snprintf(badge, sizeof badge, "%d%% · Full %ux%u", zp, info.width, info.height);
+          else std::snprintf(badge, sizeof badge, "%d%% · Loading full res...", zp);
+        } else {
+          if (is_full) std::snprintf(badge, sizeof badge, "Full %ux%u", info.width, info.height);
+          else std::snprintf(badge, sizeof badge, "Loading full res...");
+        }
+        ImGui::PushFont(fonts().mono, size::Small);
+        ImVec2 bs = ImGui::CalcTextSize(badge);
+        ImVec2 bp0{p0.x + 8 * sc, p0.y + 8 * sc};
+        ImVec2 bp1{bp0.x + bs.x + 14 * sc, bp0.y + bs.y + 8 * sc};
+        dl->AddRectFilled(bp0, bp1, IM_COL32(0, 0, 0, 175), 6 * sc);
+        dl->AddText({bp0.x + 7 * sc, bp0.y + 4 * sc}, col::Text, badge);
+        ImGui::PopFont();
+      }
       // Fullscreen: an icon in the corner of the picture (always there on touch, on hover with a mouse).
       float fd = TouchSize(32);
       ImVec2 fp{p1.x - fd - 8 * sc, p1.y - fd - 8 * sc};
@@ -1907,7 +2098,12 @@ void App::tab_raw() {
     ImGui::PopFont();
     float rate_lbl_w = ImGui::CalcTextSize("Rate").x + 6 * sc;
     float rate_w = u * 2.6f;
-    float right_w = rate_lbl_w + rate_w;
+    ImGui::PushFont(fonts().body, size::Small);
+    float full_btn_w = std::max(u * 1.3f, ImGui::CalcTextSize("Full").x + 20 * sc);
+    float one_btn_w = std::max(u * 1.3f, ImGui::CalcTextSize("1:1").x + 20 * sc);
+    ImGui::PopFont();
+    float insp_w = full_btn_w + one_btn_w + 12 * sc;
+    float right_w = insp_w + rate_lbl_w + rate_w;
 
     // Separate buttons (they act), unlike the joined Real | 24p switch next to them (it chooses).
     const float bgap = 6 * sc;
@@ -1949,6 +2145,42 @@ void App::tab_raw() {
       VSpace(4);
     }
     float ry0 = ImGui::GetCursorPosY();
+    {
+      StripCell insp[2] = {
+          {"Full", full_btn_w, raw_full_inspect_, false, "Decode paused frames at full native sensor resolution"},
+          {raw_vp_zoom_ > 1.001f ? "Fit" : "1:1", one_btn_w, raw_vp_zoom_ > 1.001f, false,
+           raw_vp_zoom_ > 1.001f ? "Fit picture to viewer (Z)" : "Zoom to 1:1 sensor pixels (Z, wheel to zoom, drag to pan)"},
+      };
+      int iv = draw_control_strip("##inspect", insp, 2, bar_h, sc);
+      if (iv == 0) {
+        raw_full_inspect_ = !raw_full_inspect_;
+        if (raw_full_inspect_ && raw_playing_) raw_set_playing(false);
+        raw_look_dirty_ = true;
+      } else if (iv == 1) {
+        if (raw_vp_zoom_ > 1.001f) {
+          raw_vp_zoom_ = 1.f;
+          raw_vp_pan_ = {0.f, 0.f};
+          raw_look_dirty_ = true;
+        } else {
+          raw_set_playing(false);
+          raw_full_inspect_ = true;
+          ImGuiIO& io = ImGui::GetIO();
+          const float fb_scale = std::max(1.0f, io.DisplayFramebufferScale.x);
+          float avail_w = std::max(100.f, col_w_ - 32.f * sc);
+          float aspect = float(std::max(1u, raw_gl_h_)) /
+                         (float(std::max(1u, raw_gl_w_)) * (raw_desqueeze_ ? 1.6f : 1.f));
+          float fit_w = avail_w, fit_h = fit_w * aspect;
+          float max_h = 490 * sc;
+          if (fit_h > max_h) { fit_h = max_h; fit_w = fit_h / aspect; }
+          float z_one = std::max(1.f, static_cast<float>(info.width) / std::max(1.f, fit_w * fb_scale));
+          raw_vp_zoom_ = std::max(1.5f, z_one);
+          raw_vp_pan_ = {0.f, 0.f};
+          raw_look_dirty_ = true;
+        }
+      }
+    }
+    ImGui::SameLine(0, 12 * sc);
+    ImGui::SetCursorPosY(ry0);
     {  // drawn directly: the buttons beside it would shift a text item's baseline
       ImGui::PushFont(fonts().body, size::Small);
       ImVec2 p = ImGui::GetCursorScreenPos();
@@ -2136,11 +2368,11 @@ void App::tab_raw() {
       float ib = TouchSize(ImGui::GetFrameHeight() / sc);
       float y0 = ImGui::GetCursorPosY();
       ImGui::SetCursorPosY(y0 + (ib - ImGui::GetFrameHeight()) * 0.5f);
-      if (SecondaryButton(compact_ ? "Open file" : "Open .BIN...", {0, 0}, !busy())) pick_raw_clip();
+      if (SecondaryButton(compact_ ? "Open file" : "Open RAW...", {0, 0}, !busy())) pick_raw_clip();
       ImGui::SameLine(0, 6 * sc);
       ImGui::SetCursorPosY(y0 + (ib - ImGui::GetFrameHeight()) * 0.5f);
       if (SecondaryButton(compact_ ? "Folder" : "Open Folder...", {0, 0}, !busy())) pick_raw_folder();
-      if (ImGui::IsItemHovered()) Tooltip("Open a folder (such as a mounted USB-C SSD) and browse all .BIN clips inside it");
+      if (ImGui::IsItemHovered()) Tooltip("Open a folder (such as a mounted USB-C SSD) and browse all .BIN and .LBR clips inside it");
       ImGui::SameLine(0, 6 * sc);
       ImGui::SetCursorPosY(y0 + (ib - ImGui::GetFrameHeight()) * 0.5f);
       if (using_folder) {
@@ -2181,6 +2413,10 @@ void App::tab_raw() {
     if (!raw_clip_error_.empty()) {
       VSpace(4);
       TextColored(col::Bad, "%s", raw_clip_error_.c_str());
+    }
+    if (raw_folder_scanning_) {
+      VSpace(6);
+      draw_folder_scan_banner(true);
     }
     VSpace(6);
     if (active_clips && !active_clips->empty()) {
@@ -2283,7 +2519,7 @@ void App::tab_raw() {
       // Batch: every clip in the active list, whole, in the format chosen under Export.
       VSpace(6);
       auto jv = jobs_.view();
-      const bool batch_running = jv.busy && jv.title.rfind("Exporting CinemaDNG (", 0) == 0 &&
+      const bool batch_running = jv.busy && jv.title.rfind("Exporting RAW (", 0) == 0 &&
                                  jv.title.find(" clips)") != std::string::npos;
       if (batch_running) {
         std::string st = jv.stage.empty() ? "Starting..." : jv.stage;
@@ -2301,13 +2537,13 @@ void App::tab_raw() {
         char lbl[64];
         if (some) std::snprintf(lbl, sizeof lbl, "Export %zu selected clip%s...", batch.size(), batch.size() == 1 ? "" : "s");
         else std::snprintf(lbl, sizeof lbl, "Export all %zu clips...", batch.size());
-        const char* why = busy() ? "Wait for the current job to finish" : nullptr;
+        const char* why = busy() ? "Wait for the current job to finish" :
+            (!raw_export_dng_ && !raw_proxy_ && !raw_prores_) ? "Choose a deliverable in Export" : nullptr;
         if (PrimaryButton(lbl, {ImGui::GetContentRegionAvail().x, 0}, !why))
           export_raw_batch(batch, raw_export_options(true));
         if (ImGui::IsItemHovered())
-          Tooltip("Pick a folder once: each clip goes into its own <clip>_CinemaDNG folder there, in the "
-                  "format set under Export. Clips already exported to that folder are skipped, so after "
-                  "shooting more, run it again to add only the new ones.");
+          Tooltip("Uses the formats selected in Export. Movie exports use new folders. "
+                  "CinemaDNG-only batches skip completed sequences.");
 #ifdef __ANDROID__
         VSpace(4);
         if (SecondaryButton(some ? "Export selected to Downloads" : "Export all to Downloads",
@@ -2325,7 +2561,8 @@ void App::tab_raw() {
                           raw_export_dng_lj92_ ? (raw_export_dng_bits_ == 10 ? "10-bit LJ92" : "12-bit LJ92")
                                                : "12-bit packed";
         VSpace(2);
-        TextSmallDim("Whole clips as %s%s%s%s", fmt, raw_export_audio_ ? ", with audio" : "",
+        if (raw_prores_ || raw_proxy_) TextSmallDim("Movie exports use new folders");
+        TextSmallDim("Whole clips as %s%s%s%s", raw_export_dng_ ? fmt : "ProRes", raw_export_audio_ ? ", with audio" : "",
                      raw_deband_ ? ", de-banded" : "",
                      settings_.raw_export_antialias == 2   ? ", anti-alias strong"
                      : settings_.raw_export_antialias == 1 ? ", anti-alias light"
@@ -2335,19 +2572,74 @@ void App::tab_raw() {
           TextColored(col::Ok, "%s", raw_batch_note_.c_str());
         }
       }
-    } else {
+    } else if (!raw_folder_scanning_) {
       TextSmallWrappedDim(using_folder
-          ? "No S5RV .BIN clips found in this folder yet. Pick another folder or click Rescan."
-          : "No RAW*.BIN clips on SD card yet. Record on camera in Lightbulb OS -> RAW VIDEO, or click Open Folder... / Open .BIN...");
+          ? "No .BIN or .LBR clips found in this folder yet. Pick another folder or click Rescan."
+          : "No RAW*.BIN clips on SD card yet. Record on camera in Lightbulb OS -> RAW VIDEO, or click Open Folder... / Open RAW...");
     }
     EndCard();
   }
 
   if (panel == 2 && raw_clip_) {
-    SectionLabel("DAVINCI RESOLVE CINEMADNG 1.4");
+    SectionLabel("RAW EXPORT");
     BeginCard("raw_exp", {0, 0});
     if (raw_clip_) {
       const auto& info = raw_clip_->info;
+#ifndef __ANDROID__
+      const bool restore = is_raw_master(info.path);
+      const bool packable = master_sample_bits(info.codec_id) != 0;
+      if (restore || packable) {
+        TextSmallDim("Original media");
+        if (SecondaryButton(restore ? "Restore original BIN..." : "Save lossless compact master...",
+                            {ImGui::GetContentRegionAvail().x, 0}, !busy()))
+          save_raw_master(info);
+        TextSmallWrappedDim(
+            "Whole clip, including audio. Verified byte for byte. The original stays in place.");
+        if (raw_master_) {
+          TextColored(col::Ok, "%s to %s", human_bytes(raw_master_->source_bytes).c_str(),
+                      human_bytes(raw_master_->output_bytes).c_str());
+          TextSmallWrappedDim("%s", raw_master_->path.string().c_str());
+          if (LinkButton("Open verified copy", Icon::Folder)) {
+            auto path = raw_master_->path;
+            open_raw_clip(path);
+            EndCard();
+            return;
+          }
+        }
+        VSpace(8);
+        ImGui::Separator();
+        VSpace(6);
+      }
+      TextSmallDim("Deliverables");
+      SwitchRow("CinemaDNG sequence", &raw_export_dng_);
+      const char* full[] = {"Off", "ProRes 4444 XQ", "ProRes 4444", "ProRes 422 HQ"};
+      const char* low[] = {"Off", "ProRes Proxy", "ProRes 422 LT"};
+      TextSmallDim("Full resolution   /   V-Log, V-Gamut");
+      ImGui::SetNextItemWidth(-1);
+      ImGui::Combo("##movie_full", &raw_prores_, full, 4);
+      TextSmallDim("2K proxy   /   Baked look");
+      ImGui::SetNextItemWidth(-1);
+      ImGui::Combo("##movie_proxy", &raw_proxy_, low, 3);
+      if (raw_proxy_) {
+        TextSmallWrappedDim("Look   %s", raw_proxy_cube_.empty()
+                                             ? "Studio filmic LUT"
+                                             : raw_proxy_cube_.filename().string().c_str());
+        if (SecondaryButton("Choose V-Log .cube...", {0, 0}, !busy()))
+          show_dialog(false, [](App& a, std::string path) {
+            if (!path.empty()) a.raw_proxy_cube_ = fs::path(path);
+          });
+        if (!raw_proxy_cube_.empty() && LinkButton("Use Studio look", Icon::Close)) raw_proxy_cube_.clear();
+      }
+      if (raw_prores_ || raw_proxy_) {
+        TextSmallWrappedDim(
+            "Requires FFmpeg. Movies use Grade exposure and white balance. Reel, timecode and frame count "
+            "match the CinemaDNG export.");
+        if (raw_prores_)
+          TextSmallWrappedDim("Set input to Panasonic V-Log / V-Gamut and Full data levels in your editor.");
+      } else if (!raw_export_dng_)
+        TextSmallWrappedDim("Choose a deliverable to export.");
+      VSpace(6);
+#endif
       int n_sel = std::max(1, raw_trim_out_ - raw_trim_in_ + 1);
       double bpp_est = raw_export_dng_lj92_
                            ? (raw_export_dng_bits_ == 10 ? 0.42 : 0.58)
@@ -2361,11 +2653,14 @@ void App::tab_raw() {
         char rng[48];
         std::snprintf(rng, sizeof rng, "%d – %d (%d f)", raw_trim_in_, raw_trim_out_, n_sel);
         right_aligned_mono(rng);
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn(); TextSmallDim("Est. Output");
-        ImGui::TableNextColumn();
-        std::string osz = "~" + human_bytes(est_bytes);
-        right_aligned_mono(osz.c_str());
+        if (raw_export_dng_) {
+          ImGui::TableNextRow();
+          ImGui::TableNextColumn();
+          TextSmallDim("Est. CinemaDNG");
+          ImGui::TableNextColumn();
+          std::string osz = "~" + human_bytes(est_bytes);
+          right_aligned_mono(osz.c_str());
+        }
         ImGui::EndTable();
       }
       VSpace(6);
@@ -2379,7 +2674,7 @@ void App::tab_raw() {
           "30.000 fps (30/1)",
       };
       TextSmallDim("Export Frame Rate");
-      if (ImGui::IsItemHovered()) Tooltip("Sets CinemaDNG TIFF FrameRate tag (51044) read by DaVinci Resolve");
+      if (ImGui::IsItemHovered()) Tooltip("Sets the frame rate for every selected deliverable");
       ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
       ImGui::Combo("##exp_fps", &raw_export_fps_idx_, kFpsLabels, 6);
 
@@ -2411,7 +2706,7 @@ void App::tab_raw() {
       }
 
       VSpace(4);
-      if (SwitchRow("Write audio (.wav)", &raw_export_audio_)) {
+      if (SwitchRow(raw_prores_ || raw_proxy_ ? "Include audio in MOV and WAV" : "Write audio (.wav)", &raw_export_audio_)) {
         settings_.raw_export_audio = raw_export_audio_;
         save_settings();
       }
@@ -2421,37 +2716,47 @@ void App::tab_raw() {
         save_settings();
       }
       if (ImGui::IsItemHovered()) Tooltip("Repeats the previous frame where the camera dropped one, so picture and sound stay in sync");
+      if (!raw_export_fill_gaps_ && raw_export_audio_ && (info.audio_in_clip || !active_wav.empty()))
+        TextSmallWrappedDim("With gap filling off, dropped frames can put sound out of sync.");
 
-      // ISO as shot: what the RAW module's ISO setting recorded in the clip, unless set here.
-      VSpace(6);
-      TextSmallDim("ISO as shot (metadata)");
-      if (ImGui::IsItemHovered())
-        Tooltip("Written into every DNG (EXIF ISOSpeedRatings) so Resolve and other tools show it. "
-                "\"As recorded\" uses the ISO Lightbulb read from the camera (or the RAW module's manual "
-                "ISO) when the clip was shot; older clips have none. Pick a value to override it. "
-                "It does not change the picture.");
-      {
-        // A choice, so a segmented control like the other toggles (white fill means an action).
-        char rec_lbl[32];
-        if (raw_clip_ && raw_clip_->iso)
-          std::snprintf(rec_lbl, sizeof rec_lbl, compact_ ? "Clip (%u)" : "As recorded (%u)", static_cast<unsigned>(raw_clip_->iso));
-        else
-          std::snprintf(rec_lbl, sizeof rec_lbl, compact_ ? "Clip" : "As recorded");
-        int& iso = settings_.raw_export_iso;
-        int idx = raw_iso_other_ || (iso > 0 && iso != 640 && iso != 4000) ? 3 : iso == 640 ? 1 : iso == 4000 ? 2 : 0;
-        if (Segmented("##iso", {rec_lbl, "640", "4000", "Other"}, &idx, -1)) {
-          raw_iso_other_ = idx == 3;
-          if (idx < 3) iso = idx == 1 ? 640 : idx == 2 ? 4000 : 0;
-          save_settings();
-        }
-        if (idx == 3) {
-          VSpace(4);
-          ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, 200 * sc));
-          char other[12] = "";
-          if (iso > 0) std::snprintf(other, sizeof other, "%d", iso);
-          if (ImGui::InputTextWithHint("##iso_other", "ISO, e.g. 1250", other, sizeof other, ImGuiInputTextFlags_CharsDecimal)) {
-            iso = std::clamp(std::atoi(other), 0, 409600);
+      if (raw_export_dng_) {
+        // ISO as shot: what the RAW module's ISO setting recorded in the clip, unless set here.
+        VSpace(6);
+        TextSmallDim("ISO as shot (metadata)");
+        if (ImGui::IsItemHovered())
+          Tooltip(
+              "Written into every DNG (EXIF ISOSpeedRatings) so Resolve and other tools show it. "
+              "\"As recorded\" uses the ISO Lightbulb read from the camera (or the RAW module's manual "
+              "ISO) when the clip was shot; older clips have none. Pick a value to override it. "
+              "It does not change the picture.");
+        {
+          // A choice, so a segmented control like the other toggles (white fill means an action).
+          char rec_lbl[32];
+          if (raw_clip_ && raw_clip_->iso)
+            std::snprintf(rec_lbl, sizeof rec_lbl, compact_ ? "Clip (%u)" : "As recorded (%u)",
+                          static_cast<unsigned>(raw_clip_->iso));
+          else
+            std::snprintf(rec_lbl, sizeof rec_lbl, compact_ ? "Clip" : "As recorded");
+          int& iso = settings_.raw_export_iso;
+          int idx = raw_iso_other_ || (iso > 0 && iso != 640 && iso != 4000) ? 3
+                    : iso == 640                                             ? 1
+                    : iso == 4000                                            ? 2
+                                                                             : 0;
+          if (Segmented("##iso", {rec_lbl, "640", "4000", "Other"}, &idx, -1)) {
+            raw_iso_other_ = idx == 3;
+            if (idx < 3) iso = idx == 1 ? 640 : idx == 2 ? 4000 : 0;
             save_settings();
+          }
+          if (idx == 3) {
+            VSpace(4);
+            ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, 200 * sc));
+            char other[12] = "";
+            if (iso > 0) std::snprintf(other, sizeof other, "%d", iso);
+            if (ImGui::InputTextWithHint("##iso_other", "ISO, e.g. 1250", other, sizeof other,
+                                         ImGuiInputTextFlags_CharsDecimal)) {
+              iso = std::clamp(std::atoi(other), 0, 409600);
+              save_settings();
+            }
           }
         }
       }
@@ -2480,7 +2785,7 @@ void App::tab_raw() {
       if (ImGui::IsItemHovered()) Tooltip("{clip} becomes the clip name, e.g. RAW028. An existing folder is never written into: _2, _3 ... is added.");
       {
         char fbuf[128];
-        std::snprintf(fbuf, sizeof fbuf, "%s", settings_.raw_export_folder.c_str());
+        std::snprintf(fbuf, sizeof fbuf, "%s", raw_export_options(false).folder_name.c_str());
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
         if (ImGui::InputTextWithHint("##exp_folder", "{clip}_CinemaDNG", fbuf, sizeof fbuf)) {
           settings_.raw_export_folder = fbuf;
@@ -2488,7 +2793,7 @@ void App::tab_raw() {
         }
       }
       VSpace(6);
-      {
+      if (raw_export_dng_) {
         const double mpx = static_cast<double>(info.width) * info.height / 1e6;
         // Short names in the box (they fit a phone), what each one is for in the list.
         static const char* kDepth[] = {"12-bit lossless (LJ92)", "10-bit lossless (LJ92)", "12-bit uncompressed",
@@ -2541,7 +2846,7 @@ void App::tab_raw() {
       }
       VSpace(6);
       auto jv = jobs_.view();
-      bool exporting_raw = jv.busy && jv.title.rfind("Exporting CinemaDNG", 0) == 0;
+      bool exporting_raw = jv.busy && jv.title.rfind("Exporting RAW", 0) == 0;
       if (exporting_raw) {
         std::string st = jv.stage.empty() ? "Decoding Bayer frames..." : jv.stage;
         if (jv.fraction >= 0.0f) st += "  (" + std::to_string(int(jv.fraction * 100.0f)) + "%)";
@@ -2552,7 +2857,7 @@ void App::tab_raw() {
         if (SecondaryButton("Cancel Export", {0, 0})) jobs_.cancel();
       } else {
         // Where the sequence goes, in words: the button labels alone did not tell the two apart.
-        std::string folder = cinemadng_folder_name(settings_.raw_export_folder, info.stem);
+        std::string folder = cinemadng_folder_name(raw_export_options(false).folder_name, info.stem);
 #ifdef __ANDROID__
         if (PrimaryButton("Export to Downloads", {ImGui::GetContentRegionAvail().x, 0}, !busy()))
           export_raw_clip(info, raw_export_options(false), "/downloads/Lightbulb");
@@ -2561,7 +2866,7 @@ void App::tab_raw() {
         if (SecondaryButton("Export to another folder...", {ImGui::GetContentRegionAvail().x, 0}, !busy()))
           export_raw_clip(info, raw_export_options(false));
 #else
-        if (PrimaryButton("Export to folder...", {ImGui::GetContentRegionAvail().x, 0}, !busy()))
+        if (PrimaryButton("Export to folder...", {ImGui::GetContentRegionAvail().x, 0}, !busy() && (raw_export_dng_ || raw_prores_ || raw_proxy_)))
           export_raw_clip(info, raw_export_options(false));
         TextSmallWrappedDim("Asks for a folder, then writes %s into it (adds _2, _3 ... if that name is taken).", folder.c_str());
 #endif
@@ -2581,10 +2886,10 @@ void App::tab_raw() {
         ImGui::SameLine(0, 8 * sc);
         std::string out = last_raw_export_->out_dir.generic_string();
         if (out.rfind("/downloads/", 0) == 0) out = "Download/" + out.substr(11);  // the phone's Download folder
-        if (LinkButton("Copy path", Icon::Copy)) copy_text(out, "CinemaDNG folder path");
+        if (LinkButton("Copy path", Icon::Copy)) copy_text(out, "RAW export folder path");
       }
     } else {
-      TextSmallWrappedDim("Select a clip from the library or open a .BIN file to configure and export a DaVinci Resolve-ready Panasonic DC-S5M2 CinemaDNG 1.4 sequence.");
+      TextSmallWrappedDim("Select a clip from the library or open a .BIN or .LBR file to configure your export.");
     }
     EndCard();
 
@@ -2595,7 +2900,7 @@ void App::tab_raw() {
     VSpace(10);
     SectionLabel("VIRTUAL CINEMADNG MOUNT (ZERO DISK COPY)");
     BeginCard("raw_vdng", {0, 0});
-    TextSmallWrappedDim("Mounts .BIN masters directly as virtual CinemaDNG folders + Broadcast WAVs so DaVinci Resolve grades straight from compact clips without duplicating DNGs on disk.");
+    TextSmallWrappedDim("Mounts .BIN and .LBR masters directly as virtual CinemaDNG folders + Broadcast WAVs so DaVinci Resolve grades straight from compact clips without duplicating DNGs on disk.");
     VSpace(6);
     {
       static const char* kVdngFmts[] = {
@@ -2686,13 +2991,15 @@ void App::tab_raw() {
           ImGui::TextUnformatted(v);
           ImGui::PopFont();
         };
-        char b1[48], b2[48], b3[48], b4[48], b5[48], b6[48], b7[48], b8[48];
+        char b1[48], b2[72], b3[48], b4[48], b5[48], b6[48], b7[48], b8[48];
         std::snprintf(b1, sizeof b1, "%u × %u (%s)", info.width, info.height, info.cfa_name.c_str());
         if (raw_clip_->iso)
-          std::snprintf(b2, sizeof b2, "%s (%.1f:1) ISO %u", info.codec_name.c_str(), raw_clip_->compression_ratio,
+          std::snprintf(b2, sizeof b2, "%s (%.1f:1 vs 12b · %.1f:1 vs 16b) ISO %u", info.codec_name.c_str(),
+                        raw_clip_->compression_ratio_12b, raw_clip_->compression_ratio,
                         static_cast<unsigned>(raw_clip_->iso));
         else
-          std::snprintf(b2, sizeof b2, "%s (%.1f:1)", info.codec_name.c_str(), raw_clip_->compression_ratio);
+          std::snprintf(b2, sizeof b2, "%s (%.1f:1 vs 12b · %.1f:1 vs 16b)", info.codec_name.c_str(),
+                        raw_clip_->compression_ratio_12b, raw_clip_->compression_ratio);
         std::snprintf(b3, sizeof b3, "%.2f fps (snap %d/%d)", info.fps_measured, info.fps_num, info.fps_den);
         std::snprintf(b4, sizeof b4, "%.1f MB/s (%s)", raw_clip_->avg_mbps, human_bytes(info.file_bytes).c_str());
         // The frame header stores encode time in 16 bits: 65.5 ms means "65.5 ms or more".

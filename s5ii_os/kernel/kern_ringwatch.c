@@ -316,12 +316,20 @@ static void arm_flags(uint32_t flags);
 void kern_ringwatch_arm(void)
 {
     care_seal();
+    if (!kern_memsurvey_active()) {
+        rw_record_t *r = rec();
+        if (r->magic == RW_MAGIC) {
+            memset(r, 0, sizeof(*r));
+            rec_flush();
+        }
+        return;
+    }
     uint32_t flags = 0;
     if (!wad_cached()) flags |= RW_WAD;
     if (lantern_doom_arena_peak() == 0U) flags |= RW_DOOM;
     if (!kern_movie_active()) flags |= RW_POOL;
     if (!kern_disp_plane_active() && !kern_disp_own_requested()) flags |= RW_SCAN;
-    if (kern_memsurvey_active()) flags |= RW_TOP;
+    flags |= RW_TOP;
     arm_flags(flags);
 }
 

@@ -70,6 +70,29 @@ Lightbulb's image, stacks, heap, log, status, command and IPC pages and the disp
 
 ## #18 · 6K selection with 3K live view
 
+### December 18 · On-camera check at 23.98p
+
+After testing both Continuous AF settings on FW 3.7, the final 6K Dual Tap Test saved a complete frame in standby. The saved, camera and sensor copies all read 2. MOV quality `0x013A` requested slot 36 in both contexts at 23.98 Hz. Sensor mode 1 delivered 6064×4040 at 1×1 with a 5952×3968 ISP crop. The capture took 38 ms and returned `RC=0` and `MATCH=1`. An independent read of the 36,569,088-byte file verified CRC32 `c66761ac` and the 84-pixel overlap on all 3,968 rows.
+
+The session log records two writes to `SENDUAL.TXT`. Only the second report survived, so it establishes the MODE2 result. The original reporter's 25p setup still needs a MODE2 check. This test measures one frame and does not establish sustained recording speed.
+
+### Comparing the settings on firmware 3.7
+
+On the affected camera, use Creative Video M, MOV 6K 3:2 FULL 25p. Disconnect HDMI for the comparison. In **Video → Focus → [Continuous AF](https://eww.pavc.panasonic.co.jp/dscoi/DC-S5M2/html/DC-S5M2_DVQP2839_eng/0079.html)** try **MODE1** and then **MODE2**. Return to live view and let it settle after each change. Panasonic documents that MODE2 keeps AF active in standby and uses more battery. HDMI output can switch MODE1 to MODE2 automatically. Restore your original preference after testing.
+
+Run **Direct RAW Video → SET → Diagnostics → 6K Dual Tap Test** in each state. Save each `DATA/SENDUAL.TXT` before repeating the test. The next test replaces it. This comparison works on 1.9.0.27 using the sensor and drive fields alone. No stock recording or memory snapshot is needed.
+
+| Expected at 25p | MODE1 | MODE2 |
+| --- | --- | --- |
+| Both drive slots | 47 | 35 |
+| Sensor mode | 12 | 1 |
+| Active raster | 3032×2012, 2×2 | 6064×4040, 1×1 |
+| ISP crop | 2976×1984 | 5952×3968 |
+
+Only a stable full readout with the correct crop enables the 6K tap. If the second test passes, try a short RAW clip. If it stays binned, compare the two reports. A failure after reaching mode 1 with the correct crop needs separate investigation.
+
+### Additional checks
+
 The [reported 3032×2012 descriptor and approximately 20 ms intervals](https://github.com/LoredCast/lightbulb/issues/18) fit a 50 Hz binned standby path. A 2976×1984 ISP crop is consistent with that. A 4K scope crop from the full readout and 6K → 3K oversampling both need the unbinned source. The HUD checks the actual sensor, crop, codec and recording destination. The recorder waits up to 300 ms for stable geometry before it touches the tap. It never forces a sensor switch.
 
 1. Select [Creative Video](https://eww.pavc.panasonic.co.jp/dscoi/DC-S5M2/html/DC-S5M2_DVQP2839_eng/0078.html) on the dial. Try MOV, 6K 3:2, FULL, 25p or 23.98p. Return to live view. This is a test of standby behavior. A matching quality label alone cannot confirm the live readout.
@@ -81,7 +104,7 @@ The trace samples RAM about every 100 ms and saves up to 40 distinct states. Sho
 
 ### Reading the FW 3.7 drive chain
 
-The December 18 card contained 237 RAW reports with a sensor mode, all mode 1. In MEMSN05 through MEMSN08 the MOV quality was `0x013A`, both drive contexts held 36, and the live descriptor and ISP crop matched unbinned 6K. These are working-camera observations. No saved trace from the affected camera was available.
+The initial December 18 card contained 237 RAW reports with a sensor mode, all mode 1. In MEMSN05 through MEMSN08 the MOV quality was `0x013A`, both drive contexts held 36, and the live descriptor and ISP crop matched unbinned 6K. These are working-camera observations. The affected camera’s trace arrived later.
 
 `SENTRACE.TXT` v3 records the format, MOV slot, area flag and both dispatch lookups at sample time. `RAWPROBE.TXT` and `SENDUAL.TXT` also report these fields. For MOV, `fmt=6`, read the QID at `0x116092592`. The old mode lab read the AVCHD slot at `0x11609258E`. A saved MOV QID remains in RAM even when a different container is active.
 
@@ -115,9 +138,7 @@ The firmware picks the drive from per-frequency tables of 24-byte entries `{driv
 | `0x11d363d10()`: settings byte `+0x22`, byte `+0x4F4`, u16 `+0x4FC`, or u16 `0x115D5A5C4` (with two more checks) non-zero | 0 |
 | otherwise | settings byte `0x1172B9820 + 0x110` = `0x1172B9930` |
 
-So the 2× binned standby drive is used when that byte is 0, or when one of the forcing conditions holds. The working camera's snapshots MEMSN00–04 (December 9) hold byte `0x1172B9930` = 2, run flag 12 = 0 and all forcing values 0, with both contexts on slot 34. The November 28 RAM dump holds 0 there, captured in an unknown camera mode. The menu item behind the byte is not identified yet. A reset of Setup/Custom settings did not change the behavior on the affected camera, so the byte may be a setting that reset leaves alone, or one of the forcing conditions applies.
-
-The reports now include `STANDBY_SETTING`, `STANDBY_FLAG12`, `STANDBY_FORCE` (`+0x22`, `+0x4F4`, `+0x4FC`, `0x115D5A5C4`) and `STANDBY_DRIVE` (`FULL`, `FULL_FLAG12`, `BINNED_SETTING0`, `BINNED_FORCED`, `BINNED_IF_A414`). SENTRACE v4 adds the same values to each row. A value from the affected camera decides the next step: name the setting for the user, or, if it cannot be changed in the menus, test writing 2 to the byte from Lightbulb while idle.
+This is the first selector only. In nightlies through 1.9.0.27, `STANDBY_DRIVE` could report `FULL` here even when both sensor requests were binned. The early selector fields remain available for comparison.
 
 ### December 18 · Nightly 1.9.0.23 report from the affected camera
 
@@ -142,7 +163,26 @@ DRV_A400=0000000000000000000000000000000000000000000000000000000000000000
 
 ### December 18 · Affected camera compared with the working camera
 
-The reporter sent a standby Memory Snapshot from nightly 1.9.0.23. Compared with MEMSN00 from the working camera, every drive-choice input is identical except camera settings and the two drive contexts. Identical inputs: the run flags, the status word, `0x115D5A5C4`, and the EEPROM word `0x10F888830` (`0x1000` on both, so no per-unit path). The contexts show frame rate 25 (`+0x20 = 0x19`) against 30 (`0x1e`) and slot 47 against 34. The settings differ at `+0x000`, `+0x016..+0x01e`, `+0x109`, `+0x111`, `+0x11a`, `+0x1f9` (2 against 3; `0x11d3757a0` copies it into the drive state), `+0x263` and `+0x4f0..+0x4fb`. The working camera's snapshot was taken at 29.97p and the reporter's at 25p, so the comparison mixes two system frequencies. In the 25 Hz table, the binned standby drive `0x72` is slot 47. The working camera, set to 50 Hz and 6K 3:2 25p, idles on slot 35 (`DRIVE_A=35`, 25.00 Hz, `STANDBY_DRIVE=FULL`). So 25p alone does not select slot 47. With the frequency equal, the settings still differ at `+0x000`, `+0x016..+0x01e`, `+0x109`, `+0x111` (1 against 2), `+0x11a`, `+0x263` (0 against 1) and `+0x4f0..+0x4fb` (`+0x4fb` 1 against 0); `+0x1f9` is now equal. Of these, only `+0x111`, `+0x263` and `+0x4fb` lie in what the drive getters read. In the contexts, `+0x1c` holds the slot (`0x2f` = 47 against `0x23` = 35), and `+0x30` holds a width of 3072 against 6144, so the reporter's camera idles on a binned readout. Next: find what `+0x111`, `+0x263` and `+0x4fb` are in the camera menus, and have the reporter or the working camera switch them one at a time.
+The reporter sent a standby Memory Snapshot from nightly 1.9.0.23. Compared with MEMSN00 from the working camera, the initial survey found differences in the camera settings and drive contexts. Identical inputs: the run flags, the status word, `0x115D5A5C4`, and the EEPROM word `0x10F888830` (`0x1000` on both, so no per-unit path). The contexts show frame rate 25 (`+0x20 = 0x19`) against 30 (`0x1e`) and slot 47 against 34. The settings differ at `+0x000`, `+0x016..+0x01e`, `+0x109`, `+0x111`, `+0x11a`, `+0x1f9` (2 against 3; `0x11d3757a0` copies it into the drive state), `+0x263` and `+0x4f0..+0x4fb`. The working camera's snapshot was taken at 29.97p and the reporter's at 25p, so the comparison mixes two system frequencies. In the 25 Hz table, drives 114 and 115 both use slot 47. The working camera, set to 50 Hz and 6K 3:2 25p, idles on slot 35 (`DRIVE_A=35`, 25.00 Hz, `STANDBY_DRIVE=FULL`). So 25p alone does not select slot 47. With the frequency equal, the settings still differ at `+0x000`, `+0x016..+0x01e`, `+0x109`, `+0x111` (1 against 2), `+0x11a`, `+0x263` (0 against 1) and `+0x4f0..+0x4fb` (`+0x4fb` 1 against 0); `+0x1f9` is now equal. Of these, only `+0x111`, `+0x263` and `+0x4fb` lie in what the drive getters read. In the contexts, `+0x1c` holds the slot (`0x2f` = 47 against `0x23` = 35), and `+0x30` holds a width of 3072 against 6144, so the reporter's camera idles on a binned readout.
+
+### Second standby decision and offline replay
+
+In the affected snapshot the active request is 18 (`0x12`). The 25p request reaching `0x11D25A3D0` is `[18, 1, 0, 1, 84, 2, 0, 0]`. At `0x11D25A598` the firmware calls `0x11D262440`. In this state the decision requires both `0x11D376530() == 2` (settings **+0x111**) and `0x11CF2F270() == 0` (bit 1 of the mirror at `0x10F88882E` clear). The earlier selector reads **+0x110**. Both cameras have 2 there.
+
+A local instruction replay of `0x11D25B6F0(18)` on read-only snapshots, with the input byte varied in the simulator, gave the following results. This checks firmware selection only. It cannot verify the menu label or perform a sensor transition.
+
+| Snapshot | +0x111 | Drive ID | Key | Slot | Drive rate | Dispatch → mode |
+| --- | --- | --- | --- | --- | --- | --- |
+| Affected 25p | 1 as captured, or 0 | 115 | `0x1120000045` | 47 | 50 Hz | 7 → 12 |
+| Affected 25p | 2 | 85 | `0x1120000001` | 35 | 25 Hz | 1 → 1 |
+| Working 23.98p | 2 as captured | 91 | `0x3020000003` | 36 | 23.98 Hz | 1 → 1 |
+| Working 23.98p | 1 or 0 | 116 | `0x302000006F` | 48 | 47.95 Hz | 7 → 12 |
+
+On the affected snapshot, varying +0x110, +0x263 or +0x4FB individually left slot 47 selected. At 25p the fallback indexes `0x11EAB3AD0[2]` for ID 115. The other branch maps 84 to 85 through the jump table at `0x11EAB31B0`. The two entries at indices 69 and 1 of `0x11EAB6928` both specify 25 fps. Slot 47 runs the sensor at 50 Hz, so looking up the table by rate alone misidentifies the entry as ID 114.
+
+Menu item `0x114E` offers values 1, 2 and 0 in that order. Its setter at `0x11D01B470` updates the saved mirror at `0x10F81FF3E` and the camera byte at `0x116092952`. The camera also computes an effective value at `0x11D0108A0`, including a path from 1 to 2. `0x11CB2E340` copies the value to offset +0x111 of the state passed to the sensor task. The drive getter reads it at `0x1172B9931`. All three values are 1 on the affected snapshot and 2 on the working snapshot. The value order, standby behavior and conditional promotion match Panasonic's Continuous AF setting. The 23.98p MODE2 test above agrees with this mapping.
+
+In the new reports, `STANDBY_DRIVE` summarizes the two resolved requests (`FULL`, `BINNED`, `OTHER`, `MIXED` or `UNKNOWN`). Check the live descriptor and crop separately. `CONT_AF_SAVED`, `CONT_AF_CAMERA` and `CONT_AF_SENSOR` show the three copies. `STANDBY_INHIBIT` reports the final bit check. SENTRACE v5 appends these four fields to each sample. Lightbulb only reads these values.
 
 ## Exposure keys and scopes in Direct RAW Video
 

@@ -1,5 +1,6 @@
 // Cross-platform Virtual CinemaDNG filesystem engine implementation.
 #include "core/virtual_dng.h"
+#include "core/raw_master.h"
 
 #include <algorithm>
 #include <cctype>
@@ -54,7 +55,7 @@ Status VirtualDngFs::open(const fs::path& source, VirtualDngOptions opt) {
     if (fs::is_directory(source / "DATA", ec)) {
       bool has_bins_here = false;
       for (auto& e : fs::directory_iterator(source, ec)) {
-        if (e.is_regular_file(ec) && to_upper(e.path().extension().string()) == ".BIN") {
+        if (e.is_regular_file(ec) && (to_upper(e.path().extension().string()) == ".BIN" || is_raw_master(e.path()))) {
           has_bins_here = true;
           break;
         }
@@ -64,7 +65,7 @@ Status VirtualDngFs::open(const fs::path& source, VirtualDngOptions opt) {
     for (auto& e : fs::directory_iterator(scan_dir, ec)) {
       if (!e.is_regular_file(ec)) continue;
       std::string up = to_upper(e.path().filename().string());
-      if (up.size() >= 5 && up.substr(up.size() - 4) == ".BIN") {
+      if (up.size() >= 5 && (up.substr(up.size() - 4) == ".BIN" || is_raw_master(e.path()))) {
         bin_files.push_back(e.path());
       }
     }
@@ -384,7 +385,8 @@ int VirtualDngFs::read(const std::string& vpath, uint64_t offset, uint8_t* dst, 
         std::lock_guard lk(io_mu_);
         auto rd = RawFileReader::open(vc.detail.info.path);
         if (!rd) return -1;
-        read_clip_audio(vc.detail, **rd, vc.wav_first_sample + static_cast<int64_t>(s_start), s_count, lr.data());
+        if (!read_clip_audio(vc.detail, **rd, vc.wav_first_sample + static_cast<int64_t>(s_start), s_count, lr.data()))
+          return -1;
       }
       // Copy little-endian PCM bytes
       std::vector<uint8_t> tmp(s_count * 4U);

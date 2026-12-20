@@ -15,7 +15,7 @@ There are five tabs:
 | SD card | Pick the card. Install or update `BULB.TXT` and check it, see whether the card is up to date, and eject it safely. You can also rebuild `BULB.TXT` from source. |
 | Camera | Camera status, Start Lightbulb (also a warm start and a check without starting), open modules on the camera (Patches, Workbench, Settings, Doom), go back to recording and keep patches, stop a module, quit. |
 | Patches | All 23 Lightbulb OS patches and 31 extra recording modes, on a Tested and an Experimental page. One button sets all noise reduction and sharpening to off. Apply them to the camera now (until the battery is out) or save them to the SD card (`DATA/BULBCFG.TXT`). The camera's current state is shown next to your choice. Also: a preview of every memory write, Match camera, Load from card, and Restore camera to stock. |
-| RAW | The RAW clips on the card (or any `.BIN`): play them with sound at the recorded rate or 24p, set exposure and white balance with a filmic or V-Log view (press **L** to switch), check the recording report, and export CinemaDNG for DaVinci Resolve (16, 12 or 10-bit lossless LJ92, or 8-bit LOG codes for LOG clips), one clip, a trimmed range or many at once. On Windows a clip can also be mounted as a virtual CinemaDNG folder without copying (needs WinFsp). |
+| RAW | Open camera BIN files or [compact masters](#compact-raw-masters-and-prores), play them with sound at the recorded rate or 24p, set exposure and white balance with a filmic or V-Log view (press **L** to switch), check the recording report, and export CinemaDNG for DaVinci Resolve (16, 12 or 10-bit lossless LJ92, or 8-bit LOG codes for LOG clips), one clip, a trimmed range or many at once. On Windows a clip can also be mounted as a virtual CinemaDNG folder without copying (needs WinFsp). |
 | Diagnostics | The camera's memory log, the SD card logs, the image processing audit, low-level details, and a support file to send. |
 
 Settings apply right away. The accent color starts at 6500 K, plain white (Monochrome, like the camera's menus), and goes from warm orange (1800 K) to light blue (10000 K). Python, USB helper and `BULB.TXT` options are under Developer. Shortcuts: Ctrl+Q quits, Ctrl+1 to Ctrl+5 switch tabs, Ctrl+comma opens Settings, Esc closes a dialog.
@@ -25,6 +25,35 @@ Settings apply right away. The accent color starts at 6500 K, plain white (Monoc
 Press **D** or select **1.6x** to de-squeeze an anamorphic preview, including in fullscreen. Exported pixels keep their original dimensions.
 
 Auto uses frame timestamps to estimate the source rate, allowing for missing frames. Measured fps counts frames actually recorded and can be lower. Short or ambiguous takes can retain the header rate. If the camera rate is known, use the manual export override for those takes.
+
+### Compact RAW masters and ProRes
+
+On desktop, open a clip and choose **RAW → Export**. You can export directly from the camera BIN or from a compact master. The camera recording workflow stays the same.
+
+**Save lossless compact master** writes the entire recording into a new folder such as `RAW345_Master/RAW345.LBR`. Studio verifies the reconstructed BIN against the source byte for byte before giving the file its final name. This preserves the sensor codes, both planes of a dual tap, padding, timing, embedded audio and metadata. Trims and grade settings have no effect on the master. Studio also copies matching TXT, LOG and WAV sidecars found beside the source. Keep any reports from a separate SD card with your backup.
+
+Use **Open verified copy** to play, trim, export or mount the LBR as virtual CinemaDNG. **Restore original BIN** writes and verifies a fresh copy. Studio always keeps the source file. Check your backup before reclaiming storage. The space saved depends on the shot and sensor noise. This option supports HW12P including dual-plane 6K, RAW12P, RAW16 and packed LOG6/7/8/10. Clips already compressed in camera can go straight to deliverables.
+
+**Deliverables** lets you select any combination of the following outputs. The choices also apply to multi-clip exports in **Clips**.
+
+| Output | Location for RAW345 | Intended use |
+| --- | --- | --- |
+| CinemaDNG | `RAW345_000000.dng` and subsequent frames | Bayer sequence for RAW finishing |
+| ProRes 4444 XQ, 4444 or 422 HQ | `ProRes/RAW345.mov` | Full resolution, Panasonic V-Log / V-Gamut |
+| ProRes Proxy or 422 LT | `Proxy/RAW345.mov` | Baked look, up to 2048 pixels wide, even height at source aspect ratio |
+
+For MOV export, install FFmpeg with the `prores_ks` encoder beside Studio or on your PATH. Master and CinemaDNG operations work without FFmpeg. Studio develops the Bayer data at full resolution, applies Grade exposure and white balance and streams 16-bit RGB to FFmpeg. The encoder receives 10-bit YUV for every ProRes profile. Keep the LBR or BIN for the original sensor precision.
+
+- For the full-resolution MOV, assign **Panasonic V-Log / V-Gamut** and **Full** data levels in the editor. Studio uses its camera calibration and the [Panasonic V-Log transfer function and V-Gamut primaries](https://pro-av.panasonic.net/en/cinema_camera_varicam_eva/support/pdf/VARICAM_V-Log_V-Gamut.pdf#page=3). Automatic color detection may be inaccurate.
+- Proxies default to the Studio filmic look. To bake a different look, choose a 3D `.cube` that takes V-Log / V-Gamut to a Rec.709 display. Custom LUTs require FFmpeg's `lut3d` filter and Studio built with SDL 3.4 or newer. The proxy folder keeps a copy of the LUT. Avoid applying the look twice.
+- For relinking, export CinemaDNG and Proxy in the same pass. Leave **Fill dropped frames** enabled for real-time audio sync. Import the DNG sequence as one clip and attach its matching `Proxy/RAW345.mov` as proxy media. If automatic matching fails, use the reel name and start timecode in `manifest.json`. Check the first and last frame, then switch to camera originals for grading. Keep each take's outputs together if recording numbers repeat across drives.
+- The outputs share a frame rate, reel, non-drop timecode and frame count, including held frames. With audio enabled, Studio writes a WAV and includes 48 kHz PCM in the movies. The MOV audio follows export speed. Use the original frame rate for normal playback. The manifest records the chosen profiles and maps output frames to capture timestamps.
+
+#### LBR1 file layout
+
+LBR is a seekable Studio format. All integers below are little-endian unsigned 32-bit values. The 16-byte header contains the four bytes `LBR1`, block count, CRC32 of the index and CRC32 of the first 12 header bytes. Stored blocks follow in source order. The file ends with one 16-byte index entry per block, containing the original length, stored length, CRC32 of stored bytes and a format word. CRCs use CRC-32/ISO-HDLC. Offsets are 64-bit cumulative sums of the corresponding lengths.
+
+A zero format word stores bytes verbatim. Otherwise the low 16 bits give row width and the upper 16 bits give source bits per sample. Decode two-component lossless JPEG at precision `max(8, bits)`, interleave the components in raster order and repack the samples least-significant bit first. Each decoded block is at most 4 MiB. Concatenating the decoded blocks restores the original S5RV byte stream.
 
 ### Firmware dump
 

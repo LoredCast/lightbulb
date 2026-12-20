@@ -4,6 +4,24 @@
 #include <stddef.h>
 #include <string.h>
 
+/* HW_RCM12 profile 2. Two independently predicted stripes, in order.
+ * skip is relative to the payload start. Each stream occupies whole
+ * 4 KiB blocks so the SSD can consume the encoder DMA buffers directly. */
+#define S5RV_RCM_PAIR_MAGIC 0x32504352U /* RCP2 */
+typedef struct {
+    uint32_t left_bits;
+    uint8_t profile, in_sft;
+    uint16_t clip;
+    uint32_t right_bits, skip;
+    uint16_t split, reserved;
+    uint32_t magic;
+} s5rv_rcm_pair_t;
+
+static inline size_t s5rv_rcm_span(uint32_t bits)
+{
+    return (((size_t)bits + 32767U) / 32768U) * 4096U;
+}
+
 /* HW12P extension. On disk, LE "SEN2", displacement to the first plane,
  * seam and crop in pixels, FNV-1a of the first 12 bytes, alignment padding,
  * then left and right 3072-wide packed planes. Both planes include guards.

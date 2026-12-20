@@ -76,6 +76,16 @@ int kern_ssd_bench_64m(uint32_t *mbps_x10_out, char *detail, size_t cap);
 int kern_ssd_ping(void);
 int kern_ssd_open(uint32_t clip);
 int kern_ssd_submit(const void *src, size_t bytes);
+int kern_ssd_submit_rcm(const void *src, size_t prefix, size_t payload);
+/* Multi-slot RCM queue progress (allows the 94 MiB circular arena to hold
+ * multiple whole compressed frames during SSD GC stalls). */
+uint32_t kern_ssd_rcm_submitted(void);
+uint32_t kern_ssd_rcm_completed(void);
+int      kern_ssd_rcm_wait_until(uint32_t target_ack);
+/* Open-gate RCM frames live outside the frame pool. The recorder names the
+ * cache-clean arena for one take (NULL clears it); RCM frames inside it may
+ * exceed the pool payload limit. */
+void kern_ssd_set_rcm_arena(const void *base, size_t bytes);
 int kern_ssd_submit_planes(const void *src, size_t prefix, size_t payload);
 int kern_ssd_plane_report(char *out, size_t size);
 bool kern_ssd_busy(void);

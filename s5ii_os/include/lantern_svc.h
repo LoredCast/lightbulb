@@ -187,6 +187,7 @@ typedef struct {
     uint8_t  stable_display;          /* 1 = Lightbulb on display plane 0x15 (kern_disp_plane.c) */
     uint8_t  raw_tap;                 /* s5rv_tap_t: 0=BINNED (SRO0), 1=1x1 FULL (SEN) */
     uint8_t  background_diag;         /* bit 0 skips ready dot, bit 1 defers periodic SD logging */
+    uint8_t  raw_rec_frame_crop;      /* 0 = Full 3:2 screen outline, 1 = Active crop outline */
 } lantern_settings_t;
 
 #define LBG_NO_DOT 1U
@@ -201,8 +202,11 @@ typedef struct {
 #define LRAW_HUD_HISTOGRAM  (1U << 3) /* 16-bin RAW histogram */
 #define LRAW_HUD_TECH       (1U << 4) /* fps, MB/s, encode ms */
 #define LRAW_HUD_GUIDES     (1U << 5) /* crop frame lines */
-#define LRAW_HUD_COUNT      6U
+#define LRAW_HUD_REC_FRAME  (1U << 6) /* red border around display while recording */
+#define LRAW_HUD_STBY_CLIP  (1U << 7) /* standby highlight clipping % warning */
+#define LRAW_HUD_COUNT      8U
 #define LRAW_HUD_DEFAULT    0x3FU
+#define LRAW_HUD_ALL        0xFFU
 
 typedef struct {
     uint16_t tdnr_nr0_word;    /* live 0x1_0F88_3E7E */
@@ -560,7 +564,8 @@ typedef struct {
                                   * LRAW_ISO_CAMERA = read the camera's ISO when recording starts */
     uint8_t  usb_ssd; /* Per-session STREAM destination, never persisted. */
     uint8_t  tap_source; /* s5rv_tap_t: 0=SRO0 binned tap, 1=SEN 1x1 full readout tap */
-    uint8_t  _pad_cfg[3];
+    uint8_t  fan_boost;  /* 1=boost cooling fan to FAST during recording, restore NORMAL on stop */
+    uint8_t  _pad_cfg[2];
 } lantern_raw_rec_cfg_t;
 
 typedef struct {
@@ -586,6 +591,10 @@ typedef struct {
     uint8_t  audio_peak_r_pct;   /* 0..100 right-channel peak (audio_peak_pct is left) */
     uint8_t  split_on;           /* 1 = rem_sec counts down to the next file split */
     uint16_t clip_idx;           /* nnn of the RAWnnn.BIN being written */
+    uint16_t temp_body_dc;       /* board thermistor, tenths of deg C (0 = unavailable) */
+    uint16_t temp_soc_dc;        /* SoC thermistor, tenths of deg C (0 = unavailable) */
+    uint8_t  fan_state;          /* live cooling fan state */
+    uint8_t  _pad_temp;
 } lantern_raw_rec_progress_t;
 
 typedef bool (*lantern_raw_rec_cb_t)(const lantern_raw_rec_progress_t *prog, void *ctx);

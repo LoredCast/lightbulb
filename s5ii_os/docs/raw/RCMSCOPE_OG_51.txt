@@ -1,0 +1,14 @@
+[   20.100] USBSSD: SSD OK (DIRTY) SSP GPT 166GB FREE (SanDisk Extreme 55AE)
+[   72.339] RCMTEST: SRO1+B2B1 reserved, requesting ISP power mask 964
+[   72.340] RCMSCOPE: x=8 w=2992 rc=0 done=0 bits=0 us=3 irq=0 readers=0,100 exact=0
+[   72.340] RCMSCOPE: 6K RCM encode check failed (-5) seam=2988 crop=8
+[   72.341] RCMTEST: restored, held=1 powered=1 reason=0
+[   72.382] RAWREC: failed rc=-5 stop=4 frames=0 tap=1 codec=18 crop=0 ssd=1 detail='6K RCM encode check failed (-5)'
+[   81.594] RCMTEST: SRO1+B2B1 reserved, requesting ISP power mask 964
+[   82.049] RCMSCOPE: x=8 w=2992 rc=0 done=1 bits=29573158 us=11263 irq=1 readers=1,1 exact=1
+[   82.489] RCMSCOPE: x=12 w=2960 rc=0 done=1 bits=25902989 us=10152 irq=1 readers=1,1 exact=1
+[   82.489] RCMSCOPE: preflight OK h=2496 split=2992 left=29573158 right=25902989
+[   84.151] RAWREC: audio 46 blocks/s -> stereo
+[  101.604] RAWREC: audio 68 chunks, 3534848 B PCM (18.410 s) in the clip, 863 blocks
+[  101.976] RAWREC: HW_RCM12 439F 24.0fps 161.7MB/s S1 -> RAW390 (sensor=23.98Hz clip=0.0%)
+[  102.044] RCMTEST: restored, held=1 powered=1 reason=0

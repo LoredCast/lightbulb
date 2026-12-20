@@ -150,7 +150,8 @@ struct RawClipDetail {
   double avg_encode_ms = 0.0;
   double max_encode_ms = 0.0;
   double avg_mbps = 0.0;
-  double compression_ratio = 1.0;  // vs 16-bit uncompressed
+  double compression_ratio = 1.0;      // vs 16-bit uncompressed (2 B/px)
+  double compression_ratio_12b = 1.0;  // vs 12-bit packed (1.5 B/px)
   std::string sidecar_txt;
   std::vector<RawAudioChunk> audio;  // sorted by first_sample
   // ISO set in Lightbulb when recording (the S5RAW 2 ISO noise model of the first frame);
@@ -166,6 +167,8 @@ struct RawPreviewImage {
   float wb_gain_r = 1.0f, wb_gain_b = 1.0f;  // the white balance used (G = 1), for the export
 };
 
+struct MovieSpec;
+struct MovieWriter;
 struct RawExportOptions {
   int32_t fps_num = 0;          // 0 = use auto-snapped clip FPS
   int32_t fps_den = 1;
@@ -191,6 +194,13 @@ struct RawExportOptions {
   std::string folder_name;
   // When that folder already exists, use "<name>_2", "<name>_3", ... instead of writing into it.
   bool new_folder_if_exists = true;
+  bool cinema_dng = true;
+  int prores = -1; // prores_ks profiles: -1 off, 3 HQ, 4 4444, 5 XQ
+  int proxy = -1;  // -1 off, 0 Proxy, 1 LT
+  float exposure_ev = 0;
+  std::filesystem::path proxy_cube; // empty = Studio's filmic look
+  std::function<Result<std::unique_ptr<MovieWriter>>(const MovieSpec&)> movie_writer;
+  bool movies() const { return prores >= 0 || proxy >= 0; }
 };
 
 // The sequence folder name for a clip: the template with {clip} filled in, characters that
@@ -221,8 +231,10 @@ std::string display_file_name(const std::string& raw);
 
 std::vector<RawClipInfo> scan_sd_raw_clips(const std::filesystem::path& sd_root,
                                            const std::function<bool()>& interrupted = {});
-std::vector<RawClipInfo> scan_raw_clips_in_folder(const std::filesystem::path& folder,
-                                                  const std::function<bool()>& interrupted = {});
+std::vector<RawClipInfo> scan_raw_clips_in_folder(
+    const std::filesystem::path& folder,
+    const std::function<bool()>& interrupted = {},
+    const std::function<void(size_t done, size_t total, size_t found)>& on_progress = {});
 void forget_raw_clip_cache();
 
 inline constexpr uint32_t kS5rvFlagDpcmXblk = 1U << 3;  // file header: DPCM continues across blocks
@@ -240,6 +252,13 @@ inline uint8_t s5rv_curve_noise_model(uint32_t curve) {
   return static_cast<uint8_t>((curve >> kS5rvCurveModelShift) & 0x7FU);
 }
 
+// Reusable per-worker buffers for frame decoding (avoids repeated mmap/munmap churn
+// on 6K frames during playback).
+struct RawDecodeScratch {
+  std::vector<uint8_t> payload;
+  std::vector<uint16_t> bayer;
+};
+
 // Decode a single S5RV compressed frame payload into 16-bit LE Bayer pixels.
 // file_flags: the clip's header flags (cross-block DPCM changes the DPCM codecs' layout).
 // curve_out (optional): the frame's curve key, for s5rv_deband, s5rv_white_level and the DNG writer.
@@ -248,6 +267,12 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
                                                   uint32_t width, uint32_t height,
                                                   uint32_t file_flags = 0,
                                                   uint32_t* curve_out = nullptr);
+
+// Buffer-reusing, thread-controlled frame decode. threads == 1 decodes sequentially
+// on the calling thread (for multi-worker prefetch); threads == 0 uses default parallelism.
+Status decode_s5rv_frame_into(const RawClipDetail& clip, size_t frame_idx,
+                              RawFileReader* reader, RawDecodeScratch& scratch,
+                              uint32_t* curve_out = nullptr, int threads = 0);
 
 // The codec of one frame: frame flags bits 8..11 hold codec + 1 in AUTO quality clips.
 inline uint8_t s5rv_frame_codec(const RawClipInfo& info, uint16_t frame_flags) {
@@ -268,7 +293,8 @@ double raw_audio_sample_at_ticks(const RawClipInfo& info, uint64_t ticks);
 
 // Fills n stereo samples (L,R interleaved) starting at absolute sample `first`,
 // with silence where the clip holds no audio (before, after, or in a gap).
-void read_clip_audio(const RawClipDetail& clip, RawFileReader& reader, int64_t first, size_t n, int16_t* out_lr);
+// Returns false on an I/O or integrity error. Missing samples in real gaps are valid.
+bool read_clip_audio(const RawClipDetail& clip, RawFileReader& reader, int64_t first, size_t n, int16_t* out_lr);
 
 // 16-bit PCM WAV file.
 Status write_wav_s16(const std::filesystem::path& path, const int16_t* samples, size_t frames,
@@ -280,6 +306,9 @@ Status write_wav_s16(const std::filesystem::path& path, const int16_t* samples, 
 // white_level: the decoded clip point (s5rv_white_level), 0 = the sensor's.
 // full_res: one RGB pixel per sensor pixel (bilinear from the 3x3 Bayer neighbourhood) for
 // inspecting focus and noise; same colour, slower (several threads).
+// threads: 0 = auto, 1 = inline on calling thread (no thread spawn overhead).
+// downsample: 1 = half-res (w/2 x h/2), 2 = quarter-res (w/4 x h/4) for fast 6K playback.
+// reuse_rgba (optional): moved into the returned image so callers can recycle buffers.
 RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
                                        uint32_t width, uint32_t height,
                                        uint16_t black_level,
@@ -288,7 +317,10 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
                                        int wb_preset = 0,
                                        int view_mode = 0,
                                        uint16_t white_level = 0,
-                                       bool full_res = false);
+                                       bool full_res = false,
+                                       int threads = 0,
+                                       int downsample = 1,
+                                       std::vector<uint8_t>* reuse_rgba = nullptr);
 
 // The decoded value of a sensor-clipped pixel for this curve key or codec id (the DNG WhiteLevel).
 // The sensor saturates at ~63995; LOG codecs decode it to the middle of the top bin it falls in.

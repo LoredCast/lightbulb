@@ -105,6 +105,7 @@ add_library(lb_core STATIC
   src/core/sd_card.cpp
   src/core/lj92.cpp
   src/core/raw_dng.cpp
+  src/core/raw_master.cpp
   src/core/raw_prefetch.cpp
   src/core/virtual_dng.cpp
   src/core/bulbcfg.cpp
@@ -215,6 +216,7 @@ if(ANDROID)
   set(LB_APP_TARGET main)
 else()
   add_executable(lightbulb-studio WIN32 ${LB_APP_SOURCES})
+  target_sources(lightbulb-studio PRIVATE src/platform/ffmpeg.cpp)
   if(WIN32)
     target_sources(lightbulb-studio PRIVATE packaging/windows/lightbulb.rc)
   endif()
@@ -320,6 +322,8 @@ endif()
 # ---------------------------------------------------------------------------
 if(LB_BUILD_TESTS AND NOT ANDROID)
   enable_testing()
+  add_executable(rcm_lab EXCLUDE_FROM_ALL tools/rcm_lab.cpp)
+  target_link_libraries(rcm_lab PRIVATE lb_core)
   add_executable(lb_core_tests tests/core_tests.cpp)
   target_link_libraries(lb_core_tests PRIVATE lb_core)
   target_compile_definitions(lb_core_tests PRIVATE LB_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")

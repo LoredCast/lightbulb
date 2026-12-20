@@ -68,6 +68,14 @@
 #define LANTERN_FRAME_POOL_BASE      0x1C8D60000UL  /* 71 MiB DMA-safe RAW capture ring + 4 MiB async SD staging */
 #define LANTERN_FRAME_POOL_SIZE      0x04700000UL   /* ends 0x1_CD46_0000 */
 
+/* Open-gate RCM output arena, directly above the resident block, in the region no
+ * surveyed stock mode wrote. Used only while a 6K open-gate RCM take records (the
+ * recorder blocks hiding, so the ring guard's hide markers never meet a live frame).
+ * Two slots, each holding a worst-case frame, so encoding never waits for the SSD.
+ * RAW391 (run 52) encoded and wrote 554 frames here. */
+#define LANTERN_RCM_TOP_BASE         0x1F2000000UL
+#define LANTERN_RCM_TOP_SIZE         0x05E00000UL   /* 94 MiB, ends 0x1_F7E0_0000 */
+
 /* --- Resident block (0x1_F000_0000, 32 MiB) --- */
 #define LANTERN_IMAGE_BASE           0x1F0000000UL  /* 4 MiB slot (Stage-1 loader cap = 3 MiB) */
 #define LANTERN_IMAGE_SLOT_SIZE      0x00400000UL   /* ends 0x1_F040_0000 */
@@ -160,6 +168,9 @@ _Static_assert(LANTERN_LOG_UNCACHED == LANTERN_LOG_CACHED + LANTERN_UNCACHED_DEL
                LANTERN_CMD_UNCACHED == LANTERN_CMD_CACHED + LANTERN_UNCACHED_DELTA &&
                LANTERN_IPC_UNCACHED == LANTERN_IPC_CACHED + LANTERN_UNCACHED_DELTA, "uncached aliases");
 _Static_assert(LANTERN_FRAME_POOL_BASE + LANTERN_FRAME_POOL_SIZE <= LANTERN_RING_END, "frame pool exceeds video ring");
+_Static_assert(LANTERN_RCM_TOP_BASE >= LANTERN_RESIDENT_END &&
+               LANTERN_RCM_TOP_BASE + LANTERN_RCM_TOP_SIZE <= 0x200000000UL,
+               "RCM arena outside the top region above the resident block");
 _Static_assert(LANTERN_FRAME_POOL_BASE + LANTERN_FRAME_POOL_SIZE <= LANTERN_DISP_SCAN_BASE, "frame pool overlaps scanout memory");
 _Static_assert(LANTERN_DISP_SCAN_BASE + LANTERN_DISP_SCAN_SIZE <= LANTERN_RING_END, "scanout memory exceeds video ring");
 _Static_assert(LANTERN_DISP_PLANE_BUF_SIZE == (unsigned long)LANTERN_DISP_PLANE_PITCH * LANTERN_DISP_PLANE_H, "plane buffer size");
@@ -469,6 +480,19 @@ _Static_assert(S5II_DMOV_CAVE_VA + S5II_DMOV_HOOK_COUNT * 16UL <= S5II_VOTE_PROB
 #define S5II_TK_EXD_TSK_VA           0x10F959840UL
 #define S5II_TK_SLP_TSK_VA           0x10F959CE0UL
 #define S5II_OSAL_DLY_TSK_VA         0x11CA37064UL
+
+/* FW 3.7 RTC wall-clock getter (verified from app_dense.dis):
+ * void get_datetime(uint8_t out[>=8]): u16 year, u8 month, day, hour, min, sec */
+#define S5II_RTC_GET_DATETIME_VA     0x11CF2D1F0UL
+#define S5II_RTC_GET_DATETIME_W0     0xA9BE7BF3U  /* stp x19, x30, [sp, #-0x20]! */
+
+/* FW 3.7 thermal & cooling fan (ioif_utility_thermo.c / ioif_utility_fan.c) */
+#define S5II_THERMO_VALID_VA         0x116CFCB23UL /* uint8_t, non-zero when initialized */
+#define S5II_THERMO_BODY_DC_VA       0x116CFCB24UL /* uint16_t, tenths of deg C */
+#define S5II_THERMO_SOC_DC_VA        0x10FA553BEUL /* uint16_t, tenths of deg C */
+#define S5II_FAN_STATE_VA            0x116CFCAD8UL /* uint32_t, live fan state */
+#define S5II_FAN_SET_SPEED_VA        0x11D1679C0UL /* void set_fan(uint32_t level): 2=NORM, 4=FAST */
+#define S5II_FAN_SET_SPEED_W0        0xF81F0FFEU   /* str x30, [sp, #-0x10]! */
 
 /* Panasonic OSAL Audio Service API */
 #define S5II_AUD_ACQUIRE_VA          0x11CE18890UL

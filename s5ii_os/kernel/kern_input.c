@@ -671,8 +671,11 @@ static void exposure_masks(uint32_t now, uint32_t b0, uint32_t *keep0, uint32_t 
     /* Ready view: ISO, half-press and the control dial reach the camera as they would
      * without Lightbulb. The camera's ISO screen opens under Lightbulb and stays open
      * until a half-press (2026-12-18: dials changed ISO for a minute), so half-press
-     * always passes here. Never forward a full shutter or a movie start. */
-    uint32_t allowed = mode == LB_EXPO_ISO ? (RAW_KEY_ISO | RAW_KEY_HALF | RAW_KEY_CTRL_DIAL) : 0U;
+     * always passes here. During a take, half-press also passes so manual focus
+     * zoom-in (MF Assist) can be dismissed. Never forward a full shutter or a movie start. */
+    uint32_t allowed = mode == LB_EXPO_ISO   ? (RAW_KEY_ISO | RAW_KEY_HALF | RAW_KEY_CTRL_DIAL)
+                     : mode == LB_EXPO_DIALS ? RAW_KEY_HALF
+                     : 0U;
     if (g_rec_bank == 0U) allowed &= ~g_rec_mask;
     /* The ISO hint on screen: from an ISO press until a half-press or 5 s. */
     if (b0 & allowed & RAW_KEY_ISO)

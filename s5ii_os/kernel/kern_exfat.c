@@ -63,6 +63,8 @@ static struct {
     uint64_t        frame_end;       /* Last acknowledged whole RAW frame. */
     uint64_t        published;
     uint32_t        publish_ms;
+    uint32_t        create_dos_ts;
+    uint8_t         create_10ms;
 } g_ef;
 
 /* Retained extent map of the most recently committed movie so post-record
@@ -677,6 +679,7 @@ scan_done:
     g_ef.frame_end      = 0ULL;
     g_ef.published      = 0ULL;
     g_ef.publish_ms     = kern_time_ms();
+    g_ef.create_dos_ts  = kern_rtc_dos_timestamp(&g_ef.create_10ms, NULL, 0);
     g_ef.write_error    = 0;
     g_ef.clip_open      = true;
     return 0;
@@ -1322,11 +1325,15 @@ static int publish_clip(uint64_t bytes)
         es[0] = 0x85U;
         es[1] = 2U; /* SecondaryCount: 0xC0 + 0xC1 */
         wr_le16(es + 4, 0x0020U); /* FileAttributes = Archive */
-        /* Valid DOS timestamp: 2026-12-13 12:00:00 */
-        const uint32_t dos_ts = ((2026U - 1980U) << 25) | (12U << 21) | (13U << 16) | (12U << 11);
-        wr_le32(es + 8,  dos_ts); /* CreateTimestamp */
-        wr_le32(es + 12, dos_ts); /* LastModifiedTimestamp */
-        wr_le32(es + 16, dos_ts); /* LastAccessedTimestamp */
+        /* Real wall-clock DOS timestamps from FW 3.7 RTC (fallback 2026-12-20 12:00:00) */
+        uint8_t mod_10ms = 0U;
+        const uint32_t mod_ts = kern_rtc_dos_timestamp(&mod_10ms, NULL, 0);
+        const uint32_t cr_ts  = g_ef.create_dos_ts ? g_ef.create_dos_ts : mod_ts;
+        wr_le32(es + 8,  cr_ts);  /* CreateTimestamp */
+        wr_le32(es + 12, mod_ts); /* LastModifiedTimestamp */
+        wr_le32(es + 16, mod_ts); /* LastAccessedTimestamp */
+        es[20] = g_ef.create_10ms; /* Create10msIncrement */
+        es[21] = mod_10ms;         /* LastModified10msIncrement */
 
         /* Entry 1: 0xC0 Stream Extension */
         uint8_t *e1 = es + 32;

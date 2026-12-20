@@ -453,7 +453,7 @@ static saved_cell_t *find_saved_cell(uint8_t kind, uintptr_t addr)
     return NULL;
 }
 
-static void save_cell_once(uint8_t kind, uintptr_t addr)
+static void save_cell_once_val(uint8_t kind, uintptr_t addr, uint32_t orig_val)
 {
     if (find_saved_cell(kind, addr) != NULL)
         return;
@@ -464,10 +464,17 @@ static void save_cell_once(uint8_t kind, uintptr_t addr)
             g_saved[i].addr     = addr;
             /* A recording mode may be using this cell right now: its stock value is known. */
             if (!kern_modes_stock(kind, addr, &g_saved[i].orig_val))
-                g_saved[i].orig_val = cell_read(kind, addr);
+                g_saved[i].orig_val = orig_val;
             return;
         }
     }
+}
+
+static void save_cell_once(uint8_t kind, uintptr_t addr)
+{
+    if (find_saved_cell(kind, addr) != NULL)
+        return;
+    save_cell_once_val(kind, addr, cell_read(kind, addr));
 }
 
 /* Puts back the bits in `mask` from the saved value. The firmware keeps changing the other bits of a
@@ -519,6 +526,8 @@ static apply_result_t apply_choice_ops(const lantern_patch_t *p, const lantern_p
 {
     apply_result_t r;
     memset(&r, 0, sizeof(r));
+    bool code_already = false;
+    const bool is_r2y_edge = (strcmp(p->id, "r2y_edge") == 0);
     for (uint8_t i = 0; i < ch->op_count; i++) {
         const lantern_patch_op_t *op = &ch->ops[i];
         uint8_t cnt = op->count ? op->count : 1U;
@@ -552,11 +561,15 @@ static apply_result_t apply_choice_ops(const lantern_patch_t *p, const lantern_p
                 note_bad(&r, op->addr, cur, op->clear_mask);
                 continue;
             }
-            if (!only_if_diff) save_cell_once(LPATCH_OP_CODE32, op->addr);
+            /* CODE32 ops carry the known stock instruction in clear_mask, so save that
+             * instead of whatever is in RAM (which may already be patched after a warm
+             * resume or an external apply). */
+            if (!only_if_diff) save_cell_once_val(LPATCH_OP_CODE32, op->addr, op->clear_mask);
             if (cur != op->set_val) {
                 cell_write(LPATCH_OP_CODE32, op->addr, op->set_val);
                 r.written++;
             } else {
+                code_already = true;
                 r.already++;
             }
             continue;
@@ -564,7 +577,14 @@ static apply_result_t apply_choice_ops(const lantern_patch_t *p, const lantern_p
 
         for (uint8_t k = 0; k < cnt; k++) {
             uintptr_t a = op->addr + (uintptr_t)k * (uintptr_t)stride;
-            if (!only_if_diff) save_cell_once(op->kind, a);
+            if (!only_if_diff) {
+                if (is_r2y_edge && code_already && op->kind == LPATCH_OP_DRAM32 &&
+                    op->clear_mask == 1U && op->set_val == 0U) {
+                    save_cell_once_val(op->kind, a, cell_read(op->kind, a) | 1U);
+                } else {
+                    save_cell_once(op->kind, a);
+                }
+            }
             if (kern_modes_owns(op->kind, a)) { r.mode_owned++; continue; }
             uint32_t cur = cell_read(op->kind, a);
             uint32_t tgt = (cur & ~op->clear_mask) | op->set_val;

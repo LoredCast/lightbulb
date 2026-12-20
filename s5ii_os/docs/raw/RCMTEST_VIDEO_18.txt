@@ -1,0 +1,22 @@
+SCHEMA=rcmtest-v1
+FW_ID=MC8223-FW3.7
+TILE=512x64 extra_rows=4
+IDLE stat_clkstp=00000000 stat_ctl2=12e0222e stat_sro1in=00000004,00000004 stat_irq=030e47ff sro1_clkstp=00000000
+STAT_IDLE 08:22220000 0c:00010000 10:00000300 20:00800004 24:00800004 28:00800004 2c:00800004 30:00800004 34:00800004 38:00000004 3c:00000004 40:00800004 44:00800004 48:00000004 4c:00000004 58:12e0222e 5c:00000000 68:030e47ff
+FEED=544x72 stride=2048 window=512x68 first=bounded12
+RESOURCE sro1 id=010000c0 state=16,0
+ISP=idle mask=64 ref=0 clock=00000100
+ISP_REFS=idle 1 1 0 1 1 0 0 1 0 0 1 0 1 0 1 0 1 0 1 1 0 1 0 0 2 1 1
+RESOURCE b2b1 id=010000c4 state=16,0 refs=0,0 clock=01000100
+ISP=on ref=1 clock=00000000 resource=15
+B2B=on refs=1,1 clock=01000000 resource=15
+WAKE awake=1 pitch=0,40,40 clkstp=0 prch=2,2 m2p=2,2
+B2B_IDLE ctl=200000,0,0 irq=0,0 prch=2,2
+B2B_ROUTE=live-reference ctl=00200010,00000300,00000011
+IQ_IDLE wnr=1030000 path=10 slp=111 ce=111 clk=0 flr=0 gate=0
+ISP=off ref=0 clock=00000100
+B2B=off refs=0,0 clock=01000100
+B2B_RELEASE rc=0 state=16,0
+RELEASE rc=0 state=16,0
+REFUSED busy=24
+BIN src_offset=8192 src_bytes=65536 dst_bytes=131072 guard=4096

@@ -301,7 +301,7 @@ void kern_movie_cancel(void)
 
 int kern_movie_arm(const char *dcim)
 {
-    if (mv.state != IDLE || dm.armed) return -16;
+    if (mv.state != IDLE || dm.armed || kern_rcm_trace_active()) return -16;
     if (!mv.buf || !valid_name(dcim)) return -22;
     if (!kern_ssd_rtos_mounted()) return -19;
     snprintf(mv.path,sizeof(mv.path),"\\DCIM\\%.8s\\%s",dcim,dcim+9);
@@ -1411,7 +1411,7 @@ static void dm_remove_hooks(void)
 
 int kern_movie_direct_arm(void)
 {
-    if (mv.state != IDLE || dm.armed) return -16;
+    if (mv.state != IDLE || dm.armed || kern_rcm_trace_active()) return -16;
     if (!kern_ssd_rtos_mounted()) return -19;
     memset(&dm, 0, sizeof(dm));
 #ifndef LANTERN_HOST_TEST

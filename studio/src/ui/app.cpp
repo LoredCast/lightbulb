@@ -56,7 +56,8 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
   raw_io_.set_wake(wake);
   {
     unsigned hw = std::thread::hardware_concurrency();
-    int workers = hw > 2 ? static_cast<int>(std::min(4u, hw - 1)) : 1;
+    // Each worker decodes and demosaics inline with reused buffers, so scale cleanly with cores.
+    int workers = hw >= 2 ? static_cast<int>(std::clamp(hw, 2u, 8u)) : 1;
     raw_prefetch_ = std::make_unique<RawFramePrefetch>(workers, wake);
   }
   if (opt_.force_demo) settings_.demo_mode = true;
@@ -1500,11 +1501,27 @@ void App::scan_cards(bool quiet) {
       quiet);
 }
 
+void App::save_raw_master(const RawClipInfo& clip) {
+  folder_picked([clip](App& a, std::string dir) {
+    a.raw_master_.reset();
+    a.jobs_.submit("Exporting RAW (" + clip.name + ")",
+      [&a, clip, dst = fs::path(dir)](JobContext& ctx) -> Status {
+        auto result = convert_raw_master(clip.path, dst, [&](const std::string& stage, float fraction) {
+          ctx.progress(stage, fraction);
+          return !ctx.cancelled();
+        });
+        if (!result) return err(result.error());
+        ctx.post([&a, report = *result] { a.raw_master_ = report; });
+        return {};
+      }, false, true);
+  });
+}
+
 void App::export_raw_clip(const RawClipInfo& clip, const RawExportOptions& opt, std::string to) {
   auto run = [clip, opt](App& a, std::string out_dir) {
     a.last_raw_export_.reset();
     a.jobs_.submit(
-        "Exporting CinemaDNG (" + clip.name + ")",
+        "Exporting RAW (" + clip.name + ")",
         [&a, clip, opt, dst = fs::path(out_dir)](JobContext& ctx) -> Status {
           ctx.progress("Preparing export...", 0.0f);
           auto r = export_s5rv_to_cinemadng(clip.path, dst, [&](const std::string& st, float f) {
@@ -1533,7 +1550,7 @@ void App::export_raw_batch(std::vector<RawClipInfo> clips, const RawExportOption
     a.raw_batch_note_.clear();
     a.last_raw_export_.reset();
     a.jobs_.submit(
-        "Exporting CinemaDNG (" + std::to_string(clips.size()) + " clips)",
+        "Exporting RAW (" + std::to_string(clips.size()) + " clips)",
         [&a, clips, opt, dst = fs::path(out_dir)](JobContext& ctx) -> Status {
           const size_t n = clips.size();
           size_t done = 0, skipped = 0;
@@ -1545,15 +1562,21 @@ void App::export_raw_batch(std::vector<RawClipInfo> clips, const RawExportOption
             // cannot be looked into, so those are always exported.
             fs::path seq = dst / cinemadng_folder_name(opt.folder_name, clip.stem);
             std::error_code ec;
-            if (!card_backend(seq) && fs::exists(seq / "manifest.json", ec)) {
-              ++skipped;
-              continue;
+            auto current = opt;
+            if (!opt.movies() && !card_backend(seq) && fs::exists(seq / "manifest.json", ec)) {
+              if (fs::is_regular_file(seq / (clip.stem + "_000000.dng"), ec)) {
+                ++skipped;
+                continue;
+              }
+              // A movie-only export can have the same custom folder template.
+              // Preserve its audio and manifest when adding a DNG sequence.
+              current.new_folder_if_exists = true;
             }
             const std::string head = "Clip " + std::to_string(i + 1) + " of " + std::to_string(n) + " (" + clip.name + ")";
             auto r = export_s5rv_to_cinemadng(clip.path, dst, [&](const std::string& st, float f) {
               ctx.progress(head + ": " + st, (static_cast<float>(i) + std::clamp(f, 0.0f, 1.0f)) / static_cast<float>(n));
               return !ctx.cancelled();
-            }, opt);
+            }, current);
             if (ctx.cancelled()) return err("Export cancelled after " + std::to_string(done) + " clips");
             if (!r) {
               log_warn(clip.name + ": " + r.error());

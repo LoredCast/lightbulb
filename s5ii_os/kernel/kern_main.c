@@ -523,7 +523,7 @@ void kern_os_set_visible(bool visible)
         (void)kern_broker_disp_restore_gr1();
         /* Sensor diagnostics need only the input hook. Leave the stock display
          * path alone during its transition into and out of movie recording. */
-        if (kern_sensor_trace_active() || (g_settings.background_diag & LBG_NO_DOT)) {
+        if (kern_capture_trace_active() || (g_settings.background_diag & LBG_NO_DOT)) {
             kern_disp_own_shutdown();
             lantern_log_printf("DISP: background dot disabled, stock commits\n");
         } else kern_disp_ready_start();
@@ -618,7 +618,8 @@ int kern_settings_save_sd(void)
         "rec_bank=%u\n"
         "rec_mask=%u\n"
         "stable_display=%u\n"
-        "background_diag=%u\n",
+        "background_diag=%u\n"
+        "raw_rec_frame_crop=%u\n",
         (unsigned)g_settings.audio_enabled,
         (unsigned)g_settings.speaker_vol,
         (unsigned)g_settings.hide_gr1,
@@ -648,7 +649,8 @@ int kern_settings_save_sd(void)
         (unsigned)g_settings.raw_iso_camera,
         (unsigned)g_settings.rec_bank,
         (unsigned)g_settings.rec_mask,
-        (unsigned)g_settings.stable_display, (unsigned)g_settings.background_diag);
+        (unsigned)g_settings.stable_display, (unsigned)g_settings.background_diag,
+        (unsigned)g_settings.raw_rec_frame_crop);
     if (n <= 0 || (size_t)n >= CFG_BUF_BYTES) return -1;
 
     /* Dynamically persist every registered built-in & SD-loaded patch choice */
@@ -775,7 +777,7 @@ int kern_settings_load_sd(void)
         else if (strcmp(k, "raw_mode") == 0)                 s.raw_mode                 = (uint8_t)v;
         else if (strcmp(k, "raw_audio") == 0)                s.raw_audio                = v ? 1U : 0U;
         else if (strcmp(k, "raw_split") == 0)                s.raw_split                = v ? 1U : 0U;
-        else if (strcmp(k, "raw_hud") == 0)                  s.raw_hud                  = (uint8_t)(v & LRAW_HUD_DEFAULT);
+        else if (strcmp(k, "raw_hud") == 0)                  s.raw_hud                  = (uint8_t)(v & LRAW_HUD_ALL);
         else if (strcmp(k, "raw_iso") == 0)                  s.raw_iso_model            = s5r2_iso_model_of(v);
         else if (strcmp(k, "raw_iso_camera") == 0)           s.raw_iso_camera           = v ? 1U : 0U;
         else if (strcmp(k, "rec_bank") == 0)                 s.rec_bank                 = (uint8_t)v;
@@ -793,6 +795,7 @@ int kern_settings_load_sd(void)
         else if (strcmp(k, "auto_shutdown_min") == 0)        s.auto_shutdown_min        = (uint8_t)v;
         else if (strcmp(k, "show_experimental") == 0)        s.show_experimental        = v ? 1U : 0U;
         else if (strcmp(k, "background_diag") == 0) s.background_diag = v <= 3U ? (uint8_t)v : 0U;
+        else if (strcmp(k, "raw_rec_frame_crop") == 0) s.raw_rec_frame_crop = v ? 1U : 0U;
         else if (strcmp(k, "stable_display") == 0) {
 #ifndef LANTERN_HOST_TEST
             if (cfg_ver >= 10U) s.stable_display = v ? 1U : 0U;
@@ -850,14 +853,17 @@ int kern_apply_settings(const lantern_settings_t *next)
         const uint8_t c = s.raw_codec & 0x7FU, a = s.raw_codec & 0x80U;
         const bool s5r2 = c == S5RV_CODEC_S5R2_LL12 || c == S5RV_CODEC_S5R2_HQ || c == S5RV_CODEC_S5R2_STD ||
                           c == S5RV_CODEC_S5R2_CMP || c == S5RV_CODEC_S5R2_V30;
+        const bool fast_raw = !a && (c == S5RV_CODEC_HW12P || c == S5RV_CODEC_LOG10_RAW || c == S5RV_CODEC_LOG8_RAW);
+        const bool hw_rcm   = !a && (c == S5RV_CODEC_RCM12 || c == S5RV_CODEC_RCM14);
         const bool auto_ok = s5r2 && c != S5RV_CODEC_S5R2_CMP;
-        if (!s5r2 || (a && !auto_ok)) s.raw_codec = 0x80U | S5RV_CODEC_S5R2_LL12;
+        if ((!s5r2 && !fast_raw && !hw_rcm) || (a && !auto_ok)) s.raw_codec = 0x80U | S5RV_CODEC_S5R2_LL12;
     }
     if (s.raw_crop >= S5RV_CROP_COUNT) s.raw_crop = S5RV_CROP_FULL;
     if (s.background_diag > 3U) s.background_diag = 0;
+    s.raw_rec_frame_crop = s.raw_rec_frame_crop ? 1U : 0U;
     if (s.raw_tap >= S5RV_TAP_COUNT) s.raw_tap = S5RV_TAP_SRO0_BIN;
     if (s.raw_mode >= S5RV_REC_COUNT) s.raw_mode = S5RV_REC_STREAM;
-    s.raw_hud &= LRAW_HUD_DEFAULT;
+    s.raw_hud &= LRAW_HUD_ALL;
     if (s.raw_iso_model > S5R2_ISO_STEPS) s.raw_iso_model = 0U;
     s.raw_iso_camera = s.raw_iso_camera ? 1U : 0U;
     s.keep_boot_hook = s.keep_boot_hook ? 1U : 0U;
@@ -1693,7 +1699,7 @@ static bool lcd_video_gone(void)
 {
     if (!g_os_visible || !kern_input_is_hooked() || !kern_disp_plane_active() ||
         kern_disp_plane_variant(-1) != 0 || kern_movie_active() ||
-        kern_sensor_trace_active() || kern_disp_is_game_owner()) {
+        kern_capture_trace_active() || kern_disp_is_game_owner()) {
         g_lcd_had_video = g_lcd_dark = false;
         return false;
     }
@@ -1722,12 +1728,13 @@ bool kern_step_once(void)
 {
     g_heartbeat++;
     kern_sensor_trace_tick();
+    kern_rcm_trace_tick();
     if (!g_os_visible) kern_ringwatch_tick();
     kern_memsurvey_tick();
     /* After stock REC, leave DFS to the camera until the next UI return.
      * A second press does not prove that the file has finished closing. */
     if (g_os_visible || (!(g_settings.background_diag & LBG_DEFER_LOG) &&
-                         !kern_sensor_trace_active() &&
+                         !kern_capture_trace_active() &&
                          g_rec_edges_at_hide == kern_input_camera_rec_count() &&
                          g_shutter_edges_at_hide == kern_input_camera_shutter_count()))
         kern_log_flush_sd(false);
@@ -1780,7 +1787,7 @@ bool kern_step_once(void)
 
     if (!g_os_visible) {
         /* Fallback when no LCD commits have arrived. */
-        if (!kern_sensor_trace_active() && !(g_settings.background_diag & LBG_NO_DOT)) kern_disp_ready_dot();
+        if (!kern_capture_trace_active() && !(g_settings.background_diag & LBG_NO_DOT)) kern_disp_ready_dot();
         update_status_page();
         return !g_shutdown_req;
     }
@@ -1911,6 +1918,7 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     g_settings.raw_audio         = 1U;
     g_settings.raw_split         = 0U;               /* one file per take (exFAT) */
     g_settings.raw_hud           = LRAW_HUD_DEFAULT;
+    g_settings.raw_rec_frame_crop = 0U;              /* Full 3:2 screen outline by default */
     g_settings.raw_iso_model     = s5r2_iso_model_of(640U); /* used when the camera's ISO is unreadable */
     g_settings.raw_iso_camera    = 1U;                      /* follow the camera's ISO */
     g_settings.rec_bank          = 0U;
@@ -2119,7 +2127,7 @@ static void lantern_shell_task_entry(int32_t stacd, void *exinf)
          * sentinel = 2% bus load); 25 ms when hidden in Camera Passthrough. */
         bool in_game = (g_active_mod_idx < LANTERN_MOD_COUNT &&
                         g_modules[g_active_mod_idx]->category == LANTERN_MOD_CAT_GAME);
-        uint32_t sleep_ms = kern_movie_active() ? 2U : (!g_os_visible) ? 25U : (in_game ? 1U : 2U);
+        uint32_t sleep_ms = kern_movie_active() ? 2U : (!g_os_visible) ? kern_rcm_trace_delay_ms() : (in_game ? 1U : 2U);
         kern_sleep_ms(sleep_ms);
     }
     if (g_bg_mode) {

@@ -331,6 +331,7 @@ Result<std::vector<uint16_t>> lj92_decode_bayer(const uint8_t* data,
   }
 
   if (!have_sof || !have_dht || scan_start == 0) return err("LJ92: incomplete headers");
+  if (precision < 8 || precision > 16) return err("LJ92: invalid precision");
   if (nf != 2 || w2 * 2U != expected_width || h != expected_height) {
     return err("LJ92: geometry mismatch");
   }
