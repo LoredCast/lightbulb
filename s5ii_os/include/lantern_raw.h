@@ -140,7 +140,7 @@ typedef struct {
 /* 8-byte little-endian prefix inside payload of S5RV_CODEC_RCM12 / RCM14 frames. */
 typedef struct {
     uint32_t bits;          /* exact hardware bitstream bit count from RCM + 0xD4 */
-    uint8_t  profile;       /* 0 = Bounded12, 1 = Still14, 2 = s5rv_rcm_pair_t */
+    uint8_t  profile;       /* 0 = Bounded12, 1 = Still14, 2 = s5rv_rcm_pair_t (Bounded12), 3 = s5rv_rcm_pair_t (Bounded12High) */
     uint8_t  in_sft;        /* 4 (12-bit) or 2 (14-bit) */
     uint16_t huff_clip;     /* 0x0FFF (12-bit) or 0x3FFF (14-bit) */
 } s5rv_rcm_hdr_t;

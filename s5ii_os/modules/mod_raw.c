@@ -679,11 +679,31 @@ static void fmt_aperture(char *o, size_t cap, uint32_t av)
     else snprintf(o, cap, "f%u", f / 10U);
 }
 
+/* Hold the last valid ISO on the HUD across brief (<800 ms) dial-update transitions
+ * where the camera's live ISO copies momentarily disagree and kern_inst_camera_iso() returns 0. */
+static uint32_t g_hud_iso;
+static uint32_t g_hud_iso_zero_ms;
+
+static uint32_t raw_hud_iso(uint32_t now, uint32_t cur_iso)
+{
+    if (cur_iso != 0U) {
+        g_hud_iso = cur_iso;
+        g_hud_iso_zero_ms = 0U;
+        return cur_iso;
+    }
+    if (g_hud_iso == 0U) return 0U;
+    if (g_hud_iso_zero_ms == 0U) g_hud_iso_zero_ms = now ? now : 1U;
+    if ((uint32_t)(now - g_hud_iso_zero_ms) < 800U) return g_hud_iso;
+    g_hud_iso = 0U;
+    return 0U;
+}
+
 static void raw_expo_text(char *o, size_t cap)
 {
     uint32_t ss = 0, av = 0;
     (void)kern_inst_camera_exposure(&ss, &av);
-    uint32_t iso = kern_inst_camera_iso();
+    uint32_t now = g_svc && g_svc->time_ms ? g_svc->time_ms() : 0U;
+    uint32_t iso = raw_hud_iso(now, kern_inst_camera_iso());
     char a[12], b[12];
     fmt_shutter(a, sizeof(a), ss);
     fmt_aperture(b, sizeof(b), av);
@@ -695,6 +715,11 @@ static void raw_expo_text(char *o, size_t cap)
  * second and only on a change: shows whether a dial reached the camera at all. */
 static uint32_t g_expo_logged[LB_EXPO_COUNTS + 5];
 static uint32_t g_expo_log_ms;
+/* Pause standby SRO0 monitor DMA while ISO/exposure is changing (dual-native gain switches
+ * reconfigure SRO0 on the stock ISP task). */
+static uint32_t g_expo_settle_ms;
+static uint32_t g_last_preview_ms;
+static uint32_t g_live_last_iso;
 /* Dial steps passed since the camera's shutter or aperture last changed. */
 static uint32_t g_dial_base, g_dial_ss, g_dial_av, g_dial_iso;
 static bool     g_dial_ignored;
@@ -712,6 +737,11 @@ static void raw_expo_log(void)
     /* ISO moved: the camera's ISO screen is open under Lightbulb. Say so until a half-press. */
     if (g_expo_logged[LB_EXPO_COUNTS + 3] && v[LB_EXPO_COUNTS + 3] != g_expo_logged[LB_EXPO_COUNTS + 3])
         kern_input_iso_hint_touch();
+    if (v[LB_EXPO_COUNTS + 1] != g_expo_logged[LB_EXPO_COUNTS + 1] ||
+        v[LB_EXPO_COUNTS + 2] != g_expo_logged[LB_EXPO_COUNTS + 2] ||
+        v[LB_EXPO_COUNTS + 3] != g_expo_logged[LB_EXPO_COUNTS + 3] ||
+        v[LB_EXPO_COUNTS + 3] == 0U)
+        g_expo_settle_ms = now + 2500U;
     memcpy(g_expo_logged, v, sizeof(v));
     g_expo_log_ms = now;
     char a[12], b[12];
@@ -1622,6 +1652,11 @@ static void raw_do_record(void)
     }
     kern_raw_monitor_take(false);
     kern_raw_monitor_set_clip(g_view == VIEW_LIVE && (g_rec_hud & LRAW_HUD_STBY_CLIP) != 0U);
+    {
+        uint32_t now = g_svc->time_ms ? g_svc->time_ms() : 0U;
+        g_expo_settle_ms = now + 2500U;
+        g_last_preview_ms = now;
+    }
     kern_disp_set_force_full(true);
     g_have_rec = true;
     g_last_status_kind = 1U;
@@ -1854,6 +1889,9 @@ static int raw_start(const lantern_svc_table_t *svc)
     g_dial_ignored = false;
     g_dial_base = 0xFFFFFFFFU;   /* first log sets the base */
     g_dial_ss = g_dial_av = g_dial_iso = 0xFFFFFFFFU;
+    g_expo_settle_ms = 0U;
+    g_last_preview_ms = 0U;
+    g_live_last_iso = kern_inst_camera_iso();
     g_status = MOD_RUNNING;
     g_show_sd_card = false;
     raw_load_settings();
@@ -2099,8 +2137,23 @@ static bool raw_tick(void)
         /* While the stock ISO selector may be open, follow the camera's ISO
          * closely. Monitors refresh about three times a second. */
         bool iso = kern_input_iso_confirm_ms() != 0U;
+        bool expo_busy = iso || kern_input_expo_busy_ms() != 0U;
+        uint32_t cur_iso = kern_inst_camera_iso();
+        uint32_t prev_hud_iso = g_hud_iso;
+        uint32_t disp_iso = raw_hud_iso(now, cur_iso);
+#ifndef LANTERN_HOST_TEST
+        if (cur_iso == 0U || (g_live_last_iso != 0U && cur_iso != g_live_last_iso))
+            g_expo_settle_ms = now + 2500U;
+#else
+        if (g_live_last_iso != 0U && cur_iso != g_live_last_iso)
+            g_expo_settle_ms = now + 2500U;
+#endif
+        if (disp_iso != prev_hud_iso) dirty = true;
+        g_live_last_iso = cur_iso;
         raw_expo_log();
-        uint32_t period = iso ? 200U : kern_raw_monitor_mode() ? 330U : 500U;
+        if (expo_busy) g_expo_settle_ms = now + 2500U;
+        uint32_t mon = kern_raw_monitor_mode();
+        uint32_t period = expo_busy ? 200U : (mon & (LB_WAVE | LB_FALSE)) ? 330U : 500U;
         if (iso != g_iso_hint) { g_iso_hint = iso; dirty = true; }
         /* After a passthrough round trip the camera votes its own GR0 off on the LCD
          * (slot 1 bit 0, set by 0x11EE5BDA0) and ignores the dials; a half-press ends it. */
@@ -2112,7 +2165,13 @@ static bool raw_tick(void)
                                asleep ? "asleep" : "awake", asleep ? "off" : "on");
         }
         if (dirty || now - g_live_drawn_ms >= period) {
-            kern_raw_monitor_preview(g_rec_tap, g_rec_crop);
+            uint32_t mon_period = (mon & (LB_WAVE | LB_FALSE)) ? 330U : 1500U;
+            bool settle_done = !g_expo_settle_ms || (int32_t)(now - g_expo_settle_ms) >= 0;
+            if (!expo_busy && !g_dials_asleep && settle_done &&
+                (!g_last_preview_ms || now - g_last_preview_ms >= mon_period)) {
+                kern_raw_monitor_preview(g_rec_tap, g_rec_crop);
+                g_last_preview_ms = now;
+            }
             raw_draw_live_hud(dirty);
         }
     } else if (dirty) {

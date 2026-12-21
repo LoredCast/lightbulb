@@ -988,7 +988,7 @@ Status decode_hw_rcm_into(uint8_t codec_id, const uint8_t* payload, size_t len,
   const uint32_t bits = rd_u32(payload);
   const uint8_t profile = payload[4];
   const uint16_t huff_clip = rd_u16(payload + 6);
-  if (profile == 2) {
+  if (profile == 2 || profile == 3) {
     static_assert(sizeof(s5rv_rcm_pair_t) == 24);
     s5rv_rcm_pair_t pair{};
     if (codec_id != 18 || width < 64 || width > 5952 || (width & 1U) ||
@@ -999,24 +999,27 @@ Status decode_hw_rcm_into(uint8_t codec_id, const uint8_t* payload, size_t len,
         pair.skip < sizeof(pair) || pair.skip > 256U * 1024U ||
         pair.split < 16 || pair.split >= width || (pair.split & 15))
       return err("Invalid two-stripe RCM header");
+    const auto rcm_prof = (profile == 3) ? lb::rcm::Profile::Bounded12High : lb::rcm::Profile::Bounded12;
+    const uint32_t min_bpp = (profile == 3) ? 5U : 2U;
     size_t offset = pair.skip, start[2];
     for (unsigned side = 0; side < 2; ++side) {
       const unsigned w = side ? width - pair.split : pair.split;
       const uint32_t n = side ? pair.right_bits : pair.left_bits;
-      if (n < 2U * w * height || n > 16U * w * height || offset + s5rv_rcm_span(n) > len)
+      if (n < min_bpp * w * height || n > 16U * w * height || offset + s5rv_rcm_span(n) > len)
         return err("Invalid RCM stripe length");
       start[side] = offset;
       offset += s5rv_rcm_span(n);
     }
     if (offset != len) return err("Unexpected trailing RCM data");
     Status st[2];
+    lb::rcm::DecodeDiag diag[2]{};
     auto stripe = [&](unsigned side) {
       const unsigned x = side ? pair.split : 0;
       const unsigned w = side ? width - x : pair.split;
       const uint32_t n = side ? pair.right_bits : pair.left_bits;
       st[side] = lb::rcm::decode(std::span<const uint8_t>(payload + start[side], (n + 7U) / 8U), n,
-                                 lb::rcm::Profile::Bounded12, std::span<uint16_t>(out).subspan(x),
-                                 width, w, height, -1, 4U);
+                                 rcm_prof, std::span<uint16_t>(out).subspan(x),
+                                 width, w, height, -1, 4U, &diag[side]);
     };
     if (threads == 1) {
       stripe(0);
@@ -1026,8 +1029,19 @@ Status decode_hw_rcm_into(uint8_t codec_id, const uint8_t* payload, size_t len,
       stripe(0);
       right.join();
     }
-    for (const auto& s : st)
-      if (!s.ok()) return err(s.error());
+    for (unsigned side = 0; side < 2; ++side) {
+      if (!st[side].ok()) {
+        const uint32_t n = side ? pair.right_bits : pair.left_bits;
+        char detail[192];
+        std::snprintf(detail, sizeof(detail),
+                      "%s (%s stripe p%u, x=%u, y=%u, val=%d, bit=%llu/%u, off=+%zu)",
+                      st[side].error().c_str(), side ? "right" : "left", unsigned(profile),
+                      diag[side].x, diag[side].y, diag[side].value,
+                      static_cast<unsigned long long>(diag[side].bit_pos), n,
+                      start[side] + static_cast<size_t>(diag[side].bit_pos / 8ULL));
+        return err(detail);
+      }
+    }
     return {};
   }
   if (profile > 1 || bits == 0 ||
@@ -1036,8 +1050,17 @@ Status decode_hw_rcm_into(uint8_t codec_id, const uint8_t* payload, size_t len,
     return err("Invalid HW RCM frame header");
   const auto prof = profile ? lb::rcm::Profile::Still14 : lb::rcm::Profile::Bounded12;
   const unsigned sh = profile ? 2U : 4U;
-  return lb::rcm::decode(std::span<const uint8_t>(payload + 8, len - 8), bits, prof,
-                         out, width, width, height, static_cast<int>(huff_clip), sh);
+  lb::rcm::DecodeDiag diag{};
+  auto st = lb::rcm::decode(std::span<const uint8_t>(payload + 8, len - 8), bits, prof,
+                            out, width, width, height, static_cast<int>(huff_clip), sh, &diag);
+  if (!st.ok()) {
+    char detail[192];
+    std::snprintf(detail, sizeof(detail), "%s (p%u, x=%u, y=%u, val=%d, bit=%llu/%u)",
+                  st.error().c_str(), unsigned(profile), diag.x, diag.y, diag.value,
+                  static_cast<unsigned long long>(diag.bit_pos), bits);
+    return err(detail);
+  }
+  return {};
 }
 }  // namespace
 
@@ -2278,6 +2301,133 @@ int s5rv_correct_pdaf_rows(uint16_t* px, uint32_t width, uint32_t height,
   return static_cast<int>(y_mod);
 }
 
+size_t s5rv_correct_hot_pixels(uint16_t* px, uint32_t width, uint32_t height,
+                               uint16_t black_level, uint32_t file_flags, int threads) {
+  if (!px || width < 64 || height < 48 || (width & 1U) || (height & 1U)) return 0;
+  const unsigned tap = (file_flags & kS5rvFlagTapMask) >> kS5rvFlagTapShift;
+  // 2x2 binned SRO0 readout (tap == 1) already passes through hardware SRO DPC.
+  if (tap == 1) return 0;
+
+  if (threads <= 0) {
+    threads = static_cast<int>(std::thread::hardware_concurrency());
+    if (threads > 4) threads = 4;
+  }
+  if (threads < 1) threads = 1;
+  if (static_cast<uint32_t>(threads) > (height - 6U) / 8U) {
+    threads = std::max(1, static_cast<int>((height - 6U) / 8U));
+  }
+
+  struct Fix {
+    size_t idx;
+    uint16_t val;
+  };
+  std::vector<std::vector<Fix>> per_thread(static_cast<size_t>(threads));
+
+  auto worker = [&](int tid) {
+    const uint32_t y0 = 3U + ((height - 6U) * static_cast<uint32_t>(tid)) / static_cast<uint32_t>(threads);
+    const uint32_t y1 = 3U + ((height - 6U) * static_cast<uint32_t>(tid + 1)) / static_cast<uint32_t>(threads);
+    auto& out = per_thread[static_cast<size_t>(tid)];
+    constexpr int kAbsFloor = 176;  // 11 codes in 12-bit (<< 4): above read noise, catches ISO 640+ hot pixels
+    constexpr uint16_t kFloor16 = static_cast<uint16_t>(kAbsFloor);
+    const uint32_t x_end = width - 3U;
+
+    auto inspect_pixel = [&](uint32_t y, uint32_t cx,
+                             const uint16_t* ru, const uint16_t* rc, const uint16_t* rd) {
+      const int vi = rc[cx];
+      const int li = rc[cx - 2];
+      const int ri = rc[cx + 2];
+      const bool cand_hot  = (vi > li + kAbsFloor) && (vi > ri + kAbsFloor);
+      const bool cand_dead = !cand_hot && (vi + kAbsFloor < li) && (vi + kAbsFloor < ri);
+      if (!cand_hot && !cand_dead) return;
+
+      const int ui = ru[cx];
+      const int di = rd[cx];
+      if (cand_hot) {
+        if (vi <= ui + kAbsFloor || vi <= di + kAbsFloor) return;
+      } else {
+        if (vi + kAbsFloor >= ui || vi + kAbsFloor >= di) return;
+      }
+
+      const int ul = ru[cx - 2], ur = ru[cx + 2], dl = rd[cx - 2], dr = rd[cx + 2];
+      const int mx = std::max({li, ri, ui, di, ul, ur, dl, dr});
+      const int mn = std::min({li, ri, ui, di, ul, ur, dl, dr});
+      const int rng = mx - mn;
+      const int sig = std::max(0, (cand_hot ? mx : mn) - static_cast<int>(black_level));
+      const int diff = cand_hot ? (vi - mx) : (mn - vi);
+      const int thr = cand_hot
+          ? std::max({kAbsFloor, (rng * 5) >> 2, sig >> 2})
+          : std::max({kAbsFloor * 2, rng * 2, sig >> 2});
+      if (diff <= thr) return;
+
+      // Cross-channel optical-PSF guard: a real pinpoint highlight or sharp edge also
+      // lifts the 4 immediate orthogonal neighbors above their outer ring (distance 3);
+      // a single defective photodiode leaves its adjacent cross-channel sites flat.
+      const uint16_t* r1u = px + static_cast<size_t>(y - 1U) * width;
+      const uint16_t* r1d = px + static_cast<size_t>(y + 1U) * width;
+      const uint16_t* r3u = px + static_cast<size_t>(y - 3U) * width;
+      const uint16_t* r3d = px + static_cast<size_t>(y + 3U) * width;
+      const int c_in  = static_cast<int>(r1u[cx]) + static_cast<int>(r1d[cx]) +
+                        static_cast<int>(rc[cx - 1]) + static_cast<int>(rc[cx + 1]);
+      const int c_out = static_cast<int>(r3u[cx]) + static_cast<int>(r3d[cx]) +
+                        static_cast<int>(rc[cx - 3]) + static_cast<int>(rc[cx + 3]);
+      const int cross_spike = (c_in - c_out) >> 2;
+      if (cand_hot && (cross_spike > 160 || (cross_spike > diff / 12 && cross_spike > 96))) return;
+      if (cand_dead && (-cross_spike > 160 || (-cross_spike > diff / 12 && -cross_spike > 96))) return;
+
+      // Edge-directed same-color interpolation along the smoother axis.
+      const int dh = std::abs(li - ri);
+      const int dv = std::abs(ui - di);
+      int rep;
+      if (dh * 2 < dv)      rep = (li + ri + 1) >> 1;
+      else if (dv * 2 < dh) rep = (ui + di + 1) >> 1;
+      else                  rep = (li + ri + ui + di + 2) >> 2;
+      out.push_back({static_cast<size_t>(y) * width + cx, static_cast<uint16_t>(rep)});
+    };
+
+    for (uint32_t y = y0; y < y1; ++y) {
+      const uint16_t* ru = px + static_cast<size_t>(y - 2U) * width;
+      const uint16_t* rc = px + static_cast<size_t>(y) * width;
+      const uint16_t* rd = px + static_cast<size_t>(y + 2U) * width;
+      uint32_t x = 3U;
+      // Branchless 16-pixel prefilter (auto-vectorizes on SSE2/AVX2/NEON).
+      for (; x + 16U <= x_end; x += 16U) {
+        const uint16_t* p  = rc + x;
+        const uint16_t* pl = rc + x - 2U;
+        const uint16_t* pr = rc + x + 2U;
+        uint16_t hit = 0;
+        for (int k = 0; k < 16; ++k) {
+          const uint16_t v = p[k], l = pl[k], r = pr[k];
+          const uint16_t mx = l > r ? l : r;
+          const uint16_t mn = l < r ? l : r;
+          const uint16_t v_sub  = v > kFloor16 ? static_cast<uint16_t>(v - kFloor16) : uint16_t(0);
+          const uint16_t mn_sub = mn > kFloor16 ? static_cast<uint16_t>(mn - kFloor16) : uint16_t(0);
+          hit |= static_cast<uint16_t>((v_sub > mx) | (mn_sub > v));
+        }
+        if (!hit) continue;
+        for (int k = 0; k < 16; ++k) inspect_pixel(y, x + static_cast<uint32_t>(k), ru, rc, rd);
+      }
+      for (; x < x_end; ++x) inspect_pixel(y, x, ru, rc, rd);
+    }
+  };
+
+  if (threads == 1) {
+    worker(0);
+  } else {
+    std::vector<std::thread> pool;
+    pool.reserve(static_cast<size_t>(threads - 1));
+    for (int t = 1; t < threads; ++t) pool.emplace_back(worker, t);
+    worker(0);
+    for (auto& th : pool) th.join();
+  }
+
+  size_t total = 0;
+  for (const auto& v : per_thread) {
+    total += v.size();
+    for (const auto& f : v) px[f.idx] = f.val;
+  }
+  return total;
+}
+
 Status decode_s5rv_frame_into(const RawClipDetail& clip, size_t frame_idx,
                               RawFileReader* reader, RawDecodeScratch& scratch,
                               uint32_t* curve_out, int threads) {
@@ -2311,6 +2461,8 @@ Status decode_s5rv_frame_into(const RawClipDetail& clip, size_t frame_idx,
   }
   (void)s5rv_correct_pdaf_rows(scratch.bayer.data(), clip.info.width, clip.info.height,
                                clip.info.black_level, clip.info.cfa_phase, clip.info.file_flags);
+  (void)s5rv_correct_hot_pixels(scratch.bayer.data(), clip.info.width, clip.info.height,
+                                clip.info.black_level, clip.info.file_flags, threads);
   return {};
 }
 
@@ -2967,8 +3119,14 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     uint32_t fcurve = fcodec;
     auto pix = decode_s5rv_payload(fcodec, payload.data(), payload.size(),
                                    info->width, info->height, info->file_flags, &fcurve);
-    if (!pix) return err(pix.error());
+    if (!pix) {
+      char fbuf[128];
+      std::snprintf(fbuf, sizeof(fbuf), "Frame %u (file off 0x%llx): ",
+                    fe.seq, static_cast<unsigned long long>(fe.payload_offset));
+      return err(std::string(fbuf) + pix.error());
+    }
     (void)s5rv_correct_pdaf_rows(pix->data(), info->width, info->height, info->black_level, info->cfa_phase, info->file_flags);
+    (void)s5rv_correct_hot_pixels(pix->data(), info->width, info->height, info->black_level, info->file_flags, deband_threads);
     if (deband) s5rv_deband(pix->data(), fcurve, info->width, info->height, deband_threads);
     if (antialias != kAntiAliasOff)
       s5rv_antialias(pix->data(), fcurve, info->width, info->height, info->black_level, info->cfa_phase,

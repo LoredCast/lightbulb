@@ -121,13 +121,13 @@ static void test_sha256() {
 
 static void test_catalog() {
   auto& c = builtin_catalog();
-  CHECK(c.patches.size() == 27);
+  CHECK(c.patches.size() == 28);
   CHECK(c.find("tdnr_wght_max") && c.find("tdnr_wght_max")->choices.size() == 2);  // B25: code, not eep_fix
   CHECK(!c.find("b2r_hpf"));     // MMIO @0x16220970 cannot be written over USB (already OFF in V-Log)
   CHECK(!c.find("tdnr_wght"));   // EEPROM mirror @0x10F883E7E removed
   CHECK(!c.find("tdnr_bldof"));  // EEPROM mirror @0x10F881BD8 removed
   CHECK(!c.find("raw_elf"));     // EEPROM mirror @0x10F883E56 removed
-  CHECK(c.groups().size() == 4);
+  CHECK(c.groups().size() == 5);
   CHECK(c.find("rec_cs6k") && c.find("rec_cs6k")->choices.size() == 3);
   size_t ops = 0, with_stock = 0;
   for (auto& p : c.patches)
@@ -136,8 +136,8 @@ static void test_catalog() {
         ++ops;
         if (op.stock) ++with_stock;
       }
-  CHECK(ops == 808);
-  CHECK(with_stock == 758);
+  CHECK(ops == 825);
+  CHECK(with_stock == 775);
 }
 
 static void test_guardrails() {
@@ -221,7 +221,7 @@ static void test_apply_parity() {
       std::printf("  parity mismatch for %s\n", g["selections"].dump().c_str());
     }
   }
-  CHECK(cases == 47);
+  CHECK(cases == 49);
   CHECK(mismatched == 0);
 }
 
@@ -232,7 +232,7 @@ static void test_status_and_restore() {
   CHECK(st->pre.ok);
   CHECK(st->boot_hook_armed == false);  // sitea stock
   CHECK(!st->os_running);
-  CHECK(st->patch_states.size() == 27);
+  CHECK(st->patch_states.size() == 28);
   CHECK(st->patch_states["rec_cs6k"] == 0);
 
   auto rep = cam.apply({{"rec_cs6k", 1}, {"tdnr_alpha", 1}}, false);
@@ -257,6 +257,16 @@ static void test_status_and_restore() {
   CHECK(dry.ok() && dry->ops.size() == 49);
   st = cam.status();
   CHECK(st->patch_states["rec_cs6k"] == 0);  // dry run wrote nothing
+
+  // Anamorphic de-squeeze choice 1 apply + restore round-trip.
+  auto anamo = cam.apply({{"anamo_desqueeze", 1}}, false);
+  CHECK(anamo.ok() && anamo->ops.size() == 11 && anamo->verify_failed.empty());
+  st = cam.status();
+  CHECK(st->patch_states["anamo_desqueeze"] == 1);
+  auto anamo_back = cam.apply({{"anamo_desqueeze", 0}}, false);
+  CHECK(anamo_back.ok() && anamo_back->verify_failed.empty());
+  st = cam.status();
+  CHECK(st->patch_states["anamo_desqueeze"] == 0);
 
   // Consecutive Code32 processing applies must keep OP66_VA armed (no I-cache poison) and flush every time,
   // including the 4 patches that previously failed after a prior Code32 apply:
@@ -1134,7 +1144,7 @@ static void test_updates() {
 // The numbers below come from running mode_lab.py (see the conflict table in its data).
 static void test_modes() {
   auto& c = builtin_modes();
-  CHECK(c.modes.size() == 31 && c.cells.size() == 950 && c.stub.size() == 496);
+  CHECK(c.modes.size() == 31 && c.cells.size() == 1030 && c.stub.size() == 496);
   // The display aspect code (get_movie_aspect and its caller) stays stock: changing it to 3:2
   // made 3K Open Gate 50/60p crash the camera in live view.
   bool display_code = false;
@@ -3484,6 +3494,60 @@ void test_pdaf_row_correction() {
   CHECK(non_b_exact && max_err_b <= 1);
 }
 
+void test_hot_pixel_correction() {
+  const uint32_t W = 256, H = 192;
+  const uint16_t blk = 512;
+  std::vector<uint16_t> clean(W * H);
+  for (uint32_t y = 0; y < H; ++y) {
+    for (uint32_t x = 0; x < W; ++x) {
+      // Smooth gradient with a sharp horizontal step edge at y == 96
+      uint32_t base = blk + (y < 96 ? 120U : 1800U) + x * 4U;
+      clean[y * W + x] = static_cast<uint16_t>(base + (((y & 1U) == 0 && (x & 1U) == 0) ? 40U : 0U));
+    }
+  }
+  // Real pinpoint optical highlight centered at (160, 48): lifts R AND its 4 adjacent G neighbors.
+  clean[48 * W + 160] = 6000;
+  clean[47 * W + 160] = 2400;
+  clean[49 * W + 160] = 2400;
+  clean[48 * W + 159] = 2400;
+  clean[48 * W + 161] = 2400;
+
+  // 1. Clean frame + optical highlight + sharp step edge must remain 100% untouched.
+  auto untouched = clean;
+  CHECK(lb::s5rv_correct_hot_pixels(untouched.data(), W, H, blk, 2U << 4, 2) == 0);
+  CHECK(untouched == clean);
+
+  // 2. Inject isolated hot pixels (R in shadow, Gr on midtone, R right on horizontal step edge) + 1 dead pixel.
+  auto dirty = clean;
+  const size_t hot_r  = 40 * W + 64;   // R hot pixel in shadow (+1400)
+  const size_t hot_gr = 140 * W + 81;  // Gr hot pixel in midtone (+2400)
+  const size_t hot_gb = 96 * W + 120;  // hot pixel on bright side of sharp horizontal step edge (+3500)
+  const size_t dead_b = 151 * W + 191; // B dead pixel in midtone (dropped to black)
+  dirty[hot_r]  = static_cast<uint16_t>(clean[hot_r] + 1400U);
+  dirty[hot_gr] = static_cast<uint16_t>(clean[hot_gr] + 2400U);
+  dirty[hot_gb] = static_cast<uint16_t>(clean[hot_gb] + 3500U);
+  dirty[dead_b] = blk;
+
+  // 3. Hardware-corrected SRO0 tap (tap == 1) must skip DPC completely.
+  auto sro0 = dirty;
+  CHECK(lb::s5rv_correct_hot_pixels(sro0.data(), W, H, blk, 1U << 4, 1) == 0);
+  CHECK(sro0 == dirty);
+
+  // 4. 1x1 SEN tap (tap == 2): single-threaded and 4-threaded produce identical, exact repairs
+  // while leaving the optical highlight and all non-defective pixels untouched.
+  auto fixed1 = dirty;
+  auto fixed4 = dirty;
+  size_t n1 = lb::s5rv_correct_hot_pixels(fixed1.data(), W, H, blk, 2U << 4, 1);
+  size_t n4 = lb::s5rv_correct_hot_pixels(fixed4.data(), W, H, blk, 2U << 4, 4);
+  CHECK(n1 == 4 && n4 == 4);
+  CHECK(fixed1 == fixed4);
+  CHECK(fixed1[hot_r] == clean[hot_r]);
+  CHECK(fixed1[hot_gr] == clean[hot_gr]);
+  CHECK(std::abs(static_cast<int>(fixed1[hot_gb]) - static_cast<int>(clean[hot_gb])) <= 4);
+  CHECK(fixed1[dead_b] == clean[dead_b]);
+  CHECK(fixed1[48 * W + 160] == 6000);  // real pinpoint highlight preserved
+}
+
 void test_display_file_name() {
   CHECK(lb::display_file_name("82DF-5E33%3ADATA%2FRAW006.BIN") == "RAW006.BIN");
   CHECK(lb::display_file_name("primary%3ADownload%2FRAW001.BIN") == "RAW001.BIN");
@@ -3822,6 +3886,7 @@ static void test_rcm_fast_decoder() {
   std::mt19937 rng(1234);
   const struct { Profile p; int clip; unsigned max; } cases[] = {
       {Profile::Bounded12, 4095, 4095}, {Profile::Bounded12, -1, 4095},
+      {Profile::Bounded12High, 4095, 4095}, {Profile::Bounded12High, -1, 4095},
       {Profile::Video12, -1, 4095}, {Profile::Still14, -1, 16383}};
   unsigned compared = 0, errors = 0;
   bool same = true;
@@ -3848,7 +3913,7 @@ static void test_rcm_fast_decoder() {
     }
   }
   CHECK(same);
-  CHECK(compared == 1200 && errors > 300);
+  CHECK(compared == 1800 && errors > 450);
 }
 
 static void test_rcm_scope_at(unsigned h) {
@@ -3884,6 +3949,52 @@ static void test_rcm_scope() {
   s5rv_rcm_pair_t pair{2U*2992U*3348U, 2, 4, 4095, 2U*2960U*3348U, 4096, 2992, 0, S5RV_RCM_PAIR_MAGIC};
   memcpy(data.data(), &pair, sizeof(pair));
   CHECK(!decode_s5rv_payload(18, data.data(), data.size(), 5952, 3348, 0).ok());
+
+  // Profile 3 (Bounded12High) two-stripe round-trip + detailed overflow diagnostic check.
+  {
+    constexpr unsigned w = 128, h = 64, split = 64;
+    std::vector<uint16_t> left_img(split * h), right_img((w - split) * h);
+    std::mt19937 rng(4242);
+    for (auto& v : left_img) v = uint16_t(500 + (rng() % 180));
+    for (auto& v : right_img) v = uint16_t(1200 + (rng() % 240));
+    uint64_t lbits = 0, rbits = 0;
+    auto lenc = rcm_encode_test(left_img, split, h, lb::rcm::Profile::Bounded12High, -1, lbits);
+    auto renc = rcm_encode_test(right_img, w - split, h, lb::rcm::Profile::Bounded12High, -1, rbits);
+    const size_t lspan = s5rv_rcm_span(uint32_t(lbits));
+    const size_t rspan = s5rv_rcm_span(uint32_t(rbits));
+    s5rv_rcm_pair_t p3{uint32_t(lbits), 3, 4, 4095, uint32_t(rbits), 4096, split, 0, S5RV_RCM_PAIR_MAGIC};
+    std::vector<uint8_t> pay(p3.skip + lspan + rspan, 0);
+    memcpy(pay.data(), &p3, sizeof(p3));
+    memcpy(pay.data() + p3.skip, lenc.data(), lenc.size());
+    memcpy(pay.data() + p3.skip + lspan, renc.data(), renc.size());
+    auto px = decode_s5rv_payload(18, pay.data(), pay.size(), w, h, 0);
+    CHECK(px.ok());
+    if (px.ok()) {
+      bool match = true;
+      for (unsigned y = 0; y < h && match; ++y) {
+        for (unsigned x = 0; x < split; ++x)
+          if ((*px)[y * w + x] != uint16_t(left_img[y * split + x] << 4)) match = false;
+        for (unsigned x = 0; x < w - split; ++x)
+          if ((*px)[y * w + split + x] != uint16_t(right_img[y * (w - split) + x] << 4)) match = false;
+      }
+      CHECK(match);
+    }
+    // Force an overflow in the right stripe and verify rich diagnostics (stripe, p3, x=, y=, bit=).
+    // In Bounded12High, cat=12 is {13, 4} (1101) followed by 12 bits of +4095 (all 1s) -> 0xBFFF?
+    // Even simpler: flip a byte early in right stripe until decode fails with predictor overflow.
+    bool saw_diag = false;
+    for (size_t off = 0; off < 16 && !saw_diag; ++off) {
+      auto bad = pay;
+      bad[p3.skip + lspan + off] ^= 0xFFU;
+      auto rbad = decode_s5rv_payload(18, bad.data(), bad.size(), w, h, 0);
+      if (!rbad.ok() && rbad.error().find("RCM predictor overflow") != std::string::npos &&
+          rbad.error().find("right stripe p3") != std::string::npos &&
+          rbad.error().find("bit=") != std::string::npos) {
+        saw_diag = true;
+      }
+    }
+    CHECK(saw_diag);
+  }
 }
 
 void test_hw_rcm_s5rv_decode_and_export() {
@@ -4078,6 +4189,7 @@ int main() {
       {"S5RAW2 BRICE2 predictors and BRICE clips from before", test_s5raw2_brice2},
       {"anti-alias (false colour, flat noise, clipped highlights, CFA phases)", test_antialias},
       {"IMX410 1x1 SEN PDAF row auto-detection and Blue interpolation", test_pdaf_row_correction},
+      {"1x1 SEN Bayer hot/dead pixel correction with optical-PSF guard", test_hot_pixel_correction},
       {"Fast-RAW LOG7/LOG6 decode, SEN 1x1 PDAF, deband, WAV sync & DNG export", test_fast_raw_studio_offload},
       {"Two independent hardware RCM scope stripes", test_rcm_scope},
       {"Table RCM decoder matches the bit-serial reference", test_rcm_fast_decoder},

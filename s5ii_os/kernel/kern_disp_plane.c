@@ -29,6 +29,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include "lantern_internal.h"
+#include "lb_raw_monitor.h"
 #include "s5ii_clut_opaque.h"
 
 #define PL_DISP          0U       /* the LCD */
@@ -36,6 +37,9 @@
 #define PL_WAIT_MS       60U      /* longest a commit waits for a free buffer */
 #define PL_CHECK_MS      16U      /* vote and descriptor check period */
 #define PL_RECAST_MAX    6U       /* vote repairs per second before giving up */
+#define PL_RECOVER_MS    500U     /* cooldown after LCD sleep before re-acquiring plane 0x15 */
+#define PL_RECOVER_MAX   8U       /* bounded auto-recoveries per continuous session */
+#define PL_RECOVER_RESET_MS 10000U /* stable run clears recovery counter */
 #define PL_START_MS      3500U    /* the graphics-layer mode switch may wait up to 3 s */
 #define PL_STOP_MS       3500U
 
@@ -70,6 +74,9 @@ static volatile uint32_t g_pending   = PEND_NONE;    /* buffer posted for the sc
 static volatile int32_t  g_front     = -1;           /* buffer on screen (OSAL side) */
 static volatile uint32_t g_released[3];              /* ms when each buffer left the screen */
 static volatile uint32_t g_gr0_ready = 0U;           /* shell: GR0 repainted, safe to show */
+static volatile uint32_t g_recover_want = 0U;        /* OSAL -> shell: LCD awake again, re-acquire plane */
+static uint32_t          g_recover_tries = 0U;       /* bounded auto-recovery attempts */
+static uint32_t          g_on_since_ms   = 0U;       /* timestamp when plane last became ON */
 
 static lantern_disp_plane_status_t g_st;              /* counters and the last snapshot */
 static uint32_t g_pal[256];
@@ -86,6 +93,20 @@ static volatile uint32_t g_vote_again = 0U;   /* shell -> OSAL: cast the votes f
 /* shell side: per-row dirty flags each buffer still lacks (handles split top+bottom HUD bars fast!) */
 static uint8_t  g_bd_rows[3][SRC_H];
 static bool     g_bd_any[3];
+
+/* True when stock display votes allow plane 0x15 again (LCD awake and no foreign
+ * slot blocking GR2). Ignores Lightbulb-owned slots (9, 16, 18, 19). */
+bool kern_disp_plane_votes_ready(const uint8_t *votes, uint32_t gr_mode, bool out_is1)
+{
+    if (!votes || out_is1 || gr_mode != 0U) return false;
+    if ((votes[1] & 1U) == 0U) return false; /* LCD awake bit (slot 1 bit 0) must be on */
+    for (uint32_t k = 0U; k < S5II_DISP_LAYER_SLOTS; k++) {
+        if (k == S5II_DISP_PLANE_SLOT_STOCK || k == 16U || k == 18U || k == S5II_DISP_LAYER_VOTE_SLOT)
+            continue;
+        if ((votes[k] & S5II_DISP_PLANE_VOTE_BIT) == 0U) return false;
+    }
+    return true;
+}
 
 static inline uint32_t now_ms(void) { return kern_time_ms(); }
 
@@ -475,8 +496,9 @@ static void osal_start(void)
         __atomic_store_n(&g_state, LPLANE_FAILED, __ATOMIC_RELEASE);
         return;
     }
-    g_check_ms = g_recast_ms = now_ms();
+    g_check_ms = g_recast_ms = g_on_since_ms = now_ms();
     g_recast_win = 0U;
+    __atomic_store_n(&g_recover_want, 0U, __ATOMIC_RELEASE);
     __atomic_store_n(&g_state, LPLANE_ON, __ATOMIC_RELEASE);
     lantern_log_printf("PLANE: ON, LCD shows buffer 0x%llx\n", (unsigned long long)buf_fw_addr(0));
 }
@@ -563,7 +585,10 @@ static void osal_check(void)
     uint8_t want19 = kern_disp_plane_slot19(PL_DISP, kern_broker_gr1_slot19_base());
     volatile uint8_t *t = votes_of(PL_DISP);
     bool bad = (a & PL_AND_MASK) != PL_AND_WANT || t[S5II_DISP_LAYER_VOTE_SLOT] != want19;
-    if (!bad) return;
+    if (!bad) {
+        if (g_recover_tries && now - g_on_since_ms >= PL_RECOVER_RESET_MS) g_recover_tries = 0U;
+        return;
+    }
     for (uint32_t k = 0; k < S5II_DISP_LAYER_SLOTS; k++) {
         uint8_t v = t[k];
         bool blocks = (k == S5II_DISP_LAYER_VOTE_SLOT) ? (v != want19) : !(v & S5II_DISP_PLANE_VOTE_BIT);
@@ -604,8 +629,35 @@ void kern_disp_plane_osal_service(void)
                 osal_stop(want ? LPLANE_LOST : LPLANE_OFF);
             break;
         case LPLANE_LOST:
+            if (!want) {
+                __atomic_store_n(&g_recover_want, 0U, __ATOMIC_RELEASE);
+                __atomic_store_n(&g_state, LPLANE_OFF, __ATOMIC_RELEASE);
+                break;
+            }
+            /* Only auto-recover after temporary vote blocks (LCD sleep / EVF switch),
+             * never when the firmware put its own image on plane 0x15 or changed mode. */
+            if (g_st.stop_reason == LPLANE_WHY_VOTES_CHG &&
+                g_recover_tries < PL_RECOVER_MAX &&
+                !__atomic_load_n(&g_recover_want, __ATOMIC_ACQUIRE)) {
+                uint32_t now = now_ms();
+                if (now - g_st.lost_ms >= PL_RECOVER_MS && now - g_check_ms >= 100U) {
+                    g_check_ms = now;
+                    uint8_t snap[S5II_DISP_LAYER_SLOTS];
+                    volatile uint8_t *t = votes_of(PL_DISP);
+                    for (uint32_t k = 0U; k < S5II_DISP_LAYER_SLOTS; k++) snap[k] = t[k];
+                    out_is1_fn is1 = (out_is1_fn)S5II_DISP_OUTPUT_IS1_VA;
+                    if (kern_disp_plane_votes_ready(snap, gr_mode_now(), (is1() & 0xFFU) != 0U)) {
+                        g_recover_tries++;
+                        __atomic_store_n(&g_recover_want, 1U, __ATOMIC_RELEASE);
+                    }
+                }
+            }
+            break;
         case LPLANE_FAILED:
-            if (!want) __atomic_store_n(&g_state, LPLANE_OFF, __ATOMIC_RELEASE);
+            if (!want) {
+                __atomic_store_n(&g_recover_want, 0U, __ATOMIC_RELEASE);
+                __atomic_store_n(&g_state, LPLANE_OFF, __ATOMIC_RELEASE);
+            }
             break;
         default:
             break;
@@ -794,6 +846,15 @@ void kern_disp_plane_tick(const uint8_t *fb)
         kern_disp_repaint_port2_all();
         __atomic_store_n(&g_gr0_ready, 1U, __ATOMIC_RELEASE);
         kick();
+    } else if (st == LPLANE_LOST &&
+               !__atomic_load_n(&g_plane_nonblock, __ATOMIC_ACQUIRE) &&
+               kern_os_is_visible() && !kern_disp_is_game_owner() &&
+               !kern_broker_req_pending() && kern_input_iso_confirm_ms() == 0U &&
+               kern_input_expo_busy_ms() == 0U &&
+               __atomic_exchange_n(&g_recover_want, 0U, __ATOMIC_ACQ_REL)) {
+        int rrc = kern_disp_plane_set(true);
+        lantern_log_printf("PLANE: auto-recover after LCD wake rc=%d (try %u/%u)\n",
+                           rrc, (unsigned)g_recover_tries, (unsigned)PL_RECOVER_MAX);
     }
 }
 
@@ -868,6 +929,8 @@ int kern_disp_plane_set(bool on)
     }
 
     if (!g_want) return 0;
+    g_recover_tries = 0U;
+    __atomic_store_n(&g_recover_want, 0U, __ATOMIC_RELEASE);
     /* GR0 must hold the current picture before it is shown again */
     if (__atomic_load_n(&g_state, __ATOMIC_ACQUIRE) == LPLANE_ON)
         kern_disp_repaint_port2_all();

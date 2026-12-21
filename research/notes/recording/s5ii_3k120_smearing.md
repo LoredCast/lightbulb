@@ -1,6 +1,6 @@
 # 3K CinemaScope 100/120p: smearing on fast motion
 
-Status 2026-12-14: not fixed. Both `3k_scope_hfr` (2 encoder pipes) and `3k_scope_hfr_3p` (3 pipes, looser rate control) smear on quick pans.
+Status 2026-12-20: `3k_scope_hfr_3p` updated to apply the full stock 3-pipe GOP-48 Gaia RC profile (`0x11DCE59D4`), including newly found `+0x660` and `+0x708`. Pending camera verification. Both the earlier `3k_scope_hfr` (2 encoder pipes) and partial `3k_scope_hfr_3p` (3 pipes, relaxed ceilings/clamps only) smeared on quick pans.
 
 ## What the smear looks like
 
@@ -30,8 +30,10 @@ The Gaia HEVC rate-control tables are 0xE98 bytes apart. A scan of the RAM dump 
 | +0x574..+0x590 | 2 ×4, -1 ×4 | 6 ×4, -3 ×4 | 4K values |
 | +0x5B4..+0x5C0 | -8, -12, -4, -4 | -9, -9, -9, -9 | 1080p values |
 | +0x5C4..+0x5D0 | 14 ×4 | 23 ×4 | 4K values |
+| +0x660 | `0x00990067` (min floor `0x67` = 40.2% per slice) | `0x00670000` (min 0%, max 40.2%) | 3-pipe GOP-48 value |
+| +0x708 | `0x00050000` | `0x00050001` | 3-pipe value |
 
-The 3-pipe mode now runs a mix of the two families. Only the ceilings, scene clamp and QP recovery fields came over from 4K 59.94p.
+In `0x11f4dcbd8..0x11f4dcc7c`, the low `u16` of `+0x660` sets a per-slice minimum complexity floor (`(sum * floor) >> 8`). Leaving `0x67` (40.2%) across 3 slices forced a 120.6% floor instead of 0% used by stock 3-pipe GOP-48 (`0x11DCE59D4`). `3k_scope_hfr_3p` now applies the full `0x11DCE59D4` profile (`+0x028..+0x034`, `+0x084/+0x08C`, `+0x0F4..+0x110`, `+0x208`, `+0x27C`, `+0x5B4..+0x5C0`, `+0x660`, `+0x708`) in addition to the relaxed ceilings, disabled scene-clamp, and QP recovery steps.
 
 ### +0x470 is the keyframe interval
 

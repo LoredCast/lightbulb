@@ -186,8 +186,8 @@ static char *host_read_text(const char *path)
     return buf;
 }
 
-static unsigned rcm_order, rcm_count;
-static bool rcm_bad_pitch, rcm_reader_fault, rcm_reader_fault_once, rcm_bad_second, rcm_bad_window;
+static unsigned rcm_order, rcm_count, rcm_reader_fault_n;
+static bool rcm_bad_pitch, rcm_reader_fault, rcm_bad_second, rcm_bad_window;
 static bool rcm_scope_auto_bits;
 static unsigned rcm_wnr_writes, rcm_b2b_kicks;
 static bool rcm_bad_wnr, rcm_b2b_route_ok, rcm_b2b_missing;
@@ -230,7 +230,7 @@ void lantern_mmio_write32(uintptr_t addr, uint32_t val)
             uint32_t sh = lantern_mmio_read32(0x172844B4UL);
             host_hal_set_mmio(0x172844D4UL, 2U * sw * sh);
         }
-        if (!rcm_stalled_readers && !rcm_reader_fault && !rcm_reader_fault_once) {
+        if (!rcm_stalled_readers && !rcm_reader_fault && !rcm_reader_fault_n) {
             host_hal_set_mmio(0x1610C814UL, 1);
             host_hal_set_mmio(0x1610C914UL, 1);
             host_hal_set_mmio(0x172844E8UL, 1);
@@ -275,11 +275,11 @@ void lantern_mmio_write32(uintptr_t addr, uint32_t val)
             val = 3;
         } else if (val == 2) ++rcm_stops;
     }
-    if ((rcm_reader_fault || rcm_reader_fault_once) && addr == 0x1610F804UL && val == 1) {
+    if ((rcm_reader_fault || rcm_reader_fault_n) && addr == 0x1610F804UL && val == 1) {
         host_hal_set_mmio(0x1610C914UL, 0x100);
         host_hal_set_mmio(0x1610C918UL, 3);
         host_hal_set_mmio(0x1610C900UL, 2);
-        rcm_reader_fault_once = false;
+        if (rcm_reader_fault_n) rcm_reader_fault_n--;
     }
     if ((rcm_bad_pitch || (rcm_bad_second && rcm_count == 5)) &&
         addr == 0x1610C980UL && val == 4096) val = 2048;
@@ -2616,6 +2616,74 @@ int main(int argc, char **argv)
                   kern_patches_host_read_dram32(S5II_R2Y_LOWEDGE_SHDW_VA)   == (lo0 | 1U) &&
                   kern_patches_host_read_dram32(S5II_R2Y_MEDEDGE_SHDW_VA)   == (med0 | 1U),
                   "Issue 23: r2y_edge restores stock opcodes and shadow bits even after pre-patched apply");
+
+            /* Issue 23 pipe 0/1 & cold-boot zero shadow regression: applying r2y_edge when
+             * all 6 pipe 0/1 shadow words start at 0 must still restore enable bit 0 = 1
+             * on both pipes while keeping upper bits written by firmware while active. */
+            static const uintptr_t k_edge_shdw[6] = {
+                S5II_R2Y_HIGHEDGE_SHDW_VA,     S5II_R2Y_HIGHEDGE_SHDW_VA + 4,
+                S5II_R2Y_LOWEDGE_SHDW_VA,      S5II_R2Y_LOWEDGE_SHDW_VA + 4,
+                S5II_R2Y_MEDEDGE_SHDW_VA,      S5II_R2Y_MEDEDGE_SHDW_VA + 4,
+            };
+            uint32_t saved_shdw[6];
+            for (int i = 0; i < 6; i++) {
+                saved_shdw[i] = kern_patches_host_read_dram32(k_edge_shdw[i]);
+                kern_patches_host_write_dram32(k_edge_shdw[i], 0U);
+            }
+            CHECK(kern_patches_set_by_id("r2y_edge", 1U) == 0, "Issue 23: r2y_edge ON with zero shadows");
+            for (int i = 0; i < 6; i++) {
+                CHECK((kern_patches_host_read_dram32(k_edge_shdw[i]) & 1U) == 0U, "Issue 23: pipe 0/1 bit 0 cleared");
+                kern_patches_host_write_dram32(k_edge_shdw[i], 0x05110004U | (uint32_t)(i << 20));
+            }
+            CHECK(kern_patches_set_by_id("r2y_edge", 0U) == 0, "Issue 23: r2y_edge OFF restores shadows");
+            for (int i = 0; i < 6; i++) {
+                uint32_t exp = (0x05110004U | (uint32_t)(i << 20)) | 1U;
+                CHECK(kern_patches_host_read_dram32(k_edge_shdw[i]) == exp,
+                      "Issue 23: pipe 0/1 bit 0 restored while preserving upper firmware bits");
+                kern_patches_host_write_dram32(k_edge_shdw[i], saved_shdw[i]);
+            }
+        }
+
+        /* Issue 16: In-camera Anamorphic De-Squeeze (1.6x native menu + 1.65x/1.25x) */
+        {
+            static const uintptr_t k_anamo_u16[6] = {
+                0x11F2FF9C4UL, 0x11F3032D8UL, 0x11F303FC4UL,
+                0x11F303FECUL, 0x11F30AA08UL, 0x11F30B648UL,
+            };
+            CHECK(kern_patches_find_by_id("anamo_desqueeze") >= 0, "anamo_desqueeze registered");
+            CHECK(kern_patches_set_by_id("anamo_desqueeze", 1U) == 0 &&
+                  kern_patches_host_read_dram32(0x10FA01EC8UL) == 0x010400A0U &&
+                  kern_patches_host_read_dram32(0x10FA01F68UL) == 0x010400A0U &&
+                  kern_patches_host_read_dram32(0x10FA02748UL) == 0x010400A0U &&
+                  kern_patches_host_read_dram32(0x11F201494UL) == 0x00780036U &&
+                  kern_patches_host_read_dram32(0x11F201498UL) == 0x00000000U,
+                  "anamo_desqueeze choice 1 applies 1.6x menu & label");
+            for (int i = 0; i < 6; i++)
+                CHECK(kern_cell_read(LPATCH_OP_DRAM16, k_anamo_u16[i]) == 160U,
+                      "anamo_desqueeze choice 1 sets GUI lookup to 160");
+            CHECK(kern_patches_set_by_id("anamo_desqueeze", 2U) == 0 &&
+                  kern_patches_host_read_dram32(0x10FA01EC8UL) == 0x010400A5U &&
+                  kern_patches_host_read_dram32(0x10FA01F68UL) == 0x010400A5U &&
+                  kern_patches_host_read_dram32(0x10FA02748UL) == 0x010400A5U &&
+                  kern_patches_host_read_dram32(0x10FA01F08UL) == 0x0104007DU &&
+                  kern_patches_host_read_dram32(0x10FA01FA8UL) == 0x0104007DU &&
+                  kern_patches_host_read_dram32(0x10FA02788UL) == 0x0104007DU &&
+                  kern_patches_host_read_dram32(0x11F201494UL) == 0x00350036U &&
+                  kern_patches_host_read_dram32(0x11F201498UL) == 0x00000078U,
+                  "anamo_desqueeze choice 2 applies 1.65x + 1.25x & restores 1.65x label");
+            for (int i = 0; i < 6; i++)
+                CHECK(kern_cell_read(LPATCH_OP_DRAM16, k_anamo_u16[i]) == 165U,
+                      "anamo_desqueeze choice 2 restores GUI lookup to 165");
+            CHECK(kern_patches_set_by_id("anamo_desqueeze", 0U) == 0 &&
+                  kern_patches_host_read_dram32(0x10FA01EC8UL) == 0x010100A5U &&
+                  kern_patches_host_read_dram32(0x10FA01F08UL) == 0x0101007DU &&
+                  kern_patches_host_read_dram32(0x10FA01F68UL) == 0x010100A5U &&
+                  kern_patches_host_read_dram32(0x10FA01FA8UL) == 0x0101007DU &&
+                  kern_patches_host_read_dram32(0x10FA02748UL) == 0x010100A5U &&
+                  kern_patches_host_read_dram32(0x10FA02788UL) == 0x0101007DU &&
+                  kern_patches_host_read_dram32(0x11F201494UL) == 0x00350036U &&
+                  kern_patches_host_read_dram32(0x11F201498UL) == 0x00000078U,
+                  "anamo_desqueeze restores all menu templates and label to stock");
         }
 
         /* ==================================================================
@@ -2718,8 +2786,8 @@ int main(int argc, char **argv)
     printf("\n--- Step 1I: v1.3 Patch Registry, CinemaScope, [REC MODES] & Boot Hook ---\n");
     {
         uint32_t base_cnt = kern_patches_count();
-        CHECK(base_cnt == 27U + kern_modes_count() && base_cnt <= LANTERN_MAX_PATCHES,
-              "27 patches and every extra recording mode registered");
+        CHECK(base_cnt == 28U + kern_modes_count() && base_cnt <= LANTERN_MAX_PATCHES,
+              "28 patches and every extra recording mode registered");
 
         /* Verify hardcoded volatile-only address guardrails */
         CHECK(kern_patches_addr_allowed(LPATCH_OP_MMIO32, S5II_R2Y_YNR_CTL_MMIO, 4U),
@@ -2870,7 +2938,7 @@ int main(int argc, char **argv)
               "Modes: 4:2:2 twins in the MOV list point at the mode's own entry");
         CHECK(kern_patches_set_by_id("prores_c4k", 1U) == 0 && kern_patches_set_by_id("alli_4k_400", 1U) == 0 &&
               kern_patches_host_read_code32(0x11D064EC8UL) == 0x7100201FU &&
-              kern_patches_host_read_dram32(0x10F9FEF48UL) == 9U &&
+              kern_cell_read(LPATCH_OP_DRAM16, 0x10F9FEF48UL) == 9U &&
               kern_patches_host_read_dram32(0x1028CF500UL) == 0x010100C9U &&
               kern_patches_host_read_dram32(0x11CB4A9F8UL) == 0x028D1000U &&
               kern_patches_host_read_dram32(0x1028D1260UL) == 0x010100D6U,
@@ -3975,16 +4043,21 @@ int main(int argc, char **argv)
                 /* The next session falls back to the 2.39:1 geometry. */
                 CHECK(!kern_rcm_scope_open(RCM_HEIGHT) && lantern_mmio_read32(0x1610FC04UL) == 1252 &&
                       !kern_rcm_scope_close(), "6K RCM: 2.39:1 geometry after an open-gate session");
-                /* Preflight PRCH1 cold-start fault on attempt 1 recovers on attempt 2. */
+                /* Preflight PRCH1 cold-start faults power-cycle SRO1+B2B1 and recover cleanly. */
                 if (src && dst && !kern_rcm_scope_open(RCM_HEIGHT)) {
-                    rcm_reader_fault_once = true;
+                    unsigned pwr_on0 = g_host_rcm_power_on, pwr_off0 = g_host_rcm_power_off;
+                    rcm_reader_fault_n = 2U;
                     host_hal_set_mmio(0x172844D4UL, 2U*2992U*RCM_HEIGHT);
                     CHECK(!kern_rcm_scope_stripe(src, 8, 2992, dst, RCM_SLOT, &bits, true) &&
-                          !rcm_reader_fault_once && bits == 2U*2992U*RCM_HEIGHT,
-                          "6K RCM: preflight retries and recovers from cold-start PRCH1 fault");
-                    rcm_reader_fault_once = false;
+                          rcm_reader_fault_n == 0U && bits == 2U*2992U*RCM_HEIGHT &&
+                          g_host_rcm_power_on == pwr_on0 + 2U &&
+                          g_host_rcm_power_off == pwr_off0 + 2U,
+                          "6K RCM: preflight power-cycles SRO1+B2B1 and recovers from cold-start PRCH1 faults");
+                    rcm_reader_fault_n = 0U;
                     host_hal_set_mmio(0x1610C918UL, 0);
-                    CHECK(!kern_rcm_scope_close(), "6K RCM: close after preflight retry recovery");
+                    CHECK(!kern_rcm_scope_close() && g_host_rcm_res_on == g_host_rcm_res_off &&
+                          g_host_rcm_power_on == g_host_rcm_power_off,
+                          "6K RCM: balanced close after preflight power-cycle recovery");
                 }
                 free(src);
                 free(dst);
@@ -4032,6 +4105,25 @@ int main(int argc, char **argv)
                     rcm_scope_auto_bits = false;
                 }
                 CHECK(all_ok, "6K RCM: scope_prepare handles all 7 crops cleanly");
+                /* Auto profile selection: low noise picks Bounded12 (2), high ISO noise picks Bounded12High (3). */
+                {
+                    extern uint8_t kern_raw_host_scope_pick_profile(const uint16_t *src, unsigned x0,
+                                                                    unsigned w, unsigned h);
+                    uint16_t *test_plane = (uint16_t *)bank;
+                    memset(test_plane, 0, (size_t)3072U * 512U * 2U);
+                    CHECK(kern_raw_host_scope_pick_profile(test_plane, 8, 2992, 512) == 2U,
+                          "6K RCM: quiet/base-ISO frame selects Bounded12 (profile 2)");
+                    uint32_t rng = 0x13579BDFU;
+                    for (unsigned y = 0; y < 512U; ++y) {
+                        for (unsigned x = 0; x < 3072U; ++x) {
+                            rng = rng * 1664525U + 1013904223U;
+                            uint16_t v = (uint16_t)(512U + ((rng >> 24) & 0x7FU));
+                            test_plane[(size_t)y * 3072U + x] = (uint16_t)(v << 4);
+                        }
+                    }
+                    CHECK(kern_raw_host_scope_pick_profile(test_plane, 8, 2992, 512) == 3U,
+                          "6K RCM: noisy high-ISO frame selects Bounded12High (profile 3)");
+                }
                 free(arena);
                 free(bank);
                 /* 4K 48p live B2B0 (4004x2260) must not clamp to 3024x2016. */
@@ -4935,6 +5027,25 @@ int main(int argc, char **argv)
         CHECK(kern_disp_plane_slot19(0, S5II_DISP_VOTE_HIDE_GR1_GR2) == S5II_DISP_VOTE_HIDE_GR1_GR2 &&
               kern_disp_plane_slot19(1, S5II_DISP_VOTE_ALLOW_ALL) == S5II_DISP_VOTE_ALLOW_ALL,
               "Stable display: slot 19 votes unchanged while the plane is off");
+        /* Auto-recovery vote predicate: rejects LCD sleep (slots 0/1/6 from camera log) and accepts awake LCD. */
+        {
+            uint8_t v[S5II_DISP_LAYER_SLOTS];
+            memset(v, 0xFF, sizeof(v));
+            v[9] = 0xFB; v[16] = 0xFB; v[18] = 0xFB; v[19] = 0xF3; /* Lightbulb-owned slots ignored */
+            CHECK(kern_disp_plane_votes_ready(v, 0U, false),
+                  "Stable display: recovery predicate accepts awake LCD votes");
+            CHECK(!kern_disp_plane_votes_ready(v, 1U, false) && !kern_disp_plane_votes_ready(v, 0U, true),
+                  "Stable display: recovery predicate rejects active gr_mode or output 1");
+            v[1] = 0x30; /* LCD sleep (slot 1 bit 0 off, GR2 off) */
+            CHECK(!kern_disp_plane_votes_ready(v, 0U, false),
+                  "Stable display: recovery predicate rejects sleeping LCD slot 1=0x30");
+            v[1] = 0xFF; v[0] = 0x00;
+            CHECK(!kern_disp_plane_votes_ready(v, 0U, false),
+                  "Stable display: recovery predicate rejects blocking slot 0=0x00");
+            v[0] = 0xFF; v[6] = 0x00;
+            CHECK(!kern_disp_plane_votes_ready(v, 0U, false),
+                  "Stable display: recovery predicate rejects blocking slot 6=0x00");
+        }
 
         /* Reproduce the card log: enable via Probe, return Home, hide and show repeatedly. */
         static uint32_t first[LANTERN_DISP_PLANE_W * LANTERN_DISP_PLANE_H];
@@ -6718,6 +6829,29 @@ int main(int argc, char **argv)
         CHECK(after[0] == before[0] + 1U && after[1] == before[1] && after[2] == before[2] + 1U &&
               after[3] == before[3] && after[5] == before[5] + 1U && (seen & 0x409U) == 0x409U,
               "Exposure: counts the ISO and dial presses passed to the camera, only while the RAW HUD passes them");
+        /* Monitor preview must skip SRO0 DMA while the stock ISO screen or control dial is active. */
+        kern_raw_monitor_set_clip(true);
+        kern_input_raw_exposure(LB_EXPO_ISO);
+        kern_input_iso_hint_touch();
+        host_hal_set_mmio(S5II_IMPRO_SRO0_PWCH0_BASE + 0x20UL, 0U);
+        kern_raw_monitor_preview(S5RV_TAP_SEN_1X1, S5RV_CROP_FULL);
+        bool iso_skip_ok = !kern_raw_monitor_samples()->valid &&
+                           lantern_mmio_read32(S5II_IMPRO_SRO0_PWCH0_BASE + 0x20UL) == 0U;
+        /* Control dial (0x0C000000) and bank-1 dials must also arm expo-busy immediately. */
+        kern_input_raw_exposure(LB_EXPO_OFF);
+        host_hal_advance_ms(3000U);
+        bool idle_clear = kern_input_expo_busy_ms() == 0U;
+        kern_input_raw_exposure(LB_EXPO_ISO);
+        kern_input_host_exposure_mask(kern_time_ms(), CTRL, &k0, &k1);
+        bool dial_busy_ok = idle_clear && kern_input_expo_busy_ms() != 0U;
+        kern_raw_monitor_preview(S5RV_TAP_SEN_1X1, S5RV_CROP_FULL);
+        bool dial_skip_ok = !kern_raw_monitor_samples()->valid &&
+                            lantern_mmio_read32(S5II_IMPRO_SRO0_PWCH0_BASE + 0x20UL) == 0U;
+        CHECK(iso_skip_ok && dial_busy_ok && dial_skip_ok,
+              "Exposure: standby monitor preview skips SRO0 DMA on ISO screen and control dial activity");
+        kern_input_host_exposure_mask(kern_time_ms(), 0, &k0, &k1);
+        kern_input_raw_exposure(LB_EXPO_OFF);
+        kern_raw_monitor_set_clip(false);
     }
     {
         bool ok = true;

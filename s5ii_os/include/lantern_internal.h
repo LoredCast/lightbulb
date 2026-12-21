@@ -95,6 +95,7 @@ int      kern_disp_plane_set(bool on);
 bool     kern_disp_plane_requested(void);
 bool     kern_disp_plane_active(void);
 bool     kern_disp_plane_owns(uint32_t disp);
+bool     kern_disp_plane_votes_ready(const uint8_t *votes, uint32_t gr_mode, bool out_is1);
 uint8_t  kern_disp_plane_slot19(uint32_t disp, uint8_t base);
 void     kern_disp_plane_commit(const uint8_t *fb, int s0, int s1);
 void     kern_disp_plane_commit_rows(const uint8_t *fb, const uint8_t *dirty_rows);
@@ -208,6 +209,7 @@ void     kern_input_gpio_sample(void);
 /* True while the camera votes GR0 off on the LCD (slot 1 bit 0): it then ignores the
  * dials until a half-press. */
 bool     kern_broker_lcd_dials_asleep(void);
+bool     kern_broker_req_pending(void);
 void     kern_broker_osal_kick(void);
 bool     kern_broker_is_gr1_hidden(void);
 int      kern_broker_read_at(const char *path, uint64_t off, void *dst, size_t cap, size_t *got);

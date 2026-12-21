@@ -353,19 +353,25 @@
        "kind": "dram32_rmw",
        "addr": 4694582552,
        "clear_mask": 1,
-       "val": 0
+       "val": 0,
+       "count": 2,
+       "stride": 4
       },
       {
        "kind": "dram32_rmw",
        "addr": 4694582560,
        "clear_mask": 1,
-       "val": 0
+       "val": 0,
+       "count": 2,
+       "stride": 4
       },
       {
        "kind": "dram32_rmw",
        "addr": 4694582568,
        "clear_mask": 1,
-       "val": 0
+       "val": 0,
+       "count": 2,
+       "stride": 4
       }
      ]
     }
@@ -5627,6 +5633,137 @@
        "addr": 4809664344,
        "val": 514694192,
        "stock": 514695920
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "anamo_desqueeze",
+   "name": "Anamorphic De-Squeeze",
+   "group": "EXPERIMENTAL",
+   "desc": "Adds 1.6x (or hidden 1.65x/1.25x) to Anamorphic Desqueeze menu",
+   "probe": {
+    "kind": "dram32",
+    "addr": 4557119176
+   },
+   "choices": [
+    {
+     "label": "Stock (1.30x..2.0x)",
+     "probe_val": 16842917,
+     "ops": []
+    },
+    {
+     "label": "1.6x (Native Menu)",
+     "probe_val": 17039520,
+     "ops": [
+      {
+       "kind": "dram32",
+       "addr": 4557119176,
+       "stock": 16842917,
+       "val": 17039520
+      },
+      {
+       "kind": "dram32",
+       "addr": 4557119336,
+       "stock": 16842917,
+       "val": 17039520
+      },
+      {
+       "kind": "dram32",
+       "addr": 4557121352,
+       "stock": 16842917,
+       "val": 17039520
+      },
+      {
+       "kind": "dram16",
+       "addr": 4818205124,
+       "stock": 165,
+       "val": 160
+      },
+      {
+       "kind": "dram16",
+       "addr": 4818219736,
+       "stock": 165,
+       "val": 160
+      },
+      {
+       "kind": "dram16",
+       "addr": 4818223044,
+       "stock": 165,
+       "val": 160
+      },
+      {
+       "kind": "dram16",
+       "addr": 4818223084,
+       "stock": 165,
+       "val": 160
+      },
+      {
+       "kind": "dram16",
+       "addr": 4818250248,
+       "stock": 165,
+       "val": 160
+      },
+      {
+       "kind": "dram16",
+       "addr": 4818253384,
+       "stock": 165,
+       "val": 160
+      },
+      {
+       "kind": "dram32",
+       "addr": 4817163412,
+       "stock": 3473462,
+       "val": 7864374
+      },
+      {
+       "kind": "dram32",
+       "addr": 4817163416,
+       "stock": 120,
+       "val": 0
+      }
+     ]
+    },
+    {
+     "label": "1.65x + 1.25x",
+     "probe_val": 17039525,
+     "ops": [
+      {
+       "kind": "dram32",
+       "addr": 4557119176,
+       "stock": 16842917,
+       "val": 17039525
+      },
+      {
+       "kind": "dram32",
+       "addr": 4557119336,
+       "stock": 16842917,
+       "val": 17039525
+      },
+      {
+       "kind": "dram32",
+       "addr": 4557121352,
+       "stock": 16842917,
+       "val": 17039525
+      },
+      {
+       "kind": "dram32",
+       "addr": 4557119240,
+       "stock": 16842877,
+       "val": 17039485
+      },
+      {
+       "kind": "dram32",
+       "addr": 4557119400,
+       "stock": 16842877,
+       "val": 17039485
+      },
+      {
+       "kind": "dram32",
+       "addr": 4557121416,
+       "stock": 16842877,
+       "val": 17039485
       }
      ]
     }

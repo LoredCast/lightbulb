@@ -145,10 +145,14 @@ typedef struct { uint16_t word; uint8_t len; } code_t;
 static const code_t k_still[17] = {
     {62,6},{126,7},{61,6},{28,5},{12,4},{4,3},{2,3},{0,2},{3,3},{5,3},
     {13,4},{29,5},{60,6},{254,8},{255,8},{4094,12},{4095,12}};
-/* Bounded12 from studio/src/core/rcm_v8.h. */
+/* Bounded12 from studio/src/core/rcm_v8.h (low/base ISO). */
 static const code_t k_bounded[17] = {
     {0,2},{1,2},{2,2},{12,4},{58,6},{59,6},{60,6},{124,7},{125,7},{126,7},
     {61,6},{28,5},{13,4},{1016,10},{1017,10},{1018,10},{1019,10}};
+/* Bounded12High from studio/src/core/rcm_v8.h (mid/high ISO, still <=16b worst case). */
+static const code_t k_bounded_hi[17] = {
+    {28,5},{10,4},{11,4},{0,3},{1,3},{2,3},{3,3},{4,3},{12,4},{29,5},
+    {62,6},{30,5},{13,4},{252,8},{253,8},{254,8},{255,8}};
 
 typedef struct {
     const char *name;
@@ -431,6 +435,7 @@ static int chain_busy(void)
  * RCM_OG_HEIGHT (open gate). The readers fetch 8 more rows of timing
  * margin; the encoder window stays at the active rows. */
 static unsigned g_scope_h = RCM_HEIGHT;
+static uint8_t  g_scope_profile = 2U;
 static bool     g_scope_regs_loaded;
 static unsigned g_scope_first_x = 0xFFFFU;
 static uint32_t g_scope_ema_us[2];
@@ -1242,6 +1247,24 @@ static int encode(run_t *r, uint64_t src_pa, uint64_t dst_pa, volatile uint32_t 
     /* Stop readers, abort an unfinished encode, then the stop path of 11d795a50. */
     for (unsigned j = 0; j < 2U; ++j) lantern_mmio_write32(prch + j*0x100UL, 2);
     for (unsigned j = 0; j < 2U; ++j) lantern_mmio_write32(m2p + j*0x100UL, 2);
+    DSB();
+#ifndef LANTERN_HOST_TEST
+    {
+        uint64_t stop_end = lantern_cntvct() + S5II_TICKS_PER_MS;
+        while (lantern_cntvct() < stop_end) {
+            if ((lantern_mmio_read32(prch) & 3U) == 2U &&
+                (lantern_mmio_read32(prch + 0x100UL) & 3U) == 2U &&
+                (lantern_mmio_read32(m2p) & 3U) == 2U &&
+                (lantern_mmio_read32(m2p + 0x100UL) & 3U) == 2U)
+                break;
+        }
+    }
+#endif
+    if (r->reader_error) {
+        /* Match FW 11d4c7fa8 teardown: drop PRCHPAEN before clearing flags or re-arming. */
+        for (unsigned j = 0; j < 2U; ++j) lantern_mmio_write32(prch + j*0x100UL + 0x8C, 0);
+        DSB();
+    }
     stop_rcm(r->done);
     r->pg_stop = lantern_mmio_read32(pg);
     for (unsigned j = 0; j < 2U; ++j) lantern_mmio_write32(prch + j*0x100UL + 0x14, 0x111);
@@ -1761,6 +1784,7 @@ int kern_rcm_scope_open(unsigned height)
     if (height < 1080U || height > RCM_OG_HEIGHT || (height & 3U)) return -22;
     if (scope_active || test_ready(detail, sizeof(detail))) return -16;
     g_scope_h = height;
+    g_scope_profile = 2U;
     g_scope_regs_loaded = false;
     g_scope_first_x = 0xFFFFU;
     g_scope_ema_us[0] = 0;
@@ -1776,9 +1800,19 @@ int kern_rcm_scope_close(void)
 {
     if (!scope_active) return 0;
     scope_active = false;
+    g_scope_profile = 2U;
     g_scope_regs_loaded = false;
     size_t len = 0;
     return replay_end(0, &len);
+}
+
+void kern_rcm_scope_set_profile(uint8_t profile)
+{
+    uint8_t p = (profile == 3U) ? 3U : 2U;
+    if (g_scope_profile != p) {
+        g_scope_profile = p;
+        g_scope_regs_loaded = false;
+    }
 }
 
 int kern_rcm_scope_stripe(const uint16_t *src, unsigned x, unsigned width,
@@ -1798,11 +1832,11 @@ int kern_rcm_scope_stripe(const uint16_t *src, unsigned x, unsigned width,
      * Even an uncropped feed at the 16-bit Bounded12 maximum fits. */
     unsigned guard = RCM_STRIDE * SCOPE_ROWS / 2U;
     int rc = 0;
-    const unsigned max_attempts = verify ? 3U : 1U;
+    const unsigned max_attempts = verify ? 4U : 1U;
     for (unsigned attempt = 0; attempt < max_attempts; ++attempt) {
         memset(&r, 0, sizeof(r));
         r.name = "scope";
-        r.table = k_bounded;
+        r.table = (g_scope_profile == 3U) ? k_bounded_hi : k_bounded;
         r.in_sft = 4;
         r.huff_clip = 4095;
         r.scope_w = width;
@@ -1816,15 +1850,35 @@ int kern_rcm_scope_stripe(const uint16_t *src, unsigned x, unsigned width,
             g_scope_regs_loaded = false;
             if (verify && !rc && r.reader_error && attempt + 1U < max_attempts) {
                 lantern_log_printf("RCMSCOPE: retry %u/%u after reader fault err=%x "
-                    "prch0(a=%x,b=%x,bnk=%x,br=%x) prch1(a=%x,b=%x,bnk=%x,br=%x)\n",
+                    "prch0(a=%x:%x,b=%x:%x,bnk=%x,br=%x) prch1(a=%x:%x,b=%x:%x,bnk=%x,br=%x) clk=%x\n",
                     attempt + 1U, max_attempts, r.reader_error,
-                    lantern_mmio_read32(SRO1_PRCH + 0x40), lantern_mmio_read32(SRO1_PRCH + 0x60),
+                    lantern_mmio_read32(SRO1_PRCH + 0x44), lantern_mmio_read32(SRO1_PRCH + 0x40),
+                    lantern_mmio_read32(SRO1_PRCH + 0x64), lantern_mmio_read32(SRO1_PRCH + 0x60),
                     r.bank[0], r.bus[0],
-                    lantern_mmio_read32(SRO1_PRCH + 0x140), lantern_mmio_read32(SRO1_PRCH + 0x160),
-                    r.bank[1], r.bus[1]);
+                    lantern_mmio_read32(SRO1_PRCH + 0x144), lantern_mmio_read32(SRO1_PRCH + 0x140),
+                    lantern_mmio_read32(SRO1_PRCH + 0x164), lantern_mmio_read32(SRO1_PRCH + 0x160),
+                    r.bank[1], r.bus[1], lantern_mmio_read32(SRO_CLOCK));
+                /* A cold-start PRCH1 br=3 fault latches inside SRO1 until PD5/SRO1+B2B1
+                 * is power-cycled through Isp_PowerOff/Isp_PowerOn; bare encode() retries
+                 * fail identically on the same lease. */
+                size_t rlen = 0;
+                int end_rc = replay_end(0, &rlen);
+                if (end_rc) {
+                    scope_active = false;
+                    rc = -5;
+                    break;
+                }
 #ifndef LANTERN_HOST_TEST
-                kern_sleep_ms(2);
+                kern_sleep_ms(15);
 #endif
+                rlen = 0;
+                int busy = replay_begin(false, true, &rlen);
+                if (busy) {
+                    (void)replay_end(busy, &rlen);
+                    scope_active = false;
+                    rc = -5;
+                    break;
+                }
                 continue;
             }
         }

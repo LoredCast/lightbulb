@@ -34,9 +34,13 @@ static bool            g_tdnr_all_floor = true;
 
 #ifdef LANTERN_HOST_TEST
 #define HOST_SIM_CELLS 4096U
+#define HOST_DRAM16_CELLS 128U
 #define HOST_CODE_CELLS 256U
 static uint16_t  g_host_tdnr_tbl[21];
 static uint16_t  g_host_bldof_tbl[8];
+static uint16_t  g_host_dram16[HOST_DRAM16_CELLS];
+static uintptr_t g_host_dram16_addr[HOST_DRAM16_CELLS];
+static uint32_t  g_host_dram16_n = 0;
 static bool      g_host_tdnr_ready = false;
 static uint32_t  g_host_dram32[HOST_SIM_CELLS];
 static uintptr_t g_host_dram32_addr[HOST_SIM_CELLS];
@@ -131,9 +135,32 @@ static void host_tdnr_ensure_init(void)
         host_code_seed(0x11D153CDCUL, 0x5281F000U);
 
         /* Seed proven stock DRAM32 cells for host verification */
-        host_dram_seed(S5II_R2Y_HIGHEDGE_SHDW_VA, 0x05110005U);
-        host_dram_seed(S5II_R2Y_LOWEDGE_SHDW_VA,  0x00110005U);
-        host_dram_seed(S5II_R2Y_MEDEDGE_SHDW_VA,  0x08110005U);
+        host_dram_seed(S5II_R2Y_HIGHEDGE_SHDW_VA,     0x05110005U);
+        host_dram_seed(S5II_R2Y_HIGHEDGE_SHDW_VA + 4, 0x05110005U);
+        host_dram_seed(S5II_R2Y_LOWEDGE_SHDW_VA,      0x00110005U);
+        host_dram_seed(S5II_R2Y_LOWEDGE_SHDW_VA + 4,  0x00110005U);
+        host_dram_seed(S5II_R2Y_MEDEDGE_SHDW_VA,      0x08110005U);
+        host_dram_seed(S5II_R2Y_MEDEDGE_SHDW_VA + 4,  0x08110005U);
+        /* Seed Anamorphic De-Squeeze menu templates, UTF-16LE label, and GUI lookup table */
+        host_dram_seed(0x10FA01EC8UL, 0x010100A5U);
+        host_dram_seed(0x10FA01F68UL, 0x010100A5U);
+        host_dram_seed(0x10FA02748UL, 0x010100A5U);
+        host_dram_seed(0x10FA01F08UL, 0x0101007DU);
+        host_dram_seed(0x10FA01FA8UL, 0x0101007DU);
+        host_dram_seed(0x10FA02788UL, 0x0101007DU);
+        host_dram_seed(0x11F201494UL, 0x00350036U);
+        host_dram_seed(0x11F201498UL, 0x00000078U);
+        {
+            static const uintptr_t k_anamo_u16[6] = {
+                0x11F2FF9C4UL, 0x11F3032D8UL, 0x11F303FC4UL,
+                0x11F303FECUL, 0x11F30AA08UL, 0x11F30B648UL,
+            };
+            for (int t = 0; t < 6; t++) {
+                g_host_dram16_addr[g_host_dram16_n] = k_anamo_u16[t];
+                g_host_dram16[g_host_dram16_n]      = 165U;
+                g_host_dram16_n++;
+            }
+        }
         host_dram_seed(0x11DD087A8UL, S5II_HEVC_BR_200M_LO32);
         host_dram_seed(0x11DD087C0UL, S5II_HEVC_BR_200M_LO32);
         host_dram_seed(0x11DD09918UL, S5II_HEVC_BR_200M_LO32);
@@ -278,6 +305,7 @@ bool kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes
         /* Strictly block cave/handler/TSK4302/flash AND live EEPROM mirrors (0x10F810000..0x10F88FFFF);
          * permit ONLY proven volatile data tables. */
         if (addr >= 0x10FA00300UL && end <= 0x10FA00B00UL) return true; /* NTSC/PAL MOV UI tables */
+        if (addr >= 0x10FA01EA8UL && end <= 0x10FA027C0UL) return true; /* Anamorphic De-Squeeze menu templates */
         if (addr >= 0x10FA4EC00UL && end <= 0x10FA53600UL) return true; /* 459-mode GUI descriptor table */
         if (addr >= 0x110C83000UL && end <= 0x110CA0000UL) return true; /* Live pq_drv context */
         if (addr >= 0x1172B0000UL && end <= 0x117880000UL) return true; /* Live sensor/pipe .bss */
@@ -301,6 +329,12 @@ bool kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes
         if (addr >= 0x11E757000UL && end <= 0x11E757400UL) return true; /* Rec Quality whitelists */
         if (addr >= 0x11EADA6B0UL && end <= 0x11EADA840UL) return true; /* IMX410 24-mode table */
         if (addr >= 0x11F200000UL && end <= 0x11F2C0000UL) return true; /* UTF-16LE GUI label strings */
+        /* Anamorphic De-Squeeze GUI lookup table entries (6 u16 slots holding 165 -> 160) */
+        if ((addr >= 0x11F2FF9C0UL && end <= 0x11F2FF9D0UL) ||
+            (addr >= 0x11F3032D0UL && end <= 0x11F3032E0UL) ||
+            (addr >= 0x11F303FC0UL && end <= 0x11F303FF8UL) ||
+            (addr >= 0x11F30AA00UL && end <= 0x11F30AA10UL) ||
+            (addr >= 0x11F30B640UL && end <= 0x11F30B650UL)) return true;
         /* FW 3.7 B8 icon selectors and spare path data only. */
         if (kind == LPATCH_OP_DRAM32 && span_bytes == 4U &&
             (addr == BADGE_ROW_A || addr == BADGE_ROW_B || addr == BADGE_CACHED_ICON ||
@@ -342,6 +376,10 @@ static uint32_t cell_read(uint8_t kind, uintptr_t addr)
             addr < S5II_TDNR_BLDOF_TBL_VA + 16UL) {
             return (uint32_t)g_host_bldof_tbl[(addr - S5II_TDNR_BLDOF_TBL_VA) / 2UL];
         }
+        for (uint32_t i = 0; i < g_host_dram16_n; i++) {
+            if (g_host_dram16_addr[i] == addr) return (uint32_t)g_host_dram16[i];
+        }
+        return 0U;
     }
     if (kind == LPATCH_OP_CODE32) {
         for (uint32_t i = 0; i < g_host_code32_n; i++) {
@@ -398,6 +436,18 @@ static void cell_write(uint8_t kind, uintptr_t addr, uint32_t val)
             g_host_bldof_tbl[(addr - S5II_TDNR_BLDOF_TBL_VA) / 2UL] = (uint16_t)(val & 0xFFFFU);
             return;
         }
+        for (uint32_t i = 0; i < g_host_dram16_n; i++) {
+            if (g_host_dram16_addr[i] == addr) {
+                g_host_dram16[i] = (uint16_t)(val & 0xFFFFU);
+                return;
+            }
+        }
+        if (g_host_dram16_n < HOST_DRAM16_CELLS) {
+            g_host_dram16_addr[g_host_dram16_n] = addr;
+            g_host_dram16[g_host_dram16_n] = (uint16_t)(val & 0xFFFFU);
+            g_host_dram16_n++;
+        }
+        return;
     }
     if (kind == LPATCH_OP_CODE32) {
         for (uint32_t i = 0; i < g_host_code32_n; i++) {
@@ -526,7 +576,6 @@ static apply_result_t apply_choice_ops(const lantern_patch_t *p, const lantern_p
 {
     apply_result_t r;
     memset(&r, 0, sizeof(r));
-    bool code_already = false;
     const bool is_r2y_edge = (strcmp(p->id, "r2y_edge") == 0);
     for (uint8_t i = 0; i < ch->op_count; i++) {
         const lantern_patch_op_t *op = &ch->ops[i];
@@ -569,7 +618,6 @@ static apply_result_t apply_choice_ops(const lantern_patch_t *p, const lantern_p
                 cell_write(LPATCH_OP_CODE32, op->addr, op->set_val);
                 r.written++;
             } else {
-                code_already = true;
                 r.already++;
             }
             continue;
@@ -578,7 +626,7 @@ static apply_result_t apply_choice_ops(const lantern_patch_t *p, const lantern_p
         for (uint8_t k = 0; k < cnt; k++) {
             uintptr_t a = op->addr + (uintptr_t)k * (uintptr_t)stride;
             if (!only_if_diff) {
-                if (is_r2y_edge && code_already && op->kind == LPATCH_OP_DRAM32 &&
+                if (is_r2y_edge && op->kind == LPATCH_OP_DRAM32 &&
                     op->clear_mask == 1U && op->set_val == 0U) {
                     save_cell_once_val(op->kind, a, cell_read(op->kind, a) | 1U);
                 } else {
@@ -985,9 +1033,9 @@ static void register_builtin_patches(void)
     add_code32(c, S5II_SW_R2Y_HIGHEDGE_CFG_VA, S5II_SW_R2Y_HIGHEDGE_CFG_STOCK, 0x121F7842U);
     add_code32(c, S5II_SW_R2Y_MEDEDGE_CFG_VA,  S5II_SW_R2Y_MEDEDGE_CFG_STOCK,  0x121F7842U);
     add_code32(c, S5II_SW_R2Y_LOWEDGE_CFG_VA,  S5II_SW_R2Y_LOWEDGE_CFG_STOCK,  0x121F7842U);
-    add_op(c, LPATCH_OP_DRAM32, S5II_R2Y_HIGHEDGE_SHDW_VA, 0x1U, 0U, 1U, 4U);
-    add_op(c, LPATCH_OP_DRAM32, S5II_R2Y_LOWEDGE_SHDW_VA,  0x1U, 0U, 1U, 4U);
-    add_op(c, LPATCH_OP_DRAM32, S5II_R2Y_MEDEDGE_SHDW_VA,  0x1U, 0U, 1U, 4U);
+    add_op(c, LPATCH_OP_DRAM32, S5II_R2Y_HIGHEDGE_SHDW_VA, 0x1U, 0U, 2U, 4U);
+    add_op(c, LPATCH_OP_DRAM32, S5II_R2Y_LOWEDGE_SHDW_VA,  0x1U, 0U, 2U, 4U);
+    add_op(c, LPATCH_OP_DRAM32, S5II_R2Y_MEDEDGE_SHDW_VA,  0x1U, 0U, 2U, 4U);
 
     /* 8) Edge dot-noise (IM_R2Y_Ctrl_EdgeDotNoise, +0x3100) and color-reference
      *    edge adjust (IM_R2Y_Ctrl_CRefEdgeAdj, +0x3214) */
@@ -1279,6 +1327,31 @@ static void register_builtin_patches(void)
     add_dram32(c, 0x11EADA6C8UL, 0x1EADA470U); add_dram32(c, 0x11EADA758UL, 0x1EADA470U);
     c = add_choice(p, "3:1 Strip 2020x672");
     add_dram32(c, 0x11EADA6C8UL, 0x1EAD9C30U); add_dram32(c, 0x11EADA758UL, 0x1EAD9C30U);
+
+    /* 21) In-Camera Anamorphic De-Squeeze (1.6x or hidden 1.65x + 1.25x menu options) */
+    p = reg_patch(
+        "anamo_desqueeze", "Anamorphic De-Squeeze",
+        "Adds 1.6x (or hidden 1.65x/1.25x) to Anamorphic Desqueeze menu",
+        LPATCH_GRP_EXPERIMENTAL, LPATCH_FLAG_NONE, "Stock (1.30x..2.0x)");
+    c = add_choice(p, "1.6x (Native Menu)");
+    add_dram32(c, 0x10FA01EC8UL, 0x010400A0U);
+    add_dram32(c, 0x10FA01F68UL, 0x010400A0U);
+    add_dram32(c, 0x10FA02748UL, 0x010400A0U);
+    add_dram16(c, 0x11F2FF9C4UL, 160U);
+    add_dram16(c, 0x11F3032D8UL, 160U);
+    add_dram16(c, 0x11F303FC4UL, 160U);
+    add_dram16(c, 0x11F303FECUL, 160U);
+    add_dram16(c, 0x11F30AA08UL, 160U);
+    add_dram16(c, 0x11F30B648UL, 160U);
+    add_dram32(c, 0x11F201494UL, 0x00780036U); /* "6x" */
+    add_dram32(c, 0x11F201498UL, 0x00000000U); /* "\0\0" */
+    c = add_choice(p, "1.65x + 1.25x");
+    add_dram32(c, 0x10FA01EC8UL, 0x010400A5U);
+    add_dram32(c, 0x10FA01F68UL, 0x010400A5U);
+    add_dram32(c, 0x10FA02748UL, 0x010400A5U);
+    add_dram32(c, 0x10FA01F08UL, 0x0104007DU);
+    add_dram32(c, 0x10FA01FA8UL, 0x0104007DU);
+    add_dram32(c, 0x10FA02788UL, 0x0104007DU);
 }
 
 /* ---------- Public Patch Engine API ---------- */

@@ -414,9 +414,9 @@ def build_patch_catalog() -> List[Dict[str, Any]]:
                         {"kind": "code32", "addr": 0x11DABF28C, "stock": 0x33000222, "val": 0x121F7842},
                         {"kind": "code32", "addr": 0x11DABFA9C, "stock": 0x33000222, "val": 0x121F7842},
                         {"kind": "code32", "addr": 0x11DAC02B8, "stock": 0x33000122, "val": 0x121F7842},
-                        {"kind": "dram32_rmw", "addr": 0x117D1A518, "clear_mask": 1, "val": 0},
-                        {"kind": "dram32_rmw", "addr": 0x117D1A520, "clear_mask": 1, "val": 0},
-                        {"kind": "dram32_rmw", "addr": 0x117D1A528, "clear_mask": 1, "val": 0},
+                        {"kind": "dram32_rmw", "addr": 0x117D1A518, "clear_mask": 1, "val": 0, "count": 2, "stride": 4},
+                        {"kind": "dram32_rmw", "addr": 0x117D1A520, "clear_mask": 1, "val": 0, "count": 2, "stride": 4},
+                        {"kind": "dram32_rmw", "addr": 0x117D1A528, "clear_mask": 1, "val": 0, "count": 2, "stride": 4},
                     ],
                 },
             ],
@@ -802,6 +802,45 @@ def build_patch_catalog() -> List[Dict[str, Any]]:
                 {"label": "3:1 Strip 2020x672", "probe_val": 0x1EAD9C30, "ops": [{"kind": "dram32", "addr": 0x11EADA6C8, "val": 0x1EAD9C30}, {"kind": "dram32", "addr": 0x11EADA758, "val": 0x1EAD9C30}]},
             ],
         },
+        {
+            "id": "anamo_desqueeze",
+            "name": "Anamorphic De-Squeeze",
+            "group": "EXPERIMENTAL",
+            "desc": "Adds 1.6x (or hidden 1.65x/1.25x) to Anamorphic Desqueeze menu",
+            "probe": {"kind": "dram32", "addr": 0x10FA01EC8},
+            "choices": [
+                {"label": "Stock (1.30x..2.0x)", "probe_val": 0x010100A5, "ops": []},
+                {
+                    "label": "1.6x (Native Menu)",
+                    "probe_val": 0x010400A0,
+                    "ops": [
+                        {"kind": "dram32", "addr": 0x10FA01EC8, "stock": 0x010100A5, "val": 0x010400A0},
+                        {"kind": "dram32", "addr": 0x10FA01F68, "stock": 0x010100A5, "val": 0x010400A0},
+                        {"kind": "dram32", "addr": 0x10FA02748, "stock": 0x010100A5, "val": 0x010400A0},
+                        {"kind": "dram16", "addr": 0x11F2FF9C4, "stock": 165, "val": 160},
+                        {"kind": "dram16", "addr": 0x11F3032D8, "stock": 165, "val": 160},
+                        {"kind": "dram16", "addr": 0x11F303FC4, "stock": 165, "val": 160},
+                        {"kind": "dram16", "addr": 0x11F303FEC, "stock": 165, "val": 160},
+                        {"kind": "dram16", "addr": 0x11F30AA08, "stock": 165, "val": 160},
+                        {"kind": "dram16", "addr": 0x11F30B648, "stock": 165, "val": 160},
+                        {"kind": "dram32", "addr": 0x11F201494, "stock": 0x00350036, "val": 0x00780036},
+                        {"kind": "dram32", "addr": 0x11F201498, "stock": 0x00000078, "val": 0x00000000},
+                    ],
+                },
+                {
+                    "label": "1.65x + 1.25x",
+                    "probe_val": 0x010400A5,
+                    "ops": [
+                        {"kind": "dram32", "addr": 0x10FA01EC8, "stock": 0x010100A5, "val": 0x010400A5},
+                        {"kind": "dram32", "addr": 0x10FA01F68, "stock": 0x010100A5, "val": 0x010400A5},
+                        {"kind": "dram32", "addr": 0x10FA02748, "stock": 0x010100A5, "val": 0x010400A5},
+                        {"kind": "dram32", "addr": 0x10FA01F08, "stock": 0x0101007D, "val": 0x0104007D},
+                        {"kind": "dram32", "addr": 0x10FA01FA8, "stock": 0x0101007D, "val": 0x0104007D},
+                        {"kind": "dram32", "addr": 0x10FA02788, "stock": 0x0101007D, "val": 0x0104007D},
+                    ],
+                },
+            ],
+        },
     ]
 
 
@@ -854,6 +893,7 @@ def _addr_allowed(kind: str, addr: int) -> bool:
             return False
         for lo, hi in (
             (0x10FA00300, 0x10FA00B00),
+            (0x10FA01EA8, 0x10FA027C0),  # Anamorphic De-Squeeze menu templates
             (0x10FA4EC00, 0x10FA53600),
             (0x110C83000, 0x110CA0000),
             (0x1172B0000, 0x117880000),
@@ -871,6 +911,11 @@ def _addr_allowed(kind: str, addr: int) -> bool:
             (0x11E757000, 0x11E757400),
             (0x11EADA6B0, 0x11EADA840),
             (0x11F200000, 0x11F2C0000),
+            (0x11F2FF9C0, 0x11F2FF9D0),  # Anamorphic De-Squeeze GUI lookup table entries
+            (0x11F3032D0, 0x11F3032E0),
+            (0x11F303FC0, 0x11F303FF8),
+            (0x11F30AA00, 0x11F30AA10),
+            (0x11F30B640, 0x11F30B650),
         ):
             if lo <= addr < hi:
                 return True

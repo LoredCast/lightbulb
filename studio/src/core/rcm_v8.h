@@ -74,9 +74,36 @@ inline constexpr Table bounded = {{{0, 2},
                                    {1018, 10},
                                    {1019, 10}}};
 
-enum class Profile { Still14, Video12, Bounded12 };
+// High-ISO / high-detail 12-bit bounded codebook (exact Kraft sum 1.0,
+// prefix + difference <= 16 bits for all 12-bit inputs). Favors categories
+// 3..8 (|d| = 4..255), saving ~22-28% over Bounded12 at ISO 1600+.
+inline constexpr Table bounded_hi = {{{28, 5},
+                                      {10, 4},
+                                      {11, 4},
+                                      {0, 3},
+                                      {1, 3},
+                                      {2, 3},
+                                      {3, 3},
+                                      {4, 3},
+                                      {12, 4},
+                                      {29, 5},
+                                      {62, 6},
+                                      {30, 5},
+                                      {13, 4},
+                                      {252, 8},
+                                      {253, 8},
+                                      {254, 8},
+                                      {255, 8}}};
+
+enum class Profile { Still14, Video12, Bounded12, Bounded12High };
 constexpr const Table& codebook(Profile p) {
-  return p == Profile::Still14 ? still : p == Profile::Bounded12 ? bounded : video;
+  return p == Profile::Still14         ? still
+         : p == Profile::Bounded12     ? bounded
+         : p == Profile::Bounded12High ? bounded_hi
+                                       : video;
+}
+constexpr bool valid_profile(Profile p) {
+  return p == Profile::Still14 || p == Profile::Video12 || p == Profile::Bounded12 || p == Profile::Bounded12High;
 }
 constexpr bool valid_table(const Table& t, unsigned last, unsigned limit) {
   for (unsigned i = 0; i <= last; ++i) {
@@ -90,13 +117,21 @@ constexpr bool valid_table(const Table& t, unsigned last, unsigned limit) {
 static_assert(valid_table(still, 14, 22));
 static_assert(valid_table(video, 16, 30) && valid_table(video, 12, 23));
 static_assert(valid_table(bounded, 16, 26) && valid_table(bounded, 12, 16));
+static_assert(valid_table(bounded_hi, 16, 26) && valid_table(bounded_hi, 12, 16));
+
+struct DecodeDiag {
+  unsigned x = 0;
+  unsigned y = 0;
+  int value = 0;
+  uint64_t bit_pos = 0;
+};
 
 // Bit-serial reference for decode(): reads a prefix one bit at a time and
 // searches the table after each bit. Tests compare the two.
 inline Status decode_reference(std::span<const uint8_t> bytes, uint64_t bits, Profile profile,
                                std::span<uint16_t> dst, unsigned stride, unsigned w, unsigned h,
-                               int predictor_clip = -1) {
-  if ((profile != Profile::Still14 && profile != Profile::Video12 && profile != Profile::Bounded12) ||
+                               int predictor_clip = -1, DecodeDiag* diag = nullptr) {
+  if (!valid_profile(profile) ||
       w < 2 || h < 2 || w > 8192 || h > 16384 || ((w | h) & 1) || stride < w ||
       uint64_t(h - 1) * stride + w > dst.size() || bits > uint64_t(bytes.size()) * 8)
     return err("Invalid RCM stripe dimensions or bit count");
@@ -144,7 +179,10 @@ inline Status decode_reference(std::span<const uint8_t> bytes, uint64_t bits, Pr
         if (value < 0) return err("Incomplete RCM difference");
         if (cat && value < (1 << (cat - 1))) value -= (1 << cat) - 1;
         value += predictor;
-        if (value < 0 || value >= limit) return err("RCM predictor overflow");
+        if (value < 0 || value >= limit) {
+          if (diag) *diag = {x, y + dy, value, uint64_t(next) * 8U - left};
+          return err("RCM predictor overflow");
+        }
         dst[p] = uint16_t(value);
       }
     }
@@ -218,6 +256,10 @@ inline const Lut& get_lut(Profile profile, bool clipped) {
       static const Lut lut = make_lut(bounded, 12U, 13U);  // 32 KiB: cat 0..6 single lookup
       return lut;
     }
+    if (profile == Profile::Bounded12High) {
+      static const Lut lut = make_lut(bounded_hi, 12U, 13U);  // 32 KiB: cat 0..8 single lookup
+      return lut;
+    }
     if (profile == Profile::Still14) {
       static const Lut lut = make_lut(still, 14U, 12U);
       return lut;
@@ -227,6 +269,10 @@ inline const Lut& get_lut(Profile profile, bool clipped) {
   }
   if (profile == Profile::Bounded12) {
     static const Lut lut = make_lut(bounded, 16U, 12U);
+    return lut;
+  }
+  if (profile == Profile::Bounded12High) {
+    static const Lut lut = make_lut(bounded_hi, 16U, 12U);
     return lut;
   }
   if (profile == Profile::Still14) {
@@ -312,8 +358,9 @@ inline bool take_sym_exact(const Lut& lut, const Table& codes, unsigned max_cat,
 }  // namespace detail
 
 inline Status decode(std::span<const uint8_t> bytes, uint64_t bits, Profile profile, std::span<uint16_t> dst,
-                     unsigned stride, unsigned w, unsigned h, int predictor_clip = -1, unsigned out_shift = 0) {
-  if ((profile != Profile::Still14 && profile != Profile::Video12 && profile != Profile::Bounded12) ||
+                     unsigned stride, unsigned w, unsigned h, int predictor_clip = -1, unsigned out_shift = 0,
+                     DecodeDiag* diag = nullptr) {
+  if (!valid_profile(profile) ||
       w < 2 || h < 2 || w > 8192 || h > 16384 || ((w | h) & 1) || stride < w ||
       uint64_t(h - 1) * stride + w > dst.size() || bits > uint64_t(bytes.size()) * 8 ||
       out_shift > 8)
@@ -335,6 +382,11 @@ inline Status decode(std::span<const uint8_t> bytes, uint64_t bits, Profile prof
   int seed00 = 0, seed01 = 0, seed10 = 0, seed11 = 0;
   const char* err_msg = nullptr;
 
+  auto fail_ovf = [&](unsigned fx, unsigned fy, int fval) -> Status {
+    if (diag) *diag = {fx, fy, fval, uint64_t(next) * 8U - left};
+    return err("RCM predictor overflow");
+  };
+
   if (!clipped) {
     // Fast unclipped path: predictors stay in registers, direct shifted stores,
     // zero reads from dst. When next + 16 <= size and left >= 32, each pixel is
@@ -345,22 +397,22 @@ inline Status decode(std::span<const uint8_t> bytes, uint64_t bits, Profile prof
       int d;
       if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
       int p00 = seed00 + d;
-      if (unsigned(p00) >= unsigned(limit)) return err("RCM predictor overflow");
+      if (unsigned(p00) >= unsigned(limit)) return fail_ovf(0, y, p00);
       row0[0] = uint16_t(p00 << out_shift);
 
       if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
       int p01 = seed01 + d;
-      if (unsigned(p01) >= unsigned(limit)) return err("RCM predictor overflow");
+      if (unsigned(p01) >= unsigned(limit)) return fail_ovf(0, y + 1, p01);
       row1[0] = uint16_t(p01 << out_shift);
 
       if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
       int p10 = seed10 + d;
-      if (unsigned(p10) >= unsigned(limit)) return err("RCM predictor overflow");
+      if (unsigned(p10) >= unsigned(limit)) return fail_ovf(1, y, p10);
       row0[1] = uint16_t(p10 << out_shift);
 
       if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
       int p11 = seed11 + d;
-      if (unsigned(p11) >= unsigned(limit)) return err("RCM predictor overflow");
+      if (unsigned(p11) >= unsigned(limit)) return fail_ovf(1, y + 1, p11);
       row1[1] = uint16_t(p11 << out_shift);
 
       seed00 = p00;
@@ -428,8 +480,12 @@ inline Status decode(std::span<const uint8_t> bytes, uint64_t bits, Profile prof
           if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
           p11 += d;
         }
-        if ((unsigned(p00) | unsigned(p01) | unsigned(p10) | unsigned(p11)) >= unsigned(limit))
-          return err("RCM predictor overflow");
+        if ((unsigned(p00) | unsigned(p01) | unsigned(p10) | unsigned(p11)) >= unsigned(limit)) {
+          if (unsigned(p00) >= unsigned(limit)) return fail_ovf(x, y, p00);
+          if (unsigned(p01) >= unsigned(limit)) return fail_ovf(x, y + 1, p01);
+          if (unsigned(p10) >= unsigned(limit)) return fail_ovf(x + 1, y, p10);
+          return fail_ovf(x + 1, y + 1, p11);
+        }
         row0[x]     = uint16_t(p00 << out_shift);
         row1[x]     = uint16_t(p01 << out_shift);
         row0[x + 1] = uint16_t(p10 << out_shift);
@@ -438,22 +494,22 @@ inline Status decode(std::span<const uint8_t> bytes, uint64_t bits, Profile prof
       for (; x < w; x += 2) {
         if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
         p00 += d;
-        if (unsigned(p00) >= unsigned(limit)) return err("RCM predictor overflow");
+        if (unsigned(p00) >= unsigned(limit)) return fail_ovf(x, y, p00);
         row0[x] = uint16_t(p00 << out_shift);
 
         if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
         p01 += d;
-        if (unsigned(p01) >= unsigned(limit)) return err("RCM predictor overflow");
+        if (unsigned(p01) >= unsigned(limit)) return fail_ovf(x, y + 1, p01);
         row1[x] = uint16_t(p01 << out_shift);
 
         if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
         p10 += d;
-        if (unsigned(p10) >= unsigned(limit)) return err("RCM predictor overflow");
+        if (unsigned(p10) >= unsigned(limit)) return fail_ovf(x + 1, y, p10);
         row0[x + 1] = uint16_t(p10 << out_shift);
 
         if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
         p11 += d;
-        if (unsigned(p11) >= unsigned(limit)) return err("RCM predictor overflow");
+        if (unsigned(p11) >= unsigned(limit)) return fail_ovf(x + 1, y + 1, p11);
         row1[x + 1] = uint16_t(p11 << out_shift);
       }
     }
@@ -475,27 +531,27 @@ inline Status decode(std::span<const uint8_t> bytes, uint64_t bits, Profile prof
       int p11 = seed11 > predictor_clip ? predictor_clip : seed11;
       int d;
       if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
-      p00 += d; if (unsigned(p00) >= unsigned(limit)) return err("RCM predictor overflow"); store(&row0[0], p00);
+      p00 += d; if (unsigned(p00) >= unsigned(limit)) return fail_ovf(0, y, p00); store(&row0[0], p00);
       if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
-      p01 += d; if (unsigned(p01) >= unsigned(limit)) return err("RCM predictor overflow"); store(&row1[0], p01);
+      p01 += d; if (unsigned(p01) >= unsigned(limit)) return fail_ovf(0, y + 1, p01); store(&row1[0], p01);
       if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
-      p10 += d; if (unsigned(p10) >= unsigned(limit)) return err("RCM predictor overflow"); store(&row0[1], p10);
+      p10 += d; if (unsigned(p10) >= unsigned(limit)) return fail_ovf(1, y, p10); store(&row0[1], p10);
       if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
-      p11 += d; if (unsigned(p11) >= unsigned(limit)) return err("RCM predictor overflow"); store(&row1[1], p11);
+      p11 += d; if (unsigned(p11) >= unsigned(limit)) return fail_ovf(1, y + 1, p11); store(&row1[1], p11);
       seed00 = p00; seed01 = p01; seed10 = p10; seed11 = p11;
       for (unsigned x = 2; x < w; x += 2) {
         if (p00 > predictor_clip) p00 = predictor_clip;
         if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
-        p00 += d; if (unsigned(p00) >= unsigned(limit)) return err("RCM predictor overflow"); store(&row0[x], p00);
+        p00 += d; if (unsigned(p00) >= unsigned(limit)) return fail_ovf(x, y, p00); store(&row0[x], p00);
         if (p01 > predictor_clip) p01 = predictor_clip;
         if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
-        p01 += d; if (unsigned(p01) >= unsigned(limit)) return err("RCM predictor overflow"); store(&row1[x], p01);
+        p01 += d; if (unsigned(p01) >= unsigned(limit)) return fail_ovf(x, y + 1, p01); store(&row1[x], p01);
         if (p10 > predictor_clip) p10 = predictor_clip;
         if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
-        p10 += d; if (unsigned(p10) >= unsigned(limit)) return err("RCM predictor overflow"); store(&row0[x + 1], p10);
+        p10 += d; if (unsigned(p10) >= unsigned(limit)) return fail_ovf(x + 1, y, p10); store(&row0[x + 1], p10);
         if (p11 > predictor_clip) p11 = predictor_clip;
         if (!detail::take_sym_exact(lut, codes, max_cat, acc, left, in, size, next, d, err_msg)) return err(err_msg);
-        p11 += d; if (unsigned(p11) >= unsigned(limit)) return err("RCM predictor overflow"); store(&row1[x + 1], p11);
+        p11 += d; if (unsigned(p11) >= unsigned(limit)) return fail_ovf(x + 1, y + 1, p11); store(&row1[x + 1], p11);
       }
     }
   }

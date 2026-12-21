@@ -681,9 +681,12 @@ FHD_HFR_RC_TABLES = (
 def _fhd_hfr_rc_ops(w: int, h: int, pipes: int = 2, relax_rc: bool = False) -> List[Dict[str, Any]]:
     """Sync the 4 FHD HFR Gaia HEVC rate-control tables (+0x728 pipe count, +0x72C..+0x740 pipe dims).
 
-    When relax_rc=True (3-pipe 3K 100/120p), also relax the 119.88/120p VBV/bit ceilings (+0x4CC/+0x4D0
-    from 5M/12M to stock FHD 100p's 50M/70M), disable the HFR scene-clamp block (+0x378..+0x39C), and
-    match stock 4K 60p 3-pipe QP recovery steps (+0x574..+0x590, +0x5C4..+0x5D0) to prevent whip-pan smearing.
+    When relax_rc=True (3-pipe 3K 100/120p), also apply the full stock 3-pipe GOP-48 Gaia RC profile
+    (0x11DCE59D4): motion search range (+0x028..+0x034), bit-allocation weights (+0x084/+0x08C,
+    +0x0F4..+0x110, +0x5B4..+0x5C0), 1-ref structure (+0x208, +0x27C), per-slice complexity floor/cap
+    (+0x660: 0x00990067 -> 0x00670000), +0x708 (0x00050000 -> 0x00050001), relax the 119.88/120p
+    VBV/bit ceilings (+0x4CC/+0x4D0 from 5M/12M to stock FHD 100p's 50M/70M), disable the HFR
+    scene-clamp block (+0x378..+0x39C), and match QP recovery steps (+0x574..+0x590, +0x5C4..+0x5D0).
     """
     ops: List[Dict[str, Any]] = []
     if pipes == 3:
@@ -710,8 +713,14 @@ def _fhd_hfr_rc_ops(w: int, h: int, pipes: int = 2, relax_rc: bool = False) -> L
             if val != stock:
                 ops.append({"kind": "dram32", "addr": rc + off, "stock": stock, "val": val})
         if relax_rc:
-            # Match stock 4K 59.94p 3-pipe (0x11DCD3D40) scene-clamp & QP step recovery fields
+            # Match stock 3-pipe GOP-48 Gaia RC table (0x11DCE59D4) search, ref, weight,
+            # complexity-floor (+0x660), +0x708, scene-clamp & QP step recovery fields.
             for off, stock, val in (
+                (0x028, 20, 40), (0x02C, 20, 40), (0x030, 30, 60), (0x034, 30, 60),
+                (0x084, 0xFFFFFFFA, 0xFFFFFFF1), (0x08C, 16, 20),
+                (0x0F4, 105, 121), (0x0F8, 81, 73), (0x100, 144, 80),
+                (0x104, 73, 89), (0x108, 53, 45), (0x110, 80, 48),
+                (0x208, 14, 6), (0x27C, 0x00020004, 0x00010004),
                 (0x378, 1, 0),
                 (0x37C, 15, 0),
                 (0x380, 75, 100),
@@ -725,7 +734,11 @@ def _fhd_hfr_rc_ops(w: int, h: int, pipes: int = 2, relax_rc: bool = False) -> L
                 (0x574, 2, 6), (0x578, 2, 6), (0x57C, 2, 6), (0x580, 2, 6),
                 (0x584, 0xFFFFFFFF, 0xFFFFFFFD), (0x588, 0xFFFFFFFF, 0xFFFFFFFD),
                 (0x58C, 0xFFFFFFFF, 0xFFFFFFFD), (0x590, 0xFFFFFFFF, 0xFFFFFFFD),
+                (0x5B4, 0xFFFFFFF8, 0xFFFFFFF7), (0x5B8, 0xFFFFFFF4, 0xFFFFFFF7),
+                (0x5BC, 0xFFFFFFFC, 0xFFFFFFF7), (0x5C0, 0xFFFFFFFC, 0xFFFFFFF7),
                 (0x5C4, 14, 23), (0x5C8, 14, 23), (0x5CC, 14, 23), (0x5D0, 14, 23),
+                (0x660, 0x00990067, 0x00670000),
+                (0x708, 0x00050000, 0x00050001),
             ):
                 ops.append({"kind": "dram32", "addr": rc + off, "stock": stock, "val": val})
             # 119.88p (0x11DCA6ADC) & 120.00p (0x11DCA8F58) ship with 5M/12M & 5M/10M ceilings;

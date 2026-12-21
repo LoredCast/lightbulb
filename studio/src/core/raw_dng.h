@@ -346,6 +346,15 @@ void s5rv_deband(uint16_t* pixels, uint32_t curve, uint32_t width, uint32_t heig
 int s5rv_correct_pdaf_rows(uint16_t* pixels, uint32_t width, uint32_t height,
                            uint16_t black_level, uint8_t cfa_phase, uint32_t file_flags = 0);
 
+// Defect Pixel Correction (DPC) for unbinned 1x1 SEN / 6K->3K taps that bypass the camera's
+// hardware SRO DPC block. Detects isolated hot/stuck and dead photodiodes using same-color
+// gradient-adaptive thresholding plus a cross-channel optical-PSF guard (preserving real
+// pinpoint highlights and sharp edges), and replaces them via edge-directed same-color
+// interpolation. Skips hardware-corrected 2x2 binned SRO0 taps (tap == 1).
+// Returns the number of corrected pixels.
+size_t s5rv_correct_hot_pixels(uint16_t* pixels, uint32_t width, uint32_t height,
+                               uint16_t black_level, uint32_t file_flags = 0, int threads = 1);
+
 // Anti-alias (an export option). The S5 II has no optical low-pass filter and its 2x2 binned
 // readout keeps detail up to the Bayer limit: finer detail folds back as stair-stepped
 // diagonals, false lines and false colour that crawl when anything moves (RAW100's crane).

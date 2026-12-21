@@ -35,6 +35,7 @@ uint32_t kern_input_exposure_b0_seen(void);
 void kern_input_iso_hint_touch(void);
 void kern_input_exposure_counts(uint32_t out[LB_EXPO_COUNTS], uint32_t *b1_seen);
 uint32_t kern_input_iso_confirm_ms(void);
+uint32_t kern_input_expo_busy_ms(void);
 #ifdef LANTERN_HOST_TEST
 uint8_t kern_raw_host_scope_code(unsigned v, unsigned black);
 void kern_input_host_exposure_mask(uint32_t now, uint32_t b0, uint32_t *keep0, uint32_t *keep1);

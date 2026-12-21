@@ -46,6 +46,8 @@ int kern_rcm_live_test(char *detail, size_t cap);
 #define RCM_SLOT_FOR(h) (RCM_STRIDE * RCM_ROWS_FOR(h) * 2U + 4096U)
 /* height: active rows to encode, RCM_HEIGHT or RCM_OG_HEIGHT. */
 int kern_rcm_scope_open(unsigned height);
+/* profile: 2 = Bounded12 (low/mid ISO), 3 = Bounded12High (high ISO / textured). */
+void kern_rcm_scope_set_profile(uint8_t profile);
 int kern_rcm_scope_close(void);
 /* Run fn(ctx) once, during the next scope stripe's hardware encode. NULL cancels. */
 void kern_rcm_scope_idle(void (*fn)(void *), void *ctx);

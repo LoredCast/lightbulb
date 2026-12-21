@@ -4,9 +4,10 @@
 #include <stddef.h>
 #include <string.h>
 
-/* HW_RCM12 profile 2. Two independently predicted stripes, in order.
- * skip is relative to the payload start. Each stream occupies whole
- * 4 KiB blocks so the SSD can consume the encoder DMA buffers directly. */
+/* HW_RCM12 profile 2 (Bounded12) / profile 3 (Bounded12High). Two
+ * independently predicted stripes, in order. skip is relative to the payload
+ * start. Each stream occupies whole 4 KiB blocks so the SSD can consume the
+ * encoder DMA buffers directly. */
 #define S5RV_RCM_PAIR_MAGIC 0x32504352U /* RCP2 */
 typedef struct {
     uint32_t left_bits;

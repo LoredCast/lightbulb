@@ -282,6 +282,7 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
     uint64_t addr;
     std::optional<uint32_t> known_stock;
     std::set<uint32_t> known_patched;
+    uint32_t force_orig_bits = 0;
   };
   size_t total_cells = 0;
   std::vector<BackupCandidate> to_backup;
@@ -308,6 +309,8 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
             if (inserted) to_backup.push_back({op.kind, addr, op.stock, {}});
             auto& cand = to_backup[it->second];
             if (!cand.known_stock && op.stock) cand.known_stock = op.stock;
+            if (pid == "r2y_edge" && op.kind == OpKind::Dram32Rmw && op.clear_mask == 1 && op.val == 0)
+              cand.force_orig_bits |= 1u;
             // Collect every known non-stock value across all patches and modes so an already-patched
             // cell (from a prior session or a stacked mode) is never mistaken for "stock".
             for (auto& ap : cat_.patches)
@@ -363,6 +366,7 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
         // Stock, or a known patched/mode value: either way save the true FW 3.7 stock value.
         stock_val = *cand.known_stock;
       }
+      stock_val |= cand.force_orig_bits;
       just_read[BackupStore::key(cand.kind, cand.addr)] = got;
       backup_.put(BackupStore::key(cand.kind, cand.addr), stock_val);
     }

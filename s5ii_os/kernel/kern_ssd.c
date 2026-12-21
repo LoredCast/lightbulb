@@ -631,9 +631,10 @@ static int ssd_submit_buffer(const void *src, size_t bytes, size_t prefix, bool 
         }
 #else
         if (prefix) {
-            /* SEN or RCM owns the rest of the cache-clean bank. Its completed DMA
-             * bytes can feed xHCI directly without a 23 MB cache walk. */
-            lantern_dc_cvac_range((uintptr_t)src, prefix);
+            /* SEN or RCM owns the rest of the cache-clean bank. Clean AND invalidate
+             * the CPU-written prefix so no cached lines linger across arena wraps, then
+             * hand the uncached alias directly to xHCI without a 23 MB cache walk. */
+            lantern_dc_civac_range((uintptr_t)src, prefix);
             __asm__ volatile("dsb sy" ::: "memory");
             src = (const void *)((uintptr_t)src + LANTERN_UNCACHED_DELTA);
         }

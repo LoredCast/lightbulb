@@ -2067,6 +2067,24 @@ static inline void sro_stop_pair(void)
     lantern_mmio_write32(pwch0 + 0x100UL, 2U);
 }
 
+static void sro_stop_pair_wait(void)
+{
+    uintptr_t p2m0  = g_tap_p2m0;
+    uintptr_t pwch0 = g_tap_pwch0;
+    sro_stop_pair();
+#ifndef LANTERN_HOST_TEST
+    __asm__ volatile("dsb sy" ::: "memory");
+    uint64_t deadline = lantern_cntvct() + 5ULL * S5II_TICKS_PER_MS;
+    while (lantern_cntvct() < deadline) {
+        if ((lantern_mmio_read32(p2m0) & 3U) == 2U &&
+            (lantern_mmio_read32(p2m0 + 0x100UL) & 3U) == 2U &&
+            (lantern_mmio_read32(pwch0) & 3U) == 2U &&
+            (lantern_mmio_read32(pwch0 + 0x100UL) & 3U) == 2U)
+            break;
+    }
+#endif
+}
+
 /* Round for the one-decimal HUD and sidecar, leaving native timestamps
  * and the nominal rational rate in the file untouched. */
 static uint32_t measured_fps10(uint32_t intervals, uint64_t ticks)
@@ -4288,17 +4306,97 @@ static void monitor_sample(const uint8_t *base, const enc_sen_src_t *sen,
     g_scope.fresh = true;
 }
 
+static uint32_t g_preview_last_iso;
+static uint32_t g_preview_settle_until;
+
+static bool sro_wait_pwf_preview(uint32_t timeout_ms, uint32_t expected_iso,
+                                 uint32_t *bresp_out, bool *aborted_out)
+{
+    uintptr_t pwch0 = g_tap_pwch0;
+    uintptr_t pwch1 = pwch0 + 0x100UL;
+    uint32_t f0 = 0U, f1 = 0U;
+    bool aborted = false;
+
+#ifndef LANTERN_HOST_TEST
+    uint64_t deadline = lantern_cntvct() + (uint64_t)timeout_ms * S5II_TICKS_PER_MS;
+    while (lantern_cntvct() < deadline) {
+        f0 = lantern_mmio_read32(pwch0 + 0x20UL);
+        f1 = lantern_mmio_read32(pwch1 + 0x20UL);
+        if (((f0 & 1U) != 0U && (f1 & 1U) != 0U) || (((f0 | f1) & 0x110U) != 0U))
+            break;
+        /* Abort immediately if an exposure dial/key arrives, ISO shifts/transitions,
+         * or the live B2B0 pipeline stops for a sensor/gain reconfiguration. */
+        if (kern_input_iso_confirm_ms() != 0U || kern_input_expo_busy_ms() != 0U ||
+            (lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE) & 3U) != 3U ||
+            (lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x100UL) & 3U) != 3U) {
+            aborted = true;
+            break;
+        }
+        uint32_t cur_iso = kern_inst_camera_iso();
+        if (cur_iso == 0U || (expected_iso != 0U && cur_iso != expected_iso)) {
+            aborted = true;
+            break;
+        }
+        kern_raw_idle_keepalive_tick();
+        kern_sleep_ms(1);
+    }
+#else
+    (void)timeout_ms;
+    (void)expected_iso;
+    f0 = lantern_mmio_read32(pwch0 + 0x20UL) & 1U;
+    f1 = lantern_mmio_read32(pwch1 + 0x20UL) & 1U;
+    host_hal_advance_ms(41U);
+#endif
+    uint32_t br = lantern_mmio_read32(pwch0 + 0x24UL) | lantern_mmio_read32(pwch1 + 0x24UL);
+    if (bresp_out) *bresp_out = br;
+    if (aborted_out) *aborted_out = aborted;
+    return !aborted && (f0 & 1U) != 0U && (f1 & 1U) != 0U && ((f0 | f1) & 0x110U) == 0U;
+}
+
 /* Standby only: borrow the idle 16-bit binned pair for one bounded
  * frame. Never reconfigure the camera's active path or touch the disk.
  * During a take the recorder samples its own completed bank instead. */
 void kern_raw_monitor_preview(uint8_t tap, uint8_t crop)
 {
-    g_scope.valid = false;
     if (!g_monitor || g_preview_failed || !g_raw_pool || stream_writer ||
         g_enc_job.stage_base || kern_movie_active() || kern_ssd_busy() ||
-        kern_capture_trace_active() || crop >= S5RV_CROP_COUNT) return;
+        kern_capture_trace_active() || crop >= S5RV_CROP_COUNT) {
+        g_scope.valid = false;
+        return;
+    }
+    uint32_t now = kern_time_ms();
+    if (kern_input_iso_confirm_ms() != 0U || kern_input_expo_busy_ms() != 0U) {
+        g_preview_settle_until = now + 2500U;
+        g_scope.valid = false;
+        return;
+    }
+#ifndef LANTERN_HOST_TEST
+    /* Unthrottled ISO transition guard: never touch live SRO0 while camera ISO is 0
+     * (in transition) or within 2.5 s of an ISO/dual-native gain change. */
+    uint32_t cur_iso = kern_inst_camera_iso();
+    if (cur_iso == 0U || (g_preview_last_iso != 0U && cur_iso != g_preview_last_iso)) {
+        g_preview_last_iso = cur_iso;
+        g_preview_settle_until = now + 2500U;
+        g_scope.valid = false;
+        return;
+    }
+    g_preview_last_iso = cur_iso;
+    if (g_preview_settle_until && (uint32_t)(g_preview_settle_until - now) <= 2500U) {
+        g_scope.valid = false;
+        return;
+    }
+#else
+    uint32_t cur_iso = 0U;
+#endif
+    g_scope.valid = false;
     sro_geom_t g;
     if (!read_live_b2b0_geom(&g, false)) return;
+#ifndef LANTERN_HOST_TEST
+    /* Only borrow idle SRO0 P2M0/1 when the live B2B0 pipeline is actively running
+     * (not mid-reconfig during a dual-native ISO switch or sensor mode change). */
+    if ((lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE) & 3U) != 3U ||
+        (lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x100UL) & 3U) != 3U) return;
+#endif
     const uintptr_t p = S5II_IMPRO_SRO0_P2M0_BASE, w = S5II_IMPRO_SRO0_PWCH0_BASE;
     /* A cropped direct tap sees only the centre of the wider binned preview. */
     if (tap != S5RV_TAP_SRO0_BIN && crop >= S5RV_CROP_1080P) {
@@ -4338,12 +4436,25 @@ void kern_raw_monitor_preview(uint8_t tap, uint8_t crop)
         sro_configure_regs(&g, pa);
         sro_arm_bank(pa, g.row_stride);
         uint32_t bus = 0;
-        ok = sro_wait_pwf(120U, NULL, NULL, &bus, NULL) && !bus;
-        sro_stop_pair();
-        restore_rec_pair(p, w, ch, ch+1);
-        if (!ok) {
-            g_preview_failed = true;
-            lantern_log_printf("RAW: monitor preview paused after incomplete frame (bus=%u)\\n", bus);
+        bool aborted = false;
+        ok = sro_wait_pwf_preview(120U, cur_iso, &bus, &aborted) && !bus;
+        sro_stop_pair_wait();
+        if (aborted) {
+            /* Camera began an ISO/mode transition mid-preview: drop PAEN cleanly without
+             * overwriting any registers the stock ISP may have updated, and defer preview. */
+            lantern_mmio_write32(p + 0x04UL, 0U);
+            lantern_mmio_write32(p + 0x104UL, 0U);
+            lantern_mmio_write32(w + 0x04UL, 0U);
+            lantern_mmio_write32(w + 0x104UL, 0U);
+            lantern_mmio_write32(w + 0x20UL, 0x111U);
+            lantern_mmio_write32(w + 0x120UL, 0x111U);
+            g_preview_settle_until = kern_time_ms() + 2500U;
+        } else {
+            restore_rec_pair(p, w, ch, ch+1);
+            if (!ok) {
+                g_preview_failed = true;
+                lantern_log_printf("RAW: monitor preview paused after incomplete frame (bus=%u)\n", bus);
+            }
         }
     }
     g_tap_p2m0 = old_p;
@@ -4503,6 +4614,7 @@ typedef struct {
     uint8_t *arena;
     size_t arena_bytes, slot, wr_off;
     unsigned out_w, h, split, x[2];
+    uint8_t profile;
     unsigned retries;
     struct { size_t start, end; uint32_t seq; } inflight[8];
     unsigned in_head, in_tail;
@@ -4555,6 +4667,46 @@ static void scope_pad(uint8_t *dst, uint32_t bits)
 #endif
 }
 
+/* Choose between Bounded12 (profile 2, best for low/base ISO) and Bounded12High
+ * (profile 3, saves ~22-28% at ISO 1600+ / high detail, still <=16b worst case)
+ * by evaluating exact 2-col-left CFA residual bit totals on a sparse grid of the
+ * first live frame. Pure integer math; reads via uncached alias on camera. */
+static uint8_t scope_pick_profile(const uint16_t *src, unsigned x0, unsigned w, unsigned h)
+{
+    static const uint8_t k_tot_lo[13] = {2, 3, 4, 7, 10, 11, 12, 14, 15, 16, 16, 16, 16};
+    static const uint8_t k_tot_hi[13] = {5, 5, 6, 6,  7,  8,  9, 10, 12, 14, 16, 16, 16};
+    if (!src || w < 8U || h < 4U) return 2U;
+#ifdef LANTERN_HOST_TEST
+    const volatile uint16_t *p = (const volatile uint16_t *)src;
+#else
+    const volatile uint16_t *p = (const volatile uint16_t *)((uintptr_t)src + LANTERN_UNCACHED_DELTA);
+#endif
+    uint64_t bits_lo = 0ULL, bits_hi = 0ULL;
+    for (unsigned y = 0U; y + 1U < h; y += 32U) {
+        const volatile uint16_t *r0 = p + (size_t)y * SEN_W;
+        const volatile uint16_t *r1 = r0 + SEN_W;
+        for (unsigned x = x0; x + 3U < x0 + w; x += 32U) {
+            uint32_t a0 = (uint32_t)(r0[x]     >> 4), b0 = (uint32_t)(r0[x + 2U] >> 4);
+            uint32_t a1 = (uint32_t)(r0[x + 1U] >> 4), b1 = (uint32_t)(r0[x + 3U] >> 4);
+            uint32_t c0 = (uint32_t)(r1[x]     >> 4), d0 = (uint32_t)(r1[x + 2U] >> 4);
+            uint32_t c1 = (uint32_t)(r1[x + 1U] >> 4), d1 = (uint32_t)(r1[x + 3U] >> 4);
+            uint32_t m[4] = {
+                b0 >= a0 ? b0 - a0 : a0 - b0,
+                b1 >= a1 ? b1 - a1 : a1 - b1,
+                d0 >= c0 ? d0 - c0 : c0 - d0,
+                d1 >= c1 ? d1 - c1 : c1 - d1
+            };
+            for (unsigned i = 0U; i < 4U; ++i) {
+                unsigned cat = m[i] ? (32U - (unsigned)__builtin_clz(m[i])) : 0U;
+                if (cat > 12U) cat = 12U;
+                bits_lo += k_tot_lo[cat];
+                bits_hi += k_tot_hi[cat];
+            }
+        }
+    }
+    return (bits_lo > 0ULL && bits_hi * 100ULL < bits_lo * 98ULL) ? 3U : 2U;
+}
+
 static int scope_prepare(scope_stream_t *stream, uint8_t *arena, size_t arena_bytes,
                          unsigned out_w, unsigned h, sen_bank_t bank, unsigned seam, unsigned crop)
 {
@@ -4583,8 +4735,10 @@ static int scope_prepare(scope_stream_t *stream, uint8_t *arena, size_t arena_by
     stream->split = split;
     stream->x[0] = left_x;
     stream->x[1] = right_x;
+    stream->profile = scope_pick_profile((const uint16_t *)bank.left, left_x, split, h);
     int rc = kern_rcm_scope_open(h);
     if (rc) return rc;
+    kern_rcm_scope_set_profile(stream->profile);
     uint32_t bits[2] = {0};
     for (unsigned k = 0; k < 2; ++k) {
         const uint16_t *src = (const uint16_t *)(k ? bank.right : bank.left);
@@ -4592,8 +4746,9 @@ static int scope_prepare(scope_stream_t *stream, uint8_t *arena, size_t arena_by
                                    arena + RCM_PREFIX, arena_bytes - RCM_PREFIX, &bits[k], true);
         if (rc) return rc;
     }
-    lantern_log_printf("RCMSCOPE: preflight OK %ux%u split=%u x=%u,%u left=%u right=%u\n",
-                       out_w, h, split, left_x, right_x, bits[0], bits[1]);
+    lantern_log_printf("RCMSCOPE: preflight OK %ux%u split=%u x=%u,%u left=%u right=%u tbl=%s\n",
+                       out_w, h, split, left_x, right_x, bits[0], bits[1],
+                       stream->profile == 3U ? "BOUNDED12_HI" : "BOUNDED12");
     return 0;
 }
 
@@ -4644,8 +4799,8 @@ static size_t stream_scope(scope_stream_t *stream, async_writer_t *aw, const enc
     size_t prefix = align_up_sz(used + sizeof(s5rv_rcm_pair_t), 4096U);
     if (prefix > RCM_PREFIX || aw->queued || aw->async_inflight || aw->io_err || !sen->words) return 0;
     uint64_t t0 = lantern_cntvct();
-    s5rv_rcm_pair_t d = {0, 2, 4, 4095, 0, (uint32_t)(prefix - used), (uint16_t)stream->split,
-                         0, S5RV_RCM_PAIR_MAGIC};
+    s5rv_rcm_pair_t d = {0, stream->profile ? stream->profile : 2U, 4, 4095, 0, (uint32_t)(prefix - used),
+                         (uint16_t)stream->split, 0, S5RV_RCM_PAIR_MAGIC};
     size_t offset = stream->wr_off;
     if (scope_offset_needs_wrap(offset, stream->slot, stream->arena_bytes)) offset = 0;
     if (scope_wait_free(stream, aw, offset, offset + RCM_PREFIX + stream->slot)) return 0;
@@ -4723,6 +4878,11 @@ int kern_raw_host_scope_prepare(uint8_t *arena, size_t arena_bytes, unsigned out
         if (x1_out) *x1_out = st.x[1];
     }
     return rc;
+}
+
+uint8_t kern_raw_host_scope_pick_profile(const uint16_t *src, unsigned x0, unsigned w, unsigned h)
+{
+    return scope_pick_profile(src, x0, w, h);
 }
 
 bool kern_raw_host_scope_wrap_check(void)
@@ -5241,7 +5401,8 @@ static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_res
         if (scope) {
             used = strlen(g_txt_readout);
             snprintf(g_txt_readout+used, sizeof(g_txt_readout)-used,
-                     "RCM_PAIR=1\nRCM_SHIFT=4\nRCM_SPLIT=%u\nRCM_WINDOW_X=%u,%u\nRCM_WIDTH=%u\nRCM_HEIGHT=%u\nRCM_ARENA=TOP\n",
+                     "RCM_PAIR=1\nRCM_SHIFT=4\nRCM_PROFILE=%u\nRCM_TABLE=%s\nRCM_SPLIT=%u\nRCM_WINDOW_X=%u,%u\nRCM_WIDTH=%u\nRCM_HEIGHT=%u\nRCM_ARENA=TOP\n",
+                     (unsigned)replay.profile, replay.profile == 3U ? "BOUNDED12_HI" : "BOUNDED12",
                      replay.split, replay.x[0], replay.x[1], replay.out_w, replay.h);
         }
         if (ssd_starting) ssd_stage("SENSOR_SYNCED", 0);

@@ -2059,6 +2059,78 @@
       "claim_boundary": "IMX410 Sensor Lab [EXP] (3:1 Strip 2020x672) on tested body/FW and listed media only"
     },
     {
+      "id": "PE-PATCH-anamo_desqueeze-c1",
+      "kind": "patch_effect",
+      "title": "Anamorphic De-Squeeze: 1.6x (Native Menu)",
+      "setup_group": "sd_v30_standard",
+      "preserves_order": false,
+      "target": {
+        "type": "patch",
+        "patch_id": "anamo_desqueeze",
+        "choice": 1,
+        "choice_label": "1.6x (Native Menu)"
+      },
+      "prerequisites": [
+        "Camera running FW 3.7 with Lightbulb OS loaded",
+        "Verified stock baseline before apply"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "apply_selection",
+        "verify_active_settings",
+        "manual_checks",
+        "return_to_stock"
+      ],
+      "expected": {
+        "readback_matches": true,
+        "clip_required": false,
+        "full_decode_for_promotion": false,
+        "ffprobe": {},
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "geometry",
+        "restore_verified"
+      ],
+      "claim_boundary": "Anamorphic De-Squeeze (1.6x native menu) on tested body/FW only"
+    },
+    {
+      "id": "PE-PATCH-anamo_desqueeze-c2",
+      "kind": "patch_effect",
+      "title": "Anamorphic De-Squeeze: 1.65x + 1.25x",
+      "setup_group": "sd_v30_standard",
+      "preserves_order": false,
+      "target": {
+        "type": "patch",
+        "patch_id": "anamo_desqueeze",
+        "choice": 2,
+        "choice_label": "1.65x + 1.25x"
+      },
+      "prerequisites": [
+        "Camera running FW 3.7 with Lightbulb OS loaded",
+        "Verified stock baseline before apply"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "apply_selection",
+        "verify_active_settings",
+        "manual_checks",
+        "return_to_stock"
+      ],
+      "expected": {
+        "readback_matches": true,
+        "clip_required": false,
+        "full_decode_for_promotion": false,
+        "ffprobe": {},
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "geometry",
+        "restore_verified"
+      ],
+      "claim_boundary": "Anamorphic De-Squeeze (1.65x + 1.25x menu) on tested body/FW only"
+    },
+    {
       "id": "PE-MODE-full_height_48p",
       "kind": "patch_effect",
       "title": "Mode: Full height 4:3",

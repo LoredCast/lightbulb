@@ -1207,6 +1207,11 @@ static int submit_broker_req(broker_op_t op)
     return submit_broker_req_prog(op, NULL, NULL);
 }
 
+bool kern_broker_req_pending(void)
+{
+    return __atomic_load_n(&g_brok_req.pending, __ATOMIC_ACQUIRE) != 0U;
+}
+
 /* Runs the OSAL-side work now when no OSAL loop does it on its own (as submit_broker_req does). */
 void kern_broker_osal_kick(void)
 {
@@ -1565,6 +1570,7 @@ void kern_broker_log_votes(const char *tag) { (void)tag; }
 static bool g_host_dials_asleep;
 void kern_broker_host_dials_asleep(bool asleep) { g_host_dials_asleep = asleep; }
 bool kern_broker_lcd_dials_asleep(void) { return g_host_dials_asleep; }
+bool kern_broker_req_pending(void)      { return false; }
 uint8_t kern_broker_gr1_slot19_base(void) { return g_host_gr1_hidden ? S5II_DISP_VOTE_HIDE_GR1_GR2 : S5II_DISP_VOTE_ALLOW_ALL; }
 void kern_broker_osal_kick(void)        { kern_disp_plane_osal_service(); }
 

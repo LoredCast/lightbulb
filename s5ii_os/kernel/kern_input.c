@@ -607,7 +607,8 @@ __attribute__((unused)) static void census_note(uint32_t src, uint32_t event_id)
 #define RAW_KEY_CTRL_DIAL 0x0C000000U
 #define RAW_DIALS    0x0000000fU
 #define ISO_WINDOW_MS 5000U
-static uint32_t g_exposure_enabled, g_iso_until;
+#define EXPO_BUSY_MS  2500U
+static uint32_t g_exposure_enabled, g_iso_until, g_expo_busy_until;
 static uint32_t g_exposure_held; /* input task only, includes pending releases */
 /* Presses passed to the camera while the RAW HUD owns input:
  * ISO, half-press, front L/R, rear L/R; plus every bank 1 press bit seen. */
@@ -627,6 +628,8 @@ void kern_input_exposure_counts(uint32_t out[LB_EXPO_COUNTS], uint32_t *b1_seen)
 static void count_passed(uint32_t b0_press, uint32_t b1_press, uint32_t keep0)
 {
     if (!__atomic_load_n(&g_exposure_enabled, __ATOMIC_RELAXED)) return;
+    if ((b0_press & keep0) || b1_press)
+        __atomic_store_n(&g_expo_busy_until, kern_time_ms() + EXPO_BUSY_MS, __ATOMIC_RELEASE);
     if (b0_press) __atomic_fetch_or(&g_expo_b0_seen, b0_press, __ATOMIC_RELAXED);
     if (b0_press & keep0 & RAW_KEY_ISO)  __atomic_fetch_add(&g_expo_cnt[0], 1U, __ATOMIC_RELAXED);
     if (b0_press & keep0 & RAW_KEY_HALF) __atomic_fetch_add(&g_expo_cnt[1], 1U, __ATOMIC_RELAXED);
@@ -656,12 +659,22 @@ static uint32_t iso_time_left(uint32_t now)
 
 uint32_t kern_input_iso_confirm_ms(void) { return iso_time_left(kern_time_ms()); }
 
+uint32_t kern_input_expo_busy_ms(void)
+{
+    uint32_t end = __atomic_load_n(&g_expo_busy_until, __ATOMIC_ACQUIRE);
+    uint32_t left = end - kern_time_ms();
+    return end && left <= EXPO_BUSY_MS ? left : 0U;
+}
+
 /* The camera's ISO changed without an ISO press seen (its ISO screen is still open):
  * show the hint again until a half-press closes it. */
 void kern_input_iso_hint_touch(void)
 {
-    if (__atomic_load_n(&g_exposure_enabled, __ATOMIC_ACQUIRE) == LB_EXPO_ISO)
-        __atomic_store_n(&g_iso_until, kern_time_ms() + ISO_WINDOW_MS, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&g_exposure_enabled, __ATOMIC_ACQUIRE) == LB_EXPO_ISO) {
+        uint32_t now = kern_time_ms();
+        __atomic_store_n(&g_iso_until, now + ISO_WINDOW_MS, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_expo_busy_until, now + EXPO_BUSY_MS, __ATOMIC_RELEASE);
+    }
 }
 
 static void exposure_masks(uint32_t now, uint32_t b0, uint32_t *keep0, uint32_t *keep1)
@@ -682,6 +695,10 @@ static void exposure_masks(uint32_t now, uint32_t b0, uint32_t *keep0, uint32_t 
         __atomic_store_n(&g_iso_until, now + ISO_WINDOW_MS, __ATOMIC_RELEASE);
     if (b0 & allowed & RAW_KEY_HALF)
         __atomic_store_n(&g_iso_until, 0U, __ATOMIC_RELEASE);
+    /* Any passed exposure button or control dial immediately pauses standby SRO0 preview
+     * before orig(msg) hands the packet to the stock RTOS. */
+    if (b0 & allowed)
+        __atomic_store_n(&g_expo_busy_until, now + EXPO_BUSY_MS, __ATOMIC_RELEASE);
     (void)live;
     *keep0 = allowed | g_exposure_held;
     *keep1 = 0xffffffffU;
@@ -706,6 +723,7 @@ static void input_reset_shared(void)
 {
     for (int i = 0; i < 3; i++) { g_bank_now[i] = 0; g_prev_banks[i] = 0; g_bank_taps[i] = 0; }
     kern_input_raw_exposure(LB_EXPO_OFF);
+    __atomic_store_n(&g_expo_busy_until, 0U, __ATOMIC_RELEASE);
     g_exposure_held = 0;
     g_rec_prev = false;
     g_afon_blocked = false;
