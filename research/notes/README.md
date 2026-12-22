@@ -14,7 +14,8 @@ kept for the evidence · *superseded* = replaced by the note named · *open* = n
 | Note | What it says | Status |
 | :--- | :--- | :--- |
 | [Recording checks](recording/s5ii_recording_2026-12-12.md) | Bayer geometry of the RAW taps, clip quality, menu resources and the retired LogC3 experiment | current |
-| [3K 120p smearing](recording/s5ii_3k120_smearing.md) | Why 3K CinemaScope 100/120p smears on fast motion: rate-control table families, keyframe interval, next tests | open |
+| [3K 120p smearing](recording/s5ii_3k120_smearing.md) | Why the 3K 95.90-120p modes smeared (motion search window 32 lines too low) | fixed |
+| [Full HD 96p sensor timing](recording/s5ii_fhd_96p_sensor_timing.md) | Missing sensor records for Full HD 95.90p, new 96/100p timing, slices over 3 pipes, camera tests | open: 95.90p recordings shut the camera off |
 | [All-Intra test plan](recording/s5ii_allintra_test_plan.md) | Can the stock USB property path select S5 IIX-only modes? No: the 400 and 800 Mbps modes are refused with `0x201D` (invalid parameter), a model gate in the RTOS | done |
 
 ## Display

@@ -18,9 +18,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT.parent / "s5ii_os/tools"))
 import mode_lab as ml  # noqa: E402
 
-# Not offered: 3k_og_hfr has no sensor timing (falls back to 59.94p); 6k_xpan_48p and 6k_xpan_60p
-# are the old 12%-stretched modes replaced by 6k_xpan240_* (2.40:1) and 6k_xpan83_* (full width 8:3).
-BROKEN = ["3k_og_hfr", "6k_xpan_48p", "6k_xpan_60p"]
+# Not offered: 6k_xpan_48p and 6k_xpan_60p are the old 12%-stretched modes replaced by 6k_xpan240_* (2.40:1)
+# and 6k_xpan83_* (full width 8:3). sensor_xpan_48p only changes the sensor readout, for comparing in
+# mode_lab.py; it made room for a usable mode, because the camera's mark of active modes holds 32.
+BROKEN = ["6k_xpan_48p", "6k_xpan_60p", "sensor_xpan_48p"]
 # Listed first, in this order. Keep the order even when a mode leaves TESTED.
 FIRST = ["full_height_48p", "6k_xpan240_48p", "6k_xpan83_48p", "3k_og_60p", "3k_og_48p", "ff_12bit_48p", "2k_og_120p"]
 # Recorded cleanly on the camera.
@@ -33,7 +34,6 @@ NAMES = {
     "3k_og_48p": "3K Open Gate, 48p",
     "ff_12bit_48p": "Full-frame 4K, 48p (12-bit sensor)",
     "2k_og_120p": "2K Open Gate, 100/120p",
-    "sensor_xpan_48p": "XPan sensor baseline, 48p",
     "6k_xpan_48p": "6K XPan, 48p",
     "6k_xpan_24p": "6K XPan, 24p",
     "6k_xpan240_48p": "6K XPan 2.40:1 crop, 48p",
@@ -41,9 +41,11 @@ NAMES = {
     "6k_xpan83_48p": "6K XPan full width 8:3, 48p",
     "6k_xpan83_60p": "6K XPan full width 8:3, 50/60p",
     "3k_og_24p": "3K Open Gate, 24p",
-    "3k_scope_hfr": "3K CinemaScope, 100/120p",
-    "3k_scope_hfr_3p": "3K CinemaScope, 100/120p, 3 pipes",
-    "3k_ultra_hfr": "3K UltraScope, 100/120p",
+    "3k_scope_hfr": "3K CinemaScope, 100/120p, 2 pipes",
+    "3k_scope_hfr_3p": "3K CinemaScope, 96/100/120p",
+    "3k_xpan_hfr": "3K XPan, 96/100/120p",
+    "3k_ultra_hfr": "3K UltraScope 3:1, 96/100/120p",
+    "3k_og_96p": "3K Open Gate, 96/100p",
     "2k_og_60p": "2K Open Gate, 50/60p",
 }
 NOTES = {
@@ -53,10 +55,11 @@ NOTES = {
     "3k_og_48p": "Full-sensor 3:2 at 48p. The stock description and live view can still say APS-C. Live view can look stretched.",
     "ff_12bit_48p": "Tested at 48p (H.265 4:2:0).",
     "2k_og_120p": "Tested at 119.88p. Live view looks stretched; the recording is not. 100p now has sensor timing, not tested yet.",
-    "sensor_xpan_48p": "Only the sensor readout changes, for comparing.",
-    "3k_scope_hfr": "Tested at 119.88p: full 2880x1152 picture at about 150 Mbps, and it plays back cleanly on the camera. On a computer it needs hardware decoding: VLC without it falls behind and smears. 100p not tested yet.",
-    "3k_ultra_hfr": "Same fix as 3K CinemaScope. Not tested yet.",
-    "3k_scope_hfr_3p": "Full 2880x1152 picture at 200 Mbps over 3 encoder pipes like stock 4K 60p, with relaxed Gaia rate-control ceilings (50M/70M like stock 100p) and 4K 60p QP recovery steps to prevent whip-pan smearing. 100p not tested yet.",
+    "3k_scope_hfr": "Full 2880x1152 picture at about 150 Mbps over 2 encoder pipes. Records at 119.88p. Clips smeared because the motion search was set up for Full HD; this is fixed now, but not tested on a camera yet. 100p not tested yet.",
+    "3k_xpan_hfr": "Full sensor width at 2.73:1, the nearest size to 65:24 that three encoder pipes can share equally. Tested at 119.88p. Don't use 95.90p yet: the camera shuts off when recording starts. E-Stabilization must be off.",
+    "3k_ultra_hfr": "Full sensor width at 3:1. Records at 119.88p. Don't use 95.90p yet: the camera shuts off when recording starts. E-Stabilization must be off.",
+    "3k_og_96p": "Full sensor 3:2 with new sensor timing for 95.90p and 100p. 119.88p isn't possible: the full-height readout takes about 9.7 ms. Select 95.90p after turning the mode on. Don't use 95.90p yet: the camera shuts off when recording starts. E-Stabilization must be off. 100p not tested yet.",
+    "3k_scope_hfr_3p": "Full 2880x1152 picture at 200 Mbps over 3 encoder pipes like stock 4K 60p. Tested at 119.88p. Don't use 95.90p yet: the camera shuts off when recording starts. E-Stabilization must be off.",
     "6k_xpan_24p": "24p sensor timing was missing and is added now.",
     "6k_xpan_48p": "The picture is 12% too tall: the camera squeezes a 2.70:1 sensor area into the 2.40:1 file. The 2.40:1 crop and full width 8:3 modes fix that.",
     "6k_xpan240_48p": "Tested at 48p (3840x1600 and 4096x1728): true 2.40:1 proportions from 5536x2304 / 5456x2304 (~93% sensor width). Live view looks stretched; the recording is not.",
@@ -96,6 +99,8 @@ STOCK_IMPACT = {
     "2k_og_120p": "Shares Full HD size code: normal Full HD recordings may fail while this mode is on.",
     "3k_scope_hfr": "Shares Full HD size code: normal Full HD recordings may fail while this mode is on.",
     "3k_ultra_hfr": "Shares Full HD size code: normal Full HD recordings may fail while this mode is on.",
+    "3k_xpan_hfr": "Shares Full HD size code: normal Full HD recordings may fail while this mode is on.",
+    "3k_og_96p": "Shares Full HD size code: normal Full HD recordings may fail while this mode is on. Full HD 119.88p is replaced by 95.90p.",
     "3k_scope_hfr_3p": "Shares Full HD size code: normal Full HD recordings may fail while this mode is on.",
 }
 CODEC = {"prores_422": "ProRes 422 10-bit", "prores_422_hq": "ProRes 422 HQ 10-bit"}

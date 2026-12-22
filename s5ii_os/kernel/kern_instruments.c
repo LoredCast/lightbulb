@@ -804,6 +804,12 @@ bool kern_sensor_open_gate(lb_sensor_t s)
  * +0x59ae is the AVCHD slot even with the dial set to Creative Video. */
 static uint32_t movie_format(void) { return (lantern_mmio_read32(0x116091AD8UL) >> 16) & 255U; }
 static uint32_t movie_quality(void) { return lantern_mmio_read32(0x116092590UL) >> 16; }
+bool kern_movie_mov_quality(uint32_t *qid)
+{
+    if (movie_format() != 6U) return false;
+    *qid = movie_quality();
+    return true;
+}
 static uint32_t movie_area(void) { return (lantern_mmio_read32(0x1160924D8UL) >> 16) & 255U; }
 
 static uint32_t mmio_byte(uintptr_t a)

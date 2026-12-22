@@ -179,6 +179,15 @@ bool     kern_vote_probe_heal(void);
 uint32_t kern_textmap_set(bool on);
 bool     kern_textmap_on(void);
 void     kern_textmap_heal(void);
+/* The camera's own error reports, kept across a shutdown (kernel/kern_fwerr.c) */
+void     kern_fwerr_boot_capture(void);
+void     kern_fwerr_report(void);
+void     kern_fwerr_tick(void);
+void     kern_fwerr_shutdown(void);
+void     kern_fwerr_record(uint32_t level, uint32_t file, uint32_t line, uint32_t lr);
+#ifdef LANTERN_HOST_TEST
+void     kern_fwerr_host_file(const char *name);
+#endif
 void     kern_ringwatch_boot_capture(void);
 void     kern_ringwatch_boot(void);
 void     kern_ringwatch_arm_exit(void);

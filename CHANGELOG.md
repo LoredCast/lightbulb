@@ -4,6 +4,18 @@
 
 **Test build for the S5 II on firmware 3.7.** A camera shut down during a 3K Open Gate 50p test. Avoid 50p with the combined 50/60p patch. Use 48p for testing. Back up the card and use expendable footage.
 
+### Changes since nightly 1.9.0.29
+
+- **Known problem: 95.90p recordings shut the camera off** in every 3K mode. Use 119.88p until this is solved. 100p isn't tested yet.
+- **Fixed: smearing in the 3K 119.88p modes.** The encoder searched for motion 32 lines too low, so it couldn't even copy areas that stand still. The modes used the motion search setup of Full HD with a wider picture. They now use the one of 4K 100/120p. Confirmed on a camera.
+- **New: crash details in the log.** While a recording mode is on, Lightbulb records the camera's internal error reports. After a shutdown, the next start writes them to the session log (`FWERR`).
+- **Modes Follow Quality:** after a change to another picture size, a mode's settings now stay for 2 seconds while the camera switches over. A crash was reported when changing from a 3K mode back to 6K; whether this fixes it isn't known yet.
+- **New: 3K Open Gate 96/100p** (2880×1920, full sensor). The camera had no sensor timing for these rates. 119.88p isn't possible at full height, so the menu shows 95.90p in its place. Select it after turning the mode on. Turn E-Stabilization off.
+- **New: 3K XPan 96/100/120p** (2880×1056), and 95.90p for 3K CinemaScope (3 pipes) and 3K UltraScope. UltraScope now uses 3 encoder pipes too.
+- **6K XPan 50/60p** splits the picture between the 3 encoder pipes like stock 4K 60p. The first pipe used to get up to 12% more.
+- **Settings → Modes Follow Quality (#24, off by default).** A recording mode changes the tables of a whole picture size, so normal 4K or Full HD recordings could fail or not stop while one was on. With this setting on, a mode's settings are only in memory while one of its own qualities is selected.
+- The *XPan sensor baseline* comparison mode is gone from the list. The camera can keep track of 32 modes.
+
 ### Changes since nightly 1.9.0.27
 
 - **6K Open Gate `HW_RCM12` high-ISO & cold-start reliability (#26).** Added a high-ISO `Bounded12High` RCM profile (`profile=3`) in Lightbulb OS and Studio to prevent bitstream overflows at high ISO, hardened DMA prefix cache maintenance (`DC CIVAC`) with detailed Studio decode diagnostics, and fixed cold-start `PRCH1` preflight refusals via `TRG==2` teardown wait and full ISP replay power-cycle recovery.

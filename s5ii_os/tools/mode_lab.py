@@ -16,7 +16,7 @@ LIVE-SILICON VERIFIED BREAKTHROUGHS (v6.1 -> v7):
   - v7 SURGICAL FIXES FROM SD-CARD FRAME ANALYSIS:
       1. `full_height_48p` (2560x1920): adds the 3.3K ISP scaler (0x11D2ACA28=3328 -> 2560,
          0x11D2ACA30=2496 -> 1920) and 50.00p. Meant to remove the center seam at x=1280; it did not.
-      2. FIXES `3k_scope_hfr` & `3k_og_hfr` green-garbage / 2s watchdog by moving ALL HFR modes
+      2. FIXES `3k_scope_hfr` green-garbage / 2s watchdog by moving ALL HFR modes
          off unwired wl=NONE 4K HFR QIDs (0x008E..90, 0x00B3..B4) onto STOCK-WIRED FHD HFR QIDs
          (0x016F 119.88p & 0x00FB 100.00p, wl=P001/P002) with full FHD scaler + 2-slice TILE scaling!
       3. FIXES `6k_xpan_48p` high-res (4096x1728) & `sensor_xpan_48p` crop by patching asp=0,2,4,5
@@ -157,6 +157,10 @@ TIMING_ROW_XPAN24 = 0x11EADACB0
 TIMING_ROW_3KOG24 = 0x11EADACC0
 TIMING_100P = 0x11EAD3950
 TIMING_24P = 0x11EAD35E0
+# Timing rows and blocks of sensor mode 0x03 (4160x2190 11-bit). No recording slot uses that mode, and
+# nothing but these rows points at its blocks.
+TIMING_ROW_WIDE96, TIMING_ROW_3KOG96, TIMING_ROW_3KOG100 = 0x11EADACE0, 0x11EADACF0, 0x11EADAD00
+TIMING_WIDE_96P, TIMING_3KOG_96P, TIMING_3KOG_100P = 0x11EAD37E8, 0x11EAD37C0, 0x11EAD3770
 
 # ProRes: Rec File Format list slot 0 (MP4 Lite) becomes ProRes; size gate (raster > 4 needs USB-SSD) becomes > 8.
 PRORES_FMT_SLOT_VA = 0x10F9FEF48
@@ -286,6 +290,25 @@ LUT_SLOTS_APSC_33K = [38, 39, 40, 41, 70, 71, 72, 73]           # stock drv=0x0c
 LUT_SLOTS_FF_FHD60 = [42, 43, 44, 45]                           # stock drv=0x12 (3032x1718 12b 2x2)
 LUT_SLOTS_HFR_120 = [50, 51, 54, 55, 57, 78, 79, 80, 81]        # 96/100/120p HFR slots (stock 0x16/0x10/0x14)
 LUT_SLOTS_FHD_HFR = [50, 51, 54, 55]                            # Full HD 119.88/100p, APS-C (50/51) and full frame (54/55)
+LUT_SLOTS_FHD_96P = [52, 56]                                    # 95.90p, APS-C and full frame: blank in stock
+
+# Per-slot tables next to LUT_DRV_BASE: frame rate x100 and rounded frame rate (u16), control code (u32).
+# The timing table is searched for (sensor mode, frame rate x100), so a slot and its timing row must agree.
+SLOT_FPS100_VA = 0x11EAB8470
+SLOT_FPS_VA = 0x11EAB8550
+SLOT_CTL_VA = 0x11EAB4DB0
+SLOT_CTL_120P = 0x40000014   # stock 119.88p and 120.00p share it
+
+# 59.94 Hz mode records (0x11EAB5E90, 113 x 24 bytes: key, class, slot, frame rate, settings pointer).
+# 0x11D259A40 turns size + frame rate + image area into a key. Full HD 95.90p gives 0x00E (full frame),
+# 0x10D (APS-C) and 0x20C (pixel:pixel), and no stock table has these keys. The 1280x720 23.98p records
+# can be given to them: neither 720p 23.98p quality (0x002A, 0x0137) is in a menu.
+MODE_RECS_96P = (
+    # record, stock key, key, stock slot, slot, stock settings, settings (as Full HD 119.88p / pixel:pixel 47.95p)
+    (0x11EAB67C0, 0x07A, 0x00E, 36, 56, 0x1EAB41C8, 0x1EAB4088),
+    (0x11EAB6838, 0x146, 0x10D, 32, 52, 0x1EAB4218, 0x1EAB40D8),
+    (0x11EAB68B0, 0x249, 0x20C, 68, 52, 0x1EAB4268, 0x1EAB4128),
+)
 
 # IMX410 Movie-Proven Sensor Driver IDs (verified in 0x11EAB4C30 & 0x11EADA6B0!)
 DRV_6K_12B = 0x01        # 6064x4040 12-bit 1x1 (~28.5 ms, 35 fps max)
@@ -339,12 +362,14 @@ ANAM33K_48_50P_DESCS = [
     (0x11DC31708, 2, 0x11DD08958, 1),  # QID 0x00DB: 3.3K 48.00p 4:2:0 HEVC 2-sl
     (0x11DC319A8, 2, 0x11DD08940, 1),  # QID 0x00D9: 3.3K 50.00p 4:2:0 HEVC 2-sl
 ]
+# Rates decoded from each descriptor: +0x0C rate code (8 = 120.00, 9 = 119.88, 10 = 100, 11 = 96.00, 12 = 95.90),
+# +0x20 keyframe interval and +0x38 time base (1000 or 1001).
 FHD_HFR_WIRED_DESCS = [
-    (0x11DC2CEA8, 2, 0x11DD09528, 1),  # QID 0x016F: FHD 119.88p 4:2:0 10-bit HEVC (wl=P001!)
-    (0x11DC262A8, 2, 0x11DD09510, 1),  # FHD 120.00p 4:2:0 HEVC
-    (0x11DC260C8, 2, 0x11DD08868, 1),  # QID 0x00FB: FHD 100.00p 4:2:0 10-bit HEVC (wl=P002!)
-    (0x11DC2CD88, 2, 0x11DD09540, 1),  # FHD 100p alt 4:2:0 HEVC
-    (0x11DC25EE8, 2, 0x11DD08880, 1),  # FHD 95.90p 4:2:0 HEVC
+    (0x11DC2CEA8, 2, 0x11DD09528, 1),  # FHD 96.00p 4:2:0 HEVC (no menu entry)
+    (0x11DC262A8, 2, 0x11DD09510, 1),  # QID 0x00FA: FHD 120.00p 4:2:0 HEVC (not in any stock menu)
+    (0x11DC260C8, 2, 0x11DD08868, 1),  # QID 0x016F: FHD 119.88p 4:2:0 10-bit HEVC (wl=P001!)
+    (0x11DC2CD88, 2, 0x11DD09540, 1),  # QID 0x00FC: FHD 95.90p 4:2:0 10-bit HEVC (not in any stock menu)
+    (0x11DC25EE8, 2, 0x11DD08880, 1),  # QID 0x00FB: FHD 100.00p 4:2:0 10-bit HEVC (wl=P002!)
 ]
 FHD_50_60P_DESCS = [
     (0x11DC2C968, 1, 0x11DD09018, 1),  # QID 0x00FD: FHD 59.94p 4:2:0 10-bit HEVC (100M)
@@ -398,12 +423,12 @@ def _enc_movk64_32(rd: int, imm16: int) -> int:
     return 0xF2C00000 | ((imm16 & 0xFFFF) << 5) | (rd & 31)
 
 
-def _quality_text(va: int, stock: str, width: int, height: int) -> List[Dict[str, Any]]:
+def _quality_text(va: int, stock: str, width: int, height: int, shape: str = "") -> List[Dict[str, Any]]:
     """FW 3.7 stores these descriptions in 24 UTF-16 code units, including NUL."""
     from math import gcd
     d = gcd(width, height)
     fps = stock.split(",")[1]
-    label = f"{width}x{height}({width // d}:{height // d}),{fps}"
+    label = f"{width}x{height}({shape or f'{width // d}:{height // d}'}),{fps}"
     if len(label) >= 24 or len(stock) >= 24:
         raise ValueError(f"Recording quality text exceeds slot: {label!r}")
     return [{"kind": "dram16", "addr": va + i * 2, "stock": ord(a), "val": ord(b)}
@@ -427,6 +452,18 @@ def _balanced_ctu_rows(h: int, n_rows: int) -> List[int]:
     ctu_h = (h + 31) // 32
     q, rem = divmod(ctu_h, n_rows)
     return [n_rows] + [q + (1 if i < rem else 0) for i in range(n_rows - 1)]
+
+
+def _ctu_rows_3sl(h: int) -> List[int]:
+    """6 CTU rows in 3 slices of 2, split like stock 4K 59.94p (0x11DD13410: 11 12 | 11 12 | 11 and the rest,
+    slices of 736/736/688 lines): the slices first, then the rows inside each. _balanced_ctu_rows gives the
+    first slice up to 2 CTU rows more, so the first encoder pipe gets more work than the others."""
+    q, rem = divmod((h + 31) // 32, 3)
+    rows: List[int] = []
+    for i in range(3):
+        n = q + (1 if i < rem else 0)
+        rows += [n // 2, n - n // 2]
+    return [6] + rows[:5]
 
 
 def _tile2_ops(tile_va: int, w: int, h: int, w0: int, w1: int) -> List[Dict[str, Any]]:
@@ -510,7 +547,7 @@ def _tile1_2sl_ops(
 def _tile1_3sl_ops(
     entry_va: int, rects_va: int, wh_va: int, w: int, h: int, rom_rows6_va: int,
 ) -> List[Dict[str, Any]]:
-    rows6 = _balanced_ctu_rows(h, 6)
+    rows6 = _ctu_rows_3sl(h)
     s0_h = sum(rows6[1:3]) * 32
     s1_h = sum(rows6[3:5]) * 32
     s2_y = s0_h + s1_h
@@ -671,11 +708,42 @@ SLICES_3X2_VA = 0x11DBF6F5E
 # Gaia RC computes per-pipe bit caps and MB counts from these fields (0x11F4D8A9C, 0x11F4D974C):
 # leaving +0x728=2 starves pipe 2 to 0 bits; leaving 1920x544 under-counts MBs on wider 2-pipe HFR modes.
 FHD_HFR_RC_TABLES = (
-    0x11DCA6ADC,  # rcp 0x10ff (FHD 119.88p), 0x1100, 0x10c4
+    0x11DCA6ADC,  # rcp 0x10ff (FHD 96.00p), 0x1100 (FHD 95.90p), 0x10c4
     0x11DCA8F58,  # rcp 0x10fe (FHD 120.00p), 0x10c3
-    0x11DCA9DF0,  # rcp 0x105a (FHD 100.00p)
-    0x11DCA7974,  # rcp 0x105b (FHD 100p alt)
+    0x11DCA9DF0,  # rcp 0x105a (FHD 119.88p)
+    0x11DCA7974,  # rcp 0x105b (FHD 100.00p)
 )
+
+
+# Motion search setup per encoder profile: 0x11CB76220 picks a 252-byte block through this byte table,
+# indexed by profile - 0x1001. Case 0x23 is the block for pictures up to 2048 wide (search mode 5/6/6),
+# case 0x14 the one of 4K 100/120p (7/8/8); all 479 stock profiles follow that split. The encoder
+# driver picks the matching line offsets (125/77 or 77/45) from the real picture width instead
+# (0x11F4D71A8, 0x11F4DEE18). A wide picture on a Full HD profile mixes the two and its vertical search
+# window sits 32 lines too low: no zero motion, so moving and still areas smear until the next keyframe.
+SEARCH_SEL_VA = 0x11DB80280
+SEARCH_SEL_FHD = 0x23
+SEARCH_SEL_WIDE = 0x14
+FHD_HFR_PROFILES = (0x105A, 0x105B, 0x10C3, 0x10C4, 0x10FE, 0x10FF, 0x1100)
+# The table's stock words that hold those profiles (address, kind, value)
+SEARCH_SEL_WORDS = (
+    (0x11DB802D8, "dram32", 0x2323231E),
+    (0x11DB80342, "dram16", 0x2323),
+    (0x11DB8037C, "dram32", 0x23232323),
+)
+
+
+def _wide_search_ops() -> List[Dict[str, Any]]:
+    """Give the Full HD 95.90-120p encoder profiles the motion search block of wide pictures."""
+    ops: List[Dict[str, Any]] = []
+    for va, kind, stock in SEARCH_SEL_WORDS:
+        val = stock
+        for p in FHD_HFR_PROFILES:
+            sh = 8 * (SEARCH_SEL_VA + p - 0x1001 - va)
+            if 0 <= sh < (16 if kind == "dram16" else 32):
+                val = (val & ~(0xFF << sh)) | (SEARCH_SEL_WIDE << sh)
+        ops.append({"kind": kind, "addr": va, "stock": stock, "val": val})
+    return ops
 
 
 def _fhd_hfr_rc_ops(w: int, h: int, pipes: int = 2, relax_rc: bool = False) -> List[Dict[str, Any]]:
@@ -683,14 +751,16 @@ def _fhd_hfr_rc_ops(w: int, h: int, pipes: int = 2, relax_rc: bool = False) -> L
 
     When relax_rc=True (3-pipe 3K 100/120p), also apply the full stock 3-pipe GOP-48 Gaia RC profile
     (0x11DCE59D4): motion search range (+0x028..+0x034), bit-allocation weights (+0x084/+0x08C,
-    +0x0F4..+0x110, +0x5B4..+0x5C0), 1-ref structure (+0x208, +0x27C), per-slice complexity floor/cap
-    (+0x660: 0x00990067 -> 0x00670000), +0x708 (0x00050000 -> 0x00050001), relax the 119.88/120p
-    VBV/bit ceilings (+0x4CC/+0x4D0 from 5M/12M to stock FHD 100p's 50M/70M), disable the HFR
+    +0x5B4..+0x5C0), 1-ref structure (+0x208, +0x27C), per-slice complexity floor/cap
+    (+0x660: 0x00990067 -> 0x00670000), +0x708 (0x00050000 -> 0x00050001), relax the 95.90/120.00p
+    VBV/bit ceilings (+0x4CC/+0x4D0 from 5M/12M to stock FHD 100/119.88p's 50M/70M), disable the HFR
     scene-clamp block (+0x378..+0x39C), and match QP recovery steps (+0x574..+0x590, +0x5C4..+0x5D0).
+
+    Pictures wider than 2048 also get the motion search block and window sizes of 4K 100/120p.
     """
     ops: List[Dict[str, Any]] = []
     if pipes == 3:
-        rows6 = _balanced_ctu_rows(h, 6)
+        rows6 = _ctu_rows_3sl(h)
         s0_h = sum(rows6[1:3]) * 32
         s1_h = sum(rows6[3:5]) * 32
         s2_h = h - s0_h - s1_h
@@ -708,6 +778,11 @@ def _fhd_hfr_rc_ops(w: int, h: int, pipes: int = 2, relax_rc: bool = False) -> L
             (0x72C, 1920, w), (0x730, 544, s0_h),
             (0x734, 1920, w), (0x738, 544, s1_h),
         ]
+    if w > 2048:
+        ops += _wide_search_ops()
+        # Search window sizes: the six values the stock 4K 100/120p tables use together
+        fields += [(0x0F4, 105, 121), (0x0F8, 81, 73), (0x100, 144, 80),
+                   (0x104, 73, 89), (0x108, 53, 45), (0x110, 80, 48)]
     for rc in FHD_HFR_RC_TABLES:
         for off, stock, val in fields:
             if val != stock:
@@ -718,8 +793,6 @@ def _fhd_hfr_rc_ops(w: int, h: int, pipes: int = 2, relax_rc: bool = False) -> L
             for off, stock, val in (
                 (0x028, 20, 40), (0x02C, 20, 40), (0x030, 30, 60), (0x034, 30, 60),
                 (0x084, 0xFFFFFFFA, 0xFFFFFFF1), (0x08C, 16, 20),
-                (0x0F4, 105, 121), (0x0F8, 81, 73), (0x100, 144, 80),
-                (0x104, 73, 89), (0x108, 53, 45), (0x110, 80, 48),
                 (0x208, 14, 6), (0x27C, 0x00020004, 0x00010004),
                 (0x378, 1, 0),
                 (0x37C, 15, 0),
@@ -741,8 +814,8 @@ def _fhd_hfr_rc_ops(w: int, h: int, pipes: int = 2, relax_rc: bool = False) -> L
                 (0x708, 0x00050000, 0x00050001),
             ):
                 ops.append({"kind": "dram32", "addr": rc + off, "stock": stock, "val": val})
-            # 119.88p (0x11DCA6ADC) & 120.00p (0x11DCA8F58) ship with 5M/12M & 5M/10M ceilings;
-            # raise both to stock FHD 100.00p's verified 50M/70M ceilings.
+            # 95.90/96p (0x11DCA6ADC) & 120.00p (0x11DCA8F58) ship with 5M/12M & 5M/10M ceilings;
+            # raise both to the 50M/70M that stock FHD 100p and 119.88p already have.
             if rc == 0x11DCA6ADC:
                 ops.append({"kind": "dram32", "addr": rc + 0x4CC, "stock": 5_000_000, "val": 50_000_000})
                 ops.append({"kind": "dram32", "addr": rc + 0x4D0, "stock": 12_000_000, "val": 70_000_000})
@@ -762,7 +835,7 @@ def _fhd_hfr_3pipe_ops(w: int, h: int, relax_rc: bool = True) -> List[Dict[str, 
     mb_w, mb_h = w >> 4, (h + 15) >> 4
     s = mb_h // 3
     ops: List[Dict[str, Any]] = []
-    for d, _sl, hs, _co in FHD_HFR_WIRED_DESCS:
+    for d, _sl, _hs, _co in FHD_HFR_WIRED_DESCS:
         ops += [
             {"kind": "dram32", "addr": d + 0x00, "stock": 0x190, "val": 0x258},
             # Raise HEVC Level 5.1 (51, 160M High-Tier cap) -> Level 5.2 (52, 240M, stock 4K 60p 3-pipe)
@@ -774,9 +847,10 @@ def _fhd_hfr_3pipe_ops(w: int, h: int, relax_rc: bool = True) -> List[Dict[str, 
             {"kind": "dram32", "addr": d + 0x50, "val": mb_h - 2 * s},
             {"kind": "dram32", "addr": d + 0x54, "val": 2 * mb_w * s},
         ]
-        # Switch master-mode encoder buffer struct (+16) from 2-pipe FHD 120p (43M/1K/8M/6M)
-        # to stock 3-pipe 4K 60p 200M (0x11DC22208: 70M/64K/19M/22M) so Pipe 2 never overruns.
-        ops += _ptr64_ops(hs + 16, 0x11DC22208)
+        # The encoder buffers stay stock. An encoder setup is {buffers, header, descriptor}, so the buffer
+        # pointer is at hs - 8. This used to put the 111 MB set of 4K 60p at hs + 16, which is the next
+        # setup: 95.90p and 100p got it inside the 57 MB region of a Full HD profile (0x11CB7DA70) and the
+        # camera shut off while recording; 119.88p kept 56 MB and recorded 2880x1920 without trouble.
     for entry in (TILE_FHD_1T_4RB_ENTRY, TILE_FHD_1T_4RD_ENTRY):
         ops += _tile1_3sl_ops(entry, TILE_FHD_1T_2SL_RECTS, TILE_FHD_1T_WH, w, h, ROM_SLOT_FHD_ROWS4)
         ops += _ptr64_ops(entry + 0x28, SLICES_3X2_VA)
@@ -794,6 +868,69 @@ def _timing_row_ops(row_va: int, drv: int, fps100: int, timing_va: int) -> List[
         {"kind": "dram32", "addr": row_va + 4, "val": fps100},
         *_ptr64_ops(row_va + 8, timing_va),
     ]
+
+
+def _timing_ops(timing_va: int, stock: Tuple[int, int, int, int], new: Tuple[int, int, int, int]) -> List[Dict[str, Any]]:
+    """Rewrite a sensor timing block: (clocks per line, clocks of the last line, lines, lines before readout).
+
+    The clock is 96 MHz, so the frame rate is 96e6 / (hmax * (vmax - 1) + last). All stock blocks leave room
+    for the whole readout: vmax - start >= the sensor mode's line count (high half of its word at +0x80)."""
+    ops: List[Dict[str, Any]] = []
+    for off, st, val in zip((0x08, 0x0A, 0x0C, 0x14), stock, new):
+        if st != val:
+            ops.append({"kind": "dram16", "addr": timing_va + off, "stock": st, "val": val})
+    return ops
+
+
+def _slot_ops(slot: int, fps100: int, fps: int, stock100: int = 0xFFFF, stock_fps: int = 0xFFFF) -> List[Dict[str, Any]]:
+    return [
+        {"kind": "dram16", "addr": SLOT_FPS100_VA + slot * 2, "stock": stock100, "val": fps100},
+        {"kind": "dram16", "addr": SLOT_FPS_VA + slot * 2, "stock": stock_fps, "val": fps},
+    ]
+
+
+def _fhd_96p_ops(drv: int) -> List[Dict[str, Any]]:
+    """Give Full HD 95.90p (0x00FC) a sensor mode. The camera has its encoder settings, rate control and
+    menu text, but this model's sensor tables leave it out: no mode record and two blank slots."""
+    ops = _lut_ops(LUT_SLOTS_FHD_96P, drv)
+    for slot in LUT_SLOTS_FHD_96P:
+        ops += _slot_ops(slot, 9590, 96)
+        ops.append({"kind": "dram32", "addr": SLOT_CTL_VA + slot * 4, "stock": 0xFFFF, "val": SLOT_CTL_120P})
+    for va, key0, key, slot0, slot, set0, settings in MODE_RECS_96P:
+        ops += [
+            {"kind": "dram32", "addr": va, "stock": key0, "val": key},
+            {"kind": "dram32", "addr": va + 0x04, "stock": 0x0C, "val": 0x0D},
+            {"kind": "dram32", "addr": va + 0x08, "stock": slot0, "val": slot},
+            {"kind": "dram32", "addr": va + 0x0C, "stock": 24, "val": 96},
+            {"kind": "dram32", "addr": va + 0x10, "stock": set0, "val": settings},
+        ]
+    return ops
+
+
+def _wide_96p_ops() -> List[Dict[str, Any]]:
+    """95.90p for sensor mode 0x16: 455 x 2200 = 1,001,000 clocks, stock 119.88p with more lines."""
+    return [
+        *_fhd_96p_ops(DRV_FHD_HFR_22),
+        *_timing_row_ops(TIMING_ROW_WIDE96, DRV_FHD_HFR_22, 9590, TIMING_WIDE_96P),
+        *_timing_ops(TIMING_WIDE_96P, (455, 455, 3520, 260), (455, 455, 2200, 280)),
+    ]
+
+
+def _wide_hfr_3p_ops(w: int, h: int, crop: Tuple[int, int], asp: Tuple[int, int], lv_h: int, br: Optional[int], shape: str = "") -> List[Dict[str, Any]]:
+    """Full-width 95.90/100/119.88p from sensor mode 0x16 over 3 encoder pipes."""
+    return _dedup_ops([
+        *_lut_ops(LUT_SLOTS_FHD_HFR, DRV_FHD_HFR_22),
+        *_wide_96p_ops(),
+        *[op for va in (ISP_CROP_GRP1_VAS + ISP_CROP_FF_16_9_VAS) for op in _crop_pair(va, *crop)],
+        *_lv_aspect_ops(*asp, c4k_w=asp[0], c4k_h=asp[1], route_xpan=True),
+        *_fhd_scaler_and_tile_ops(w, h, lv_h=lv_h),
+        *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, w, h, sl, hs, co, br if br is not None else 200)],
+        *_fhd_hfr_3pipe_ops(w, h, relax_rc=True),
+        _full_badge_op(),
+        *_quality_text(0x11F200860, "1920x1080(16:9),119.88p", w, h, shape),
+        *_quality_text(0x11F2009E0, "1920x1080(16:9),100.00p", w, h, shape),
+        *_quality_text(0x11F209660, "1920x1080(16:9),95.90p", w, h, shape),
+    ])
 
 
 # id: (name, Mbps note, NTSC list, PAL list, 24 Hz list). All entries exist in stock with encoder settings.
@@ -864,6 +1001,7 @@ APPEND_ENTRIES = {
     0xCD: (0x11DC35DE8, 0x11F200830), 0xB5: (0x11DC373A8, 0x11F2004A0), 0xB6: (0x11DC368C8, 0x11F200560),
     0xDB: (0x11DC31708, 0x11F2006E0), 0xD9: (0x11DC319A8, 0x11F200920), 0x13F: (0x11DC3F208, 0x11F200A40),
     0x13B: (0x11DC3F868, 0x11F200A10), 0x16F: (0x11DC260C8, 0x11F200860), 0xFB: (0x11DC25EE8, 0x11F2009E0),
+    0xFC: (0x11DC2CD88, 0x11F209660),
     0xFD: (0x11DC2C968, 0x11F2003B0), 0xFE: (0x11DC2B3A8, 0x11F200440),
 }
 RECORDS_CSV = REPO_ROOT / "research" / "tables" / "rtdump" / "master_459.csv"
@@ -905,6 +1043,7 @@ def twin_swaps(m: Dict[str, Any], read32: Any, recs: Optional[Dict[int, Any]] = 
     adds = [q for q in m.get("append_qids", []) if resized(q)]
     if not adds:
         return []
+    instead = m.get("replace_qids", {})  # entries the mode's sensor setting can't run -> the one shown instead
     recs = recs if recs is not None else menu_records()
     rows = menu_rows(m)
     out: List[List[int]] = []
@@ -919,6 +1058,9 @@ def twin_swaps(m: Dict[str, Any], read32: Any, recs: Optional[Dict[int, Any]] = 
         for i, w in enumerate(words):
             q = w & 0x7FFF
             if q in adds or q not in recs:
+                continue
+            if q in instead:
+                out.append([t, i * 16, (w & ~0x7FFF) | instead[q]])
                 continue
             to = [a for a in adds if a in listed and a in recs and recs[a][0] == recs[q][0] and recs[a][1] != recs[q][1]]
             if to:
@@ -1289,64 +1431,71 @@ def build_modes(bitrate: str = "stock", with_422: bool = False) -> Dict[str, Dic
         # pipes like 4K 59.94p: 133 Mpx/s each, including Gaia RC table +0x728=3 and +0x72C..+0x740 dims.
         "3k_scope_hfr_3p": {
             "id": "lab_3k_scope_hfr_3p",
-            "name": "3K CinemaScope 100/120p, 3 encoder pipes (2880x1152, against smearing)",
+            "name": "3K CinemaScope 96/100/120p, 3 encoder pipes (2880x1152, against smearing)",
             "group": "REC MODES",
             "sensor": "drv=0x16 (3032x1186 11-bit 2x2, full width, the only one with 100p and 119.88p timing)",
-            "target_slot": "Appended: '2880x1152 SC120p 3P' (0x016F) & '2880x1152 SC100p 3P' (0x00FB)",
+            "target_slot": "Appended: 2880x1152 119.88p (0x016F), 100p (0x00FB) & 95.90p (0x00FC)",
             "desc": "3k_scope_hfr with 3 slices, 200M target, and relaxed Gaia RC ceilings/QP clamps against whip-pan smearing",
-            "append_qids": [0x016F, 0x00FB],
+            "append_qids": [0x016F, 0x00FB, 0x00FC],
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 54 * 4, "stock": 0x10, "val": DRV_FHD_HFR_22},
-            "ops": _dedup_ops([
-                *_lut_ops(LUT_SLOTS_FHD_HFR, DRV_FHD_HFR_22),
-                *[op for va in (ISP_CROP_GRP1_VAS + ISP_CROP_FF_16_9_VAS) for op in _crop_pair(va, 5760, 2304)],
-                *_lv_aspect_ops(5, 2, c4k_w=5, c4k_h=2, route_xpan=True),
-                *_fhd_scaler_and_tile_ops(2880, 1152, lv_h=768),
-                *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 2880, 1152, sl, hs, co, br if br is not None else 200)],
-                *_fhd_hfr_3pipe_ops(2880, 1152, relax_rc=True),
-                _full_badge_op(),
-                *_quality_text(0x11F200860, "1920x1080(16:9),119.88p", 2880, 1152),
-                *_quality_text(0x11F2009E0, "1920x1080(16:9),100.00p", 2880, 1152),
-            ]),
+            "ops": _wide_hfr_3p_ops(2880, 1152, (5760, 2304), (5, 2), 768, br),
+        },
+        # 65:24 is 2.708:1. 2880x1056 (33 CTU rows, 11 per slice) is 2.727:1, the nearest size 3 equal slices allow.
+        "3k_xpan_hfr": {
+            "id": "lab_3k_xpan_hfr",
+            "name": "3K XPan 96/100/120p, 3 encoder pipes (2880x1056, 2.73:1)",
+            "group": "REC MODES",
+            "sensor": "drv=0x16 (3032x1186 11-bit 2x2, full width, the only one with 100p and 119.88p timing)",
+            "target_slot": "Appended: 2880x1056 119.88p (0x016F), 100p (0x00FB) & 95.90p (0x00FC)",
+            "desc": "Same as 3k_scope_hfr_3p with a 5760x2112 crop",
+            "append_qids": [0x016F, 0x00FB, 0x00FC],
+            "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 54 * 4, "stock": 0x10, "val": DRV_FHD_HFR_22},
+            "ops": _wide_hfr_3p_ops(2880, 1056, (5760, 2112), (30, 11), 704, br, "XPan"),
         },
         "3k_ultra_hfr": {
             "id": "lab_3k_ultra_hfr",
-            "name": f"FIXED: 3K UltraScope 3:1 100/120p (2880x960 ZERO CROP!){br_tag}",
+            "name": "3K UltraScope 3:1 96/100/120p, 3 encoder pipes (2880x960)",
             "group": "REC MODES",
             "sensor": "drv=0x16 (3032x1186 11-bit 2x2, full width, the only one with 100p and 119.88p timing)",
-            "target_slot": "Appended: 'FF2x2 2880x960 US120p' (0x016F) & 'FF2x2 2880x960 US100p' (0x00FB)",
-            "desc": "v9 uses the stock 100/120p sensor mode 0x16 (0x13 has no 119.88p timing) and a 5760x1920 crop",
-            "append_qids": [0x016F, 0x00FB],
+            "target_slot": "Appended: 2880x960 119.88p (0x016F), 100p (0x00FB) & 95.90p (0x00FC)",
+            "desc": "Same as 3k_scope_hfr_3p with a 5760x1920 crop",
+            "append_qids": [0x016F, 0x00FB, 0x00FC],
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 54 * 4, "stock": 0x10, "val": DRV_FHD_HFR_22},
-            "ops": _dedup_ops([
-                *_lut_ops(LUT_SLOTS_FHD_HFR, DRV_FHD_HFR_22),
-                *[op for va in (ISP_CROP_GRP1_VAS + ISP_CROP_FF_16_9_VAS) for op in _crop_pair(va, 5760, 1920)],
-                *_lv_aspect_ops(3, 1, c4k_w=3, c4k_h=1, route_xpan=True),
-                *_fhd_scaler_and_tile_ops(2880, 960, lv_h=640),
-                *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 2880, 960, sl, hs, co, br)],
-                *_fhd_hfr_rc_ops(2880, 960, pipes=2),
-                _full_badge_op(),
-                *_quality_text(0x11F200860, "1920x1080(16:9),119.88p", 2880, 960),
-                *_quality_text(0x11F2009E0, "1920x1080(16:9),100.00p", 2880, 960),
-            ]),
+            "ops": _wide_hfr_3p_ops(2880, 960, (5760, 1920), (3, 1), 640, br),
         },
-        "3k_og_hfr": {
-            "id": "lab_3k_og_hfr",
-            "name": f"FIXED: 3K Open Gate 100p (2400x1600 3:2 UNSQUISHED!){br_tag}",
+        # The full-height 11-bit readout has 2068 lines of at least 448 clocks: 9.65 ms, so 95.90p and 100p fit
+        # and 119.88p doesn't. Stock has no 95.90p or 100p timing for it (without one the camera falls back to
+        # 59.94p, which is why the earlier 3k_og_hfr never worked):
+        #   95.90p: 455 x 2200 = 1,001,000 clocks, readout from line 62 like stock 119.88p of this readout
+        #   100p:   449 x 2137 + 487 = 960,000 clocks, readout from line 58 like its stock 119.90p; 12 spare lines
+        # With 119.88p still selected, the 119.88p slots run the sensor at 95.90p: a file that plays 1.25x too
+        # fast, not a readout cut off by the next frame. The menu shows 95.90p in its place.
+        "3k_og_96p": {
+            "id": "lab_3k_og_96p",
+            "name": "3K Open Gate 96/100p, 3 encoder pipes (2880x1920, full sensor 3:2)",
             "group": "REC MODES",
             "sensor": "drv=0x08 (3032x2012 11-bit 2x2, ~9.65ms = 103fps max — Full W+H!)",
-            "target_slot": "Appended: 'FF2x2 2400x1600 OG100p' (QID 0x00FB, 100.00p wired HEVC!)",
-            "desc": "v8 patches FF 16:9 crop grp=0/3/4/7 -> 5952x3968 so 2400x1600 3:2 is NO LONGER horizontally squished!",
-            "append_qids": [0x00FB],
+            "target_slot": "Appended: 2880x1920 95.90p (0x00FC) & 100p (0x00FB)",
+            "desc": "2k_og_120p with the 2x2 readout, 2880x1920 and the encoder layout of 4K 59.94p",
+            "append_qids": [0x00FC, 0x00FB],
+            "replace_qids": {0x016F: 0x00FC, 0x016E: 0x00FC},
             "probe": {"kind": "dram32", "addr": LUT_DRV_BASE + 50 * 4, "stock": 0x16, "val": DRV_3K_OG_11B},
             "ops": _dedup_ops([
-                *_lut_ops(LUT_SLOTS_HFR_120, DRV_3K_OG_11B),
+                *_lut_ops(LUT_SLOTS_FHD_HFR, DRV_3K_OG_11B),
+                *_fhd_96p_ops(DRV_3K_OG_11B),
+                *[op for slot in (50, 54) for op in _slot_ops(slot, 9590, 96, 11988, 120)],
+                *_timing_row_ops(TIMING_ROW_3KOG96, DRV_3K_OG_11B, 9590, TIMING_3KOG_96P),
+                *_timing_ops(TIMING_3KOG_96P, (480, 480, 4000, 260), (455, 455, 2200, 62)),
+                *_timing_row_ops(TIMING_ROW_3KOG100, DRV_3K_OG_11B, 10000, TIMING_3KOG_100P),
+                *_timing_ops(TIMING_3KOG_100P, (455, 455, 4400, 260), (449, 487, 2138, 58)),
                 *[op for va in (ISP_CROP_GRP1_VAS + ISP_CROP_FF_16_9_VAS) for op in _crop_pair(va, 5952, 3968)],
                 *_lv_aspect_ops(3, 2, route_3_2=True),
-                *_fhd_scaler_and_tile_ops(2400, 1600),
-                *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 2400, 1600, sl, hs, co, br)],
-                *_fhd_hfr_rc_ops(2400, 1600, pipes=2),
+                *_fhd_scaler_and_tile_ops(2880, 1920),
+                *[op for d, sl, hs, co in FHD_HFR_WIRED_DESCS for op in _desc_dim_ops(d, 2880, 1920, sl, hs, co, br if br is not None else 200)],
+                *_fhd_hfr_3pipe_ops(2880, 1920, relax_rc=True),
                 _full_badge_op(),
-                *_quality_text(0x11F2009E0, "1920x1080(16:9),100.00p", 2400, 1600),
+                *_quality_text(0x11F2009E0, "1920x1080(16:9),100.00p", 2880, 1920),
+                *_quality_text(0x11F209660, "1920x1080(16:9),95.90p", 2880, 1920),
             ]),
         },
         "2k_og_60p": {
@@ -1524,6 +1673,7 @@ def _addr_allowed(kind: str, addr: int) -> bool:
             (0x10FA4EC00, 0x10FA53600),
             (0x11CB4A9F0, 0x11CB4AA80),
             (0x11D001AE0, 0x11D001D60),
+            (0x11DB802D8, 0x11DB80380),  # motion search block per encoder profile
             (0x11DC20700, 0x11DC22600),  # encoder stream buffer sizes
             (0x11DC22600, 0x11DC40800),
             (0x11DCA6ADC, 0x11DCAA540),  # encoder rate-control tables (Full HD 100/120p)
@@ -1534,9 +1684,12 @@ def _addr_allowed(kind: str, addr: int) -> bool:
             (0x11E6C47D0, 0x11E6CE028),  # avs_mov_util.c recording bitrate table
             (0x11E757000, 0x11E757400),
             (0x11EAB4C00, 0x11EAB4F00),
+            (0x11EAB67C0, 0x11EAB68C8),  # 1280x720 23.98p mode records, given to Full HD 95.90p
+            (0x11EAB8470, 0x11EAB8600),  # frame rates per sensor slot
             (0x11EABEF00, 0x11EABF1B0),
             (0x11EAC99E0, 0x11EAC9A40),
             (0x11EADA6B0, 0x11EADA840),
+            (0x11EAD3770, 0x11EAD3810),  # sensor timing blocks of the unused sensor mode 0x03
             (0x11EADAC00, 0x11EADB0F0),
             (0x11F200000, 0x11F2C0000),
             (0x1C8C0C000, 0x1C8C0EC00),

@@ -41,6 +41,8 @@ static const menu_table_t k_tables[KMODES_TABLES] = {
 static uint32_t g_mask;
 static bool     g_foreign;        /* another tool set modes before we started */
 static uint16_t g_want[N_CELLS];  /* op index + 1 that decides each cell, 0 = stock */
+static bool     g_follow;         /* modes follow the selected recording quality */
+static uint32_t g_live;           /* modes whose settings are in memory now (all of g_mask unless g_follow) */
 
 static uint8_t lp_kind(uint8_t k)
 {
@@ -233,6 +235,8 @@ void kern_modes_init(void)
     (void)kern_badge_set(false); /* Undo a test retained across warm restart. */
     g_mask = 0U;
     memset(g_want, 0, sizeof(g_want));
+    g_follow = false;
+    g_live = 0U;
     g_foreign = rd32(k_tables[0].ptr[0]) == k_tables[0].ring;
 }
 
@@ -288,9 +292,149 @@ static uint32_t table_rows(uint32_t t, uint32_t mask, uint16_t *out, uint32_t ma
     return n;
 }
 
+/* Modes that own the quality the camera has selected. */
+static uint32_t modes_with_quality(uint32_t mask)
+{
+    uint32_t q, out = 0U;
+    if (!kern_movie_mov_quality(&q)) return 0U;
+    for (uint32_t m = 0; m < N_MODES; m++) {
+        if (!(mask & (1U << m))) continue;
+        uint32_t n = 0U;
+        for (uint32_t t = 0; t < KMODES_TABLES; t++) n += k_modes[m].rows[t];
+        for (uint32_t i = 0; i < n; i++)
+            if (k_mode_qids[k_modes[m].qid_start + i] == q) { out |= 1U << m; break; }
+    }
+    return out;
+}
+
+/* Texts and menu descriptions name the mode's entry in the camera's menu, so they stay while the
+ * mode is on. They don't touch the sensor, the image pipeline or the encoder. */
+static bool menu_cell(const kmode_cell_t *c)
+{
+    return (c->addr_lo >= 0x1F200000U && c->addr_lo < 0x1F2C0000U) ||
+           (c->addr_lo >= 0x0FA4EC00U && c->addr_lo < 0x0FA53600U);
+}
+
+/* Which op decides each cell. Modes in `mask` but not in `live` only keep their menu cells. */
+static void choose_ops(uint32_t mask, uint32_t live, uint16_t *next)
+{
+    memset(next, 0, N_CELLS * sizeof(*next));
+    for (uint32_t m = 0; m < N_MODES; m++) {
+        if (!(mask & (1U << m))) continue;
+        for (uint32_t k = 0; k < k_modes[m].op_count; k++) {
+            uint32_t op = (uint32_t)k_modes[m].op_start + k, cell = k_mode_ops[op].cell;
+            if (next[cell] == 0U && ((live & (1U << m)) || menu_cell(&k_mode_cells[cell])))
+                next[cell] = (uint16_t)(op + 1U);
+        }
+    }
+}
+
+/* Check every cell that changes hands before the first write. */
+static int check_cells(const uint16_t *next)
+{
+    for (uint32_t i = 0; i < N_CELLS; i++) {
+        if (!next[i] && !g_want[i] && !g_foreign) continue;
+        const kmode_cell_t *c = &k_mode_cells[i];
+        uint8_t kind = lp_kind(c->kind);
+        if (!kern_patches_addr_allowed(kind, HI + c->addr_lo, c->kind == 0U ? 2U : 4U)) return -5;
+        if (kind == LPATCH_OP_CODE32) {
+            uint32_t cur = kern_cell_read(kind, HI + c->addr_lo);
+            if (!code_known(i, cur)) {
+                lantern_log_printf("MODES: unexpected code at 0x1%08x (0x%08x); nothing changed\n", (unsigned)c->addr_lo, (unsigned)cur);
+                return -6;
+            }
+        }
+    }
+    return 0;
+}
+
+/* The mode's value, or give the cell back to a patch that is on, or stock. */
+static void write_cells(const uint16_t *next)
+{
+    for (uint32_t i = 0; i < N_CELLS; i++) {
+        if (!next[i] && !g_want[i] && !g_foreign) continue;
+        const kmode_cell_t *c = &k_mode_cells[i];
+        uint8_t kind = lp_kind(c->kind);
+        uint32_t v = next[i] ? k_mode_ops[next[i] - 1U].val : kern_patches_cell_value(kind, HI + c->addr_lo, c->stock);
+        if (kern_cell_read(kind, HI + c->addr_lo) != v) kern_cell_write(kind, HI + c->addr_lo, v);
+    }
+    memcpy(g_want, next, sizeof(g_want));
+}
+
+static uint16_t g_next[N_CELLS];
+
+/* The camera's quality list: 40-byte rows, number at +0, picture size class at +8 (4 = Full HD). */
+#define QLIST_LO    0x0FA4EEC0U
+#define QLIST_ROWS  447U
+#define LEAVE_MS    2000U
+
+static uint32_t size_class(uint32_t q)
+{
+    for (uint32_t i = 0; i < QLIST_ROWS; i++)
+        if (rd32(QLIST_LO + 40U * i) == q) return rd32(QLIST_LO + 40U * i + 8U);
+    return 0U;
+}
+
+static uint32_t g_leave_q, g_leave_ms;   /* quality the camera is changing to (+1), since when */
+
+/* After a change to a quality of another picture size the camera is still taking the mode's sensor and
+ * encoder setup down, so its settings stay for a moment. A quality of the same size reads the same
+ * tables when it starts and needs stock ones at once (issue 24). */
+static bool leave_later(uint32_t live)
+{
+    uint32_t q;
+    if ((live & ~g_live) != 0U || !kern_movie_mov_quality(&q)) { g_leave_q = 0U; return false; }
+    if (g_leave_q != q + 1U) {
+        uint32_t size = size_class(q);
+        if (size == 0U) return false;
+        for (uint32_t m = 0; m < N_MODES; m++) {
+            if (!((g_live & ~live) & (1U << m))) continue;
+            uint32_t n = 0U;
+            for (uint32_t t = 0; t < KMODES_TABLES; t++) n += k_modes[m].rows[t];
+            for (uint32_t i = 0; i < n; i++)
+                if (size_class(k_mode_qids[k_modes[m].qid_start + i]) == size) return false;
+        }
+        g_leave_q  = q + 1U;
+        g_leave_ms = kern_time_ms();
+        return true;
+    }
+    if (kern_time_ms() - g_leave_ms < LEAVE_MS) return true;
+    g_leave_q = 0U;
+    return false;
+}
+
+/* Called from the shell loop (every 25 ms while hidden). Issue 24: a mode changes the tables of a
+ * whole picture size, so stock recordings of that size went wrong while it was on. */
+void kern_modes_follow_tick(void)
+{
+    if (!g_follow || g_mask == 0U) return;
+    uint32_t live = modes_with_quality(g_mask);
+    if (live == g_live) { g_leave_q = 0U; return; }
+    if (leave_later(live)) return;
+    choose_ops(g_mask, live, g_next);
+    int rc = check_cells(g_next);
+    if (rc != 0) {
+        lantern_log_printf("MODES: follow quality stopped rc=%d\n", rc);
+        g_follow = false; /* would repeat every tick */
+        return;
+    }
+    write_cells(g_next);
+    lantern_log_printf("MODES: quality changed, settings of 0x%08x -> 0x%08x\n", (unsigned)g_live, (unsigned)live);
+    g_live = live;
+}
+
+int kern_modes_set_follow(bool on)
+{
+    if (on == g_follow) return 0;
+    g_follow = on;
+    return g_mask != 0U ? kern_modes_apply(g_mask) : 0;
+}
+
+uint32_t kern_modes_live(void) { return g_live; }
+
 int kern_modes_apply(uint32_t mask)
 {
-    static uint16_t next[N_CELLS];
+    uint16_t *next = g_next;
     static uint16_t rows[KMODES_TABLES][96];
     static uint32_t n_rows[KMODES_TABLES];
 
@@ -302,15 +446,8 @@ int kern_modes_apply(uint32_t mask)
             return -7;
         }
 
-    /* Which op decides each cell. */
-    memset(next, 0, sizeof(next));
-    for (uint32_t m = 0; m < N_MODES; m++) {
-        if (!(mask & (1U << m))) continue;
-        for (uint32_t k = 0; k < k_modes[m].op_count; k++) {
-            uint32_t op = (uint32_t)k_modes[m].op_start + k;
-            if (next[k_mode_ops[op].cell] == 0U) next[k_mode_ops[op].cell] = (uint16_t)(op + 1U);
-        }
-    }
+    uint32_t live = g_follow ? modes_with_quality(mask) : mask;
+    choose_ops(mask, live, next);
 
     /* Check everything before the first write. */
     for (uint32_t t = 0; t < KMODES_TABLES; t++) {
@@ -326,30 +463,12 @@ int kern_modes_apply(uint32_t mask)
             }
         }
     }
-    for (uint32_t i = 0; i < N_CELLS; i++) {
-        if (!next[i] && !g_want[i] && !g_foreign) continue;
-        const kmode_cell_t *c = &k_mode_cells[i];
-        uint8_t kind = lp_kind(c->kind);
-        if (!kern_patches_addr_allowed(kind, HI + c->addr_lo, c->kind == 0U ? 2U : 4U)) return -5;
-        if (kind == LPATCH_OP_CODE32) {
-            uint32_t cur = kern_cell_read(kind, HI + c->addr_lo);
-            if (!code_known(i, cur)) {
-                lantern_log_printf("MODES: unexpected code at 0x1%08x (0x%08x); nothing changed\n", (unsigned)c->addr_lo, (unsigned)cur);
-                return -6;
-            }
-        }
-    }
+    int rc = check_cells(next);
+    if (rc != 0) return rc;
 
     if (badge_active && !badge_mode(mask) && kern_badge_set(false)) return -5;
 
-    /* Cells: the mode's value, or give the cell back to a patch that is on, or stock. */
-    for (uint32_t i = 0; i < N_CELLS; i++) {
-        if (!next[i] && !g_want[i] && !g_foreign) continue;
-        const kmode_cell_t *c = &k_mode_cells[i];
-        uint8_t kind = lp_kind(c->kind);
-        uint32_t v = next[i] ? k_mode_ops[next[i] - 1U].val : kern_patches_cell_value(kind, HI + c->addr_lo, c->stock);
-        if (kern_cell_read(kind, HI + c->addr_lo) != v) kern_cell_write(kind, HI + c->addr_lo, v);
-    }
+    write_cells(next);
 
     /* Menu tables. The copy is complete before the pointer moves to it. */
     for (uint32_t t = 0; t < KMODES_TABLES; t++) {
@@ -387,8 +506,8 @@ int kern_modes_apply(uint32_t mask)
     wr32((uint32_t)(MARKER_VA - HI) + 8U,  ~mask);
     wr32((uint32_t)(MARKER_VA - HI) + 12U, KMODES_CATALOG_ID);
 
-    memcpy(g_want, next, sizeof(g_want));
     g_mask = mask;
+    g_live = live;
     g_foreign = false;
     lantern_log_printf("MODES: mask 0x%08x, %u list entries\n", (unsigned)mask, (unsigned)n_rows[0]);
     return 0;

@@ -188,6 +188,7 @@ typedef struct {
     uint8_t  raw_tap;                 /* s5rv_tap_t: 0=BINNED (SRO0), 1=1x1 FULL (SEN) */
     uint8_t  background_diag;         /* bit 0 skips ready dot, bit 1 defers periodic SD logging */
     uint8_t  raw_rec_frame_crop;      /* 0 = Full 3:2 screen outline, 1 = Active crop outline */
+    uint8_t  modes_follow;            /* 1 = recording modes only act while their own quality is selected */
 } lantern_settings_t;
 
 #define LBG_NO_DOT 1U

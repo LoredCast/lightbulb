@@ -1,78 +1,81 @@
-# 3K CinemaScope 100/120p: smearing on fast motion
+# 3K 100/120p smearing: the motion search window sits 32 lines too low
 
-Status 2026-12-20: `3k_scope_hfr_3p` updated to apply the full stock 3-pipe GOP-48 Gaia RC profile (`0x11DCE59D4`), including newly found `+0x660` and `+0x708`. Pending camera verification. Both the earlier `3k_scope_hfr` (2 encoder pipes) and partial `3k_scope_hfr_3p` (3 pipes, relaxed ceilings/clamps only) smeared on quick pans.
+Status 2026-12-21: fixed and confirmed on the camera. Five clips at 119.88p (PS529415, 416, 419, 420, 421: 2880x1056,
+2880x1920 and 2880x1152) search -25.8 to 24.8 lines around zero, and the checked frames have no ghosts.
 
-## What the smear looks like
+## What the clips show
 
-Frames extracted from smeared takes show:
+Moving and still areas leave ghosts that stay until the next keyframe (up to 0.5 s). It happens in every wide
+95.90-120p mode, on 2 or 3 encoder pipes, in every part of the picture.
 
-- a dark ghost of a moving object left at its old position on a flat wall;
-- flat areas made of blocks copied from earlier frames;
-- fine detail (text on a screen) turned into coarse blocks with no residual.
+It isn't a lack of bits: the blocks use QP 13 to 20. Decoding the motion vectors shows the range the encoder may search:
 
-The picture recovers at the next keyframe. Slow scenes look clean. A player that can't decode 3K 120p in real time smears too, so check clips with hardware decoding first.
-
-This is what an HEVC encoder produces when it chooses skip or copy blocks with almost no correction for moving content. That happens when no good motion vector is found and the frame has too few bits for intra blocks. Both conditions can apply here.
-
-## Rate-control tables in FW 3.7
-
-The Gaia HEVC rate-control tables are 0xE98 bytes apart. A scan of the RAM dump for tables with a plausible pipe count at +0x728, pipe size at +0x72C/+0x730 and bit ceilings at +0x4CC/+0x4D0 finds 309 of them. They fall into two families.
-
-| Field | 1080p and HFR family (incl. FHD 100/119.88/120p) | 4K family (every 3-pipe table, e.g. 4K 59.94p at 0x11DCD3D40) | `3k_scope_hfr_3p` today |
+| Clip | Horizontal, px | Vertical, px | Result |
 |---|---|---|---|
-| +0x028, +0x02C, +0x030, +0x034 | 20, 20, 30, 30 | 40, 40, 60, 60 | 20, 20, 30, 30 |
-| +0x084, +0x08C | -6, 16 | -15, 20 | -6, 16 |
-| +0x0F4, +0x0F8, +0x100, +0x104, +0x108, +0x110 | 105, 81, 144, 73, 53, 80 | 121, 73, 80, 89, 45, 48 | 1080p values |
-| +0x208 | 14 | 6 | 14 |
-| +0x27C | 0x00020004 | 0x00010004 | 0x00020004 |
-| +0x378..+0x39C (HFR scene clamp) | on (1, 15, 75, 60, ...) | off | off |
-| +0x4CC / +0x4D0 | 5M / 12M at 119.88p | 18M–23M / 24M–50M | 50M / 70M |
-| +0x574..+0x590 | 2 ×4, -1 ×4 | 6 ×4, -3 ×4 | 4K values |
-| +0x5B4..+0x5C0 | -8, -12, -4, -4 | -9, -9, -9, -9 | 1080p values |
-| +0x5C4..+0x5D0 | 14 ×4 | 23 ×4 | 4K values |
-| +0x660 | `0x00990067` (min floor `0x67` = 40.2% per slice) | `0x00670000` (min 0%, max 40.2%) | 3-pipe GOP-48 value |
-| +0x708 | `0x00050000` | `0x00050001` | 3-pipe value |
+| Stock Full HD 119.88p | -41.8 to 41.8 | -29.8 to 28.8 | clean |
+| 2K Open Gate 1920x1280 119.88p | -41.8 to 41.8 | -29.8 to 28.8 | clean |
+| 3K modes on 2 pipes, 2400x1600 and 2880x1152 | -41.8 to 40.8 | **2.2 to 60.8** | smears |
+| 3K modes on 3 pipes (PS529399 to PS529409) | -49.8 to 49.8 | **6.25 to 56.75** | smears |
+| 2880x1152 through the unused 4K 120p quality (PS528961) | -49.8 to 48.8 | -25.8 to 24.8 | no shift |
 
-In `0x11f4dcbd8..0x11f4dcc7c`, the low `u16` of `+0x660` sets a per-slice minimum complexity floor (`(sum * floor) >> 8`). Leaving `0x67` (40.2%) across 3 slices forced a 120.6% floor instead of 0% used by stock 3-pipe GOP-48 (`0x11DCE59D4`). `3k_scope_hfr_3p` now applies the full `0x11DCE59D4` profile (`+0x028..+0x034`, `+0x084/+0x08C`, `+0x0F4..+0x110`, `+0x208`, `+0x27C`, `+0x5B4..+0x5C0`, `+0x660`, `+0x708`) in addition to the relaxed ceilings, disabled scene-clamp, and QP recovery steps.
+In the bad clips the window is the right size but 32 lines too low. A vector of zero, or any upward one, can't be used.
+The vectors pile up at the edge nearest zero, 16 to 87% of the picture is coded without motion vectors, and flat areas get
+copies from the wrong place.
 
-### +0x470 is the keyframe interval
+## Cause
 
-+0x470 holds a 16.16 fixed-point value. Every All-Intra table has 1.0. LongGOP tables have 12, 15, 24, 30, 48 or 60. A stock 6K Open Gate 23.98p clip (PS529175) has a keyframe every 12 frames, and the 6K tables hold 12.0. The 119.88p table holds 48.0 (0.4 s), and the 100p and 120.00p tables hold 60.0. A smear therefore lasts up to 0.4 s at 119.88p.
+Two parts of the encoder setup have to match, and they are chosen in different ways:
 
-## Likely causes, most likely first
+1. **By encoder profile:** `0x11CB76220` copies a 252-byte block. The byte table at `0x11DB80280` (index: profile - 0x1001)
+   picks it. The three words at +0xD0 are the search mode: 5/6/6 or 7/8/8. In all 479 stock profiles, pictures up to
+   2048 wide use 5/6/6 and wider ones 7/8/8, without exception.
+2. **By picture width:** the driver (`0x11F4D71A8`, `0x11F4DEE18`) writes line offsets 125/77 up to 2048 wide and 77/45
+   above. 77 - 45 = 32 lines.
 
-1. **Motion search range sized for 1080p.** +0x028..+0x034 are 20/20/30/30 in every 1080p table and exactly twice that in every 4K table. That pattern fits a search window. A pan that crosses the frame in one second moves 16 px per frame at 1920 wide and 120p, but 24 px per frame at 2880 wide. If the window is about ±20 px, the 1080p mode stays inside it and 3K doesn't. Then fast motion finds no vector and falls back to skip. This explains "fast motion smears, slow scenes are clean" better than the bitrate does: raising the ceilings and the bitrate didn't fix it.
-2. **Bits per frame on motion.** At about 150 Mbps the 3K mode has roughly 0.38 bits per pixel per frame. That is about the same as stock 6K 23.98p, but without a usable vector even intra blocks need more than that. The 1080p bit-allocation weights (+0x0F4..+0x110) and QP offsets (+0x5B4..+0x5C0, +0x084) still apply.
-3. **Reference structure.** +0x27C is 0x20004 in the 1080p family and 0x10004 in the 4K family. If the high half is the number of reference frames, 3K 120p searches 2 references at 80% of the 4K 59.94p pixel rate. That is about 1.6 times the reference reads of the stock 3-pipe mode, enough to run out of time per frame.
-4. **Time per frame on 2 pipes.** The original 2-pipe mode gives each pipe 199 Mpx/s, against 125 for stock FHD 120p and 166 for 4K 59.94p. The 3-pipe mode brings this down to 133 Mpx/s, but it still smears. So this alone isn't the cause.
+The 3K modes use the Full HD 95.90-120p profiles with a 2880 wide picture, so they got search mode 5/6/6 with the offsets
+of 7/8/8. The 1920 wide modes stay on one side, and the 48p/60p modes use 4K profiles, so neither smears.
 
-The meanings of +0x028, +0x0F4, +0x208 and +0x27C are inferred from how they change across tables. The code that reads them hasn't been found yet. The debug printers found so far that read +0x4CC/+0x4D0 belong to other structures (audio, image stabiliser).
+What the two register fields mean in the encoder hardware is inferred from this match, not documented.
 
-## Next tests
+The window size comes from the rate-control table: (+0x0F8 - 25) / 2 lines, which is 28 for the Full HD value (81) and 24
+for the wide one (73). That is why the 3-pipe modes had a smaller window but the same shift.
 
-Each group is an on/off patch under Experimental in Camera Patches and in Studio. They can be combined, and they work together with either 3K CinemaScope mode:
+## Fix
 
-| Patch | What it writes in the four FHD 100/120p tables |
-|---|---|
-| `rec_hfr_search`, *3K 120p Test: Search* | +0x028..+0x034 = 40/40/60/60 |
-| `rec_hfr_refs`, *3K 120p Test: Refs* | +0x208 = 6, +0x27C = 0x00010004 |
-| `rec_hfr_weights`, *3K 120p Test: Bits* | +0x084 = -15, +0x08C = 20, +0x0F4..+0x110 = 121/73/80/89/45/48, +0x5B4..+0x5C0 = -9 |
-| `rec_hfr_gop`, *3K 120p Test: GOP* | +0x470 = 0x00180000: keyframe every 24 frames (0.2 s) |
+For pictures wider than 2048, the modes now
 
-Stock Full HD 100/120p uses the same tables, so it changes too while a test is on.
+- point the seven Full HD 95.90-120p profiles (`0x105A`, `0x105B`, `0x10C3`, `0x10C4`, `0x10FE`, `0x10FF`, `0x1100`) at the
+  search block of 4K 100/120p (table value `0x23` -> `0x14`);
+- use the window sizes that go with it (+0x0F4..+0x110 = 121/73/80/89/45/48), now on 2 pipes too.
 
-Use the same scene and the same quick pan for every take, at 119.88p, and keep the files.
+Running the firmware's own lookup code on the patched tables returns the 4K block for all wide modes, and the Full HD
+block for 1920 wide modes and neighbouring profiles. `test_wide_hfr_motion_search_and_buffers` keeps it that way.
 
-1. Control: stock FHD 120p with every test off. If it smears too, the 1080p HFR profile itself is the limit.
-2. `3k_scope_hfr_3p` plus *Search*.
-3. Test 2 plus *Refs*.
-4. Test 3 plus *Bits*.
-5. Any of the above plus *GOP*. This doesn't remove the smear, but it shortens it. It costs bits.
+## Encoder buffers
 
-Switch tests from a clean start, because the encoder layout is only read when the mode is set up. For each take, record the frame sizes and types:
+An encoder setup is three pointers: {buffers, header, descriptor}. The 3-pipe modes tried to use the bigger buffers of 4K
+59.94p, but wrote the pointer to header + 16, which is the buffer pointer of the *next* setup. The buffers of 95.90p and
+100p grew to 111 MB while the memory layout of their profile (`0x11CB7DA70`) stayed at 57 MB. The modes now leave the
+buffers stock at every rate. This was a real mistake, but not the cause of the 95.90p shutoffs: they still happen
+([details](s5ii_fhd_96p_sensor_timing.md#open-the-camera-shuts-off-at-9590p)).
 
-```bash
-ffprobe -v error -select_streams v:0 -show_entries frame=key_frame,pict_type,pkt_size -of csv=p=0 TAKE.MOV > TAKE_frames.csv
-```
+## Earlier ideas that were wrong
 
-If P-frame sizes drop during the pan, the encoder is starved for bits (causes 2 and 3). If they stay normal while the picture smears, the motion search is failing (cause 1).
+- **Bit ceilings and rate control.** The low ceilings (5M/12M, 5M/10M) belong to the 95.90p and 120.00p tables, not to
+  119.88p. Raising them changed nothing about the smear.
+- **Search range fields +0x028..+0x034.** Setting them to the 4K values didn't move the window.
+- **Time per frame on 2 pipes.** The shift is the same on 3 pipes.
+
+The *3K 120p Test* patches (`rec_hfr_search`, `_refs`, `_weights`, `_gop`) come from those ideas and aren't needed any more.
+
+## Reference: rate-control tables
+
+| Table | Rate | Keyframe interval (+0x470, 16.16) |
+|---|---|---|
+| `0x11DCA6ADC` | 95.90 / 96p | 48 |
+| `0x11DCA8F58` | 120.00p | 60 |
+| `0x11DCA9DF0` | 119.88p | 60 |
+| `0x11DCA7974` | 100p | 48 |
+
+`+0x660` holds a minimum share of bits per slice in its low half (`0x11F4DCBD8`): `0x67` (40%) on the 2-pipe tables, 0 on the
+3-pipe ones. With 3 slices, 40% each would add up to 120%, so the 3-pipe modes use 0.

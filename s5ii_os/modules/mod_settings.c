@@ -26,15 +26,16 @@
 #include <stdio.h>
 #include "lantern_mod.h"
 
-#define SET_ID_COUNT     20  /* setting ids (switch cases below) */
-#define SET_ROW_COUNT    20
+#define SET_ID_COUNT     21  /* setting ids (switch cases below) */
+#define SET_ROW_COUNT    21
 #define SET_ID_REC       17
 #define SET_ID_STABLE    18
 #define SET_ID_BACKGROUND 19
+#define SET_ID_FOLLOW    20
 #define SET_VISIBLE_ROWS  6
 
 /* Display order: camera behaviour, then looks, then Doom, then system/config. */
-static const int k_order[SET_ROW_COUNT] = { 2, 7, 17, 9, 13, 3, 4, 5, 6, 8, 15, 0, 1, 10, 11, 12, 14, SET_ID_BACKGROUND, 18, 16 };
+static const int k_order[SET_ROW_COUNT] = { 2, 7, 17, 9, 13, 3, 4, 5, 6, 8, 15, 0, 1, 10, 11, 12, 14, SET_ID_FOLLOW, SET_ID_BACKGROUND, 18, 16 };
 
 static const lantern_svc_table_t *g_svc = NULL;
 static mod_status_t g_status = MOD_IDLE;
@@ -122,6 +123,9 @@ static void settings_format_val(const lantern_settings_t *s, int row, char *buf,
             snprintf(buf, cap, "%s", modes[s->background_diag & 3U]);
             break;
         }
+        case SET_ID_FOLLOW:
+            snprintf(buf, cap, "%s", s->modes_follow ? "ON (Test)" : "Off");
+            break;
         case SET_ID_STABLE: {
             lantern_disp_plane_status_t ps;
             memset(&ps, 0, sizeof(ps));
@@ -178,6 +182,7 @@ static void settings_adjust(int row, int dir)
         case SET_ID_BACKGROUND:
             s.background_diag = (uint8_t)((s.background_diag + (dir > 0 ? 1U : 3U)) & 3U);
             break;
+        case SET_ID_FOLLOW: s.modes_follow = s.modes_follow ? 0U : 1U; break;
         case SET_ID_STABLE: {
             if (!s.stable_display && g_svc->disp_plane_status && g_svc->disp_plane_set) {
                 lantern_disp_plane_status_t ps;
@@ -379,6 +384,7 @@ static void settings_render(void)
         "REC Button",
         "Stable Display",
         "Background Test",
+        "Modes Follow Quality",
     };
 
     /* 6 Spacious Rows (y=66..414, 58px pitch, zero borders on unselected items) */

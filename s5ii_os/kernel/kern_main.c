@@ -619,7 +619,8 @@ int kern_settings_save_sd(void)
         "rec_mask=%u\n"
         "stable_display=%u\n"
         "background_diag=%u\n"
-        "raw_rec_frame_crop=%u\n",
+        "raw_rec_frame_crop=%u\n"
+        "modes_follow=%u\n",
         (unsigned)g_settings.audio_enabled,
         (unsigned)g_settings.speaker_vol,
         (unsigned)g_settings.hide_gr1,
@@ -650,7 +651,7 @@ int kern_settings_save_sd(void)
         (unsigned)g_settings.rec_bank,
         (unsigned)g_settings.rec_mask,
         (unsigned)g_settings.stable_display, (unsigned)g_settings.background_diag,
-        (unsigned)g_settings.raw_rec_frame_crop);
+        (unsigned)g_settings.raw_rec_frame_crop, (unsigned)g_settings.modes_follow);
     if (n <= 0 || (size_t)n >= CFG_BUF_BYTES) return -1;
 
     /* Dynamically persist every registered built-in & SD-loaded patch choice */
@@ -796,6 +797,7 @@ int kern_settings_load_sd(void)
         else if (strcmp(k, "show_experimental") == 0)        s.show_experimental        = v ? 1U : 0U;
         else if (strcmp(k, "background_diag") == 0) s.background_diag = v <= 3U ? (uint8_t)v : 0U;
         else if (strcmp(k, "raw_rec_frame_crop") == 0) s.raw_rec_frame_crop = v ? 1U : 0U;
+        else if (strcmp(k, "modes_follow") == 0) s.modes_follow = v ? 1U : 0U;
         else if (strcmp(k, "stable_display") == 0) {
 #ifndef LANTERN_HOST_TEST
             if (cfg_ver >= 10U) s.stable_display = v ? 1U : 0U;
@@ -861,6 +863,8 @@ int kern_apply_settings(const lantern_settings_t *next)
     if (s.raw_crop >= S5RV_CROP_COUNT) s.raw_crop = S5RV_CROP_FULL;
     if (s.background_diag > 3U) s.background_diag = 0;
     s.raw_rec_frame_crop = s.raw_rec_frame_crop ? 1U : 0U;
+    s.modes_follow = s.modes_follow ? 1U : 0U;
+    bool follow_chg   = (s.modes_follow != g_settings.modes_follow);
     if (s.raw_tap >= S5RV_TAP_COUNT) s.raw_tap = S5RV_TAP_SRO0_BIN;
     if (s.raw_mode >= S5RV_REC_COUNT) s.raw_mode = S5RV_REC_STREAM;
     s.raw_hud &= LRAW_HUD_ALL;
@@ -905,6 +909,10 @@ int kern_apply_settings(const lantern_settings_t *next)
     }
     if (floor_chg)    kern_patches_set_tdnr_all_floor(g_settings.tdnr_all_floor != 0);
     if (warm_chg)     kern_warm_boot_set(g_settings.keep_boot_hook != 0U);
+    if (follow_chg) {
+        int frc = kern_modes_set_follow(g_settings.modes_follow != 0U);
+        if (frc != 0) lantern_log_printf("SET: modes follow quality rc=%d\n", frc);
+    }
     if (tdnr_changed) (void)kern_patches_set_by_id("tdnr_wght",      g_settings.tdnr_preset);
     if (a_chg)        (void)kern_patches_set_by_id("tdnr_alpha",     g_settings.patch_tdnr_alpha_bypass);
     if (y_chg)        (void)kern_patches_set_by_id("r2y_ynr",        g_settings.patch_r2y_ynr_off);
@@ -1784,6 +1792,9 @@ bool kern_step_once(void)
     if ((g_heartbeat & 0x03U) == 0U && kern_active_patch_count() > 0U) {
         kern_isp_patches_tick();
     }
+    /* Every pass: the camera starts live view with the new quality soon after it is selected. */
+    if (!kern_movie_active()) kern_modes_follow_tick();
+    kern_fwerr_tick();
 
     if (!g_os_visible) {
         /* Fallback when no LCD commits have arrived. */
@@ -1931,6 +1942,7 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
 
     kern_ringwatch_boot_capture();   /* before any pool is initialised */
     kern_lastlog_capture();          /* before the log ring is reset */
+    kern_fwerr_boot_capture();
 #ifndef LANTERN_HOST_TEST
     lantern_libc_init(LANTERN_KHEAP_BASE, LANTERN_KHEAP_SIZE,
                       LANTERN_DOOM_ARENA_BASE, LANTERN_DOOM_ARENA_SIZE,
@@ -2014,6 +2026,7 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     (void)kern_settings_load_sd();
     kern_log_open_sd();
     kern_lastlog_report();
+    kern_fwerr_report();
     kern_ringwatch_boot();
     kern_memsurvey_boot();
     g_warm_upgrade_pending = false;
@@ -2082,6 +2095,9 @@ void lantern_kernel_teardown_common(bool is_bg_task)
     if (!g_keep_for_rec && !g_settings.tdnr_keep_on_exit) {
         kern_isp_restore_all_stock();
     }
+    /* Nobody follows the quality after the exit: put back the settings of the modes that stay on. */
+    (void)kern_modes_set_follow(false);
+    kern_fwerr_shutdown();
     kern_broker_audio_stop();
     kern_broker_audrec_stop();
     lantern_log_printf("EXIT: settings and audio released, restoring display\n");

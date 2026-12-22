@@ -99,6 +99,11 @@
 #define LANTERN_LOGMARK_UNCACHED     0x4F100E000UL
 #define LANTERN_LOGMARK_SIZE         0x00000040UL
 
+/* The camera's internal error reports (kern_fwerr.c); survives like the log mark. */
+#define LANTERN_FWERR_CACHED         0x1F100E040UL
+#define LANTERN_FWERR_UNCACHED       0x4F100E040UL
+#define LANTERN_FWERR_SIZE           0x00000FC0UL
+
 #define LANTERN_STATUS_CACHED        0x1F100F000UL
 #define LANTERN_STATUS_UNCACHED      0x4F100F000UL  /* 256 B status page */
 #define LANTERN_STATUS_SIZE          0x00000100UL
@@ -157,7 +162,9 @@ _Static_assert(LANTERN_IMAGE_BASE + LANTERN_IMAGE_SLOT_SIZE <= LANTERN_STACK_BAS
 _Static_assert(LANTERN_STACK_BASE + LANTERN_STACK_SIZE <= LANTERN_KHEAP_BASE, "Stack overlaps kheap");
 _Static_assert(LANTERN_KHEAP_BASE + LANTERN_KHEAP_SIZE <= LANTERN_LOG_CACHED, "kheap overlaps log");
 _Static_assert(LANTERN_LOG_CACHED + LANTERN_LOG_SIZE <= LANTERN_LOGMARK_CACHED, "log overlaps log mark");
-_Static_assert(LANTERN_LOGMARK_CACHED + LANTERN_LOGMARK_SIZE <= LANTERN_STATUS_CACHED, "log mark overlaps status");
+_Static_assert(LANTERN_LOGMARK_CACHED + LANTERN_LOGMARK_SIZE <= LANTERN_FWERR_CACHED, "log mark overlaps error page");
+_Static_assert(LANTERN_FWERR_CACHED + LANTERN_FWERR_SIZE <= LANTERN_STATUS_CACHED, "error page overlaps status");
+_Static_assert(LANTERN_FWERR_UNCACHED == LANTERN_FWERR_CACHED + LANTERN_UNCACHED_DELTA, "error page alias");
 _Static_assert(LANTERN_LOGMARK_UNCACHED == LANTERN_LOGMARK_CACHED + LANTERN_UNCACHED_DELTA, "log mark alias");
 _Static_assert(LANTERN_STATUS_CACHED + LANTERN_STATUS_SIZE <= LANTERN_CMD_CACHED, "status overlaps cmd");
 _Static_assert(LANTERN_CMD_CACHED + LANTERN_CMD_SIZE <= LANTERN_IPC_CACHED, "cmd overlaps ipc");
@@ -426,6 +433,8 @@ _Static_assert((LANTERN_DISP_PLANE_BASE & 0xFFFUL) == 0UL, "plane buffers must b
  * pipe > 3 or a plane other than 4 (GR0) / 8 (GR1), copy the request into the per-pipe shadow
  * (0x30 B: +0 plane, +8 buffer address, ...) and, when the pipe is idle, commit it. Only these
  * four call sites reach them; the hook sends the calls through one cave stub. */
+#define S5II_ERR_REPORT_VA           0x11D3B3A20UL /* (level, source file, line): `ret` + 12 zero bytes in retail firmware */
+#define S5II_ERR_REPORT_W0           0xD65F03C0U   /* ret */
 #define S5II_DISP_SET_DESC_VA        0x11DA40A70UL /* (pipe, plane, desc*): desc+0 = buffer address */
 #define S5II_DISP_SET_DESC_W0        0xF100005FU   /* cmp x2, #0 */
 #define S5II_DISP_SET_ADDR_VA        0x11DA40BC0UL /* (pipe, plane, address) */

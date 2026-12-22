@@ -21,7 +21,7 @@ class TestModeLab(unittest.TestCase):
 
     def test_all_modes_bitrates_and_unified_all_pack_pass_guardrails(self):
         modes = ml.build_modes()
-        self.assertEqual(len(modes), 19 + len(ml.ALLI_MODES) + len(ml.PRORES_MODES) + 1)  # + `all` pack (B25: +4 XPan variants; +3K CinemaScope 3 pipes)
+        self.assertEqual(len(modes), 20 + len(ml.ALLI_MODES) + len(ml.PRORES_MODES) + 1)  # + `all` pack (B25: +4 XPan variants; +3K CinemaScope 3 pipes; +3K XPan and 3K Open Gate 96p, -the old 3k_og_hfr)
         self.assertIn("all", modes)
         self.assertNotIn("6k_pano_48p", modes)
         self.assertEqual(len(modes["all"]["append_qids"]), 6)
@@ -104,9 +104,9 @@ class TestModeLab(unittest.TestCase):
             a += 16
         dump.close()
         fps_of = {0x16F: 11988, 0xFB: 10000, 0x13F: 2400, 0x13B: 2400, 0xB5: 5994, 0xB6: 5000, 0xB8: 4800,
-                  0x94: 4800, 0xA6: 4800, 0xDB: 4800, 0xD9: 5000, 0xFD: 5994, 0xFE: 5000}
+                  0x94: 4800, 0xA6: 4800, 0xDB: 4800, 0xD9: 5000, 0xFD: 5994, 0xFE: 5000, 0xFC: 9590}
         for key, m in ml.build_modes().items():
-            if key in ("all", "3k_og_hfr") or not m["append_qids"]:
+            if key == "all" or not m["append_qids"]:
                 continue
             now = dict(rows)
             for op in m["ops"]:
@@ -120,6 +120,87 @@ class TestModeLab(unittest.TestCase):
                 self.assertIn((next(iter(drv)), fps_of[q]), now.values(), f"{key}: no sensor timing for 0x{q:x}")
         for row in (ml.TIMING_ROW_2K100, ml.TIMING_ROW_XPAN24, ml.TIMING_ROW_3KOG24):
             self.assertEqual(rows[row][0], 0x02)  # a sensor mode no recording uses
+
+    def test_three_slice_rows_follow_stock(self):
+        self.assertEqual(ml._ctu_rows_3sl(2160), [6, 11, 12, 11, 12, 11])  # stock 4K 59.94p
+        for h in (960, 1056, 1152, 1440, 1600, 1920):
+            rows = ml._ctu_rows_3sl(h)[1:]
+            total = (h + 31) // 32
+            slices = [sum(rows[0:2]), sum(rows[2:4]), total - sum(rows[0:4])]
+            self.assertLessEqual(max(slices) - min(slices), 1, h)
+
+    def test_wide_hfr_motion_search_and_buffers(self):
+        # Pictures wider than 2048 on the Full HD 95.90-120p profiles need the wide motion search block
+        # (the wrong one moves the search window 32 lines down: smearing), and the encoder buffer
+        # pointers of every setup stay stock (a bigger set for 95.90/100p shut the camera off).
+        buffers = {0x11DD08860 + 24 * k for k in range(-3, 4)} | {0x11DD09508 + 24 * k for k in range(-3, 4)}
+        wide = 0
+        for bitrate in ("stock", "high"):
+            for mid, m in ml.build_modes(bitrate).items():
+                now = {o["addr"]: o for o in m["ops"] if o["kind"] != "memcpy"}
+                self.assertFalse(buffers & set(now), mid)
+                w = now.get(0x11DC260C8 + 0x04)          # width in the 119.88p descriptor
+                if w is None or w["val"] <= 2048:
+                    self.assertNotIn(0x11DB802D8, now, mid)
+                    continue
+                wide += 1
+                self.assertEqual([now[a]["val"] for a in (0x11DB802D8, 0x11DB80342, 0x11DB8037C)],
+                                 [0x2314141E, 0x1414, 0x14141423], mid)
+                for rc in ml.FHD_HFR_RC_TABLES:
+                    self.assertEqual([now[rc + o]["val"] for o in (0xF4, 0xF8, 0x100, 0x104, 0x108, 0x110)],
+                                     [121, 73, 80, 89, 45, 48], mid)
+        self.assertGreaterEqual(wide, 10)
+
+    def test_full_hd_hfr_sensor_lookup(self):
+        """Follow the camera's own steps for every Full HD 95.90/100/119.88p mode: record -> slot -> sensor mode
+        and frame rate -> timing. The rate must be right and the whole readout must fit in a frame."""
+        dump = ml._LocalRtdump()
+        if dump.read(ml.TIMING_ROW_2K100, 4) is None:
+            self.skipTest("rtdump.bin not present")
+        # quality: (record table, rows, keys for full frame / APS-C / pixel:pixel, frame rate x100)
+        stock_lookup = {0x16F: (0x11EAB5E90, 113, (0x04, 0x104, 0x204), 11988), 0xFB: (0x11EAB6928, 70, (0x04, 0x104, 0x204), 10000),
+                        0xFC: (0x11EAB5E90, 113, (0x0E, 0x10D, 0x20C), 9590)}
+        self.addCleanup(dump.close)
+        checked = set()
+        for key, m in ml.build_modes().items():
+            if key == "all" or not set(m["append_qids"]) & set(stock_lookup):
+                continue
+            mem = {}
+            for op in m["ops"]:
+                if op["kind"] == "code32":
+                    continue
+                self.assertTrue(ml._addr_allowed(op["kind"], op["addr"]), hex(op["addr"]))
+                n = 2 if op["kind"] == "dram16" else 4
+                if "stock" in op:
+                    self.assertEqual(dump.read(op["addr"], n), op["stock"], f"{key} {op['addr']:#x}")
+                for i in range(n):
+                    mem[op["addr"] + i] = op["val"] >> (8 * i) & 0xFF
+
+            def rd(a, n=4):
+                return sum((mem[b] if b in mem else dump.read(b & ~1, 2) >> (8 * (b & 1)) & 0xFF) << (8 * (b - a)) for b in range(a, a + n))
+
+            for q in m["append_qids"]:
+                table, count, keys, fps100 = stock_lookup[q]
+                records = {}
+                for i in range(count):
+                    records.setdefault(rd(table + 24 * i), table + 24 * i)
+                for k in keys[:2]:  # pixel:pixel keeps its stock readout
+                    self.assertIn(k, records, f"{key} {q:#x}: no sensor record")
+                    slot = rd(records[k] + 8)
+                    drv = rd(ml.LUT_DRV_BASE + 4 * slot)
+                    self.assertTrue(0x40000014 <= rd(ml.SLOT_CTL_VA + 4 * slot) <= 0x4000001F)
+                    self.assertEqual(rd(ml.SLOT_FPS100_VA + 2 * slot, 2), fps100, f"{key} {q:#x}")
+                    row = next((a for a in range(0x11EADAC00, 0x11EADB0F0, 16) if (rd(a), rd(a + 4, 2)) == (drv, fps100)), None)
+                    self.assertIsNotNone(row, f"{key} {q:#x}: no timing for sensor mode {drv:#x}")
+                    t = rd(row + 8, 8)
+                    hmax, last, vmax, start = (rd(t + o, 2) for o in (0x08, 0x0A, 0x0C, 0x14))
+                    rate = rd(t) * 1000 / (hmax * (vmax - 1) + last)
+                    self.assertAlmostEqual(rate, fps100 / 100, delta=0.011, msg=f"{key} {q:#x}")
+                    lines = rd(rd(0x11EADA6B8 + 16 * drv, 8) + 0x80) >> 16
+                    self.assertGreaterEqual(vmax - start, lines, f"{key} {q:#x}: frame ends before the readout")
+                checked.add((key, q))
+        for want in [(k, q) for k in ("3k_scope_hfr_3p", "3k_xpan_hfr", "3k_ultra_hfr") for q in stock_lookup] + [("3k_og_96p", 0xFC), ("3k_og_96p", 0xFB)]:
+            self.assertIn(want, checked)
 
     def test_sensor_mov_quality_slots(self):
         bus = ml._MockBus()

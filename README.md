@@ -37,7 +37,8 @@ Custom RAM-only software and research for the **Panasonic Lumix S5 II** (DC-S5M2
 | **NR & Sharpening bypasses** | **Works** (most visible at high bitrates) |
 | **Studio RAW player & export** (CinemaDNG, V-Log ProRes, LBR masters) | **Works** — includes 1:1 zoom (`Z`), 1.6× de-squeeze (`D`), folder scan progress |
 | **3K Open Gate 50/60p** (`3k_og_60p`) | **Avoid 50p** — shutdown reported; shares 4K size code; use 48p instead |
-| **3K CinemaScope 100/120p** | **Partial** — records, but fast motion smears in-file ([why](research/notes/recording/s5ii_3k120_smearing.md)) |
+| **3K CinemaScope / XPan 119.88p** | **Works** — smearing on motion is fixed ([why](research/notes/recording/s5ii_3k120_smearing.md)); UltraScope and 100p not retested yet |
+| **3K Open Gate 96/100p, 3K XPan / CinemaScope / UltraScope 96p** | **Avoid 95.90p** — the camera shuts off when recording starts ([details](research/notes/recording/s5ii_fhd_96p_sensor_timing.md)); 100p not tested yet |
 | **Full HD All-Intra 25p/50p** | **Broken** — green noise (23.98p / 29.97p / 59.94p are clean) |
 | **Movie Mirror** (copy card → SSD after recording) | **Not working yet** — copies cancel |
 | **Persistent install across battery pull** | **Not yet** |

@@ -31,6 +31,12 @@ uint32_t       kern_modes_count(void);
 const kmode_t *kern_modes_get(uint32_t i);
 uint32_t       kern_modes_mask(void);              /* modes that are on now */
 int            kern_modes_apply(uint32_t mask);    /* 0 = done, <0 = nothing was changed, -7 = modes can't be on together */
+/* Follow the selected quality: a mode's sensor, picture and encoder settings are only in memory while the
+ * camera has one of that mode's own qualities selected. Otherwise stock settings apply. */
+int            kern_modes_set_follow(bool on);
+void           kern_modes_follow_tick(void);
+uint32_t       kern_modes_live(void);              /* modes whose settings are in memory now */
+bool           kern_movie_mov_quality(uint32_t *qid); /* false: the camera doesn't record MOV now (kern_instruments.c) */
 uint32_t       kern_modes_excl(uint32_t i);        /* modes that can't be on together with mode i */
 /* Modes that set the same memory as a write deciding `bits` of [addr, addr + width) to `val`, to
  * other values. Such a patch can't be on together with them, like two modes. */

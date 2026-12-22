@@ -1144,7 +1144,7 @@ static void test_updates() {
 // The numbers below come from running mode_lab.py (see the conflict table in its data).
 static void test_modes() {
   auto& c = builtin_modes();
-  CHECK(c.modes.size() == 31 && c.cells.size() == 1030 && c.stub.size() == 496);
+  CHECK(c.modes.size() == 32 && c.cells.size() == 1092 && c.stub.size() == 496);
   // The display aspect code (get_movie_aspect and its caller) stays stock: changing it to 3:2
   // made 3K Open Gate 50/60p crash the camera in live view.
   bool display_code = false;
@@ -1165,7 +1165,7 @@ static void test_modes() {
       for (auto q : m.rows[t]) CHECK(std::count(m.rows[t + 1].begin(), m.rows[t + 1].end(), q) == 1);
     groups.insert(m.group);
   }
-  CHECK(groups.size() == 3 && !c.find("3k_og_hfr") && !c.find("6k_xpan_48p") && !c.find("6k_xpan_60p"));
+  CHECK(groups.size() == 3 && !c.find("3k_og_hfr") && !c.find("sensor_xpan_48p") && !c.find("6k_xpan_48p") && !c.find("6k_xpan_60p"));
   auto& xp = c.find("6k_xpan240_60p")->entries;
   CHECK(xp[0].size == "3840x1600" && xp[0].fps == "59.94p" && xp[0].mbps == 200 && xp[1].fps == "50.00p");
   CHECK(!c.find("6k_xpan240_60p")->stock_impact.empty());

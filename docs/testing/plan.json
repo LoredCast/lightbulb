@@ -2,10 +2,10 @@
   "schema": "lightbulb-test-plan-v1",
   "plan_version": "1.0.0",
   "catalog_counts": {
-    "patches": 27,
-    "patch_variants": 46,
-    "modes": 31,
-    "declared_conflict_pairs": 45
+    "patches": 28,
+    "patch_variants": 48,
+    "modes": 32,
+    "declared_conflict_pairs": 53
   },
   "step_templates": {
     "establish_stock_baseline": {
@@ -927,14 +927,14 @@
     {
       "id": "PE-PATCH-rec_6k_og_br-c1",
       "kind": "patch_effect",
-      "title": "6K Open Gate Bitrate: 300M 3-PIPE [TEST]",
+      "title": "6K Open Gate Bitrate: 300M [GETS ~200M]",
       "setup_group": "sd_v90_high_bitrate",
       "preserves_order": false,
       "target": {
         "type": "patch",
         "patch_id": "rec_6k_og_br",
         "choice": 1,
-        "choice_label": "300M 3-PIPE [TEST]"
+        "choice_label": "300M [GETS ~200M]"
       },
       "prerequisites": [
         "Camera running FW 3.7 with Lightbulb OS loaded",
@@ -966,7 +966,7 @@
         "visual_artifacts",
         "audio_sync"
       ],
-      "claim_boundary": "6K Open Gate Bitrate (300M 3-PIPE [TEST]) on tested body/FW and listed media only"
+      "claim_boundary": "6K Open Gate Bitrate (300M [GETS ~200M]) on tested body/FW and listed media only"
     },
     {
       "id": "PE-PATCH-rec_6k_og_br-c2",
@@ -2072,27 +2072,34 @@
       },
       "prerequisites": [
         "Camera running FW 3.7 with Lightbulb OS loaded",
-        "Verified stock baseline before apply"
+        "Verified stock baseline before apply",
+        "Appropriate rated SD/SSD media for target bitrate"
       ],
       "steps": [
         "establish_stock_baseline",
         "apply_selection",
         "verify_active_settings",
+        "record_clip",
+        "verify_clip_evidence",
         "manual_checks",
-        "return_to_stock"
+        "return_to_stock",
+        "verify_stock_take"
       ],
       "expected": {
         "readback_matches": true,
-        "clip_required": false,
-        "full_decode_for_promotion": false,
-        "ffprobe": {},
+        "clip_required": true,
+        "full_decode_for_promotion": true,
+        "ffprobe": {
+          "min_duration_s": 3.0
+        },
         "stock_restored": true
       },
       "required_manual_checks": [
         "geometry",
-        "restore_verified"
+        "visual_artifacts",
+        "audio_sync"
       ],
-      "claim_boundary": "Anamorphic De-Squeeze (1.6x native menu) on tested body/FW only"
+      "claim_boundary": "Anamorphic De-Squeeze (1.6x (Native Menu)) on tested body/FW and listed media only"
     },
     {
       "id": "PE-PATCH-anamo_desqueeze-c2",
@@ -2108,27 +2115,34 @@
       },
       "prerequisites": [
         "Camera running FW 3.7 with Lightbulb OS loaded",
-        "Verified stock baseline before apply"
+        "Verified stock baseline before apply",
+        "Appropriate rated SD/SSD media for target bitrate"
       ],
       "steps": [
         "establish_stock_baseline",
         "apply_selection",
         "verify_active_settings",
+        "record_clip",
+        "verify_clip_evidence",
         "manual_checks",
-        "return_to_stock"
+        "return_to_stock",
+        "verify_stock_take"
       ],
       "expected": {
         "readback_matches": true,
-        "clip_required": false,
-        "full_decode_for_promotion": false,
-        "ffprobe": {},
+        "clip_required": true,
+        "full_decode_for_promotion": true,
+        "ffprobe": {
+          "min_duration_s": 3.0
+        },
         "stock_restored": true
       },
       "required_manual_checks": [
         "geometry",
-        "restore_verified"
+        "visual_artifacts",
+        "audio_sync"
       ],
-      "claim_boundary": "Anamorphic De-Squeeze (1.65x + 1.25x menu) on tested body/FW only"
+      "claim_boundary": "Anamorphic De-Squeeze (1.65x + 1.25x) on tested body/FW and listed media only"
     },
     {
       "id": "PE-MODE-full_height_48p",
@@ -2263,7 +2277,7 @@
     {
       "id": "PE-MODE-3k_og_60p",
       "kind": "patch_effect",
-      "title": "Mode: 3K Open Gate, 50/60p",
+      "title": "Mode: 3K OG 50/60p (shutdown risk)",
       "setup_group": "sd_v30_standard",
       "preserves_order": false,
       "target": {
@@ -2299,7 +2313,7 @@
         "visual_artifacts",
         "audio_sync"
       ],
-      "claim_boundary": "3K Open Gate, 50/60p on tested framerate/system-frequency and listed media only",
+      "claim_boundary": "3K OG 50/60p (shutdown risk) on tested framerate/system-frequency and listed media only",
       "known_stock_impact": "Shares 4K size code: normal 4K recordings may fail while this mode is on. While it is on, the 4:2:2 entry it renames is replaced by this mode in the MOV list: that one recorded a green picture."
     },
     {
@@ -2429,48 +2443,6 @@
       "known_stock_impact": "Shares Full HD size code: normal Full HD recordings may fail while this mode is on. While it is on, the 4:2:2 entry it renames is replaced by this mode in the MOV list: that one recorded a green picture."
     },
     {
-      "id": "PE-MODE-sensor_xpan_48p",
-      "kind": "patch_effect",
-      "title": "Mode: XPan sensor baseline, 48p",
-      "setup_group": "sensor_lab",
-      "preserves_order": false,
-      "target": {
-        "type": "mode",
-        "mode_id": "sensor_xpan_48p"
-      },
-      "prerequisites": [
-        "Camera running FW 3.7 with Lightbulb OS loaded",
-        "Verified stock baseline before apply",
-        "V30 or faster SD card"
-      ],
-      "steps": [
-        "establish_stock_baseline",
-        "apply_selection",
-        "verify_active_settings",
-        "record_clip",
-        "verify_clip_evidence",
-        "manual_checks",
-        "return_to_stock",
-        "verify_stock_take"
-      ],
-      "expected": {
-        "readback_matches": true,
-        "clip_required": true,
-        "full_decode_for_promotion": true,
-        "ffprobe": {
-          "min_duration_s": 4.0
-        },
-        "stock_restored": true
-      },
-      "required_manual_checks": [
-        "geometry",
-        "visual_artifacts",
-        "audio_sync"
-      ],
-      "claim_boundary": "XPan sensor baseline, 48p on tested framerate/system-frequency and listed media only",
-      "known_stock_impact": ""
-    },
-    {
       "id": "PE-MODE-6k_xpan_24p",
       "kind": "patch_effect",
       "title": "Mode: 6K XPan, 24p",
@@ -2557,7 +2529,7 @@
     {
       "id": "PE-MODE-3k_scope_hfr",
       "kind": "patch_effect",
-      "title": "Mode: 3K CinemaScope, 100/120p",
+      "title": "Mode: 3K CinemaScope, 100/120p, 2 pipes",
       "setup_group": "sensor_lab",
       "preserves_order": false,
       "target": {
@@ -2596,13 +2568,13 @@
         "visual_artifacts",
         "audio_sync"
       ],
-      "claim_boundary": "3K CinemaScope, 100/120p on tested framerate/system-frequency and listed media only",
+      "claim_boundary": "3K CinemaScope, 100/120p, 2 pipes on tested framerate/system-frequency and listed media only",
       "known_stock_impact": "Shares Full HD size code: normal Full HD recordings may fail while this mode is on. While it is on, the 4:2:2 entry it renames is replaced by this mode in the MOV list: that one recorded a green picture."
     },
     {
       "id": "PE-MODE-3k_scope_hfr_3p",
       "kind": "patch_effect",
-      "title": "Mode: 3K CinemaScope, 100/120p, 3 pipes",
+      "title": "Mode: 3K CinemaScope, 96/100/120p",
       "setup_group": "sensor_lab",
       "preserves_order": false,
       "target": {
@@ -2641,13 +2613,55 @@
         "visual_artifacts",
         "audio_sync"
       ],
-      "claim_boundary": "3K CinemaScope, 100/120p, 3 pipes on tested framerate/system-frequency and listed media only",
+      "claim_boundary": "3K CinemaScope, 96/100/120p on tested framerate/system-frequency and listed media only",
+      "known_stock_impact": "Shares Full HD size code: normal Full HD recordings may fail while this mode is on. While it is on, the 4:2:2 entry it renames is replaced by this mode in the MOV list: that one recorded a green picture."
+    },
+    {
+      "id": "PE-MODE-3k_xpan_hfr",
+      "kind": "patch_effect",
+      "title": "Mode: 3K XPan, 96/100/120p",
+      "setup_group": "sensor_lab",
+      "preserves_order": false,
+      "target": {
+        "type": "mode",
+        "mode_id": "3k_xpan_hfr"
+      },
+      "prerequisites": [
+        "Camera running FW 3.7 with Lightbulb OS loaded",
+        "Verified stock baseline before apply",
+        "V30 or faster SD card"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "apply_selection",
+        "verify_active_settings",
+        "record_clip",
+        "verify_clip_evidence",
+        "manual_checks",
+        "return_to_stock",
+        "verify_stock_take"
+      ],
+      "expected": {
+        "readback_matches": true,
+        "clip_required": true,
+        "full_decode_for_promotion": true,
+        "ffprobe": {
+          "min_duration_s": 4.0
+        },
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "geometry",
+        "visual_artifacts",
+        "audio_sync"
+      ],
+      "claim_boundary": "3K XPan, 96/100/120p on tested framerate/system-frequency and listed media only",
       "known_stock_impact": "Shares Full HD size code: normal Full HD recordings may fail while this mode is on. While it is on, the 4:2:2 entry it renames is replaced by this mode in the MOV list: that one recorded a green picture."
     },
     {
       "id": "PE-MODE-3k_ultra_hfr",
       "kind": "patch_effect",
-      "title": "Mode: 3K UltraScope, 100/120p",
+      "title": "Mode: 3K UltraScope 3:1, 96/100/120p",
       "setup_group": "sensor_lab",
       "preserves_order": false,
       "target": {
@@ -2683,8 +2697,50 @@
         "visual_artifacts",
         "audio_sync"
       ],
-      "claim_boundary": "3K UltraScope, 100/120p on tested framerate/system-frequency and listed media only",
+      "claim_boundary": "3K UltraScope 3:1, 96/100/120p on tested framerate/system-frequency and listed media only",
       "known_stock_impact": "Shares Full HD size code: normal Full HD recordings may fail while this mode is on. While it is on, the 4:2:2 entry it renames is replaced by this mode in the MOV list: that one recorded a green picture."
+    },
+    {
+      "id": "PE-MODE-3k_og_96p",
+      "kind": "patch_effect",
+      "title": "Mode: 3K Open Gate, 96/100p",
+      "setup_group": "sd_v30_standard",
+      "preserves_order": false,
+      "target": {
+        "type": "mode",
+        "mode_id": "3k_og_96p"
+      },
+      "prerequisites": [
+        "Camera running FW 3.7 with Lightbulb OS loaded",
+        "Verified stock baseline before apply",
+        "V30 or faster SD card"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "apply_selection",
+        "verify_active_settings",
+        "record_clip",
+        "verify_clip_evidence",
+        "manual_checks",
+        "return_to_stock",
+        "verify_stock_take"
+      ],
+      "expected": {
+        "readback_matches": true,
+        "clip_required": true,
+        "full_decode_for_promotion": true,
+        "ffprobe": {
+          "min_duration_s": 4.0
+        },
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "geometry",
+        "visual_artifacts",
+        "audio_sync"
+      ],
+      "claim_boundary": "3K Open Gate, 96/100p on tested framerate/system-frequency and listed media only",
+      "known_stock_impact": "Shares Full HD size code: normal Full HD recordings may fail while this mode is on. Full HD 119.88p is replaced by 95.90p. While it is on, the 4:2:2 entry it renames is replaced by this mode in the MOV list: that one recorded a green picture."
     },
     {
       "id": "PE-MODE-2k_og_60p",
@@ -3463,9 +3519,75 @@
       "known_stock_impact": "Shares 4K size code: normal 4K recordings may fail while this mode is on. While it is on, the 4:2:2 entry it renames is replaced by this mode in the MOV list: that one recorded a green picture."
     },
     {
+      "id": "INT-CONFLICT-2k_og_120p-then-3k_og_96p",
+      "kind": "interaction",
+      "title": "Conflict (AB): 2K Open Gate, 100/120p -> 3K Open Gate, 96/100p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "2k_og_120p",
+        "second_mode": "3k_og_96p",
+        "order": "AB"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 2k_og_120p -> 3k_og_96p cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_og_96p-then-2k_og_120p",
+      "kind": "interaction",
+      "title": "Conflict (BA): 3K Open Gate, 96/100p -> 2K Open Gate, 100/120p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_og_96p",
+        "second_mode": "2k_og_120p",
+        "order": "BA"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_og_96p -> 2k_og_120p cleanly blocked/switched and restored to stock"
+    },
+    {
       "id": "INT-CONFLICT-2k_og_120p-then-3k_scope_hfr",
       "kind": "interaction",
-      "title": "Conflict (AB): 2K Open Gate, 100/120p -> 3K CinemaScope, 100/120p",
+      "title": "Conflict (AB): 2K Open Gate, 100/120p -> 3K CinemaScope, 100/120p, 2 pipes",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -3498,7 +3620,7 @@
     {
       "id": "INT-CONFLICT-3k_scope_hfr-then-2k_og_120p",
       "kind": "interaction",
-      "title": "Conflict (BA): 3K CinemaScope, 100/120p -> 2K Open Gate, 100/120p",
+      "title": "Conflict (BA): 3K CinemaScope, 100/120p, 2 pipes -> 2K Open Gate, 100/120p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -3531,7 +3653,7 @@
     {
       "id": "INT-CONFLICT-2k_og_120p-then-3k_scope_hfr_3p",
       "kind": "interaction",
-      "title": "Conflict (AB): 2K Open Gate, 100/120p -> 3K CinemaScope, 100/120p, 3 pipes",
+      "title": "Conflict (AB): 2K Open Gate, 100/120p -> 3K CinemaScope, 96/100/120p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -3564,7 +3686,7 @@
     {
       "id": "INT-CONFLICT-3k_scope_hfr_3p-then-2k_og_120p",
       "kind": "interaction",
-      "title": "Conflict (BA): 3K CinemaScope, 100/120p, 3 pipes -> 2K Open Gate, 100/120p",
+      "title": "Conflict (BA): 3K CinemaScope, 96/100/120p -> 2K Open Gate, 100/120p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -3597,7 +3719,7 @@
     {
       "id": "INT-CONFLICT-2k_og_120p-then-3k_ultra_hfr",
       "kind": "interaction",
-      "title": "Conflict (AB): 2K Open Gate, 100/120p -> 3K UltraScope, 100/120p",
+      "title": "Conflict (AB): 2K Open Gate, 100/120p -> 3K UltraScope 3:1, 96/100/120p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -3630,7 +3752,7 @@
     {
       "id": "INT-CONFLICT-3k_ultra_hfr-then-2k_og_120p",
       "kind": "interaction",
-      "title": "Conflict (BA): 3K UltraScope, 100/120p -> 2K Open Gate, 100/120p",
+      "title": "Conflict (BA): 3K UltraScope 3:1, 96/100/120p -> 2K Open Gate, 100/120p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -3659,6 +3781,72 @@
         "conflict_guard_behavior"
       ],
       "claim_boundary": "Activation order 3k_ultra_hfr -> 2k_og_120p cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-2k_og_120p-then-3k_xpan_hfr",
+      "kind": "interaction",
+      "title": "Conflict (AB): 2K Open Gate, 100/120p -> 3K XPan, 96/100/120p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "2k_og_120p",
+        "second_mode": "3k_xpan_hfr",
+        "order": "AB"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 2k_og_120p -> 3k_xpan_hfr cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_xpan_hfr-then-2k_og_120p",
+      "kind": "interaction",
+      "title": "Conflict (BA): 3K XPan, 96/100/120p -> 2K Open Gate, 100/120p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_xpan_hfr",
+        "second_mode": "2k_og_120p",
+        "order": "BA"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_xpan_hfr -> 2k_og_120p cleanly blocked/switched and restored to stock"
     },
     {
       "id": "INT-CONFLICT-2k_og_120p-then-6k_xpan240_48p",
@@ -3793,9 +3981,75 @@
       "claim_boundary": "Activation order 6k_xpan83_48p -> 2k_og_120p cleanly blocked/switched and restored to stock"
     },
     {
+      "id": "INT-CONFLICT-2k_og_60p-then-3k_og_96p",
+      "kind": "interaction",
+      "title": "Conflict (AB): 2K Open Gate, 50/60p -> 3K Open Gate, 96/100p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "2k_og_60p",
+        "second_mode": "3k_og_96p",
+        "order": "AB"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 2k_og_60p -> 3k_og_96p cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_og_96p-then-2k_og_60p",
+      "kind": "interaction",
+      "title": "Conflict (BA): 3K Open Gate, 96/100p -> 2K Open Gate, 50/60p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_og_96p",
+        "second_mode": "2k_og_60p",
+        "order": "BA"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_og_96p -> 2k_og_60p cleanly blocked/switched and restored to stock"
+    },
+    {
       "id": "INT-CONFLICT-2k_og_60p-then-3k_scope_hfr",
       "kind": "interaction",
-      "title": "Conflict (AB): 2K Open Gate, 50/60p -> 3K CinemaScope, 100/120p",
+      "title": "Conflict (AB): 2K Open Gate, 50/60p -> 3K CinemaScope, 100/120p, 2 pipes",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -3828,7 +4082,7 @@
     {
       "id": "INT-CONFLICT-3k_scope_hfr-then-2k_og_60p",
       "kind": "interaction",
-      "title": "Conflict (BA): 3K CinemaScope, 100/120p -> 2K Open Gate, 50/60p",
+      "title": "Conflict (BA): 3K CinemaScope, 100/120p, 2 pipes -> 2K Open Gate, 50/60p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -3861,7 +4115,7 @@
     {
       "id": "INT-CONFLICT-2k_og_60p-then-3k_scope_hfr_3p",
       "kind": "interaction",
-      "title": "Conflict (AB): 2K Open Gate, 50/60p -> 3K CinemaScope, 100/120p, 3 pipes",
+      "title": "Conflict (AB): 2K Open Gate, 50/60p -> 3K CinemaScope, 96/100/120p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -3894,7 +4148,7 @@
     {
       "id": "INT-CONFLICT-3k_scope_hfr_3p-then-2k_og_60p",
       "kind": "interaction",
-      "title": "Conflict (BA): 3K CinemaScope, 100/120p, 3 pipes -> 2K Open Gate, 50/60p",
+      "title": "Conflict (BA): 3K CinemaScope, 96/100/120p -> 2K Open Gate, 50/60p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -3927,7 +4181,7 @@
     {
       "id": "INT-CONFLICT-2k_og_60p-then-3k_ultra_hfr",
       "kind": "interaction",
-      "title": "Conflict (AB): 2K Open Gate, 50/60p -> 3K UltraScope, 100/120p",
+      "title": "Conflict (AB): 2K Open Gate, 50/60p -> 3K UltraScope 3:1, 96/100/120p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -3960,7 +4214,7 @@
     {
       "id": "INT-CONFLICT-3k_ultra_hfr-then-2k_og_60p",
       "kind": "interaction",
-      "title": "Conflict (BA): 3K UltraScope, 100/120p -> 2K Open Gate, 50/60p",
+      "title": "Conflict (BA): 3K UltraScope 3:1, 96/100/120p -> 2K Open Gate, 50/60p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -3989,6 +4243,72 @@
         "conflict_guard_behavior"
       ],
       "claim_boundary": "Activation order 3k_ultra_hfr -> 2k_og_60p cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-2k_og_60p-then-3k_xpan_hfr",
+      "kind": "interaction",
+      "title": "Conflict (AB): 2K Open Gate, 50/60p -> 3K XPan, 96/100/120p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "2k_og_60p",
+        "second_mode": "3k_xpan_hfr",
+        "order": "AB"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 2k_og_60p -> 3k_xpan_hfr cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_xpan_hfr-then-2k_og_60p",
+      "kind": "interaction",
+      "title": "Conflict (BA): 3K XPan, 96/100/120p -> 2K Open Gate, 50/60p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_xpan_hfr",
+        "second_mode": "2k_og_60p",
+        "order": "BA"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_xpan_hfr -> 2k_og_60p cleanly blocked/switched and restored to stock"
     },
     {
       "id": "INT-CONFLICT-2k_og_60p-then-6k_xpan240_48p",
@@ -4519,75 +4839,9 @@
       "claim_boundary": "Activation order ff_12bit_48p -> 3k_og_48p cleanly blocked/switched and restored to stock"
     },
     {
-      "id": "INT-CONFLICT-3k_og_48p-then-sensor_xpan_48p",
-      "kind": "interaction",
-      "title": "Conflict (AB): 3K Open Gate, 48p -> XPan sensor baseline, 48p",
-      "setup_group": "interactions_conflicts",
-      "preserves_order": true,
-      "target": {
-        "type": "conflict_pair",
-        "first_mode": "3k_og_48p",
-        "second_mode": "sensor_xpan_48p",
-        "order": "AB"
-      },
-      "prerequisites": [
-        "Verified stock baseline before activation sequence",
-        "Do not reorder first -> second activation"
-      ],
-      "steps": [
-        "establish_stock_baseline",
-        "test_conflict_order",
-        "verify_active_settings",
-        "return_to_stock"
-      ],
-      "expected": {
-        "conflict_detected": true,
-        "no_corrupt_state": true,
-        "clip_required": false,
-        "stock_restored": true
-      },
-      "required_manual_checks": [
-        "conflict_guard_behavior"
-      ],
-      "claim_boundary": "Activation order 3k_og_48p -> sensor_xpan_48p cleanly blocked/switched and restored to stock"
-    },
-    {
-      "id": "INT-CONFLICT-sensor_xpan_48p-then-3k_og_48p",
-      "kind": "interaction",
-      "title": "Conflict (BA): XPan sensor baseline, 48p -> 3K Open Gate, 48p",
-      "setup_group": "interactions_conflicts",
-      "preserves_order": true,
-      "target": {
-        "type": "conflict_pair",
-        "first_mode": "sensor_xpan_48p",
-        "second_mode": "3k_og_48p",
-        "order": "BA"
-      },
-      "prerequisites": [
-        "Verified stock baseline before activation sequence",
-        "Do not reorder first -> second activation"
-      ],
-      "steps": [
-        "establish_stock_baseline",
-        "test_conflict_order",
-        "verify_active_settings",
-        "return_to_stock"
-      ],
-      "expected": {
-        "conflict_detected": true,
-        "no_corrupt_state": true,
-        "clip_required": false,
-        "stock_restored": true
-      },
-      "required_manual_checks": [
-        "conflict_guard_behavior"
-      ],
-      "claim_boundary": "Activation order sensor_xpan_48p -> 3k_og_48p cleanly blocked/switched and restored to stock"
-    },
-    {
       "id": "INT-CONFLICT-3k_og_60p-then-6k_xpan240_48p",
       "kind": "interaction",
-      "title": "Conflict (AB): 3K Open Gate, 50/60p -> 6K XPan 2.40:1 crop, 48p",
+      "title": "Conflict (AB): 3K OG 50/60p (shutdown risk) -> 6K XPan 2.40:1 crop, 48p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -4620,7 +4874,7 @@
     {
       "id": "INT-CONFLICT-6k_xpan240_48p-then-3k_og_60p",
       "kind": "interaction",
-      "title": "Conflict (BA): 6K XPan 2.40:1 crop, 48p -> 3K Open Gate, 50/60p",
+      "title": "Conflict (BA): 6K XPan 2.40:1 crop, 48p -> 3K OG 50/60p (shutdown risk)",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -4653,7 +4907,7 @@
     {
       "id": "INT-CONFLICT-3k_og_60p-then-6k_xpan240_60p",
       "kind": "interaction",
-      "title": "Conflict (AB): 3K Open Gate, 50/60p -> 6K XPan 2.40:1 crop, 50/60p",
+      "title": "Conflict (AB): 3K OG 50/60p (shutdown risk) -> 6K XPan 2.40:1 crop, 50/60p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -4686,7 +4940,7 @@
     {
       "id": "INT-CONFLICT-6k_xpan240_60p-then-3k_og_60p",
       "kind": "interaction",
-      "title": "Conflict (BA): 6K XPan 2.40:1 crop, 50/60p -> 3K Open Gate, 50/60p",
+      "title": "Conflict (BA): 6K XPan 2.40:1 crop, 50/60p -> 3K OG 50/60p (shutdown risk)",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -4719,7 +4973,7 @@
     {
       "id": "INT-CONFLICT-3k_og_60p-then-6k_xpan83_48p",
       "kind": "interaction",
-      "title": "Conflict (AB): 3K Open Gate, 50/60p -> 6K XPan full width 8:3, 48p",
+      "title": "Conflict (AB): 3K OG 50/60p (shutdown risk) -> 6K XPan full width 8:3, 48p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -4752,7 +5006,7 @@
     {
       "id": "INT-CONFLICT-6k_xpan83_48p-then-3k_og_60p",
       "kind": "interaction",
-      "title": "Conflict (BA): 6K XPan full width 8:3, 48p -> 3K Open Gate, 50/60p",
+      "title": "Conflict (BA): 6K XPan full width 8:3, 48p -> 3K OG 50/60p (shutdown risk)",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -4785,7 +5039,7 @@
     {
       "id": "INT-CONFLICT-3k_og_60p-then-6k_xpan83_60p",
       "kind": "interaction",
-      "title": "Conflict (AB): 3K Open Gate, 50/60p -> 6K XPan full width 8:3, 50/60p",
+      "title": "Conflict (AB): 3K OG 50/60p (shutdown risk) -> 6K XPan full width 8:3, 50/60p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -4818,7 +5072,7 @@
     {
       "id": "INT-CONFLICT-6k_xpan83_60p-then-3k_og_60p",
       "kind": "interaction",
-      "title": "Conflict (BA): 6K XPan full width 8:3, 50/60p -> 3K Open Gate, 50/60p",
+      "title": "Conflict (BA): 6K XPan full width 8:3, 50/60p -> 3K OG 50/60p (shutdown risk)",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -4851,7 +5105,7 @@
     {
       "id": "INT-CONFLICT-3k_og_60p-then-ff_12bit_48p",
       "kind": "interaction",
-      "title": "Conflict (AB): 3K Open Gate, 50/60p -> Full-frame 4K, 48p (12-bit sensor)",
+      "title": "Conflict (AB): 3K OG 50/60p (shutdown risk) -> Full-frame 4K, 48p (12-bit sensor)",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -4884,7 +5138,7 @@
     {
       "id": "INT-CONFLICT-ff_12bit_48p-then-3k_og_60p",
       "kind": "interaction",
-      "title": "Conflict (BA): Full-frame 4K, 48p (12-bit sensor) -> 3K Open Gate, 50/60p",
+      "title": "Conflict (BA): Full-frame 4K, 48p (12-bit sensor) -> 3K OG 50/60p (shutdown risk)",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -4915,15 +5169,15 @@
       "claim_boundary": "Activation order ff_12bit_48p -> 3k_og_60p cleanly blocked/switched and restored to stock"
     },
     {
-      "id": "INT-CONFLICT-3k_og_60p-then-sensor_xpan_48p",
+      "id": "INT-CONFLICT-3k_og_96p-then-3k_scope_hfr",
       "kind": "interaction",
-      "title": "Conflict (AB): 3K Open Gate, 50/60p -> XPan sensor baseline, 48p",
+      "title": "Conflict (AB): 3K Open Gate, 96/100p -> 3K CinemaScope, 100/120p, 2 pipes",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
         "type": "conflict_pair",
-        "first_mode": "3k_og_60p",
-        "second_mode": "sensor_xpan_48p",
+        "first_mode": "3k_og_96p",
+        "second_mode": "3k_scope_hfr",
         "order": "AB"
       },
       "prerequisites": [
@@ -4945,18 +5199,18 @@
       "required_manual_checks": [
         "conflict_guard_behavior"
       ],
-      "claim_boundary": "Activation order 3k_og_60p -> sensor_xpan_48p cleanly blocked/switched and restored to stock"
+      "claim_boundary": "Activation order 3k_og_96p -> 3k_scope_hfr cleanly blocked/switched and restored to stock"
     },
     {
-      "id": "INT-CONFLICT-sensor_xpan_48p-then-3k_og_60p",
+      "id": "INT-CONFLICT-3k_scope_hfr-then-3k_og_96p",
       "kind": "interaction",
-      "title": "Conflict (BA): XPan sensor baseline, 48p -> 3K Open Gate, 50/60p",
+      "title": "Conflict (BA): 3K CinemaScope, 100/120p, 2 pipes -> 3K Open Gate, 96/100p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
         "type": "conflict_pair",
-        "first_mode": "sensor_xpan_48p",
-        "second_mode": "3k_og_60p",
+        "first_mode": "3k_scope_hfr",
+        "second_mode": "3k_og_96p",
         "order": "BA"
       },
       "prerequisites": [
@@ -4978,12 +5232,342 @@
       "required_manual_checks": [
         "conflict_guard_behavior"
       ],
-      "claim_boundary": "Activation order sensor_xpan_48p -> 3k_og_60p cleanly blocked/switched and restored to stock"
+      "claim_boundary": "Activation order 3k_scope_hfr -> 3k_og_96p cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_og_96p-then-3k_scope_hfr_3p",
+      "kind": "interaction",
+      "title": "Conflict (AB): 3K Open Gate, 96/100p -> 3K CinemaScope, 96/100/120p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_og_96p",
+        "second_mode": "3k_scope_hfr_3p",
+        "order": "AB"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_og_96p -> 3k_scope_hfr_3p cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_scope_hfr_3p-then-3k_og_96p",
+      "kind": "interaction",
+      "title": "Conflict (BA): 3K CinemaScope, 96/100/120p -> 3K Open Gate, 96/100p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_scope_hfr_3p",
+        "second_mode": "3k_og_96p",
+        "order": "BA"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_scope_hfr_3p -> 3k_og_96p cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_og_96p-then-3k_ultra_hfr",
+      "kind": "interaction",
+      "title": "Conflict (AB): 3K Open Gate, 96/100p -> 3K UltraScope 3:1, 96/100/120p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_og_96p",
+        "second_mode": "3k_ultra_hfr",
+        "order": "AB"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_og_96p -> 3k_ultra_hfr cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_ultra_hfr-then-3k_og_96p",
+      "kind": "interaction",
+      "title": "Conflict (BA): 3K UltraScope 3:1, 96/100/120p -> 3K Open Gate, 96/100p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_ultra_hfr",
+        "second_mode": "3k_og_96p",
+        "order": "BA"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_ultra_hfr -> 3k_og_96p cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_og_96p-then-3k_xpan_hfr",
+      "kind": "interaction",
+      "title": "Conflict (AB): 3K Open Gate, 96/100p -> 3K XPan, 96/100/120p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_og_96p",
+        "second_mode": "3k_xpan_hfr",
+        "order": "AB"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_og_96p -> 3k_xpan_hfr cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_xpan_hfr-then-3k_og_96p",
+      "kind": "interaction",
+      "title": "Conflict (BA): 3K XPan, 96/100/120p -> 3K Open Gate, 96/100p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_xpan_hfr",
+        "second_mode": "3k_og_96p",
+        "order": "BA"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_xpan_hfr -> 3k_og_96p cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_og_96p-then-6k_xpan240_48p",
+      "kind": "interaction",
+      "title": "Conflict (AB): 3K Open Gate, 96/100p -> 6K XPan 2.40:1 crop, 48p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_og_96p",
+        "second_mode": "6k_xpan240_48p",
+        "order": "AB"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_og_96p -> 6k_xpan240_48p cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-6k_xpan240_48p-then-3k_og_96p",
+      "kind": "interaction",
+      "title": "Conflict (BA): 6K XPan 2.40:1 crop, 48p -> 3K Open Gate, 96/100p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "6k_xpan240_48p",
+        "second_mode": "3k_og_96p",
+        "order": "BA"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 6k_xpan240_48p -> 3k_og_96p cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_og_96p-then-6k_xpan83_48p",
+      "kind": "interaction",
+      "title": "Conflict (AB): 3K Open Gate, 96/100p -> 6K XPan full width 8:3, 48p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_og_96p",
+        "second_mode": "6k_xpan83_48p",
+        "order": "AB"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_og_96p -> 6k_xpan83_48p cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-6k_xpan83_48p-then-3k_og_96p",
+      "kind": "interaction",
+      "title": "Conflict (BA): 6K XPan full width 8:3, 48p -> 3K Open Gate, 96/100p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "6k_xpan83_48p",
+        "second_mode": "3k_og_96p",
+        "order": "BA"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 6k_xpan83_48p -> 3k_og_96p cleanly blocked/switched and restored to stock"
     },
     {
       "id": "INT-CONFLICT-3k_scope_hfr-then-3k_scope_hfr_3p",
       "kind": "interaction",
-      "title": "Conflict (AB): 3K CinemaScope, 100/120p -> 3K CinemaScope, 100/120p, 3 pipes",
+      "title": "Conflict (AB): 3K CinemaScope, 100/120p, 2 pipes -> 3K CinemaScope, 96/100/120p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5016,7 +5600,7 @@
     {
       "id": "INT-CONFLICT-3k_scope_hfr_3p-then-3k_scope_hfr",
       "kind": "interaction",
-      "title": "Conflict (BA): 3K CinemaScope, 100/120p, 3 pipes -> 3K CinemaScope, 100/120p",
+      "title": "Conflict (BA): 3K CinemaScope, 96/100/120p -> 3K CinemaScope, 100/120p, 2 pipes",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5049,7 +5633,7 @@
     {
       "id": "INT-CONFLICT-3k_scope_hfr-then-3k_ultra_hfr",
       "kind": "interaction",
-      "title": "Conflict (AB): 3K CinemaScope, 100/120p -> 3K UltraScope, 100/120p",
+      "title": "Conflict (AB): 3K CinemaScope, 100/120p, 2 pipes -> 3K UltraScope 3:1, 96/100/120p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5082,7 +5666,7 @@
     {
       "id": "INT-CONFLICT-3k_ultra_hfr-then-3k_scope_hfr",
       "kind": "interaction",
-      "title": "Conflict (BA): 3K UltraScope, 100/120p -> 3K CinemaScope, 100/120p",
+      "title": "Conflict (BA): 3K UltraScope 3:1, 96/100/120p -> 3K CinemaScope, 100/120p, 2 pipes",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5113,9 +5697,75 @@
       "claim_boundary": "Activation order 3k_ultra_hfr -> 3k_scope_hfr cleanly blocked/switched and restored to stock"
     },
     {
+      "id": "INT-CONFLICT-3k_scope_hfr-then-3k_xpan_hfr",
+      "kind": "interaction",
+      "title": "Conflict (AB): 3K CinemaScope, 100/120p, 2 pipes -> 3K XPan, 96/100/120p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_scope_hfr",
+        "second_mode": "3k_xpan_hfr",
+        "order": "AB"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_scope_hfr -> 3k_xpan_hfr cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_xpan_hfr-then-3k_scope_hfr",
+      "kind": "interaction",
+      "title": "Conflict (BA): 3K XPan, 96/100/120p -> 3K CinemaScope, 100/120p, 2 pipes",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_xpan_hfr",
+        "second_mode": "3k_scope_hfr",
+        "order": "BA"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_xpan_hfr -> 3k_scope_hfr cleanly blocked/switched and restored to stock"
+    },
+    {
       "id": "INT-CONFLICT-3k_scope_hfr-then-6k_xpan240_48p",
       "kind": "interaction",
-      "title": "Conflict (AB): 3K CinemaScope, 100/120p -> 6K XPan 2.40:1 crop, 48p",
+      "title": "Conflict (AB): 3K CinemaScope, 100/120p, 2 pipes -> 6K XPan 2.40:1 crop, 48p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5148,7 +5798,7 @@
     {
       "id": "INT-CONFLICT-6k_xpan240_48p-then-3k_scope_hfr",
       "kind": "interaction",
-      "title": "Conflict (BA): 6K XPan 2.40:1 crop, 48p -> 3K CinemaScope, 100/120p",
+      "title": "Conflict (BA): 6K XPan 2.40:1 crop, 48p -> 3K CinemaScope, 100/120p, 2 pipes",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5181,7 +5831,7 @@
     {
       "id": "INT-CONFLICT-3k_scope_hfr-then-6k_xpan83_48p",
       "kind": "interaction",
-      "title": "Conflict (AB): 3K CinemaScope, 100/120p -> 6K XPan full width 8:3, 48p",
+      "title": "Conflict (AB): 3K CinemaScope, 100/120p, 2 pipes -> 6K XPan full width 8:3, 48p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5214,7 +5864,7 @@
     {
       "id": "INT-CONFLICT-6k_xpan83_48p-then-3k_scope_hfr",
       "kind": "interaction",
-      "title": "Conflict (BA): 6K XPan full width 8:3, 48p -> 3K CinemaScope, 100/120p",
+      "title": "Conflict (BA): 6K XPan full width 8:3, 48p -> 3K CinemaScope, 100/120p, 2 pipes",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5247,7 +5897,7 @@
     {
       "id": "INT-CONFLICT-3k_scope_hfr_3p-then-3k_ultra_hfr",
       "kind": "interaction",
-      "title": "Conflict (AB): 3K CinemaScope, 100/120p, 3 pipes -> 3K UltraScope, 100/120p",
+      "title": "Conflict (AB): 3K CinemaScope, 96/100/120p -> 3K UltraScope 3:1, 96/100/120p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5280,7 +5930,7 @@
     {
       "id": "INT-CONFLICT-3k_ultra_hfr-then-3k_scope_hfr_3p",
       "kind": "interaction",
-      "title": "Conflict (BA): 3K UltraScope, 100/120p -> 3K CinemaScope, 100/120p, 3 pipes",
+      "title": "Conflict (BA): 3K UltraScope 3:1, 96/100/120p -> 3K CinemaScope, 96/100/120p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5311,9 +5961,75 @@
       "claim_boundary": "Activation order 3k_ultra_hfr -> 3k_scope_hfr_3p cleanly blocked/switched and restored to stock"
     },
     {
+      "id": "INT-CONFLICT-3k_scope_hfr_3p-then-3k_xpan_hfr",
+      "kind": "interaction",
+      "title": "Conflict (AB): 3K CinemaScope, 96/100/120p -> 3K XPan, 96/100/120p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_scope_hfr_3p",
+        "second_mode": "3k_xpan_hfr",
+        "order": "AB"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_scope_hfr_3p -> 3k_xpan_hfr cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_xpan_hfr-then-3k_scope_hfr_3p",
+      "kind": "interaction",
+      "title": "Conflict (BA): 3K XPan, 96/100/120p -> 3K CinemaScope, 96/100/120p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_xpan_hfr",
+        "second_mode": "3k_scope_hfr_3p",
+        "order": "BA"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_xpan_hfr -> 3k_scope_hfr_3p cleanly blocked/switched and restored to stock"
+    },
+    {
       "id": "INT-CONFLICT-3k_scope_hfr_3p-then-6k_xpan240_48p",
       "kind": "interaction",
-      "title": "Conflict (AB): 3K CinemaScope, 100/120p, 3 pipes -> 6K XPan 2.40:1 crop, 48p",
+      "title": "Conflict (AB): 3K CinemaScope, 96/100/120p -> 6K XPan 2.40:1 crop, 48p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5346,7 +6062,7 @@
     {
       "id": "INT-CONFLICT-6k_xpan240_48p-then-3k_scope_hfr_3p",
       "kind": "interaction",
-      "title": "Conflict (BA): 6K XPan 2.40:1 crop, 48p -> 3K CinemaScope, 100/120p, 3 pipes",
+      "title": "Conflict (BA): 6K XPan 2.40:1 crop, 48p -> 3K CinemaScope, 96/100/120p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5379,7 +6095,7 @@
     {
       "id": "INT-CONFLICT-3k_scope_hfr_3p-then-6k_xpan83_48p",
       "kind": "interaction",
-      "title": "Conflict (AB): 3K CinemaScope, 100/120p, 3 pipes -> 6K XPan full width 8:3, 48p",
+      "title": "Conflict (AB): 3K CinemaScope, 96/100/120p -> 6K XPan full width 8:3, 48p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5412,7 +6128,7 @@
     {
       "id": "INT-CONFLICT-6k_xpan83_48p-then-3k_scope_hfr_3p",
       "kind": "interaction",
-      "title": "Conflict (BA): 6K XPan full width 8:3, 48p -> 3K CinemaScope, 100/120p, 3 pipes",
+      "title": "Conflict (BA): 6K XPan full width 8:3, 48p -> 3K CinemaScope, 96/100/120p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5443,9 +6159,75 @@
       "claim_boundary": "Activation order 6k_xpan83_48p -> 3k_scope_hfr_3p cleanly blocked/switched and restored to stock"
     },
     {
+      "id": "INT-CONFLICT-3k_ultra_hfr-then-3k_xpan_hfr",
+      "kind": "interaction",
+      "title": "Conflict (AB): 3K UltraScope 3:1, 96/100/120p -> 3K XPan, 96/100/120p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_ultra_hfr",
+        "second_mode": "3k_xpan_hfr",
+        "order": "AB"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_ultra_hfr -> 3k_xpan_hfr cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_xpan_hfr-then-3k_ultra_hfr",
+      "kind": "interaction",
+      "title": "Conflict (BA): 3K XPan, 96/100/120p -> 3K UltraScope 3:1, 96/100/120p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_xpan_hfr",
+        "second_mode": "3k_ultra_hfr",
+        "order": "BA"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_xpan_hfr -> 3k_ultra_hfr cleanly blocked/switched and restored to stock"
+    },
+    {
       "id": "INT-CONFLICT-3k_ultra_hfr-then-6k_xpan240_48p",
       "kind": "interaction",
-      "title": "Conflict (AB): 3K UltraScope, 100/120p -> 6K XPan 2.40:1 crop, 48p",
+      "title": "Conflict (AB): 3K UltraScope 3:1, 96/100/120p -> 6K XPan 2.40:1 crop, 48p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5478,7 +6260,7 @@
     {
       "id": "INT-CONFLICT-6k_xpan240_48p-then-3k_ultra_hfr",
       "kind": "interaction",
-      "title": "Conflict (BA): 6K XPan 2.40:1 crop, 48p -> 3K UltraScope, 100/120p",
+      "title": "Conflict (BA): 6K XPan 2.40:1 crop, 48p -> 3K UltraScope 3:1, 96/100/120p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5511,7 +6293,7 @@
     {
       "id": "INT-CONFLICT-3k_ultra_hfr-then-6k_xpan83_48p",
       "kind": "interaction",
-      "title": "Conflict (AB): 3K UltraScope, 100/120p -> 6K XPan full width 8:3, 48p",
+      "title": "Conflict (AB): 3K UltraScope 3:1, 96/100/120p -> 6K XPan full width 8:3, 48p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5544,7 +6326,7 @@
     {
       "id": "INT-CONFLICT-6k_xpan83_48p-then-3k_ultra_hfr",
       "kind": "interaction",
-      "title": "Conflict (BA): 6K XPan full width 8:3, 48p -> 3K UltraScope, 100/120p",
+      "title": "Conflict (BA): 6K XPan full width 8:3, 48p -> 3K UltraScope 3:1, 96/100/120p",
       "setup_group": "interactions_conflicts",
       "preserves_order": true,
       "target": {
@@ -5573,6 +6355,138 @@
         "conflict_guard_behavior"
       ],
       "claim_boundary": "Activation order 6k_xpan83_48p -> 3k_ultra_hfr cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_xpan_hfr-then-6k_xpan240_48p",
+      "kind": "interaction",
+      "title": "Conflict (AB): 3K XPan, 96/100/120p -> 6K XPan 2.40:1 crop, 48p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_xpan_hfr",
+        "second_mode": "6k_xpan240_48p",
+        "order": "AB"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_xpan_hfr -> 6k_xpan240_48p cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-6k_xpan240_48p-then-3k_xpan_hfr",
+      "kind": "interaction",
+      "title": "Conflict (BA): 6K XPan 2.40:1 crop, 48p -> 3K XPan, 96/100/120p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "6k_xpan240_48p",
+        "second_mode": "3k_xpan_hfr",
+        "order": "BA"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 6k_xpan240_48p -> 3k_xpan_hfr cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-3k_xpan_hfr-then-6k_xpan83_48p",
+      "kind": "interaction",
+      "title": "Conflict (AB): 3K XPan, 96/100/120p -> 6K XPan full width 8:3, 48p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "3k_xpan_hfr",
+        "second_mode": "6k_xpan83_48p",
+        "order": "AB"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 3k_xpan_hfr -> 6k_xpan83_48p cleanly blocked/switched and restored to stock"
+    },
+    {
+      "id": "INT-CONFLICT-6k_xpan83_48p-then-3k_xpan_hfr",
+      "kind": "interaction",
+      "title": "Conflict (BA): 6K XPan full width 8:3, 48p -> 3K XPan, 96/100/120p",
+      "setup_group": "interactions_conflicts",
+      "preserves_order": true,
+      "target": {
+        "type": "conflict_pair",
+        "first_mode": "6k_xpan83_48p",
+        "second_mode": "3k_xpan_hfr",
+        "order": "BA"
+      },
+      "prerequisites": [
+        "Verified stock baseline before activation sequence",
+        "Do not reorder first -> second activation"
+      ],
+      "steps": [
+        "establish_stock_baseline",
+        "test_conflict_order",
+        "verify_active_settings",
+        "return_to_stock"
+      ],
+      "expected": {
+        "conflict_detected": true,
+        "no_corrupt_state": true,
+        "clip_required": false,
+        "stock_restored": true
+      },
+      "required_manual_checks": [
+        "conflict_guard_behavior"
+      ],
+      "claim_boundary": "Activation order 6k_xpan83_48p -> 3k_xpan_hfr cleanly blocked/switched and restored to stock"
     },
     {
       "id": "INT-CONFLICT-6k_xpan240_48p-then-6k_xpan83_48p",
@@ -5773,72 +6687,6 @@
       "claim_boundary": "Activation order ff_12bit_48p -> 6k_xpan240_48p cleanly blocked/switched and restored to stock"
     },
     {
-      "id": "INT-CONFLICT-6k_xpan240_48p-then-sensor_xpan_48p",
-      "kind": "interaction",
-      "title": "Conflict (AB): 6K XPan 2.40:1 crop, 48p -> XPan sensor baseline, 48p",
-      "setup_group": "interactions_conflicts",
-      "preserves_order": true,
-      "target": {
-        "type": "conflict_pair",
-        "first_mode": "6k_xpan240_48p",
-        "second_mode": "sensor_xpan_48p",
-        "order": "AB"
-      },
-      "prerequisites": [
-        "Verified stock baseline before activation sequence",
-        "Do not reorder first -> second activation"
-      ],
-      "steps": [
-        "establish_stock_baseline",
-        "test_conflict_order",
-        "verify_active_settings",
-        "return_to_stock"
-      ],
-      "expected": {
-        "conflict_detected": true,
-        "no_corrupt_state": true,
-        "clip_required": false,
-        "stock_restored": true
-      },
-      "required_manual_checks": [
-        "conflict_guard_behavior"
-      ],
-      "claim_boundary": "Activation order 6k_xpan240_48p -> sensor_xpan_48p cleanly blocked/switched and restored to stock"
-    },
-    {
-      "id": "INT-CONFLICT-sensor_xpan_48p-then-6k_xpan240_48p",
-      "kind": "interaction",
-      "title": "Conflict (BA): XPan sensor baseline, 48p -> 6K XPan 2.40:1 crop, 48p",
-      "setup_group": "interactions_conflicts",
-      "preserves_order": true,
-      "target": {
-        "type": "conflict_pair",
-        "first_mode": "sensor_xpan_48p",
-        "second_mode": "6k_xpan240_48p",
-        "order": "BA"
-      },
-      "prerequisites": [
-        "Verified stock baseline before activation sequence",
-        "Do not reorder first -> second activation"
-      ],
-      "steps": [
-        "establish_stock_baseline",
-        "test_conflict_order",
-        "verify_active_settings",
-        "return_to_stock"
-      ],
-      "expected": {
-        "conflict_detected": true,
-        "no_corrupt_state": true,
-        "clip_required": false,
-        "stock_restored": true
-      },
-      "required_manual_checks": [
-        "conflict_guard_behavior"
-      ],
-      "claim_boundary": "Activation order sensor_xpan_48p -> 6k_xpan240_48p cleanly blocked/switched and restored to stock"
-    },
-    {
       "id": "INT-CONFLICT-6k_xpan240_60p-then-6k_xpan83_48p",
       "kind": "interaction",
       "title": "Conflict (AB): 6K XPan 2.40:1 crop, 50/60p -> 6K XPan full width 8:3, 48p",
@@ -6037,72 +6885,6 @@
       "claim_boundary": "Activation order ff_12bit_48p -> 6k_xpan240_60p cleanly blocked/switched and restored to stock"
     },
     {
-      "id": "INT-CONFLICT-6k_xpan240_60p-then-sensor_xpan_48p",
-      "kind": "interaction",
-      "title": "Conflict (AB): 6K XPan 2.40:1 crop, 50/60p -> XPan sensor baseline, 48p",
-      "setup_group": "interactions_conflicts",
-      "preserves_order": true,
-      "target": {
-        "type": "conflict_pair",
-        "first_mode": "6k_xpan240_60p",
-        "second_mode": "sensor_xpan_48p",
-        "order": "AB"
-      },
-      "prerequisites": [
-        "Verified stock baseline before activation sequence",
-        "Do not reorder first -> second activation"
-      ],
-      "steps": [
-        "establish_stock_baseline",
-        "test_conflict_order",
-        "verify_active_settings",
-        "return_to_stock"
-      ],
-      "expected": {
-        "conflict_detected": true,
-        "no_corrupt_state": true,
-        "clip_required": false,
-        "stock_restored": true
-      },
-      "required_manual_checks": [
-        "conflict_guard_behavior"
-      ],
-      "claim_boundary": "Activation order 6k_xpan240_60p -> sensor_xpan_48p cleanly blocked/switched and restored to stock"
-    },
-    {
-      "id": "INT-CONFLICT-sensor_xpan_48p-then-6k_xpan240_60p",
-      "kind": "interaction",
-      "title": "Conflict (BA): XPan sensor baseline, 48p -> 6K XPan 2.40:1 crop, 50/60p",
-      "setup_group": "interactions_conflicts",
-      "preserves_order": true,
-      "target": {
-        "type": "conflict_pair",
-        "first_mode": "sensor_xpan_48p",
-        "second_mode": "6k_xpan240_60p",
-        "order": "BA"
-      },
-      "prerequisites": [
-        "Verified stock baseline before activation sequence",
-        "Do not reorder first -> second activation"
-      ],
-      "steps": [
-        "establish_stock_baseline",
-        "test_conflict_order",
-        "verify_active_settings",
-        "return_to_stock"
-      ],
-      "expected": {
-        "conflict_detected": true,
-        "no_corrupt_state": true,
-        "clip_required": false,
-        "stock_restored": true
-      },
-      "required_manual_checks": [
-        "conflict_guard_behavior"
-      ],
-      "claim_boundary": "Activation order sensor_xpan_48p -> 6k_xpan240_60p cleanly blocked/switched and restored to stock"
-    },
-    {
       "id": "INT-CONFLICT-6k_xpan83_48p-then-ff_12bit_48p",
       "kind": "interaction",
       "title": "Conflict (AB): 6K XPan full width 8:3, 48p -> Full-frame 4K, 48p (12-bit sensor)",
@@ -6169,72 +6951,6 @@
       "claim_boundary": "Activation order ff_12bit_48p -> 6k_xpan83_48p cleanly blocked/switched and restored to stock"
     },
     {
-      "id": "INT-CONFLICT-6k_xpan83_48p-then-sensor_xpan_48p",
-      "kind": "interaction",
-      "title": "Conflict (AB): 6K XPan full width 8:3, 48p -> XPan sensor baseline, 48p",
-      "setup_group": "interactions_conflicts",
-      "preserves_order": true,
-      "target": {
-        "type": "conflict_pair",
-        "first_mode": "6k_xpan83_48p",
-        "second_mode": "sensor_xpan_48p",
-        "order": "AB"
-      },
-      "prerequisites": [
-        "Verified stock baseline before activation sequence",
-        "Do not reorder first -> second activation"
-      ],
-      "steps": [
-        "establish_stock_baseline",
-        "test_conflict_order",
-        "verify_active_settings",
-        "return_to_stock"
-      ],
-      "expected": {
-        "conflict_detected": true,
-        "no_corrupt_state": true,
-        "clip_required": false,
-        "stock_restored": true
-      },
-      "required_manual_checks": [
-        "conflict_guard_behavior"
-      ],
-      "claim_boundary": "Activation order 6k_xpan83_48p -> sensor_xpan_48p cleanly blocked/switched and restored to stock"
-    },
-    {
-      "id": "INT-CONFLICT-sensor_xpan_48p-then-6k_xpan83_48p",
-      "kind": "interaction",
-      "title": "Conflict (BA): XPan sensor baseline, 48p -> 6K XPan full width 8:3, 48p",
-      "setup_group": "interactions_conflicts",
-      "preserves_order": true,
-      "target": {
-        "type": "conflict_pair",
-        "first_mode": "sensor_xpan_48p",
-        "second_mode": "6k_xpan83_48p",
-        "order": "BA"
-      },
-      "prerequisites": [
-        "Verified stock baseline before activation sequence",
-        "Do not reorder first -> second activation"
-      ],
-      "steps": [
-        "establish_stock_baseline",
-        "test_conflict_order",
-        "verify_active_settings",
-        "return_to_stock"
-      ],
-      "expected": {
-        "conflict_detected": true,
-        "no_corrupt_state": true,
-        "clip_required": false,
-        "stock_restored": true
-      },
-      "required_manual_checks": [
-        "conflict_guard_behavior"
-      ],
-      "claim_boundary": "Activation order sensor_xpan_48p -> 6k_xpan83_48p cleanly blocked/switched and restored to stock"
-    },
-    {
       "id": "INT-CONFLICT-6k_xpan83_60p-then-ff_12bit_48p",
       "kind": "interaction",
       "title": "Conflict (AB): 6K XPan full width 8:3, 50/60p -> Full-frame 4K, 48p (12-bit sensor)",
@@ -6299,138 +7015,6 @@
         "conflict_guard_behavior"
       ],
       "claim_boundary": "Activation order ff_12bit_48p -> 6k_xpan83_60p cleanly blocked/switched and restored to stock"
-    },
-    {
-      "id": "INT-CONFLICT-6k_xpan83_60p-then-sensor_xpan_48p",
-      "kind": "interaction",
-      "title": "Conflict (AB): 6K XPan full width 8:3, 50/60p -> XPan sensor baseline, 48p",
-      "setup_group": "interactions_conflicts",
-      "preserves_order": true,
-      "target": {
-        "type": "conflict_pair",
-        "first_mode": "6k_xpan83_60p",
-        "second_mode": "sensor_xpan_48p",
-        "order": "AB"
-      },
-      "prerequisites": [
-        "Verified stock baseline before activation sequence",
-        "Do not reorder first -> second activation"
-      ],
-      "steps": [
-        "establish_stock_baseline",
-        "test_conflict_order",
-        "verify_active_settings",
-        "return_to_stock"
-      ],
-      "expected": {
-        "conflict_detected": true,
-        "no_corrupt_state": true,
-        "clip_required": false,
-        "stock_restored": true
-      },
-      "required_manual_checks": [
-        "conflict_guard_behavior"
-      ],
-      "claim_boundary": "Activation order 6k_xpan83_60p -> sensor_xpan_48p cleanly blocked/switched and restored to stock"
-    },
-    {
-      "id": "INT-CONFLICT-sensor_xpan_48p-then-6k_xpan83_60p",
-      "kind": "interaction",
-      "title": "Conflict (BA): XPan sensor baseline, 48p -> 6K XPan full width 8:3, 50/60p",
-      "setup_group": "interactions_conflicts",
-      "preserves_order": true,
-      "target": {
-        "type": "conflict_pair",
-        "first_mode": "sensor_xpan_48p",
-        "second_mode": "6k_xpan83_60p",
-        "order": "BA"
-      },
-      "prerequisites": [
-        "Verified stock baseline before activation sequence",
-        "Do not reorder first -> second activation"
-      ],
-      "steps": [
-        "establish_stock_baseline",
-        "test_conflict_order",
-        "verify_active_settings",
-        "return_to_stock"
-      ],
-      "expected": {
-        "conflict_detected": true,
-        "no_corrupt_state": true,
-        "clip_required": false,
-        "stock_restored": true
-      },
-      "required_manual_checks": [
-        "conflict_guard_behavior"
-      ],
-      "claim_boundary": "Activation order sensor_xpan_48p -> 6k_xpan83_60p cleanly blocked/switched and restored to stock"
-    },
-    {
-      "id": "INT-CONFLICT-ff_12bit_48p-then-sensor_xpan_48p",
-      "kind": "interaction",
-      "title": "Conflict (AB): Full-frame 4K, 48p (12-bit sensor) -> XPan sensor baseline, 48p",
-      "setup_group": "interactions_conflicts",
-      "preserves_order": true,
-      "target": {
-        "type": "conflict_pair",
-        "first_mode": "ff_12bit_48p",
-        "second_mode": "sensor_xpan_48p",
-        "order": "AB"
-      },
-      "prerequisites": [
-        "Verified stock baseline before activation sequence",
-        "Do not reorder first -> second activation"
-      ],
-      "steps": [
-        "establish_stock_baseline",
-        "test_conflict_order",
-        "verify_active_settings",
-        "return_to_stock"
-      ],
-      "expected": {
-        "conflict_detected": true,
-        "no_corrupt_state": true,
-        "clip_required": false,
-        "stock_restored": true
-      },
-      "required_manual_checks": [
-        "conflict_guard_behavior"
-      ],
-      "claim_boundary": "Activation order ff_12bit_48p -> sensor_xpan_48p cleanly blocked/switched and restored to stock"
-    },
-    {
-      "id": "INT-CONFLICT-sensor_xpan_48p-then-ff_12bit_48p",
-      "kind": "interaction",
-      "title": "Conflict (BA): XPan sensor baseline, 48p -> Full-frame 4K, 48p (12-bit sensor)",
-      "setup_group": "interactions_conflicts",
-      "preserves_order": true,
-      "target": {
-        "type": "conflict_pair",
-        "first_mode": "sensor_xpan_48p",
-        "second_mode": "ff_12bit_48p",
-        "order": "BA"
-      },
-      "prerequisites": [
-        "Verified stock baseline before activation sequence",
-        "Do not reorder first -> second activation"
-      ],
-      "steps": [
-        "establish_stock_baseline",
-        "test_conflict_order",
-        "verify_active_settings",
-        "return_to_stock"
-      ],
-      "expected": {
-        "conflict_detected": true,
-        "no_corrupt_state": true,
-        "clip_required": false,
-        "stock_restored": true
-      },
-      "required_manual_checks": [
-        "conflict_guard_behavior"
-      ],
-      "claim_boundary": "Activation order sensor_xpan_48p -> ff_12bit_48p cleanly blocked/switched and restored to stock"
     },
     {
       "id": "INT-COMBO-proc-stack-6k-300m",

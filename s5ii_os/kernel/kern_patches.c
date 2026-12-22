@@ -34,7 +34,7 @@ static bool            g_tdnr_all_floor = true;
 
 #ifdef LANTERN_HOST_TEST
 #define HOST_SIM_CELLS 4096U
-#define HOST_DRAM16_CELLS 128U
+#define HOST_DRAM16_CELLS 1024U
 #define HOST_CODE_CELLS 256U
 static uint16_t  g_host_tdnr_tbl[21];
 static uint16_t  g_host_bldof_tbl[8];
@@ -314,6 +314,7 @@ bool kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes
         if (addr >= 0x10F9FEF40UL && end <= 0x10F9FEF80UL) return true; /* Rec File Format list */
         if (addr >= 0x11CB4A9F0UL && end <= 0x11CB4AA80UL) return true; /* Recording menu pointers */
         if (addr >= 0x11D001AE0UL && end <= 0x11D001D60UL) return true; /* Whitelist pointers */
+        if (addr >= 0x11DB802D8UL && end <= 0x11DB80380UL) return true; /* Motion search block per encoder profile */
         if (addr >= 0x11DC20700UL && end <= 0x11DC22600UL) return true; /* Encoder stream buffer sizes */
         if (addr >= 0x11DC22600UL && end <= 0x11DC40800UL) return true; /* Bitrate and encoder settings */
         if (addr >= 0x11DCA6ADCUL && end <= 0x11DCAA540UL) return true; /* Gaia HEVC RC tables (FHD HFR) */
@@ -322,6 +323,9 @@ bool kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes
         if (addr >= 0x11DCBF3F8UL && end <= 0x11DCBF4DCUL) return true;
         if (addr >= 0x11DD08000UL && end <= 0x11DD17800UL) return true; /* HEVC Master Mode + TILE tables */
         if (addr >= 0x11EAB4C00UL && end <= 0x11EAB4F00UL) return true; /* Sensor mode per slot */
+        if (addr >= 0x11EAB67C0UL && end <= 0x11EAB68C8UL) return true; /* 720p 23.98p mode records, given to FHD 95.90p */
+        if (addr >= 0x11EAB8470UL && end <= 0x11EAB8600UL) return true; /* Frame rates per sensor slot */
+        if (addr >= 0x11EAD3770UL && end <= 0x11EAD3810UL) return true; /* Timing blocks of the unused sensor mode 0x03 */
         if (addr >= 0x11EABEF00UL && end <= 0x11EABF1B0UL) return true; /* Sensor crop table */
         if (addr >= 0x11EAC99E0UL && end <= 0x11EAC9A40UL) return true; /* Live view aspect */
         if (addr >= 0x11EADAC00UL && end <= 0x11EADB0F0UL) return true; /* Sensor timing table */
@@ -446,6 +450,9 @@ static void cell_write(uint8_t kind, uintptr_t addr, uint32_t val)
             g_host_dram16_addr[g_host_dram16_n] = addr;
             g_host_dram16[g_host_dram16_n] = (uint16_t)(val & 0xFFFFU);
             g_host_dram16_n++;
+        } else {
+            printf("host memory model: more than %u 16-bit cells\n", HOST_DRAM16_CELLS);
+            __builtin_trap(); /* a dropped write would look like a firmware bug */
         }
         return;
     }

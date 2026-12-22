@@ -2952,7 +2952,10 @@ int main(int argc, char **argv)
         CHECK(kern_patches_set_by_id("3k_scope_hfr_3p", 1U) == 0 &&
               kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x00UL) == 0x258U &&
               kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x18UL) == 52U &&
-              kern_patches_host_read_dram32(0x11DD09538UL) == 0x1DC22208U &&
+              kern_patches_host_read_dram32(0x11DD09538UL) == 0U && /* encoder buffers are never touched */
+              kern_patches_host_read_dram32(0x11DB802D8UL) == 0x2314141EU && /* wide motion search block */
+              kern_patches_host_read_dram32(0x11DB8037CUL) == 0x14141423U &&
+              kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x110UL) == 48U &&
               kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x2CUL) == 192000000U &&
               kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x30UL) == 200000U &&
               kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x3CUL) == 3U &&
@@ -2988,7 +2991,8 @@ int main(int argc, char **argv)
               kern_patches_set_by_id("3k_scope_hfr", 0U) == 0 &&
               kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x00UL) == 0x190U &&
               kern_patches_host_read_dram32(0x11DC2CEA8UL + 0x18UL) == 51U &&
-              kern_patches_host_read_dram32(0x11DD09538UL) == 0x1DC21B18U &&
+              kern_patches_host_read_dram32(0x11DB802D8UL) == 0x2323231EU &&
+              kern_patches_host_read_dram32(0x11DB8037CUL) == 0x23232323U &&
               kern_patches_host_read_dram32(0x11DD0CDF8UL + 0x28UL) == 0x1DBF6F4AU &&
               kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x72CUL) == 1920U &&
               kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x730UL) == 544U,
@@ -3033,6 +3037,88 @@ int main(int argc, char **argv)
                   kern_patches_host_read_dram32(0x11DCA6ADCUL + 0x470UL) == 0x00300000U,
                   "3K 120p tests: off leaves the Full HD 100/120p tables stock");
         }
+        /* 3K Open Gate 96/100p: Full HD 95.90p gets a sensor record, both slots and their timing */
+        CHECK(kern_patches_set_by_id("3k_og_96p", 1U) == 0 &&
+              kern_patches_host_read_dram32(0x11EAB67C0UL) == 0x0EU && kern_patches_host_read_dram32(0x11EAB67C8UL) == 56U &&
+              kern_patches_host_read_dram32(0x11EAB4C30UL + 4UL * 56U) == 0x08U &&
+              kern_cell_read(LPATCH_OP_DRAM16, 0x11EAB8470UL + 2UL * 56U) == 9590U &&
+              kern_cell_read(LPATCH_OP_DRAM16, 0x11EAD37C0UL + 0x0CUL) == 2200U &&
+              kern_patches_host_read_dram32(0x11DC2CD88UL + 4U) == 2880U && kern_patches_host_read_dram32(0x11DC2CD88UL + 8U) == 1920U &&
+              kern_patches_host_read_dram32(0x1028CF4C0UL) != 0xFFFFU, "Modes: 3K Open Gate 96p sensor record, slots and timing");
+        /* Modes follow the selected quality (issue 24): another quality gets stock settings, the menu stays */
+        {
+            const uintptr_t fmt = 0x116091AD8UL, qual = 0x116092590UL, drv = 0x11EAB4C30UL + 4UL * 56U, txt = 0x11F209660UL;
+            uint16_t named = (uint16_t)kern_cell_read(LPATCH_OP_DRAM16, txt);
+            bool ok = named == '2' && kern_cell_read(LPATCH_OP_DRAM16, txt + 4U) == '8';
+            host_hal_set_mmio(fmt, 6U << 16);
+            host_hal_set_mmio(qual, 0x00B8U << 16);                       /* 4K 48p: not this mode's */
+            uint32_t on = kern_modes_mask();
+            ok = ok && kern_modes_set_follow(true) == 0 && kern_modes_mask() == on && kern_modes_live() != on;
+            ok = ok && kern_patches_host_read_dram32(drv) == 0xFFFFU && kern_patches_host_read_dram32(0x11DC2CD88UL + 4U) == 1920U &&
+                 kern_patches_host_read_dram32(0x11EAB67C0UL) == 0x7AU && kern_cell_read(LPATCH_OP_DRAM16, txt + 4U) == '8' &&
+                 kern_patches_host_read_dram32(0x11CB4AA68UL) == 0x028CF000U;
+            CHECK(ok, "Modes: with another quality selected only the menu texts and entries stay");
+            host_hal_set_mmio(qual, 0x00FCU << 16);
+            kern_modes_follow_tick();
+            ok = kern_patches_host_read_dram32(drv) == 0x08U && kern_patches_host_read_dram32(0x11DC2CD88UL + 4U) == 2880U;
+            host_hal_set_mmio(fmt, 9U << 16);                             /* same quality number, not MOV */
+            kern_modes_follow_tick();
+            ok = ok && kern_patches_host_read_dram32(drv) == 0xFFFFU;
+            CHECK(ok, "Modes: settings come with the mode's quality and go when the camera leaves MOV");
+            /* Quality list rows: Full HD 95.90p, stock Full HD 119.88p and 4K 48p */
+            const uintptr_t ql = 0x10FA4EEC0UL;
+            kern_cell_write(LPATCH_OP_DRAM32, ql, 0xFCU);        kern_cell_write(LPATCH_OP_DRAM32, ql + 8U, 4U);
+            kern_cell_write(LPATCH_OP_DRAM32, ql + 40U, 0x90U);  kern_cell_write(LPATCH_OP_DRAM32, ql + 48U, 4U);
+            kern_cell_write(LPATCH_OP_DRAM32, ql + 80U, 0xB8U);  kern_cell_write(LPATCH_OP_DRAM32, ql + 88U, 5U);
+            host_hal_set_mmio(fmt, 6U << 16);
+            host_hal_set_mmio(qual, 0x00FCU << 16);
+            kern_modes_follow_tick();
+            ok = kern_patches_host_read_dram32(drv) == 0x08U;
+            host_hal_set_mmio(qual, 0x0090U << 16);                       /* same size: stock at once */
+            kern_modes_follow_tick();
+            ok = ok && kern_patches_host_read_dram32(drv) == 0xFFFFU;
+            host_hal_set_mmio(qual, 0x00FCU << 16);
+            kern_modes_follow_tick();
+            host_hal_set_mmio(qual, 0x00B8U << 16);                       /* other size: after 2 s */
+            kern_modes_follow_tick();
+            host_hal_advance_ms(1500U);
+            kern_modes_follow_tick();
+            ok = ok && kern_patches_host_read_dram32(drv) == 0x08U;
+            host_hal_advance_ms(600U);
+            kern_modes_follow_tick();
+            ok = ok && kern_patches_host_read_dram32(drv) == 0xFFFFU;
+            host_hal_set_mmio(qual, 0x00FCU << 16);
+            kern_modes_follow_tick();
+            ok = ok && kern_patches_host_read_dram32(drv) == 0x08U;
+            CHECK(ok, "Modes: a change to another picture size keeps the mode's settings for 2 s");
+            for (uint32_t i = 0; i < 3U; i++) {
+                kern_cell_write(LPATCH_OP_DRAM32, ql + 40U * i, 0U);
+                kern_cell_write(LPATCH_OP_DRAM32, ql + 40U * i + 8U, 0U);
+            }
+            /* The camera's error reports: one line per place, kept for the next start */
+            kern_fwerr_boot_capture();
+            kern_fwerr_host_file("avs_mov_rec.c");
+            kern_fwerr_tick();
+            for (uint32_t i = 0; i < 130U; i++) {
+                host_hal_advance_ms(1U);
+                kern_fwerr_record(0U, 1U, 1000U + i, 0x1F84AAE4U);
+            }
+            kern_fwerr_record(0U, 1U, 1129U, 0x1F84AAE4U);
+            kern_fwerr_tick();
+            uint32_t lg0 = lantern_log_length();
+            kern_fwerr_boot_capture();
+            kern_fwerr_report();
+            const char *lg = lantern_log_text() + lg0;
+            CHECK(strstr(lg, "100 places") && strstr(lg, "avs_mov_rec.c:1129 from 0x11f84aae4 level 0, 2 times") &&
+                  !strstr(lg, "avs_mov_rec.c:1000 "), "Firmware errors: the last 100 places survive a crash");
+            kern_fwerr_shutdown();
+            ok = kern_modes_set_follow(false) == 0 && kern_modes_live() == on && kern_patches_host_read_dram32(drv) == 0x08U;
+            CHECK(ok, "Modes: follow off puts the settings of every mode back");
+            host_hal_set_mmio(fmt, 0U);
+            host_hal_set_mmio(qual, 0U);
+        }
+        CHECK(kern_patches_set_by_id("3k_og_96p", 0U) == 0 && kern_patches_host_read_dram32(0x11EAB4C30UL + 4UL * 56U) == 0xFFFFU &&
+              kern_patches_host_read_dram32(0x11EAB67C0UL) == 0x7AU, "Modes: 3K Open Gate 96p off is stock again");
         CHECK(kern_patches_set_by_id("2k_og_120p", 1U) == 0, "Modes: 2K Open Gate 120p back on");
         /* A size patch and a mode that need the same cells with different values: the mode sets the patch
          * to stock, and switching the mode off leaves everything stock */
