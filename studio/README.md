@@ -69,6 +69,8 @@ Live capture currently requires the updated Lightbulb OS on an S5 II running fir
 * **USB file** writes to a new folder at your chosen destination. The existing diagnostic connection can take many hours. Keep the computer awake and the camera powered. Studio checks each block and reduces the request size on transfer errors.
 * **Import** works offline with compatible dumps from any model. Choose a source folder, then a destination. For an older dump that fails a checksum, **Recover unverified blocks** keeps the data and flags the affected blocks. Missing segments and incomplete manifests still stop the import.
 
+**Without Lightbulb OS, on an S5 II (firmware 3.7), S5 IIX (firmware 2.7) or S9 (firmware 2.1)**, Developer mode also adds a **Dev** tab. Its dumper starts from Service Mode over USB (the S9 continues over its USB serial console, desktop only), writes `RTDMP.TXT` and the numbered files to the SD card, and puts the changed RAM back. Import the card afterwards from the same tab. So far this was only tested with simulated cameras.
+
 Desktop output contains `rtdump.bin` and `rtdump_ranges.json` with block checksums and a SHA-256 digest. Android document providers receive numbered segments and a manifest. Memory can contain private data. Studio excludes these files from support bundles.
 
 The current capture covers 261,100,784 bytes of running RTOS code and data across four regions. Blocks are captured at different times. Flash partitions are excluded and the result cannot be used to restore firmware.

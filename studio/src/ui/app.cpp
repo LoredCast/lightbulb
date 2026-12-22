@@ -274,9 +274,11 @@ void App::frame() {
     if (scanning_ && now - last_scan_ > 60s) scanning_ = user_scan_ = false;  // never wait forever on one scan
     if (need_sd && !scanning_ && now - last_scan_ > 2s) scan_cards(true);
     auto period = !cam_connected_ ? 5s : (tab_ == TabPatches ? 4s : 2s);
-    bool may_poll = tab_ != TabSd;
+    // Avoid sending S5 II op 0x75 probes while the user is working with S5 IIX or S9 in the Dev RAM dumper.
+    bool dump_other_cam = (tab_ == TabDev && dev_dump_cam_ != static_cast<int>(DumpCamera::S5II));
+    bool may_poll = tab_ != TabSd && !dump_other_cam;
 #ifndef __ANDROID__
-    may_poll = may_poll || !cam_checked_;  // one first check, so the header never claims to be checking forever
+    may_poll = may_poll || (!cam_checked_ && !dump_other_cam);  // one first check, so the header never claims to be checking forever
 #endif
     if (may_poll && !polling_ && now - last_poll_ > period) poll_camera();
   }
@@ -321,9 +323,9 @@ void App::frame() {
   ImGui::PopStyleVar();
   float sc = ImGui::GetStyle().FontScaleDpi;
 
-  // Ctrl+1..5 (or 1..6 when Stability testing is enabled) switches tabs, Ctrl+, opens Settings.
+  // Ctrl+1..5 (or 1..6 when Dev tab is enabled) switches tabs, Ctrl+, opens Settings.
   if (ImGui::GetIO().KeyCtrl && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
-    int max_tabs = settings_.show_stability_testing ? 6 : 5;
+    int max_tabs = show_dev_tab() ? 6 : 5;
     for (int i = 0; i < max_tabs; ++i)
       if (ImGui::IsKeyPressed(ImGuiKey(ImGuiKey_1 + i), false)) go_to_tab(i);
     if (ImGui::IsKeyPressed(ImGuiKey_Comma, false)) open_settings();
@@ -370,9 +372,9 @@ void App::frame() {
   ImGui::BeginGroup();
   ImGui::PushItemWidth(colw);
   ImGui::BeginChild("##column", {colw, 0}, ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoBackground);
-  if (bottom_nav_ && settings_.show_stability_testing && (tab_ == TabDiag || tab_ == TabDev)) {
+  if (bottom_nav_ && show_dev_tab() && (tab_ == TabDiag || tab_ == TabDev)) {
     int page = tab_ == TabDev ? 1 : 0;
-    if (Segmented("##tools", {"Diagnostics", "Stability testing"}, &page, -1)) go_to_tab(page ? TabDev : TabDiag);
+    if (Segmented("##tools", {"Diagnostics", "Dev"}, &page, -1)) go_to_tab(page ? TabDev : TabDiag);
     VSpace(10);
   }
   switch (tab_) {
@@ -416,7 +418,7 @@ void App::draw_header() {
   float W = ImGui::GetContentRegionAvail().x;
   float h = narrow_ ? 34 * sc : 40 * sc;
   std::vector<const char*> tabs{"SD card", "Camera", "Patches", "RAW", "Diagnostics"};
-  if (settings_.show_stability_testing) tabs.push_back("Stability testing");
+  if (show_dev_tab()) tabs.push_back("Dev");
 
   // Measure everything first, then pick a layout that fits WITHOUT leaving an unlabeled orphan dot:
   //   wide   : [bulb Lightbulb] [tabs] .......... [dot status] [Settings]   [x]
@@ -584,7 +586,7 @@ struct NavItem { const char* label; Icon icon; };
 constexpr NavItem kNav[] = {
     {"Card", Icon::Card}, {"Camera", Icon::Camera}, {"Patches", Icon::Sliders}, {"RAW", Icon::Film}, {"Tools", Icon::Pulse},
 };
-constexpr const char* kPageTitle[] = {"SD card", "Camera", "Patches", "RAW video", "Diagnostics", "Stability testing"};
+constexpr const char* kPageTitle[] = {"SD card", "Camera", "Patches", "RAW video", "Diagnostics", "Dev"};
 int nav_index(int tab) { return tab == TabDev ? TabDiag : tab; }
 }  // namespace
 
@@ -611,7 +613,7 @@ void App::draw_app_bar() {
   }
 
   const char* title = kPageTitle[std::clamp(tab_, 0, int(std::size(kPageTitle)) - 1)];
-  if (settings_.show_stability_testing && (tab_ == TabDiag || tab_ == TabDev)) title = "Tools";  // the switch below names the page
+  if (show_dev_tab() && (tab_ == TabDiag || tab_ == TabDev)) title = "Tools";  // the switch below names the page
   ImGui::PushFont(fonts().bold, size::Title);
   float title_w = ImGui::CalcTextSize(title).x;
   float th = ImGui::GetTextLineHeight();
@@ -673,7 +675,7 @@ void App::draw_bottom_nav() {
     // On release with a finger, so a swipe that starts on the bar does not switch tabs.
     if (ImGui::InvisibleButton("##nav", {cw, nav_h_}, touch ? ImGuiButtonFlags(ImGuiButtonFlags_None) : ImGuiButtonFlags(ImGuiButtonFlags_PressedOnClick))) {
       // Tools opens the tool page used last (Stability testing only while it is switched on).
-      int to = i == TabDiag && settings_.show_stability_testing ? tools_tab_ : i;
+      int to = i == TabDiag && show_dev_tab() ? tools_tab_ : i;
       if (nav_index(tab_) != i) go_to_tab(to);
     }
     bool hov = ImGui::IsItemHovered();
@@ -1095,17 +1097,18 @@ void App::draw_settings() {
       if (SwitchRow("Developer mode", &settings_.developer_mode)) {
         dump_open_ = settings_.developer_mode;
         dump_recover_ = false;
+        if (!show_dev_tab() && tab_ == TabDev) go_to_tab(TabSd);
         save_settings();
       }
-      TextSmallWrappedDim("Adds Firmware dump to Diagnostics.");
+      TextSmallWrappedDim("Adds Firmware dump to Diagnostics and enables the Dev tab (whole-RAM to SD dumper for S5 II, S5 IIX & S9).");
       VSpace(8);
       bool show_st = settings_.show_stability_testing;
       if (SwitchRow("Show Stability testing tab", &show_st)) {
         settings_.show_stability_testing = show_st;
-        if (!show_st && tab_ == TabDev) go_to_tab(TabSd);
+        if (!show_dev_tab() && tab_ == TabDev) go_to_tab(TabSd);
         save_settings();
       }
-      TextSmallWrappedDim("Adds the Stability testing tab for guided bench verification and report export.");
+      TextSmallWrappedDim("Shows the Dev tab for whole-RAM dumping, guided bench verification, and report export.");
       VSpace(8);
       ImGui::TextUnformatted("BULB.TXT override");
       TextSmallWrappedDim("Leave empty to use your own build in s5ii_os/build, or else the newest release from GitHub.");
@@ -1181,7 +1184,7 @@ void App::commit_settings_fields() {
 
 void App::go_to_tab(int t) {
   if (tab_ == TabRaw && t != TabRaw && raw_playing_) raw_set_playing(false);
-  if (t == TabDev && !settings_.show_stability_testing) t = TabDiag;
+  if (t == TabDev && !show_dev_tab()) t = TabDiag;
   tab_ = t;
   if (t == TabDiag || t == TabDev) tools_tab_ = t;
   if (t != TabSd) last_poll_ = {};  // refresh right away

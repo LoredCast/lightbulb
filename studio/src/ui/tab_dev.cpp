@@ -9,7 +9,10 @@
 #include <cstring>
 
 #include "core/log.h"
+#include "core/ram_dumper.h"
+#include "core/rt_dump.h"
 #include "imgui.h"
+#include "platform/usb/usb.h"
 #include "ui/theme.h"
 #include "ui/widgets.h"
 
@@ -274,15 +277,319 @@ void App::dev_run_camera_op(const std::string& title,
       false, false);
 }
 
+void App::refresh_dev_serial_ports() {
+  dev_s9_ports_ = list_serial_ports();
+  dev_s9_ports_scanned_ = true;
+  if (!dev_s9_ports_.empty()) {
+    bool found = false;
+    for (const auto& p : dev_s9_ports_) {
+      if (p.path == dev_s9_port_buf_) {
+        found = true;
+        break;
+      }
+    }
+    if (!found || dev_s9_port_buf_[0] == '\0') {
+      copy_str(dev_s9_port_buf_, sizeof dev_s9_port_buf_, dev_s9_ports_.front().path);
+    }
+  }
+}
+
+void App::start_dev_s9_console(bool enable) {
+  if (busy()) return;
+  dev_dump_result_.clear();
+  auto w = worker_;
+  jobs_.submit(
+      enable ? "Enabling DC-S9 serial console" : "Resetting DC-S9 console selector",
+      [this, w, enable](JobContext& ctx) -> Status {
+        w->cam.reset();
+        ctx.progress("Opening camera in Service Mode (04DA:2370)...", 0.05f);
+        auto pipe = platform::open_s5_usb();
+        if (!pipe) {
+          std::string e = pipe.error();
+          ctx.post([this, e] {
+            dev_dump_ok_ = false;
+            dev_dump_result_ = e;
+            cam_checked_ = cam_connected_ = false;
+          });
+          return err(e);
+        }
+        auto r = s9_set_console_selector(
+            std::move(*pipe), enable,
+            [&](const std::string& st, float f) { return ctx.progress(st, f); });
+        if (!r) {
+          std::string e = r.error();
+          ctx.post([this, e] {
+            dev_dump_ok_ = false;
+            dev_dump_result_ = e;
+            cam_checked_ = cam_connected_ = false;
+          });
+          return err(e);
+        }
+        log_ok(r->summary);
+        ctx.post([this, msg = r->summary] {
+          dev_dump_ok_ = true;
+          dev_dump_result_ = msg;
+          cam_checked_ = cam_connected_ = false;
+          refresh_dev_serial_ports();
+        });
+        return {};
+      },
+      false, true);
+}
+
+void App::start_dev_ram_dump() {
+  if (busy()) return;
+  dev_dump_result_.clear();
+  const auto cam = static_cast<DumpCamera>(std::clamp(dev_dump_cam_, 0, 2));
+  const auto prof = static_cast<DumpProfile>(std::clamp(dev_dump_profile_, 0, 3));
+  const std::string title =
+      std::string("Dumping ") + dump_camera_name(cam) + " RAM (" + dump_profile_info(prof).label + ")";
+
+  if (cam == DumpCamera::S9) {
+    std::string port_path = dev_s9_port_buf_;
+    if (port_path.empty()) {
+      dev_dump_ok_ = false;
+      dev_dump_result_ = "Choose or enter the DC-S9 USB serial port first (e.g. /dev/ttyACM0 or COM3).";
+      return;
+    }
+    jobs_.submit(
+        title,
+        [this, port_path, prof](JobContext& ctx) -> Status {
+          ctx.progress("Opening serial port " + port_path + "...", 0.01f);
+          auto port = open_system_serial_port(port_path, 115200);
+          if (!port) {
+            std::string e = port.error();
+            ctx.post([this, e] {
+              dev_dump_ok_ = false;
+              dev_dump_result_ = e;
+            });
+            return err(e);
+          }
+          auto r = run_s9_console_ram_dump(
+              std::move(*port), prof,
+              [&](const std::string& st, float f) { return ctx.progress(st, f); });
+          if (!r) {
+            std::string e = r.error();
+            ctx.post([this, e] {
+              dev_dump_ok_ = false;
+              dev_dump_result_ = e;
+            });
+            return err(e);
+          }
+          log_ok(r->summary);
+          ctx.post([this, msg = r->summary, ok = r->cleaned_up] {
+            dev_dump_ok_ = ok;
+            dev_dump_result_ = msg;
+          });
+          return {};
+        },
+        false, true);
+    return;
+  }
+
+  auto w = worker_;
+  jobs_.submit(
+      title,
+      [this, w, cam, prof](JobContext& ctx) -> Status {
+        w->cam.reset();
+        ctx.progress("Opening camera in Service Mode (04DA:2370)...", 0.01f);
+        auto pipe = platform::open_s5_usb();
+        if (!pipe) {
+          std::string e = pipe.error();
+          ctx.post([this, e] {
+            dev_dump_ok_ = false;
+            dev_dump_result_ = e;
+            cam_checked_ = cam_connected_ = false;
+          });
+          return err(e);
+        }
+        auto r = run_service_ram_dump(
+            std::move(*pipe), cam, prof,
+            [&](const std::string& st, float f) { return ctx.progress(st, f); });
+        if (!r) {
+          std::string e = r.error();
+          ctx.post([this, e] {
+            dev_dump_ok_ = false;
+            dev_dump_result_ = e;
+            cam_checked_ = cam_connected_ = false;
+            last_poll_ = {};
+          });
+          return err(e);
+        }
+        log_ok(r->summary);
+        ctx.post([this, msg = r->summary, ok = r->cleaned_up] {
+          dev_dump_ok_ = ok;
+          dev_dump_result_ = msg;
+          cam_checked_ = cam_connected_ = false;
+          last_poll_ = {};
+        });
+        return {};
+      },
+      false, true);
+}
+
+void App::start_dev_import_dump(const fs::path& source, const fs::path& dest) {
+  if (busy() || source.empty() || dest.empty()) return;
+  dev_dump_result_.clear();
+  jobs_.submit(
+      "Verifying & assembling SD RAM dump",
+      [this, source, dest](JobContext& ctx) -> Status {
+        auto r = import_rt_dump(source, dest, [&](const std::string& st, float f) { return ctx.progress(st, f); },
+                                false);
+        if (!r) {
+          std::string e = r.error();
+          ctx.post([this, e] {
+            dev_dump_ok_ = false;
+            dev_dump_result_ = e;
+          });
+          return err(e);
+        }
+        std::string msg = "Verified " + human_bytes(r->bytes) + " -> " + r->folder.string() + " (SHA-256 " +
+                          r->sha256.substr(0, 16) + "...)";
+        bool ok = r->mismatches == 0;
+        if (!ok) msg += " — " + std::to_string(r->mismatches) + " checksum mismatch(es).";
+        if (ok) log_ok(msg);
+        else log_warn(msg);
+        ctx.post([this, msg, ok] {
+          dev_dump_ok_ = ok;
+          dev_dump_result_ = msg;
+        });
+        return {};
+      },
+      false, true);
+}
+
 void App::tab_dev() {
   ensure_test_session();
   float sc = ImGui::GetStyle().FontScaleDpi;
   const bool b = busy();
 
-  PageTitle("Stability testing");
-  TextWrappedDim("Guided bench verification using production apply, readback, and restore paths. "
-                 "Progress saves after every step; missing evidence cannot pass.");
+  PageTitle("Developer tools");
+  TextWrappedDim("Whole-RAM to SD dumper for porting and firmware research, plus guided stability testing.");
   VSpace(8);
+
+  // =========================================================================
+  // 0. WHOLE-RAM TO SD DUMPER (DC-S5 II 3.7, DC-S5 IIX 2.7, DC-S9 2.1)
+  // =========================================================================
+  SectionLabel("WHOLE-RAM TO SD DUMPER");
+  BeginCard("##dev_ram_dump", {0, 0});
+  if (disclosure_row("##ram_dump_hdr", "Dump full camera RAM to SD card (S5 II / S5 IIX / S9)", &dev_dump_open_, sc)) {
+    VSpace(6);
+    TextSmallDim("Camera model");
+    int prev_cam = dev_dump_cam_;
+    if (Segmented("##dump_cam", {"S5 II (3.7)", "S5 IIX (2.7)", "S9 (2.1)"}, &dev_dump_cam_, -1)) {
+      if (dev_dump_cam_ != prev_cam) dev_dump_result_.clear();
+      if (dev_dump_cam_ == static_cast<int>(DumpCamera::S9)) refresh_dev_serial_ports();
+    }
+    VSpace(6);
+    TextSmallDim("Dump profile");
+    if (Segmented("##dump_prof",
+                  compact_ ? std::vector<const char*>{"Smoke", "RTOS", "1 GiB", "4 GiB"}
+                           : std::vector<const char*>{"Smoke (4 MiB)", "RTOS (280 MiB)", "Full 1 GiB", "Full 4 GiB"},
+                  &dev_dump_profile_, -1)) {
+      dev_dump_result_.clear();
+    }
+    const auto cam = static_cast<DumpCamera>(std::clamp(dev_dump_cam_, 0, 2));
+    const auto prof = static_cast<DumpProfile>(std::clamp(dev_dump_profile_, 0, 3));
+    const auto& pinfo = dump_profile_info(prof);
+    VSpace(4);
+    TextSmallWrappedDim("%s", pinfo.note);
+    VSpace(6);
+
+    const bool has_usb = platform::native_usb_available();
+    const char* usb_why = b ? "Busy" : (!has_usb ? "Native USB (libusb) is not enabled in this build" : nullptr);
+
+    if (cam == DumpCamera::S5II || cam == DumpCamera::S5IIX) {
+      TextSmallWrappedDim("1. Insert a formatted SD card in Slot 1 (allow 300 MB for RTOS or 2-4 GB for Full 4 GiB).");
+      TextSmallWrappedDim("2. Start the camera in Service Mode (hold Playback + AF-ON while switching on) and connect USB-C.");
+      TextSmallWrappedDim("100%% volatile: stages an AArch64 dumper in RAM cave 0x11FC16400, writes RTDMP00.BIN.. + RTDMP.TXT to SD root, and restores all modified RAM.");
+      VSpace(8);
+      if (PrimaryButton("Dump RAM to SD", {narrow_ ? ImGui::GetContentRegionAvail().x : 0.f, 0}, !b && has_usb, usb_why)) {
+        start_dev_ram_dump();
+      }
+    } else {
+      if (!dev_s9_ports_scanned_) refresh_dev_serial_ports();
+      TextSmallWrappedDim("Step 1 (Service Mode USB): flip volatile RAM console selector 0x9340 = 1. Saved EEPROM banks are verified untouched.");
+      VSpace(4);
+      GridButton s9_step1[2] = {
+          {"1. Enable S9 console", 0, !b && has_usb, usb_why},
+          {"Reset selector (0)", 1, !b && has_usb, usb_why},
+      };
+      int h1 = button_row(s9_step1, 2, sc);
+      if (h1 == 0) start_dev_s9_console(true);
+      else if (h1 == 1) start_dev_s9_console(false);
+
+      draw_divider(sc);
+      TextSmallWrappedDim("Step 2 (Normal USB serial console): exit Service Mode while keeping the camera powered, reconnect USB-C, pick the serial port below, and dump to SD Slot 1. Selector 0x9340 is reset to 0 automatically before staging.");
+      VSpace(6);
+      TextSmallDim("Serial port (115200 8N1)");
+      float ref_w = ButtonWidth("Refresh");
+      float sp_gap = 8 * sc;
+      float avail_w = ImGui::GetContentRegionAvail().x;
+      if (!dev_s9_ports_.empty()) {
+        ImGui::SetNextItemWidth(std::max(140 * sc, avail_w - ref_w - sp_gap));
+        const char* cur_lbl = dev_s9_port_buf_[0] ? dev_s9_port_buf_ : dev_s9_ports_.front().label.c_str();
+        if (ImGui::BeginCombo("##s9_port_combo", cur_lbl)) {
+          for (const auto& sp : dev_s9_ports_) {
+            bool sel = (sp.path == dev_s9_port_buf_);
+            if (ImGui::Selectable(sp.label.c_str(), sel)) {
+              copy_str(dev_s9_port_buf_, sizeof dev_s9_port_buf_, sp.path);
+            }
+          }
+          ImGui::EndCombo();
+        }
+        ImGui::SameLine(0, sp_gap);
+        if (SecondaryButton("Refresh", {ref_w, 0}, !b)) refresh_dev_serial_ports();
+        VSpace(4);
+      } else {
+        ImGui::SetNextItemWidth(std::max(140 * sc, avail_w - ref_w - sp_gap));
+        ImGui::InputTextWithHint("##s9_port_in", "/dev/ttyACM0 or COM3", dev_s9_port_buf_, sizeof dev_s9_port_buf_);
+        ImGui::SameLine(0, sp_gap);
+        if (SecondaryButton("Refresh", {ref_w, 0}, !b)) refresh_dev_serial_ports();
+      }
+      VSpace(6);
+      const bool has_port = dev_s9_port_buf_[0] != '\0';
+      const char* s9_why = b ? "Busy" : (!has_port ? "Select or enter a serial port first" : nullptr);
+      if (PrimaryButton("2. Dump S9 RAM to SD", {narrow_ ? ImGui::GetContentRegionAvail().x : 0.f, 0}, !b && has_port,
+                        s9_why)) {
+        start_dev_ram_dump();
+      }
+    }
+
+    draw_divider(sc);
+    TextSmallWrappedDim("After dumping, insert the SD card into this computer to verify FNV-1a checksums and assemble a flat rtdump.bin + rtdump_ranges.json.");
+    VSpace(6);
+    if (SecondaryButton("Verify & import SD dump...", {0, 0}, !b, "Busy")) {
+      fs::path card_src = selected_card() ? selected_card()->vol.mount : fs::path{};
+      std::error_code ec;
+      if (!card_src.empty() &&
+          (fs::exists(card_src / "RTDMP.TXT", ec) || fs::exists(card_src / "DATA" / "RTDMP.TXT", ec))) {
+        folder_picked([card_src](App& a, std::string dest_dir) {
+          if (!dest_dir.empty()) a.start_dev_import_dump(card_src, dest_dir);
+        });
+      } else {
+        folder_picked([](App& a, std::string src_dir) {
+          if (src_dir.empty()) return;
+          a.folder_picked([src = fs::path(src_dir)](App& a2, std::string dest_dir) {
+            if (!dest_dir.empty()) a2.start_dev_import_dump(src, dest_dir);
+          });
+        });
+      }
+    }
+    if (!dev_dump_result_.empty()) {
+      VSpace(6);
+      TextColored(dev_dump_ok_ ? col::Ok : col::Bad, "%s", dev_dump_result_.c_str());
+      ImGui::SameLine(0, 8 * sc);
+      if (LinkButton("Copy")) copy_text(dev_dump_result_, "dump status");
+    }
+  }
+  EndCard();
+  VSpace(12);
+
+  SectionLabel("STABILITY TESTING");
+  TextSmallWrappedDim("Guided bench verification using production apply, readback, and restore paths. "
+                      "Progress saves after every step; missing evidence cannot pass.");
+  VSpace(6);
 
   if (!test_plan_errors_.empty()) {
     BeginCard("##plan_errs");

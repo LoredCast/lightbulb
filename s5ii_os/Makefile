@@ -480,3 +480,75 @@ sdd1-module: linux/slot2-session.sh | $(BUILD)
 	cp linux/slot2-session.sh $(BUILD)/sdd1/
 	cp linux/Kbuild linux/lb_sdd1_bridge.c linux/lb_sdd_abi.h $(BUILD)/sdd1/
 	$(MAKE) -C "$(KDIR)" M="$(abspath $(BUILD)/sdd1)" modules
+
+# ---------------------------------------------------------------------------
+# Standalone whole-RAM-to-SD dumpers for DC-S5 II (3.7), DC-S5 IIX (2.7), DC-S9 (2.1)
+# ---------------------------------------------------------------------------
+DUMP_DIR     := dump_tool
+DUMP_BUILD   := $(DUMP_DIR)/build
+DUMP_A64_CF  := --target=aarch64-none-elf -ffreestanding -nostdlib -fno-builtin \
+                -fno-common -fno-strict-aliasing -mgeneral-regs-only -mstrict-align \
+                -mcmodel=small -fno-pie -fno-pic -fno-stack-protector \
+                -fno-asynchronous-unwind-tables -Oz -flto -ffunction-sections \
+                -fdata-sections -Wall -Wextra
+
+.PHONY: dump-payloads dump-test
+
+$(DUMP_BUILD):
+	mkdir -p $(DUMP_BUILD)
+
+$(DUMP_BUILD)/ram_dump_core.o: $(DUMP_DIR)/ram_dump_core.c $(DUMP_DIR)/ram_dump_core.h | $(DUMP_BUILD)
+	$(CLANG) $(DUMP_A64_CF) -c $< -o $@
+
+$(DUMP_BUILD)/s5ii_entry.o: $(DUMP_DIR)/s5ii_ram_dump_entry.S | $(DUMP_BUILD)
+	$(CLANG) --target=aarch64-none-elf -c $< -o $@
+
+$(DUMP_BUILD)/s5ii_backend.o: $(DUMP_DIR)/s5ii_ram_dump_backend.c $(DUMP_DIR)/ram_dump_core.h | $(DUMP_BUILD)
+	$(CLANG) $(DUMP_A64_CF) -c $< -o $@
+
+$(DUMP_BUILD)/s5ii_ram_dump.elf: $(DUMP_BUILD)/s5ii_entry.o $(DUMP_BUILD)/s5ii_backend.o $(DUMP_BUILD)/ram_dump_core.o $(DUMP_DIR)/s5iix_ram_dump.ld
+	$(LLD) -nostdlib --gc-sections -T $(DUMP_DIR)/s5iix_ram_dump.ld \
+	    $(DUMP_BUILD)/s5ii_entry.o $(DUMP_BUILD)/s5ii_backend.o $(DUMP_BUILD)/ram_dump_core.o -o $@
+
+$(DUMP_BUILD)/s5ii_ram_dump.bin: $(DUMP_BUILD)/s5ii_ram_dump.elf
+	$(OBJCOPY) -O binary $< $@
+
+$(DUMP_BUILD)/s5iix_entry.o: $(DUMP_DIR)/s5iix_ram_dump_entry.S | $(DUMP_BUILD)
+	$(CLANG) --target=aarch64-none-elf -c $< -o $@
+
+$(DUMP_BUILD)/s5iix_backend.o: $(DUMP_DIR)/s5iix_ram_dump_backend.c $(DUMP_DIR)/ram_dump_core.h | $(DUMP_BUILD)
+	$(CLANG) $(DUMP_A64_CF) -c $< -o $@
+
+$(DUMP_BUILD)/s5iix_ram_dump.elf: $(DUMP_BUILD)/s5iix_entry.o $(DUMP_BUILD)/s5iix_backend.o $(DUMP_BUILD)/ram_dump_core.o $(DUMP_DIR)/s5iix_ram_dump.ld
+	$(LLD) -nostdlib --gc-sections -T $(DUMP_DIR)/s5iix_ram_dump.ld \
+	    $(DUMP_BUILD)/s5iix_entry.o $(DUMP_BUILD)/s5iix_backend.o $(DUMP_BUILD)/ram_dump_core.o -o $@
+
+$(DUMP_BUILD)/s5iix_ram_dump.bin: $(DUMP_BUILD)/s5iix_ram_dump.elf
+	$(OBJCOPY) -O binary $< $@
+
+$(DUMP_BUILD)/s9_entry.o: $(DUMP_DIR)/s9_ram_dump_entry.S | $(DUMP_BUILD)
+	$(CLANG) --target=aarch64-none-elf -c $< -o $@
+
+$(DUMP_BUILD)/s9_backend.o: $(DUMP_DIR)/s9_ram_dump_backend.c $(DUMP_DIR)/ram_dump_core.h | $(DUMP_BUILD)
+	$(CLANG) $(DUMP_A64_CF) -c $< -o $@
+
+$(DUMP_BUILD)/s9_ram_dump.elf: $(DUMP_BUILD)/s9_entry.o $(DUMP_BUILD)/s9_backend.o $(DUMP_BUILD)/ram_dump_core.o $(DUMP_DIR)/s9_ram_dump.ld
+	$(LLD) -nostdlib --gc-sections -T $(DUMP_DIR)/s9_ram_dump.ld \
+	    $(DUMP_BUILD)/s9_entry.o $(DUMP_BUILD)/s9_backend.o $(DUMP_BUILD)/ram_dump_core.o -o $@
+
+$(DUMP_BUILD)/s9_ram_dump.bin: $(DUMP_BUILD)/s9_ram_dump.elf
+	$(OBJCOPY) -O binary $< $@
+
+dump-payloads: $(DUMP_BUILD)/s5ii_ram_dump.bin $(DUMP_BUILD)/s5iix_ram_dump.bin $(DUMP_BUILD)/s9_ram_dump.bin
+	$(PYTHON) $(DUMP_DIR)/audit_dump_payloads.py
+	$(PYTHON) $(DUMP_DIR)/gen_studio_payloads.py
+
+$(DUMP_BUILD)/test_ram_dump_core: $(DUMP_DIR)/ram_dump_core.c $(DUMP_DIR)/test_ram_dump_core.c $(DUMP_DIR)/ram_dump_core.h | $(DUMP_BUILD)
+	$(CLANG) -O2 -Wall -Wextra -Werror $(DUMP_DIR)/ram_dump_core.c $(DUMP_DIR)/test_ram_dump_core.c -o $@
+
+dump-test: dump-payloads $(DUMP_BUILD)/test_ram_dump_core
+	rm -rf $(DUMP_BUILD)/mock_sd $(DUMP_BUILD)/mock_out
+	mkdir -p $(DUMP_BUILD)/mock_sd
+	./$(DUMP_BUILD)/test_ram_dump_core $(DUMP_BUILD)/mock_sd
+	$(PYTHON) tools/instruments/rtdump_assemble.py $(DUMP_BUILD)/mock_sd $(DUMP_BUILD)/mock_out/assembled
+	$(PYTHON) $(DUMP_DIR)/test_ram_dump.py

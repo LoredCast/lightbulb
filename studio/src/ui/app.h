@@ -18,6 +18,7 @@
 #include "core/camera.h"
 #include "core/jobs.h"
 #include "core/log.h"
+#include "core/ram_dumper.h"
 #include "core/raw_dng.h"
 #include "core/raw_master.h"
 #include "core/raw_prefetch.h"
@@ -238,7 +239,15 @@ class App {
   struct Confirm { std::string title, text, button; std::function<void()> action, cancel = {}; };
   std::optional<Confirm> confirm_;
 
-  // Developer Test Harness tab
+  // Developer Test Harness tab + Whole-RAM to SD Dumper (S5 II, S5 IIX, S9)
+  int dev_dump_cam_ = 0;         // 0=S5 II (3.7), 1=S5 IIX (2.7), 2=S9 (2.1)
+  int dev_dump_profile_ = 1;     // 0=Smoke, 1=RTOS, 2=Full 1G, 3=Full 4G
+  bool dev_dump_open_ = true;
+  bool dev_dump_ok_ = true;
+  std::string dev_dump_result_;
+  std::vector<SerialPortInfo> dev_s9_ports_;
+  bool dev_s9_ports_scanned_ = false;
+  char dev_s9_port_buf_[128] = {};
   bool test_plan_loaded_ = false;
   TestPlan test_plan_;
   std::vector<std::string> test_plan_errors_;
@@ -325,6 +334,11 @@ class App {
   void tab_raw();
   void tab_diagnostics();
   void tab_dev();
+  bool show_dev_tab() const { return settings_.show_stability_testing || settings_.developer_mode; }
+  void refresh_dev_serial_ports();
+  void start_dev_ram_dump();
+  void start_dev_s9_console(bool enable);
+  void start_dev_import_dump(const std::filesystem::path& source, const std::filesystem::path& dest);
   void ensure_test_session();
   void dev_run_camera_op(const std::string& title,
                          std::function<Status(Camera&, TestSession&)> fn);

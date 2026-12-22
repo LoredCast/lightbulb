@@ -24,7 +24,8 @@ namespace fs = std::filesystem;
 namespace {
 using namespace fw;
 constexpr uint32_t kBlock = 65536, kExport = 14, kVersion = 0x3144424c;
-constexpr uint64_t kMaxSize = 2ULL << 30;
+constexpr uint64_t kMaxSize = 4ULL << 30;       // imported archives
+constexpr uint32_t kMaxLiveSize = 2U << 30;     // live capture through Lightbulb OS
 // Fixed Lightbulb scratch window. No source addresses from the camera or
 // a manifest are ever used to select a USB read.
 constexpr uint64_t kWindow = 0x1C6800000ULL;
@@ -193,7 +194,11 @@ bool parse_block(std::istream& s, Block& b, unsigned index) {
       !literal(s, "len=0x") || !(s >> b.len) || !literal(s, "range=") || !(s >> b.range) || !literal(s, "fnv=0x") ||
       !(s >> b.hash))
     return false;
-  if (b.file.starts_with("\\DATA\\"))
+  if (b.file.starts_with("A:\\DATA\\") || b.file.starts_with("a:\\DATA\\"))
+    b.file.erase(0, 8);
+  else if (b.file.starts_with("A:\\") || b.file.starts_with("a:\\"))
+    b.file.erase(0, 3);
+  else if (b.file.starts_with("\\DATA\\"))
     b.file.erase(0, 6);
   else if (b.file.starts_with("\\"))
     b.file.erase(0, 1);
@@ -342,7 +347,7 @@ Result<DumpReport> capture_rt_dump(Camera& cam, const fs::path& dest, const Dump
   LB_READ(version, link.read32(cam.pages().status + 152));
   if (version != kVersion) return err("This Lightbulb build does not provide diagnostic snapshots.");
   LB_READ(total, link.read32(cam.pages().status + 156));
-  if (!total || total > kMaxSize) return err("Unsupported snapshot size.");
+  if (!total || total > kMaxLiveSize) return err("Unsupported snapshot size.");
   LB_READ(module, link.read32(cam.pages().status + 12));
   LB_READ(active, link.read32(cam.pages().status + 120));
   LB_READ(seq, link.read32(cam.pages().cmd + 4));

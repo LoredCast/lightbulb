@@ -102,6 +102,7 @@ add_library(lb_core STATIC
   src/core/native_boot.cpp
   src/core/camera.cpp
   src/core/rt_dump.cpp
+  src/core/ram_dumper.cpp
   src/core/sd_card.cpp
   src/core/lj92.cpp
   src/core/raw_dng.cpp

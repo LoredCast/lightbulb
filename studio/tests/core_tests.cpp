@@ -14,6 +14,7 @@
 
 #include "core/bulbcfg.h"
 #include "core/card_io.h"
+#include "core/ram_dumper.h"
 #include "core/rt_dump.h"
 #include <cstring>
 #include "core/camera.h"
@@ -4150,6 +4151,439 @@ void test_hw_rcm_s5rv_decode_and_export() {
   fs::remove_all(tmp, ec);
 }
 
+static void test_ram_dumper() {
+  // 1. Params pack & status unpack roundtrip
+  auto params = pack_ram_dump_params(0x10F800000ull, 0x11800000ull, 0x400000u, 0x40000000u, "A:\\", "ram");
+  CHECK(params.size() == 64);
+  CHECK(params[0] == 0x52 && params[1] == 0x44 && params[2] == 0x4D && params[3] == 0x50);
+  CHECK(std::string(reinterpret_cast<const char*>(&params[32])) == "A:\\");
+  CHECK(std::string(reinterpret_cast<const char*>(&params[48])) == "ram");
+
+  std::vector<uint8_t> raw_st(64, 0);
+  auto put32 = [](uint8_t* p, uint32_t v) {
+    for (int i = 0; i < 4; ++i) p[i] = static_cast<uint8_t>((v >> (8 * i)) & 0xFFu);
+  };
+  auto put64 = [](uint8_t* p, uint64_t v) {
+    for (int i = 0; i < 8; ++i) p[i] = static_cast<uint8_t>((v >> (8 * i)) & 0xFFu);
+  };
+  put32(&raw_st[0], 0x44444444u);
+  put32(&raw_st[4], 0u);
+  put64(&raw_st[8], 0x400000ull);
+  put64(&raw_st[16], 0x10FD26000ull);
+  put32(&raw_st[24], 1u);
+  put32(&raw_st[28], 2u);
+  put32(&raw_st[32], 3u);
+  put32(&raw_st[36], 1u);
+  put32(&raw_st[40], 0x12345678u);
+  put32(&raw_st[44], 128u);
+  auto ust = unpack_ram_dump_status(raw_st);
+  CHECK(ust.ok() && ust->ok() && ust->bytes_written == 0x400000ull && ust->chunks_written == 1 &&
+        ust->chunks_skipped == 2 && ust->hole_pages == 3 && ust->files_created == 1 && ust->last_fnv == 0x12345678u);
+
+  auto no_sleep = [](std::chrono::milliseconds) {};
+
+  // 2. Mock Service Mode USB pipe for S5 II (3.7) and S5 IIX (2.7)
+  struct MockServiceState {
+    std::map<uint64_t, uint16_t> mem16;
+    std::vector<std::vector<uint8_t>> rx_queue;
+    uint64_t handler_va = 0;
+    uint32_t handler_stock = 0xAA0003E4u;
+    uint32_t handler_branch = 0;
+    uint64_t status_va = 0x11FC16FC0ull;
+    uint32_t sim_status = 0;
+    bool drop_trigger_reply = false;
+    int triggers = 0;
+    int writes = 0;
+
+    void set16(uint64_t va, uint16_t v) { mem16[va] = v; }
+    void set32(uint64_t va, uint32_t v) {
+      set16(va, static_cast<uint16_t>(v & 0xFFFFu));
+      set16(va + 2, static_cast<uint16_t>(v >> 16));
+    }
+    void set64(uint64_t va, uint64_t v) {
+      set32(va, static_cast<uint32_t>(v & 0xFFFFFFFFu));
+      set32(va + 4, static_cast<uint32_t>(v >> 32));
+    }
+    uint32_t get32(uint64_t va) const {
+      auto lo = mem16.count(va) ? mem16.at(va) : 0u;
+      auto hi = mem16.count(va + 2) ? mem16.at(va + 2) : 0u;
+      return static_cast<uint32_t>(lo) | (static_cast<uint32_t>(hi) << 16);
+    }
+
+    static std::shared_ptr<MockServiceState> make(DumpCamera cam) {
+      auto s = std::make_shared<MockServiceState>();
+      if (cam == DumpCamera::S5II) {
+        s->set16(0x10F93601Cull, 0x0157u);
+        s->set16(0x10F936008ull, 0x0374u);
+        s->set16(0x10F936018ull, 0x2018u);
+        s->set16(0x10F93601Aull, 0x0210u);
+        s->handler_va = 0x11FCF02D0ull;
+        s->handler_branch = 0x17FC984Cu;
+        s->set32(0x11CF325D0ull, 0xD10943FFu);
+        s->set32(0x11CF32A40ull, 0xD10983FFu);
+        s->set32(0x11CF32750ull, 0xD108C3FFu);
+        s->set64(0x115D48A38ull, 0x115D90000ull);
+      } else {
+        s->set16(0x10F93601Cull, 0x0160u);
+        s->set16(0x10F936008ull, 0x0274u);
+        s->set16(0x10F936018ull, 0x2019u);
+        s->set16(0x10F93601Aull, 0x0210u);
+        s->handler_va = 0x11FCEFD50ull;
+        s->handler_branch = 0x17FC99ACu;
+        s->set32(0x11CF35F90ull, 0xD10943FFu);
+        s->set32(0x11CF36240ull, 0xD10983FFu);
+        s->set32(0x11CF36110ull, 0xD108C3FFu);
+        s->set64(0x115D48B78ull, 0x115D90000ull);
+      }
+      s->set32(s->handler_va, s->handler_stock);
+      s->set32(s->handler_va + 4, 0x39401001u);
+      return s;
+    }
+  };
+  struct MockServicePipe final : public UsbPipe {
+    std::shared_ptr<MockServiceState> st;
+    explicit MockServicePipe(std::shared_ptr<MockServiceState> s) : st(std::move(s)) {}
+
+    Status control(uint16_t, int) override { return {}; }
+    Status bulk_out(const std::vector<uint8_t>& data, int) override {
+      if (data.size() < 16) return err("short frame");
+      uint8_t op = data[3];
+      if (op == s5::OP_READ16) {
+        uint32_t idx = uint32_t(data[4]) | (uint32_t(data[5]) << 8) | (uint32_t(data[6]) << 16) |
+                       (uint32_t(data[7]) << 24);
+        uint64_t va = s5::CACHE_BASE + uint64_t(idx) * 2ull;
+        uint16_t v = st->mem16.count(va) ? st->mem16[va] : 0u;
+        st->rx_queue.push_back({0x08});
+        st->rx_queue.push_back(s5::build_frame(0x08, s5::OP_READ16_REPLY,
+                                               {static_cast<uint8_t>(v & 0xFFu), static_cast<uint8_t>(v >> 8)}));
+      } else if (op == s5::OP_WRITE16) {
+        uint32_t idx = uint32_t(data[4]) | (uint32_t(data[5]) << 8) | (uint32_t(data[6]) << 16) |
+                       (uint32_t(data[7]) << 24);
+        uint16_t v = uint16_t(data[8]) | (uint16_t(data[9]) << 8);
+        uint64_t va = s5::CACHE_BASE + uint64_t(idx) * 2ull;
+        st->mem16[va] = v;
+        ++st->writes;
+        st->rx_queue.push_back({0x08});
+        st->rx_queue.push_back(s5::build_frame(0x08, s5::OP_WRITE16_REPLY, {0x00, 0x00}));
+      } else if (op == 0x66) {
+        ++st->triggers;
+        if (st->get32(st->handler_va) == st->handler_branch) {
+          st->set32(st->handler_va, st->handler_stock);
+          st->set32(st->status_va + 0, 0x44444444u);
+          st->set32(st->status_va + 4, st->sim_status);
+          st->set64(st->status_va + 8, st->sim_status == 0 ? 0x400000ull : 0ull);
+          st->set64(st->status_va + 16, 0x10FD26000ull);
+          st->set32(st->status_va + 24, st->sim_status == 0 ? 1u : 0u);
+          st->set32(st->status_va + 36, st->sim_status == 0 ? 1u : 0u);
+        }
+        if (!st->drop_trigger_reply) {
+          st->rx_queue.push_back({0x08});
+          st->rx_queue.push_back(s5::build_frame(0x08, 0x66, {0x00}));
+        }
+      }
+      return {};
+    }
+    Result<std::vector<uint8_t>> bulk_in(size_t, int) override {
+      if (st->rx_queue.empty()) return err("timeout (bulk in)");
+      auto v = std::move(st->rx_queue.front());
+      st->rx_queue.erase(st->rx_queue.begin());
+      return v;
+    }
+    size_t max_packet() const override { return 512; }
+    std::string describe() const override { return "mock-service-usb"; }
+  };
+
+  RamDumpOptions fast_opt;
+  fast_opt.timeout_sec = 5;
+  fast_opt.trigger_timeout_ms = 50;
+  fast_opt.poll_interval_ms = 10;
+  fast_opt.write_pace_us = 0;
+  fast_opt.read_pace_us = 0;
+  fast_opt.sleep = no_sleep;
+
+  // S5 II clean dump
+  {
+    auto st = MockServiceState::make(DumpCamera::S5II);
+    auto r = run_service_ram_dump(std::make_unique<MockServicePipe>(st), DumpCamera::S5II, DumpProfile::Smoke, {}, fast_opt);
+    CHECK(r.ok() && r->cleaned_up && r->status.ok() && r->status.bytes_written == 0x400000ull);
+    CHECK(st->triggers == 1 && st->get32(0x11FCF02D0ull) == 0xAA0003E4u);
+    CHECK(st->get32(0x11FC16400ull) == 0u && st->get32(0x11FC16F80ull) == 0u && st->get32(0x11FC16FC0ull) == 0u);
+  }
+  // S5 IIX clean dump with lost trigger reply (must poll without re-triggering)
+  {
+    auto st = MockServiceState::make(DumpCamera::S5IIX);
+    st->drop_trigger_reply = true;
+    auto r = run_service_ram_dump(std::make_unique<MockServicePipe>(st), DumpCamera::S5IIX, DumpProfile::Rtos, {}, fast_opt);
+    CHECK(r.ok() && r->cleaned_up && st->triggers == 1 && st->get32(0x11FCEFD50ull) == 0xAA0003E4u);
+    CHECK(st->get32(0x11FC16400ull) == 0u);
+  }
+  // S5 IIX wrong model -> refused with zero writes
+  {
+    auto st = MockServiceState::make(DumpCamera::S5II);  // S5 II identity fed to S5 IIX mode
+    auto r = run_service_ram_dump(std::make_unique<MockServicePipe>(st), DumpCamera::S5IIX, DumpProfile::Smoke, {}, fast_opt);
+    CHECK(!r.ok() && st->writes == 0);
+  }
+  // S5 IIX dirty cave -> refused with zero writes
+  {
+    auto st = MockServiceState::make(DumpCamera::S5IIX);
+    st->set16(0x11FC16400ull, 0x1234u);
+    auto r = run_service_ram_dump(std::make_unique<MockServicePipe>(st), DumpCamera::S5IIX, DumpProfile::Smoke, {}, fast_opt);
+    CHECK(!r.ok() && st->writes == 0);
+  }
+  // S5 IIX SD open error -> returns error and still cleans up cave & handler
+  {
+    auto st = MockServiceState::make(DumpCamera::S5IIX);
+    st->sim_status = (1u << 16) | 5u;
+    auto r = run_service_ram_dump(std::make_unique<MockServicePipe>(st), DumpCamera::S5IIX, DumpProfile::Smoke, {}, fast_opt);
+    CHECK(!r.ok() && st->triggers == 1 && st->get32(0x11FCEFD50ull) == 0xAA0003E4u &&
+          st->get32(0x11FC16400ull) == 0u);
+  }
+
+  // 3. Mock S9 Service Mode USB pipe (selector 0x9340)
+  struct MockS9UsbState {
+    std::vector<uint8_t> live10 = std::vector<uint8_t>(8192, 0x55);
+    std::vector<uint8_t> ee10 = std::vector<uint8_t>(8192, 0xAA);
+    std::vector<uint8_t> ee11 = std::vector<uint8_t>(8192, 0xBB);
+    std::vector<std::vector<uint8_t>> rx_queue;
+    std::string ident = "DSCD641";
+    bool bad_fw = false;
+    bool corrupt_eeprom_on_write = false;
+    MockS9UsbState() { live10[0x680] = 0; }
+  };
+  struct MockS9UsbPipe final : public UsbPipe {
+    std::shared_ptr<MockS9UsbState> st;
+    explicit MockS9UsbPipe(std::shared_ptr<MockS9UsbState> s) : st(std::move(s)) {}
+
+    Status control(uint16_t, int) override { return {}; }
+    Status bulk_out(const std::vector<uint8_t>& data, int) override {
+      if (data.size() == 16 && data[0] == 0x08) {
+        uint8_t cmd = data[3];
+        std::vector<uint8_t> ops(10, 0);
+        if (cmd == 0x02) {
+          for (size_t i = 0; i < std::min<size_t>(st->ident.size(), 10); ++i) ops[i] = static_cast<uint8_t>(st->ident[i]);
+        } else if (cmd == 0x73) {
+          ops = {0x10, 0x02, 0x25, 0x08, 0x14, 0x03, 0x8C, 0x13, 0x00, 0x00};
+          if (st->bad_fw) ops[0] = 0x99;
+        } else if (cmd == 0x34) {
+          uint16_t addr = uint16_t(data[4]) | (uint16_t(data[5]) << 8);
+          uint16_t val = uint16_t(data[6]) | (uint16_t(data[7]) << 8);
+          if (addr == 0x9340u) st->live10[0x680] = static_cast<uint8_t>(val & 0xFFu);
+          if (st->corrupt_eeprom_on_write) st->ee10[0x10] ^= 0x01u;
+        }
+        st->rx_queue.push_back({0x08});
+        st->rx_queue.push_back(s5::build_frame(0x08, cmd, ops));
+        return {};
+      }
+      if (data.size() == 31 && std::memcmp(data.data(), "USBC", 4) == 0 && data[15] == 0x3E) {
+        uint8_t bank = data[18];
+        bool live = data[19] != 0;
+        const auto& src = live ? st->live10 : (bank == 0x10 ? st->ee10 : st->ee11);
+        st->rx_queue.push_back(src);
+        std::vector<uint8_t> csw = {'U', 'S', 'B', 'S', 0, 1, 2, 3, 0, 0, 0, 0, 0};
+        st->rx_queue.push_back(std::move(csw));
+        return {};
+      }
+      return err("unknown S9 USB packet");
+    }
+    Result<std::vector<uint8_t>> bulk_in(size_t, int) override {
+      if (st->rx_queue.empty()) return err("timeout");
+      auto v = std::move(st->rx_queue.front());
+      st->rx_queue.erase(st->rx_queue.begin());
+      return v;
+    }
+    size_t max_packet() const override { return 512; }
+    std::string describe() const override { return "mock-s9-usb"; }
+  };
+
+  {
+    auto st = std::make_shared<MockS9UsbState>();
+    auto r = s9_set_console_selector(std::make_unique<MockS9UsbPipe>(st), true, {}, no_sleep);
+    CHECK(r.ok() && r->before_val == 0 && r->after_val == 1 && st->live10[0x680] == 1);
+  }
+  {
+    auto st = std::make_shared<MockS9UsbState>();
+    st->ident = "WRONG00";
+    auto r = s9_set_console_selector(std::make_unique<MockS9UsbPipe>(st), true, {}, no_sleep);
+    CHECK(!r.ok());
+  }
+  {
+    auto st = std::make_shared<MockS9UsbState>();
+    st->corrupt_eeprom_on_write = true;
+    auto r = s9_set_console_selector(std::make_unique<MockS9UsbPipe>(st), true, {}, no_sleep);
+    CHECK(!r.ok() && r.error().find("EEPROM") != std::string::npos);
+  }
+
+  // 4. Mock S9 Serial Console Port
+  struct MockS9SerialState {
+    std::string rx_buf;
+    std::string tx_line;
+    std::map<uint64_t, uint64_t> mem64;
+    int ow9340 = 1;
+    int last_stat = 0;
+    std::string model = "DC-S9";
+    std::string ver = "0210";
+    bool migrate_cpu = false;
+    int cpu_calls = 0;
+    uint32_t sim_dump_status = 0;
+    int eq_writes = 0;
+    int payload_runs = 0;
+
+    MockS9SerialState() {
+      mem64[0x11F60B908ull] = 0x11C758BE0ull;
+      mem64[0x10F97C420ull] = 0xD53800A0ull;
+      mem64[0x11CEF5AF0ull] = 0xF81F0FFEull;
+      mem64[0x11CEF5C10ull] = 0xF81F0FFEull;
+      for (uint64_t va = 0x11E5AA400ull; va < 0x11E5AB680ull; va += 8) {
+        mem64[va] = 0xA5A5000000000000ull | (va & 0xFFFFull);
+      }
+    }
+
+    uint64_t get64(uint64_t va) const {
+      auto it = mem64.find(va);
+      return it == mem64.end() ? 0ull : it->second;
+    }
+
+    void handle_cmd(const std::string& cmd) {
+      rx_buf += cmd + "\r\n";
+      if (cmd.empty()) {
+        rx_buf += "> ";
+        return;
+      }
+      if (cmd == "version") {
+        rx_buf += "Modelname : " + model + "\r\nVersion   : " + ver + "\r\n> ";
+      } else if (cmd == "read_ow 9340") {
+        rx_buf += "0x9340 : " + std::to_string(ow9340) + "\r\n> ";
+      } else if (cmd == "write_ow 9340 0") {
+        ow9340 = 0;
+        rx_buf += "OK\r\n> ";
+      } else if (cmd.rfind("dq ", 0) == 0) {
+        unsigned long long s = 0, e = 0;
+        std::sscanf(cmd.c_str() + 3, "%llx %llx", &s, &e);
+        for (uint64_t a = s; a <= e; a += 16) {
+          char line[128];
+          std::snprintf(line, sizeof line, "%016llx: %016llx %016llx\r\n", static_cast<unsigned long long>(a),
+                        static_cast<unsigned long long>(get64(a)), static_cast<unsigned long long>(get64(a + 8)));
+          rx_buf += line;
+        }
+        rx_buf += "> ";
+      } else if (cmd.rfind("eq ", 0) == 0) {
+        unsigned long long a = 0, v = 0;
+        std::sscanf(cmd.c_str() + 3, "%llx %llx", &a, &v);
+        mem64[a] = v;
+        ++eq_writes;
+        rx_buf += "> ";
+      } else if (cmd.rfind("call ", 0) == 0) {
+        unsigned long long fn = 0;
+        std::sscanf(cmd.c_str() + 5, "%llx", &fn);
+        uint64_t ret = 0;
+        if (fn == 0x10F97C420ull) {
+          ret = (migrate_cpu && (cpu_calls++ & 1)) ? 1ull : 0ull;
+        }
+        char line[64];
+        std::snprintf(line, sizeof line, "ret = 0x%llx\r\n> ", static_cast<unsigned long long>(ret));
+        rx_buf += line;
+      } else if (cmd == "avio_lut_read_test") {
+        if (get64(0x11F60B908ull) == 0x11E5AA400ull) {
+          ++payload_runs;
+          mem64[0x11E5AB640ull] = static_cast<uint64_t>(0x44444444u) | (static_cast<uint64_t>(sim_dump_status) << 32);
+          mem64[0x11E5AB648ull] = sim_dump_status == 0 ? 0x400000ull : 0ull;
+          mem64[0x11E5AB650ull] = 0x10FD26000ull;
+          mem64[0x11E5AB658ull] = sim_dump_status == 0 ? 1ull : 0ull;
+          mem64[0x11E5AB660ull] = sim_dump_status == 0 ? (1ull << 32) : 0ull;
+          last_stat = 0;
+        } else {
+          last_stat = -10;
+        }
+        rx_buf += "> ";
+      } else if (cmd == "echo LB_S9_STAT_${_STAT}") {
+        rx_buf += "LB_S9_STAT_" + std::to_string(last_stat) + "\r\n> ";
+      } else {
+        rx_buf += "ERR\r\n> ";
+      }
+    }
+  };
+  struct MockS9Serial final : public SerialConsolePort {
+    std::shared_ptr<MockS9SerialState> st;
+    explicit MockS9Serial(std::shared_ptr<MockS9SerialState> s) : st(std::move(s)) {}
+
+    Status write_bytes(std::span<const uint8_t> data) override {
+      for (uint8_t b : data) {
+        if (b == '\r') {
+          st->handle_cmd(st->tx_line);
+          st->tx_line.clear();
+        } else if (b != '\n') {
+          st->tx_line.push_back(static_cast<char>(b));
+        }
+      }
+      return {};
+    }
+    Result<std::vector<uint8_t>> read_some(size_t max_len, int) override {
+      if (st->rx_buf.empty()) return std::vector<uint8_t>{};
+      size_t n = std::min(max_len, st->rx_buf.size());
+      std::vector<uint8_t> out(st->rx_buf.begin(), st->rx_buf.begin() + static_cast<std::ptrdiff_t>(n));
+      st->rx_buf.erase(0, n);
+      return out;
+    }
+    std::string describe() const override { return "mock-s9-serial"; }
+  };
+
+  // S9 clean dump: restores 9340=0, executes once, restores callback slot & scratch RAM
+  {
+    auto st = std::make_shared<MockS9SerialState>();
+    uint64_t orig0 = st->get64(0x11E5AA400ull);
+    uint64_t orig_p = st->get64(0x11E5AB600ull);
+    auto r = run_s9_console_ram_dump(std::make_unique<MockS9Serial>(st), DumpProfile::Smoke, {}, fast_opt);
+    CHECK(r.ok() && r->cleaned_up && r->status.ok() && st->ow9340 == 0 && st->payload_runs == 1);
+    CHECK(st->get64(0x11F60B908ull) == 0x11C758BE0ull);
+    CHECK(st->get64(0x11E5AA400ull) == orig0 && st->get64(0x11E5AB600ull) == orig_p);
+  }
+  // S9 CPU migration during cache sync -> aborts before running payload and rolls back
+  {
+    auto st = std::make_shared<MockS9SerialState>();
+    st->migrate_cpu = true;
+    uint64_t orig0 = st->get64(0x11E5AA400ull);
+    auto r = run_s9_console_ram_dump(std::make_unique<MockS9Serial>(st), DumpProfile::Smoke, {}, fast_opt);
+    CHECK(!r.ok() && st->payload_runs == 0 && st->get64(0x11F60B908ull) == 0x11C758BE0ull &&
+          st->get64(0x11E5AA400ull) == orig0);
+  }
+  // S9 dump failure -> reports error and restores callback slot & scratch RAM
+  {
+    auto st = std::make_shared<MockS9SerialState>();
+    st->sim_dump_status = (2u << 16) | 0x12u;
+    uint64_t orig0 = st->get64(0x11E5AA400ull);
+    auto r = run_s9_console_ram_dump(std::make_unique<MockS9Serial>(st), DumpProfile::Smoke, {}, fast_opt);
+    CHECK(!r.ok() && st->payload_runs == 1 && st->get64(0x11F60B908ull) == 0x11C758BE0ull &&
+          st->get64(0x11E5AA400ull) == orig0);
+  }
+  // S9 wrong version -> refused with zero eq writes
+  {
+    auto st = std::make_shared<MockS9SerialState>();
+    st->ver = "0200";
+    auto r = run_s9_console_ram_dump(std::make_unique<MockS9Serial>(st), DumpProfile::Smoke, {}, fast_opt);
+    CHECK(!r.ok() && st->eq_writes == 0);
+  }
+
+  // 5. import_rt_dump accepts S9 A:\RTDMP00.BIN manifest format with trailing padding newlines
+  {
+    TempDir sd, out;
+    std::vector<uint8_t> seg(4096, 0x3Cu);
+    uint32_t h = 2166136261u;
+    for (uint8_t b : seg) h = (h ^ b) * 16777619u;
+    {
+      std::ofstream f(sd.p / "RTDMP00.BIN", std::ios::binary);
+      f.write(reinterpret_cast<const char*>(seg.data()), static_cast<std::streamsize>(seg.size()));
+    }
+    char mtxt[256];
+    std::snprintf(mtxt, sizeof mtxt,
+                  "file=A:\\RTDMP00.BIN start=0x10f926000 len=0x1000 range=ram0 fnv=0x%08x offset=0x0 chunk=0\n"
+                  "summary files=1 chunks=1 bytes=4096 errors=0\n\n\n",
+                  h);
+    write_file(sd.p / "RTDMP.TXT", mtxt);
+    auto imp = import_rt_dump(sd.p, out.p);
+    CHECK(imp.ok() && imp->bytes == 4096 && imp->mismatches == 0);
+  }
+}
+
 int main() {
   struct { const char* name; void (*fn)(); } tests[] = {
       {"activity log file and job details", test_log_and_jobs},
@@ -4196,6 +4630,7 @@ int main() {
       {"HW RCM12/RCM14 S5RV decode & CinemaDNG export", test_hw_rcm_s5rv_decode_and_export},
       {"leftover card driver after a pulled card", test_stale_card_driver},
       {"bench test harness (plan, faults, recovery, resume, evidence)", test_harness_suite},
+      {"whole-RAM to SD dumper (S5 II, S5 IIX, S9 USB & console)", test_ram_dumper},
   };
   for (auto& t : tests) {
     int before = g_fail;

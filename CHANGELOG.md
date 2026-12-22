@@ -9,6 +9,8 @@
 - **Known problem: 95.90p recordings shut the camera off** in every 3K mode. Use 119.88p until this is solved. 100p isn't tested yet.
 - **Fixed: smearing in the 3K 119.88p modes.** The encoder searched for motion 32 lines too low, so it couldn't even copy areas that stand still. The modes used the motion search setup of Full HD with a wider picture. They now use the one of 4K 100/120p. Confirmed on a camera.
 - **New: crash details in the log.** While a recording mode is on, Lightbulb records the camera's internal error reports. After a shutdown, the next start writes them to the session log (`FWERR`).
+- **New in Studio: dump the camera's RAM to the SD card** without Lightbulb OS, on the S5 II (firmware 3.7), S5 IIX (firmware 2.7) and S9 (firmware 2.1). For research and porting. Turn on *Settings → Developer mode*, open the new *Dev* tab and connect the camera in Service Mode. The S9 also needs its USB serial console, so it works only with Studio on a computer. Changes to the camera are in RAM only. Tested with simulated cameras only, not on a real one yet.
+- The *Stability testing* tab is now part of the *Dev* tab.
 - **Modes Follow Quality:** after a change to another picture size, a mode's settings now stay for 2 seconds while the camera switches over. A crash was reported when changing from a 3K mode back to 6K; whether this fixes it isn't known yet.
 - **New: 3K Open Gate 96/100p** (2880×1920, full sensor). The camera had no sensor timing for these rates. 119.88p isn't possible at full height, so the menu shows 95.90p in its place. Select it after turning the mode on. Turn E-Stabilization off.
 - **New: 3K XPan 96/100/120p** (2880×1056), and 95.90p for 3K CinemaScope (3 pipes) and 3K UltraScope. UltraScope now uses 3 encoder pipes too.
