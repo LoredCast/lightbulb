@@ -214,12 +214,15 @@ static void kern_warm_boot_set(bool enable)
          * armed stub (especially when booted via warm_osal_entry from that cave!). */
         if (wh == S5II_WARM_HOOK_ARMED &&
             memcmp(dst, g_lantern_warm_boot_stub, sizeof(g_lantern_warm_boot_stub)) == 0) {
+            uint32_t prev_st  = lantern_mmio_read32(S5II_WARM_STATUS_VA);
+            uint32_t prev_usb = lantern_mmio_read32(S5II_WARM_STATUS_VA + 4UL);
             /* An explicit Studio start can release a retained failed-boot latch. */
             warm_mark_healthy();
             g_warm_armed = true;
-            lantern_log_printf("WARM: stage-1 warm auto-start already armed (%u B @ 0x%lx)\n",
+            lantern_log_printf("WARM: stage-1 warm auto-start already armed (%u B @ 0x%lx, prev_st=%u prev_usb=0x%x)\n",
                                (unsigned)sizeof(g_lantern_warm_boot_stub),
-                               (unsigned long)S5II_WARM_STUB_VA);
+                               (unsigned long)S5II_WARM_STUB_VA,
+                               (unsigned)prev_st, (unsigned)prev_usb);
             return;
         }
         memset(dst, 0, S5II_WARM_STUB_CAP);
@@ -229,6 +232,7 @@ static void kern_warm_boot_set(bool enable)
         *hook = S5II_WARM_HOOK_ARMED;
         lantern_dc_cvac_range((uintptr_t)hook, 4U);
         __asm__ volatile("dsb ish\n\tic ialluis\n\tdsb ish\n\tisb" ::: "memory");
+        warm_mark_healthy();
         g_warm_armed = true;
         lantern_log_printf("WARM: armed stage-1 warm auto-start (%u B @ 0x%lx)\n",
                            (unsigned)sizeof(g_lantern_warm_boot_stub),
@@ -1153,6 +1157,8 @@ static void build_module_svc_table(lantern_svc_table_t *t, uint32_t mask, uint32
         t->capture_linux_dump       = kern_inst_linux_dump;
         t->capture_memsnap          = kern_inst_memsnap;
         t->capture_gui_dump         = kern_dump_gui;
+        t->capture_flash_gap_probe  = kern_flash_gap_probe;
+        t->capture_svc_latch_probe  = kern_svc_latch_probe;
     }
     if (mask & LANTERN_SVC_DATASET) {
         t->dataset_count       = kern_inst_dataset_count;

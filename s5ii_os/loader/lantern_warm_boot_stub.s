@@ -161,12 +161,13 @@ warm_boot_entry:
     b.eq .L_park
 
     /* Settle (6 x 250 ms = 1.5 s) then wait up to 24 x 250 ms for vol_A != 0.
-     * Bail out immediately if a USB session starts on any tick. */
+     * Do NOT sample evm_usbif (0x1160B8850) before settle + vol_A != 0: on warm
+     * resume right after Service Mode, 0x1160B8850 can still hold stale 2 from
+     * LPDDR4 self-refresh until app_start clears .bss! USB is checked in .L_attempt
+     * right before touching TSK4302 and again inside .L_warm_osal & lantern_main. */
     mov  w21, #30
 .L_settle_vol:
     bl   .L_slp250
-    bl   .L_usb_busy
-    cbnz w0, .L_park
     cmp  w21, #24
     b.hi .L_sv_next
     ldr  x0, [x24]
@@ -299,12 +300,14 @@ warm_boot_entry:
     mov  w0, #1
     ret
 
-/* FW 3.7 evm_usbif session state (0x1160B8850) and flag (0x1160B8846). */
+/* FW 3.7 evm_usbif session state (0x1160B8850) and flag (0x1160B8846).
+ * Record last seen (session | (flag << 16)) at [x19 + 0x5F4] for LBLOG/SVCPRB. */
 .L_usb_busy:
     ldr  x9, .L_usb_session
     ldr  w0, [x9]
     ldurb w10, [x9, #-10]
-    orr  w0, w0, w10
+    orr  w0, w0, w10, lsl #16
+    str  w0, [x19, #0x5F4]
     ret
 
 /* ============================================================================
@@ -397,13 +400,17 @@ warm_osal_entry:
     mov  x5,  #0
     add  x16, x23, #0x2B0       /* DFS_Read */
     blr  x16
-    cbnz w0, .L_rd_fail
-    bl   .L_usb_busy
-    cbnz w0, .L_rd_fail
+    movz w11, #0xA407           /* DFS_EOF: normal end-of-file (may include final bytes) */
+    cmp  w0, #0
+    ccmp w0, w11, #4, ne
+    b.ne .L_rd_fail
     ldr  w10, [x20, #0x228]
-    cbz  w10, .L_rd_close
     add  x21, x21, x10
     add  w22, w22, w10
+    cbnz w0, .L_rd_close
+    cbz  w10, .L_rd_close
+    bl   .L_usb_busy
+    cbnz w0, .L_rd_fail
     cmp  w22, #0x300, lsl #12
     b.lo .L_rd_loop
     b    .L_rd_close
@@ -445,15 +452,15 @@ warm_osal_entry:
 
     /* Classify lantern_main() / crt0.S return code:
      *   0xE002 (already running) / 0xE003 (USB busy) -> status 2 (clean skip)
-     *   1..0x8000 (valid BG LBGOS task ID)           -> status 7 (wait shell)
-     *   0 / 0xB0AD10AD / negative error              -> status 5 (failed) */
+     *   positive int32_t (T-Kernel 2.0 SMP task ID,
+     *     e.g. 0x010001FD with domid=1 in [31:24])   -> status 7 (wait shell)
+     *   0 / 0xB0AD10AD / negative T-Kernel error     -> status 5 (failed) */
     bic  w10, w0, #1
     movz w11, #0xE002
     cmp  w10, w11
     b.eq .L_skip_load
-    sub  w10, w0, #1
-    cmp  w10, #8, lsl #12
-    b.hs .L_fail_load
+    cmp  w0, #0
+    b.le .L_fail_load
     mov  w0, #7
     b    .L_osal_pub
 

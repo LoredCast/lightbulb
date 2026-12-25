@@ -370,6 +370,13 @@ void     kern_dump_request_stop(void);
 void     kern_dump_clear_stop(void);
 uint32_t kern_inst_copy_mapped(uint8_t *dst, uint64_t va, size_t len);
 int      kern_dump_gui(char *detail, size_t cap, lantern_progress_cb_t cb, void *ctx);
+/* Strictly read-only NAND gap/Block-1 & Service Mode latch probes (kernel/kern_flashprobe.c). */
+int      kern_flash_gap_probe(char *detail, size_t cap, lantern_progress_cb_t cb, void *ctx);
+int      kern_svc_latch_probe(char *detail, size_t cap);
+#ifdef LANTERN_HOST_TEST
+typedef int (*kern_flashprobe_host_read_fn)(uint32_t part_idx, uint32_t sec, uint32_t cnt, uint8_t *dst);
+void     kern_flashprobe_host_set_reader(kern_flashprobe_host_read_fn fn);
+#endif
 int      kern_dump_run_ranges(const lantern_dump_range_t *ranges, size_t range_count,
                               const char *manifest_path, const char *state_path,
                               uint32_t chunk_size, uint32_t stop_after_chunks,

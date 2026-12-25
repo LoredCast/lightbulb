@@ -47,6 +47,8 @@ For the short version, read the repository `../../README.md`,
 
 | File | Purpose |
 | :--- | :--- |
+| `MEMORY_BOOT_AND_FLASH_WRITE_MAP.md` | Complete RAM/MMIO/NAND partition map, boot/warm-resume/power-off flush logic, USB opcode & Lightbulb write safety audit |
+| `FLASH_SAFETY_AND_BOOT_INVARIANTS.md` | NAND CoW FTL architecture (`part[0]` `+0x20000` shift, `part[1]` layout), 5-tier flash safety & recoverability matrix, boot failure modes, and no-SD-card boot invariants |
 | `BOOT_HOOK_FINAL_REPORT.md` | Boot-hook final report |
 | `BOOT_HOOK_STATUS.md` | One-page boot-hook status |
 | `STOCK_BOOT_SURFACE_REPORT.md` | Stock-mode boot surface, host-side static report (T18) |

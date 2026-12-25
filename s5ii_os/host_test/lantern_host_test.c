@@ -1143,6 +1143,36 @@ static void test_movie_mirror(const char *sd_dir, uint8_t *rdir)
 
 static void host_scope_idle(void *p) { ++*(unsigned *)p; }
 
+static int test_flashprobe_reader(uint32_t part_idx, uint32_t sec, uint32_t cnt, uint8_t *dst)
+{
+    size_t bytes = (size_t)cnt * 512U;
+    uint32_t off = sec * 512U;
+    if (part_idx == 0U && sec < 256U) {
+        memset(dst, 0x55, bytes);
+        for (size_t i = 0; i < bytes; i++) {
+            uint32_t a = off + (uint32_t)i;
+            if (a >= 0x11800U && a < 0x11800U + 2448U) dst[i] = 0x00U;
+        }
+        if (0x12738U >= off && 0x12738U + 4U <= off + bytes) {
+            dst[0x12738U - off + 0U] = 0x2EU; dst[0x12738U - off + 1U] = 0x12U;
+            dst[0x12738U - off + 2U] = 0x00U; dst[0x12738U - off + 3U] = 0x94U;
+        }
+        return 0;
+    }
+    if (part_idx == 1U && sec < 256U) {
+        memset(dst, 0xA3, bytes);
+        return 0;
+    }
+    if (part_idx == 0U && sec >= 0x47800U && sec < 0x47900U) {
+        memset(dst, 0xFF, bytes);
+        if (sec == 0x47800U) {
+            dst[0] = 0xDE; dst[1] = 0xAD; dst[2] = 0xBE; dst[3] = 0xEF;
+        }
+        return 0;
+    }
+    return -4;
+}
+
 int main(int argc, char **argv)
 {
     const char *src_wad = "../freedoom1.wad";
@@ -7650,6 +7680,59 @@ int main(int argc, char **argv)
             free(vdisk);
         }
     }
+    /* Strictly Read-Only Flash & Gap Probe + Service Mode Latch Probe tests */
+    {
+        char fp_msg[128] = {0}, sp_msg[128] = {0};
+        kern_flashprobe_host_set_reader(test_flashprobe_reader);
+        int frc = kern_flash_gap_probe(fp_msg, sizeof(fp_msg), NULL, NULL);
+        CHECK(frc == 0 && strstr(fp_msg, "BLK1:OK") != NULL &&
+              strstr(fp_msg, "cave:0") != NULL &&
+              strstr(fp_msg, "p1tail:79/79free") != NULL &&
+              strstr(fp_msg, "data:1") != NULL,
+              "Read-Only Flash & Gap Probe: verified Block 1, clean cave, part[1] tail, and gap data detection");
+        {
+            char pbuf[512];
+            snprintf(pbuf, sizeof(pbuf), "%s/DATA/FLASHPRB.TXT", sd_dir);
+            FILE *ff = fopen(pbuf, "rb");
+            char ftxt[8192];
+            size_t fn = ff ? fread(ftxt, 1, sizeof(ftxt) - 1, ff) : 0;
+            if (ff) fclose(ff);
+            ftxt[fn] = '\0';
+            CHECK(fn > 256 && strstr(ftxt, "SCHEMA=flashprobe-v1") != NULL &&
+                  strstr(ftxt, "CLEAN_ZERO") != NULL &&
+                  strstr(ftxt, "STOCK_MATCH") != NULL &&
+                  strstr(ftxt, "deadbeef") != NULL,
+                  "Read-Only Flash & Gap Probe: FLASHPRB.TXT schema & Block 1/gap fields verified");
+            snprintf(pbuf, sizeof(pbuf), "%s/DATA/BLK1_RO.BIN", sd_dir);
+            FILE *bf = fopen(pbuf, "rb");
+            long bsz = 0;
+            if (bf) { fseek(bf, 0, SEEK_END); bsz = ftell(bf); fclose(bf); }
+            CHECK(bsz == 0x20000L, "Read-Only Flash & Gap Probe: BLK1_RO.BIN saved full 128 KiB backup");
+        }
+
+        host_hal_set_mmio(0x0D151038UL, 0xFFFFFFDFU);
+        int src0 = kern_svc_latch_probe(sp_msg, sizeof(sp_msg));
+        CHECK(src0 == 0 && strstr(sp_msg, "SVCPRB00.TXT") != NULL,
+              "Read-Only Service Mode Latch Probe: wrote \\DATA\\SVCPRB00.TXT");
+        int src1 = kern_svc_latch_probe(sp_msg, sizeof(sp_msg));
+        CHECK(src1 == 0 && strstr(sp_msg, "SVCPRB01.TXT") != NULL,
+              "Read-Only Service Mode Latch Probe: incremented to \\DATA\\SVCPRB01.TXT without overwrite");
+        {
+            char pbuf[512];
+            snprintf(pbuf, sizeof(pbuf), "%s/DATA/SVCPRB00.TXT", sd_dir);
+            FILE *sf = fopen(pbuf, "rb");
+            char stxt[4096];
+            size_t sn = sf ? fread(stxt, 1, sizeof(stxt) - 1, sf) : 0;
+            if (sf) fclose(sf);
+            stxt[sn] = '\0';
+            CHECK(sn > 256 && strstr(stxt, "SCHEMA=svcprobe-v1") != NULL &&
+                  strstr(stxt, "0x0d151038 = 0xffffffdf") != NULL &&
+                  strstr(stxt, "[EVM_USBIF]") != NULL,
+                  "Read-Only Service Mode Latch Probe: GPIO + EVM_USBIF + BSS hash snapshot verified");
+        }
+        kern_flashprobe_host_set_reader(NULL);
+    }
+
     kern_input_shutdown(false);
     kern_input_init(boot_p0 | LANTERN_PARAM_NO_NATIVE_KEY);
     kern_os_set_visible(false);

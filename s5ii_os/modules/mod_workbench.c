@@ -33,7 +33,7 @@ static wb_tab_t     g_tab          = WB_TAB_WORKFLOW;
 static wb_filter_t  g_filter       = WB_FILTER_ALL;
 static int          g_menu_sel     = 0;
 static int          g_raw_sel      = 0;
-#define WB_RAW_ITEMS 3
+#define WB_RAW_ITEMS 5
 static int          g_diff_scroll  = 0;
 static uint32_t     g_base_snap_id = 0;
 static uint32_t     g_foll_snap_id = 0;
@@ -215,6 +215,51 @@ static void wb_do_gui_dump(void)
     wb_memsnap_progress_cb(0, 1, &last_pct);
     int rc = g_svc->capture_gui_dump(g_msg, sizeof(g_msg), wb_memsnap_progress_cb, &last_pct);
     g_msg_col = rc < 0 ? th->err : (rc ? th->warn : th->ok);
+}
+
+static void wb_flash_progress_cb(size_t done, size_t total, void *ctx)
+{
+    uint32_t *last = (uint32_t *)ctx;
+    uint32_t pct = total ? (uint32_t)(((uint64_t)done * 100U) / total) : 0U;
+    if (!g_svc || (last && *last == pct)) return;
+    if (last) *last = pct;
+    const lantern_theme_t *th = g_svc->get_theme();
+    g_svc->disp_fill_rect(20, 96, 680, 28, th->panel_bg);
+    g_svc->disp_draw_rect(20, 96, 680, 28, th->border);
+    g_svc->disp_fill_rect(22, 98, (int)((pct * 676U) / 100U), 24, th->sel_bg);
+    char line[64];
+    snprintf(line, sizeof(line), "Scanning NAND gaps (read-only)   %u%% (%u/%u blks)",
+             (unsigned)pct, (unsigned)done, (unsigned)total);
+    g_svc->disp_ui_text(30, 100, line, LCOL_WHITE, LUI_FONT_SM);
+    g_svc->disp_commit();
+}
+
+static void wb_do_flash_gap_probe(void)
+{
+    const lantern_theme_t *th = g_svc->get_theme();
+    if (!g_svc || g_svc->abi_minor < 16U || !g_svc->capture_flash_gap_probe) {
+        snprintf(g_msg, sizeof(g_msg), "Flash probe needs ABI 0.16 kernel");
+        g_msg_col = th->err;
+        return;
+    }
+    uint32_t last_pct = 0xFFFFFFFFU;
+    wb_flash_progress_cb(0, 1, &last_pct);
+    int rc = g_svc->capture_flash_gap_probe(g_msg, sizeof(g_msg), wb_flash_progress_cb, &last_pct);
+    g_msg_col = (rc == 0) ? th->ok : th->err;
+    wb_refresh_summary();
+}
+
+static void wb_do_svc_latch_probe(void)
+{
+    const lantern_theme_t *th = g_svc->get_theme();
+    if (!g_svc || g_svc->abi_minor < 16U || !g_svc->capture_svc_latch_probe) {
+        snprintf(g_msg, sizeof(g_msg), "Service probe needs ABI 0.16 kernel");
+        g_msg_col = th->err;
+        return;
+    }
+    int rc = g_svc->capture_svc_latch_probe(g_msg, sizeof(g_msg));
+    g_msg_col = (rc == 0) ? th->ok : th->err;
+    wb_refresh_summary();
 }
 
 static void wb_do_raw_probe(void)
@@ -573,21 +618,25 @@ static void wb_render(void)
                                       g_sd_running ? th->fg_dim : (ok ? th->ok : th->warn), LUI_FONT_SM);
         }
     } else {
-        /* Tab 3: RAW research probes */
+        /* Tab 3: RAW & Hardware research probes (read-only probes at rows 1..2; keep rows 3..4 at bottom for wrap stability) */
         static const char *const ritems[WB_RAW_ITEMS] = {
             "12-Bit Packing Probe",
+            "Flash & Gap Probe (RO)",
+            "Service & GPIO Probe (RO)",
             "1-Frame Parallel Tap",
             "SD Write Benchmark",
         };
         static const char *const rvals[WB_RAW_ITEMS] = {
             "RAWFMT.TXT",
+            "FLASHPRB + BLK1_RO",
+            "SVCPRBnn.TXT",
             "RAWTEST.BIN",
             "SET Bench / PLAY Probe",
         };
         for (int i = 0; i < WB_RAW_ITEMS; i++) {
             bool sel = (g_raw_sel == i);
-            int y = 132 + i * 50;
-            int row_h = 44;
+            int y = 128 + i * 38;
+            int row_h = 35;
             if (sel) {
                 g_svc->disp_fill_rect(20, y, 680, row_h, th->sel_bg);
                 g_svc->disp_draw_rect(20, y, 680, row_h, th->sel_border);
@@ -598,10 +647,10 @@ static void wb_render(void)
             g_svc->disp_ui_text_right(684, y + (row_h - 19) / 2, rvals[i], sel ? th->fg : th->fg_dim, LUI_FONT_SM);
         }
 
-        g_svc->disp_fill_rect(24, 298, 672, 1, th->border);
+        g_svc->disp_fill_rect(24, 322, 672, 1, th->border);
 
         char l1[96], l2[96], l3[96];
-        snprintf(l1, sizeof(l1), "Record RAW clips from Home > Direct RAW Video");
+        snprintf(l1, sizeof(l1), "Flash/Service probes are 100%% read-only -> \\DATA\\ on SD");
         if (g_have_fmt) {
             snprintf(l2, sizeof(l2), "Pack Probe: %s", g_raw_fmt.detail);
         } else if (g_have_bench) {
@@ -612,7 +661,7 @@ static void wb_render(void)
                      (unsigned)(g_sd_bench.sweep_mbps_x10[2] / 10U), (unsigned)(g_sd_bench.sweep_mbps_x10[2] % 10U),
                      (unsigned)(g_sd_bench.sweep_mbps_x10[3] / 10U), (unsigned)(g_sd_bench.sweep_mbps_x10[3] % 10U));
         } else {
-            snprintf(l2, sizeof(l2), "Pack Probe verifies hardware 12-bit packed SRO0_P2MCTL");
+            snprintf(l2, sizeof(l2), "Run Service Probe once in Service Mode & once in Normal boot");
         }
         if (g_have_tap) {
             snprintf(l3, sizeof(l3), "1-Frame Tap: %s", g_raw_tap.detail);
@@ -622,11 +671,11 @@ static void wb_render(void)
                      (unsigned)g_raw_sum.b2b_active_cnt,
                      g_raw_sum.first_active_name[0] ? g_raw_sum.first_active_name : "INLINE");
         } else {
-            snprintf(l3, sizeof(l3), "Outputs saved under \\DATA\\ on SD card");
+            snprintf(l3, sizeof(l3), "Flash Probe verifies Block 1, part[1] tail & all 5 gaps");
         }
-        g_svc->disp_ui_text(24, 314, l1, LCOL_WHITE, LUI_FONT_SM);
-        g_svc->disp_ui_text(24, 346, l2, g_have_fmt ? th->ok : th->fg_dim, LUI_FONT_SM);
-        g_svc->disp_ui_text(24, 378, l3, (g_have_tap && g_raw_tap.captured) ? th->ok : th->fg_dim, LUI_FONT_SM);
+        g_svc->disp_ui_text(24, 334, l1, LCOL_WHITE, LUI_FONT_SM);
+        g_svc->disp_ui_text(24, 364, l2, g_have_fmt ? th->ok : th->fg_dim, LUI_FONT_SM);
+        g_svc->disp_ui_text(24, 394, l3, (g_have_tap && g_raw_tap.captured) ? th->ok : th->fg_dim, LUI_FONT_SM);
     }
 
     /* Minimal Monochrome Footer (y=432..480) */
@@ -719,7 +768,7 @@ static bool wb_tick(void)
                     g_filter = (wb_filter_t)(((int)g_filter + 1) % 3);
                     g_diff_scroll = 0;
                 } else if (g_tab == WB_TAB_RAWLAB) {
-                    if (g_raw_sel == 2) wb_do_raw_probe();
+                    if (g_raw_sel == 4) wb_do_raw_probe();
                 }
                 break;
             case LBTN_SET:
@@ -739,8 +788,10 @@ static bool wb_tick(void)
                     }
                 } else if (g_tab == WB_TAB_RAWLAB) {
                     if (g_raw_sel == 0) wb_do_raw_fmt_probe();
-                    else if (g_raw_sel == 1) wb_do_raw_tap();
-                    else if (g_raw_sel == 2) wb_do_sd_bench();
+                    else if (g_raw_sel == 1) wb_do_flash_gap_probe();
+                    else if (g_raw_sel == 2) wb_do_svc_latch_probe();
+                    else if (g_raw_sel == 3) wb_do_raw_tap();
+                    else if (g_raw_sel == 4) wb_do_sd_bench();
                 }
                 break;
             case LBTN_Q:

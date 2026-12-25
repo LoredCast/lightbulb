@@ -68,6 +68,12 @@ class UsbBootTest(unittest.TestCase):
                      0x564F4D44, 0x17FFFF4C, 0x17F3EED0):
             self.assertIn(struct.pack("<I", word), warm_bin, f"missing 0x{word:08x} in warm stub")
         # Loader binary must match Studio asset, stay <= 512 B, and use SMP ic ialluis
+        warm_dis = subprocess.check_output(["llvm-objdump", "-d", str(root / "build" / "warm_boot_stub.o")], text=True)
+        self.assertIn("#0xa407", warm_dis, "warm stub must treat DFS_Read EOF (0xA407) as clean end-of-file")
+        self.assertNotIn("lsl #12\n", warm_dis.split("0xe002")[1],
+                         "warm stub must accept domain-1 T-Kernel task IDs (e.g. 0x010001FD), not reject >0x8000")
+        self.assertIn("b.le\t", warm_dis.split("0xe002")[1],
+                      "warm stub must classify signed w0 <= 0 (0, negative err, 0xB0AD10AD) as failed")
         loader_bin = (root / "build" / "lantern_loader_payload.bin").read_bytes()
         studio_bin = (root.parent / "studio" / "assets" / "loader" / "lantern_loader_payload.bin").read_bytes()
         self.assertLessEqual(len(loader_bin), 512)

@@ -14,7 +14,7 @@
  * ============================================================================ */
 
 #define LANTERN_SVC_ABI_MAJOR   0U
-#define LANTERN_SVC_ABI_MINOR   15U
+#define LANTERN_SVC_ABI_MINOR   16U
 
 #define LANTERN_SVC_DISP        (1U << 0)
 #define LANTERN_SVC_INPUT       (1U << 1)
@@ -861,6 +861,9 @@ typedef struct lantern_svc_table {
     void     (*disp_ui_icon)(int x, int y, uint8_t icon_id, uint8_t fg);
     /* ABI 0.15, LANTERN_SVC_CAPTURE: fixed FW 3.7 GUI resource snapshot. */
     int      (*capture_gui_dump)(char *detail, size_t cap, lantern_progress_cb_t cb, void *ctx);
+    /* ABI 0.16, LANTERN_SVC_CAPTURE: strictly read-only NAND gap/Block-1 & Service Mode latch probes. */
+    int      (*capture_flash_gap_probe)(char *detail, size_t cap, lantern_progress_cb_t cb, void *ctx);
+    int      (*capture_svc_latch_probe)(char *detail, size_t cap);
 } lantern_svc_table_t;
 
 /* Studio proportional UI font & crisp pixel icon IDs */

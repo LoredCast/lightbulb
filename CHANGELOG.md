@@ -25,6 +25,7 @@
 #### Startup and diagnostics
 
 - Choose **Home Menu**, **RAW Live** or **Hidden** in **Settings → Startup View**. Settings save after a pause or on exit. Warm startup now checks for USB activity and suppresses repeated startup attempts after a failed boot.
+- **Fixed warm-resume power-cycle persistence:** Warm startup now handles `DFS_Read` end-of-file (`0xA407`), avoids premature USB-busy aborts during settle, and accepts S5 II domain-1 task IDs so Lightbulb stays armed across consecutive normal OFF → ON power cycles.
 - Restoring sharpening also updates the active image pipeline (#23). Crash logging filters routine firmware messages to reduce overhead.
 - **S5 IIX firmware 2.7** — Studio’s RAM dumper was skipping USB delays on Android and desktop. **Dev → USB pacing** now defaults to 8 ms on this camera, with a 16 ms Slow option and 1 KiB read windows. Physical verification is pending. Move old dump files off the card and try **Smoke** before **RTOS**. After a timeout, wait for card activity to stop and power-cycle before retrying.
 
