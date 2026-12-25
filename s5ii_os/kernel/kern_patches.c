@@ -665,7 +665,24 @@ static void restore_choice_ops(const lantern_patch_t *p, const lantern_patch_cho
             restore_cell(op->kind, a, op_owned_bits(op));
         }
     }
-    (void)p;
+    /* Issue #23: restoring r2y_edge puts bit 0 back in the .bss shadow words,
+     * but moving the Photo Style Sharpness slider only updates gain/coring until
+     * the hardware enable bit is re-written to R2Y MMIO (pipes 0 and 1, +0x80000). */
+    if (p && strcmp(p->id, "r2y_edge") == 0) {
+        static const struct { uintptr_t shdw; uintptr_t mmio; } k_edge[3] = {
+            { S5II_R2Y_HIGHEDGE_SHDW_VA, S5II_R2Y_HIGH_EDGE_MMIO },
+            { S5II_R2Y_MEDEDGE_SHDW_VA,  S5II_R2Y_MED_EDGE_MMIO  },
+            { S5II_R2Y_LOWEDGE_SHDW_VA,  S5II_R2Y_LOW_EDGE_MMIO  },
+        };
+        for (unsigned j = 0; j < 3U; j++) {
+            for (unsigned pipe = 0; pipe < 2U; pipe++) {
+                uint32_t sh = cell_read(LPATCH_OP_DRAM32, k_edge[j].shdw + (uintptr_t)pipe * 4UL);
+                uintptr_t ma = k_edge[j].mmio + (uintptr_t)pipe * 0x80000UL;
+                uint32_t cur = cell_read(LPATCH_OP_MMIO32, ma);
+                cell_write(LPATCH_OP_MMIO32, ma, (cur & ~1U) | (sh & 1U));
+            }
+        }
+    }
 }
 
 /* ---------- Precompiled Declarative Patch Registration Helpers ---------- */

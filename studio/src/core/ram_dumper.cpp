@@ -184,17 +184,34 @@ bool service_write_allowed(const ServiceSpec& sp, uint64_t va, size_t len) {
 Result<uint16_t> proto_read16(S5Protocol& proto, uint64_t va) {
   auto idx = s5::index_from_va(va);
   if (!idx) return err(idx.error());
-  return proto.read16_index(*idx);
+  auto value = proto.read16_index(*idx);
+  if (value) proto.pace_read();
+  return value;
+}
+
+// The wire protocol transfers two bytes per request. Bound the amount of
+// work repeated by read_bytes75 after a timeout, independently of SD file sizes.
+Result<std::vector<uint8_t>> service_read(S5Protocol& proto, uint64_t va, size_t size) {
+  constexpr size_t window = 1024;
+  std::vector<uint8_t> bytes;
+  bytes.reserve(size);
+  while (bytes.size() < size) {
+    auto part = proto.read_bytes75(va + bytes.size(), std::min(window, size - bytes.size()));
+    if (!part) return err(part.error());
+    bytes.insert(bytes.end(), part->begin(), part->end());
+    proto.pace_read();  // also space the last reply from the next request
+  }
+  return bytes;
 }
 
 Result<uint32_t> proto_read32(S5Protocol& proto, uint64_t va) {
-  auto b = proto.read_bytes75(va, 4);
+  auto b = service_read(proto, va, 4);
   if (!b) return err(b.error());
   return get_u32_le(b->data());
 }
 
 Result<uint64_t> proto_read64(S5Protocol& proto, uint64_t va) {
-  auto b = proto.read_bytes75(va, 8);
+  auto b = service_read(proto, va, 8);
   if (!b) return err(b.error());
   return get_u64_le(b->data());
 }
@@ -975,11 +992,14 @@ Result<RamDumpResult> run_service_ram_dump(std::unique_ptr<UsbPipe> pipe, DumpCa
 
   S5Protocol::Options po;
   po.timeout_ms = 500;
-  po.write_pace_us = opt.write_pace_us;
-  po.read_pace_us = opt.read_pace_us;
+  const bool iix = cam == DumpCamera::S5IIX;
+  po.write_pace_us = opt.write_pace_us >= 0 ? opt.write_pace_us : (iix ? 8000 : 1500);
+  po.read_pace_us = opt.read_pace_us >= 0 ? opt.read_pace_us : (iix ? 8000 : 800);
   po.verify_anchors = false;  // We verify per-model anchors explicitly (supports both S5 II & S5 IIX).
   po.dram_reads_48 = false;
-  po.sleep = sleep_fn;
+  po.sleep = opt.sleep;  // leave native microsecond pacing active in production
+  log_info(std::string(sp.name) + " USB pacing, read " + std::to_string(po.read_pace_us) +
+           " us, write " + std::to_string(po.write_pace_us) + " us, read window 1024 B");
   S5Protocol proto(std::move(pipe), po);
 
   if (!report_progress(progress, std::string("Verifying ") + sp.name + " anchors...", 0.02f)) return err("Cancelled");
@@ -1009,11 +1029,11 @@ Result<RamDumpResult> run_service_ram_dump(std::unique_ptr<UsbPipe> pipe, DumpCa
   }
 
   auto d_open = proto_read32(proto, sp.dfs_open_va);
+  if (!d_open) return err(d_open.error());
   auto d_write = proto_read32(proto, sp.dfs_write_va);
+  if (!d_write) return err(d_write.error());
   auto d_close = proto_read32(proto, sp.dfs_close_va);
-  if (!d_open || !d_write || !d_close) {
-    return err("Could not verify DFS function anchors.");
-  }
+  if (!d_close) return err(d_close.error());
   if (*d_open != sp.dfs_open_insn || *d_write != sp.dfs_write_insn || *d_close != sp.dfs_close_insn) {
     return err("DFS anchor opcode mismatch — refusing to stage payload. Zero bytes written.");
   }
@@ -1032,9 +1052,9 @@ Result<RamDumpResult> run_service_ram_dump(std::unique_ptr<UsbPipe> pipe, DumpCa
   }
 
   if (!report_progress(progress, "Checking unused RAM cave is clean...", 0.06f)) return err("Cancelled");
-  auto cave_now = proto.read_bytes75(sp.cave_base, payload.size());
+  auto cave_now = service_read(proto, sp.cave_base, payload.size());
   if (!cave_now) return err(cave_now.error());
-  auto ctrl_now = proto.read_bytes75(sp.params_va, static_cast<size_t>(sp.cave_end - sp.params_va));
+  auto ctrl_now = service_read(proto, sp.params_va, static_cast<size_t>(sp.cave_end - sp.params_va));
   if (!ctrl_now) return err(ctrl_now.error());
   auto nonzero = [](const std::vector<uint8_t>& v) {
     return std::any_of(v.begin(), v.end(), [](uint8_t x) { return x != 0; });
@@ -1048,21 +1068,30 @@ Result<RamDumpResult> run_service_ram_dump(std::unique_ptr<UsbPipe> pipe, DumpCa
   bool handler_armed = false;
   bool cave_touched = false;
   bool cleanup_ok = true;
+  bool may_be_running = false;
   auto cleanup = [&] {
     if (!handler_armed && !cave_touched) return;
-    if (proto.pipe().gone()) {
+    // A missing trigger reply or a cancelled host job does not stop camera-side I/O.
+    // Never clear active RAM, or write again over a link we cannot identify.
+    if (may_be_running || proto.pipe().gone() || !resync_service_anchors(proto, sp, sleep_fn)) {
       cleanup_ok = false;
+      log_warn("RAM cleanup skipped. Wait for card activity to stop, then power-cycle before retrying.");
       return;
     }
-    (void)resync_service_anchors(proto, sp, sleep_fn);
     if (handler_armed) {
       auto cur = proto_read32(proto, sp.handler_va);
-      if (!cur || *cur != sp.handler_stock) {
+      if (!cur || (*cur != sp.handler_stock && *cur != sp.handler_branch)) {
+        cleanup_ok = false;
+        log_warn("Unexpected handler state. RAM left untouched. Power-cycle before retrying.");
+        return;
+      }
+      if (*cur != sp.handler_stock) {
         (void)safe_service_write32(proto, sp, sp.handler_va, sp.handler_stock);
         auto chk = proto_read32(proto, sp.handler_va);
         if (!chk || *chk != sp.handler_stock) {
           cleanup_ok = false;
-          log_warn("op 0x66 handler could not be confirmed stock after dump; power-cycle (or pull battery) before normal use.");
+          log_warn("Could not confirm stock handler. Power-cycle before retrying.");
+          return;
         }
       }
       handler_armed = false;
@@ -1090,7 +1119,7 @@ Result<RamDumpResult> run_service_ram_dump(std::unique_ptr<UsbPipe> pipe, DumpCa
   }));
 
   if (!report_progress(progress, "Verifying staged payload readback...", 0.23f)) return err("Cancelled");
-  auto rb = proto.read_bytes75(sp.cave_base, payload.size());
+  auto rb = service_read(proto, sp.cave_base, payload.size());
   if (!rb) return err(rb.error());
   if (*rb != payload) {
     return err("Staged payload readback mismatch — aborting before arming trigger.");
@@ -1100,8 +1129,9 @@ Result<RamDumpResult> run_service_ram_dump(std::unique_ptr<UsbPipe> pipe, DumpCa
   std::vector<uint8_t> zero_status(64, 0);
   LB_TRY(safe_service_write_block(proto, sp, sp.params_va, params));
   LB_TRY(safe_service_write_block(proto, sp, sp.status_va, zero_status));
-  auto params_rb = proto.read_bytes75(sp.params_va, params.size());
-  if (!params_rb || *params_rb != params) {
+  auto params_rb = service_read(proto, sp.params_va, params.size());
+  if (!params_rb) return err(params_rb.error());
+  if (*params_rb != params) {
     return err("Dump parameter block readback mismatch.");
   }
 
@@ -1109,7 +1139,8 @@ Result<RamDumpResult> run_service_ram_dump(std::unique_ptr<UsbPipe> pipe, DumpCa
   handler_armed = true;
   LB_TRY(safe_service_write32(proto, sp, sp.handler_va, sp.handler_branch));
   auto armed_rb = proto_read32(proto, sp.handler_va);
-  if (!armed_rb || *armed_rb != sp.handler_branch) {
+  if (!armed_rb) return err(armed_rb.error());
+  if (*armed_rb != sp.handler_branch) {
     return err("Could not verify armed branch word at op 0x66 handler.");
   }
 
@@ -1119,23 +1150,26 @@ Result<RamDumpResult> run_service_ram_dump(std::unique_ptr<UsbPipe> pipe, DumpCa
 
   // Fire op 0x66 STRICTLY ONCE. For large dumps (RTOS / 1G / 4G), the reply can arrive
   // after trigger_timeout_ms; never re-trigger — drain and poll status instead.
+  may_be_running = true;
   Status trig = proto.trigger66(opt.trigger_timeout_ms);
   if (!trig) {
     log_info("op 0x66 trigger reply timed out or deferred (" + trig.error() + "); polling camera dump status...");
     drain_usb_in(proto.pipe(), 24);
   }
+  proto.pace_read();  // leave a gap before the first status poll
 
   auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(std::max(10, opt.timeout_sec));
   RamDumpStatus last_st{};
   bool saw_done = false;
   while (std::chrono::steady_clock::now() < deadline) {
-    if (stopping()) return err("Cancelled while polling RAM dump.");
-    auto raw_st = proto.read_bytes75(sp.status_va, 64);
+    if (stopping()) return err("Host stopped. Wait for card activity to stop, then power-cycle the camera.");
+    auto raw_st = service_read(proto, sp.status_va, 64);
     if (raw_st) {
       auto parsed = unpack_ram_dump_status(*raw_st);
       if (parsed) {
         last_st = *parsed;
         if (last_st.done == kRdmpDone) {
+          may_be_running = false;
           saw_done = true;
           break;
         }
@@ -1145,7 +1179,8 @@ Result<RamDumpResult> run_service_ram_dump(std::unique_ptr<UsbPipe> pipe, DumpCa
           float frac = 0.30f + 0.65f * static_cast<float>(std::clamp(done_span / static_cast<double>(prof.total_len), 0.0, 1.0));
           std::string msg = "Dumping to SD: " + fmt_mib(last_st.bytes_written) + " written, " +
                             std::to_string(last_st.chunks_written) + " chunks (VA " + hex_u64(last_st.current_va) + ")";
-          if (!report_progress(progress, msg, frac)) return err("Cancelled");
+          if (!report_progress(progress, msg, frac))
+            return err("Host cancelled. Wait for card activity to stop, then power-cycle the camera.");
         }
       }
     } else if (proto.pipe().gone()) {
@@ -1156,6 +1191,10 @@ Result<RamDumpResult> run_service_ram_dump(std::unique_ptr<UsbPipe> pipe, DumpCa
     sleep_fn(std::chrono::milliseconds(std::max(10, opt.poll_interval_ms)));
   }
 
+  if (!saw_done) {
+    return err("RAM dump timed out waiting for completion (last done=" + hex_u64(last_st.done, 8) + ", VA=" +
+               hex_u64(last_st.current_va) + "). Wait for card activity to stop, then power-cycle before retrying.");
+  }
   if (!report_progress(progress, "Cleaning up RAM cave and verifying stock handler...", 0.96f)) {
     // Still let RAII guard clean up.
     return err("Cancelled");
@@ -1163,11 +1202,6 @@ Result<RamDumpResult> run_service_ram_dump(std::unique_ptr<UsbPipe> pipe, DumpCa
   cleanup();
   guard.fn = {};
 
-  if (!saw_done) {
-    return err("RAM dump timed out waiting for completion (last done=" + hex_u64(last_st.done, 8) + ", VA=" +
-               hex_u64(last_st.current_va) + ")." +
-               (cleanup_ok ? "" : " Handler may still be armed — remove battery to reset."));
-  }
   if (!last_st.ok()) {
     return err(std::string("Camera dumper failed at step ") + dump_step_name(last_st.step()) + " (rc=" +
                hex_u64(last_st.rc(), 4) + ", bytes=" + fmt_mib(last_st.bytes_written) + ").");

@@ -465,6 +465,8 @@ _Static_assert((LANTERN_DISP_PLANE_BASE & 0xFFFUL) == 0UL, "plane buffers must b
 #define S5II_DFS_COMBINE_VA          0x11CF334B0UL  /* DFS cmd 0x15: join .mvd + .mdt */
 #define S5II_DFS_GETATTR_VA          0x11CF33880UL  /* DFS cmd 0x18: get file attr */
 #define S5II_DFS_SETATTR_VA          0x11CF339B0UL  /* DFS cmd 0x19: set file attr */
+#define S5II_DFS_FINDFIRST_VA        0x11CF33AE0UL  /* DFS directory enumeration */
+#define S5II_DFS_FINDCLOSE_VA        0x11CF33E10UL  /* DFS close find handle */
 #define S5II_DFS_GETFILESIZE_VA      0x11CF33E90UL
 #define S5II_DFS_AVWRITE_ASYNC7_VA   0x11CF343A0UL  /* CFS_WriteStream 7-arg async AV write */
 #define S5II_DFS_AVWRITE_ASYNC_VA    0x11CF34510UL  /* CFS_WriteStream tail 8-arg async AV write */
@@ -477,11 +479,15 @@ _Static_assert((LANTERN_DISP_PLANE_BASE & 0xFFFUL) == 0UL, "plane buffers must b
  * 0 refs in rtdump, ~4 MiB from DFS_API.c (single B instruction range). */
 #define S5II_DMOV_CAVE_VA            0x11CB2A400UL
 #define S5II_DMOV_HOOK_COUNT         20U
+#define S5II_DMOV_DESC_VA            (S5II_DMOV_CAVE_VA + S5II_DMOV_HOOK_COUNT * 16UL)
+#define S5II_DMOV_DESC_MAGIC         0x564F4D44U   /* "DMOV": warm-stub DFS hook restore table */
+#define S5II_DMOV_WIPE_BYTES         512U
 /* 16 B at the end of the same cave: where the Dec 18 test build put the layer-vote probe's
  * jump. No longer used; boot clears a jump that a warm resume kept (kern_vote_probe_heal). */
 #define S5II_VOTE_PROBE_CAVE_VA      0x11CB2B200UL
-_Static_assert(S5II_DMOV_CAVE_VA + S5II_DMOV_HOOK_COUNT * 16UL <= S5II_VOTE_PROBE_CAVE_VA &&
-               S5II_VOTE_PROBE_CAVE_VA + 16UL <= 0x11CB2B300UL, "vote probe cave overlaps");
+_Static_assert(S5II_DMOV_CAVE_VA + S5II_DMOV_WIPE_BYTES <= S5II_VOTE_PROBE_CAVE_VA &&
+               S5II_DMOV_DESC_VA + 8UL + S5II_DMOV_HOOK_COUNT * 8UL <= S5II_DMOV_CAVE_VA + S5II_DMOV_WIPE_BYTES &&
+               S5II_VOTE_PROBE_CAVE_VA + 16UL <= 0x11CB2B300UL, "dmov/vote cave overlaps");
 
 /* T-Kernel 2.0 SMP & OSAL task APIs */
 #define S5II_TK_CRE_TSK_VA           0x10F9595A0UL
@@ -571,6 +577,9 @@ _Static_assert(S5II_DMOV_CAVE_VA + S5II_DMOV_HOOK_COUNT * 16UL <= S5II_VOTE_PROB
  * loader1 (0x0820_21E8) skips reloading 0x4_0F92_6000..0x4_0F9E_1BFF on warm resume. */
 #define S5II_WARM_STUB_VA            0x10F937600UL /* 2,880 B zero cave 0x1_0F93_7450..0x7F8F */
 #define S5II_WARM_STUB_CAP           1536U
+#define S5II_WARM_STATUS_VA          (S5II_WARM_STUB_VA + 0x5F0UL)
+#define S5II_WARM_HEALTHY            1U
+#define S5II_WARM_WAIT_SHELL         7U
 #define S5II_WARM_ANCHOR0_VA         0x10F938530UL
 #define S5II_WARM_ANCHOR0_WORD       0x94002C8CU   /* bl 0x10f943760 (start main app task) */
 #define S5II_WARM_ANCHOR1_VA         0x10F938534UL

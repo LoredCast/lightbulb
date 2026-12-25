@@ -105,7 +105,9 @@ add_library(lb_core STATIC
   src/core/ram_dumper.cpp
   src/core/sd_card.cpp
   src/core/lj92.cpp
+  src/core/ltc_decoder.cpp
   src/core/raw_dng.cpp
+  src/core/comp_photo.cpp
   src/core/raw_master.cpp
   src/core/raw_prefetch.cpp
   src/core/virtual_dng.cpp

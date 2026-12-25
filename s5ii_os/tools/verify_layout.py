@@ -172,6 +172,8 @@ def check_elf_and_bins(d: dict[str, int]) -> list[str]:
 
     bss_end = syms.get("__stop_doom_bss", 0)
     img_base = d["LANTERN_IMAGE_BASE"]
+    if syms.get("__image_load_end", 0) - img_base != bin_sz:
+        errs.append("BULB.TXT byte count disagrees with the entry size guard")
     if bss_end == 0 or (bss_end - img_base) > d["LANTERN_IMAGE_SLOT_SIZE"]:
         errs.append(f"Total image+BSS end 0x{bss_end:x} exceeds 4 MiB slot")
     else:

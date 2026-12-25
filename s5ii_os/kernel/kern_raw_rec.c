@@ -29,6 +29,8 @@
 #include "lantern_internal.h"
 #include "lb_raw_monitor.h"
 #include "lantern_raw.h"
+#include "kern_ltc.h"
+#include "kern_audio_dsp.h"
 #include "s5raw2_codec.h"
 #include "s5rv_cadence.h"
 
@@ -1470,6 +1472,65 @@ static const rcm_code_t k_rcm_bounded12[17] = {
     {0,2},{1,2},{2,2},{12,4},{58,6},{59,6},{60,6},{124,7},{125,7},{126,7},
     {61,6},{28,5},{13,4},{1016,10},{1017,10},{1018,10},{1019,10}
 };
+static const rcm_code_t k_rcm_sparse[17] = {S5RV_RCM_SPARSE_CODES};
+static const rcm_code_t k_rcm_gm9[17] = {S5RV_RCM_GM9_CODES};
+static const rcm_code_t k_rcm_gm_tight[17] = {S5RV_RCM_GMTIGHT_CODES};
+
+static const s5rv_gm_curve_t *rcm_gm_for_codec(uint8_t codec_id, bool hi_iso)
+{
+    unsigned i = s5rv_gm_index(codec_id);
+    if (i >= 4U) return NULL;
+    return hi_iso ? &s5rv_gm_curves_hi[i] : &s5rv_gm_curves_v2[i];
+}
+
+/* Live capture has no reference buffer. Check the first 64 Bayer columns
+ * of the first row pair against the decoder's range before accepting a
+ * clip. This also catches a bypassed curve on bright inputs. */
+static bool rcm_gm_prefix_ok(uint8_t codec, bool hi_iso, const uint8_t *data, uint32_t bits)
+{
+    unsigned quality = s5rv_gm_index(codec);
+    if (quality >= 4U) return false;
+    const rcm_code_t *table = (quality == 3U) ? k_rcm_gm_tight : k_rcm_gm9;
+    const s5rv_gm_curve_t *curve = hi_iso ? &s5rv_gm_curves_hi[quality] : &s5rv_gm_curves_v2[quality];
+    int peak = (int)s5rv_gm_eval(4095U, curve, true);
+    int prev[4] = {0};
+    uint32_t pos = 0;
+    for (unsigned i = 0; i < 128U; ++i) {
+        unsigned prefix = 0, cat = 10U;
+        for (unsigned n = 1; n <= 8U && pos < bits; ++n) {
+            prefix = prefix * 2U + ((data[pos / 8U] >> (pos % 8U)) & 1U);
+            ++pos;
+            for (cat = 0; cat < 10U; ++cat)
+                if (table[cat].len == n && table[cat].word == prefix) break;
+            if (cat < 10U) break;
+        }
+        if (cat >= 10U || pos + cat > bits) return false;
+        int delta = 0;
+        for (unsigned k = 0; k < cat; ++k) {
+            delta = delta * 2 + (int)((data[pos / 8U] >> (pos % 8U)) & 1U);
+            ++pos;
+        }
+        if (cat && delta < (1 << (cat-1))) delta -= (1 << cat) - 1;
+        prev[i % 4] += delta;
+        if (prev[i % 4] < 0 || prev[i % 4] > peak) return false;
+    }
+    return true;
+}
+
+static inline uint8_t rcm_live_profile_for_codec(uint8_t codec_id, bool hi_iso)
+{
+    unsigned i = s5rv_gm_index(codec_id);
+    if (i < 4U) return (uint8_t)((hi_iso ? 24U : 16U) + i);
+    return codec_id == S5RV_CODEC_RCM14 ? 1U : 0U;
+}
+
+static inline uint16_t rcm_huff_clip_for_codec(uint8_t codec_id)
+{
+    if (codec_id == S5RV_CODEC_RCM14) return 0x3FFFU;
+    unsigned i = s5rv_gm_index(codec_id);
+    if (i < 4U) return s5rv_gm_curves_v2[i].clip;
+    return 0x0FFFU;
+}
 
 typedef struct {
     uint32_t hstart;
@@ -1560,12 +1621,15 @@ static int rcm_live_busy_reason(uint32_t *st04_out, uint32_t *st68_out, uint32_t
     return 0;
 }
 
-static void rcm_live_start(rcm_saved_t *sv, bool is14, uint32_t hstart, uint32_t vstart,
+static bool rcm_live_start(rcm_saved_t *sv, uint8_t codec_id, bool hi_iso, uint32_t hstart, uint32_t vstart,
                            uint32_t w, uint32_t h)
 {
-    const rcm_code_t *tbl = is14 ? k_rcm_still14 : k_rcm_bounded12;
-    const uint32_t in_sft = is14 ? 2U : 4U;
-    const uint32_t clip   = is14 ? 0x3FFFU : 0x0FFFU;
+    const bool is14 = (codec_id == S5RV_CODEC_RCM14);
+    const s5rv_gm_curve_t *gm = rcm_gm_for_codec(codec_id, hi_iso);
+    const rcm_code_t *tbl = is14 ? k_rcm_still14 :
+        (gm ? (s5rv_gm_index(codec_id) == 3U ? k_rcm_gm_tight : k_rcm_gm9) : k_rcm_bounded12);
+    const uint32_t in_sft = is14 ? 2U : (gm ? 0U : 4U);
+    const uint32_t clip   = rcm_huff_clip_for_codec(codec_id);
 
     sv->old_ctl2 = lantern_mmio_read32(RCM_STAT_BASE + 0x58UL);
     sv->old_wnrp = lantern_mmio_read32(RCM_WNR0_BASE + 0x30UL);
@@ -1577,9 +1641,21 @@ static void rcm_live_start(rcm_saved_t *sv, bool is14, uint32_t hstart, uint32_t
     lantern_mmio_write32(RCM_BASE + 0x100UL, 1U);
     lantern_mmio_write32(RCM_BASE + 0xF4UL, 0U);
     lantern_mmio_write32(RCM_BASE + 0x1CUL, 0U);
-    for (unsigned k = 0; k < 5U; ++k) lantern_mmio_write32(RCM_BASE + 0x20UL + 4U * k, 0U);
-    for (unsigned k = 0; k < 6U; ++k) lantern_mmio_write32(RCM_BASE + 0x34UL + 4U * k, 0U);
-    lantern_mmio_write32(RCM_BASE + 0x4CUL, 0xFFFFU);
+    if (gm) {
+        /* Silicon-verified GM layout: IN_SFT=0, 16-bit knots (x<<4 | y<<16),
+         * right-shift slope = (slope[k] + 4) & 0xF (bit 4 clear!). */
+        for (unsigned k = 0; k < 5U; ++k)
+            lantern_mmio_write32(RCM_BASE + 0x20UL + 4U * k,
+                                 ((uint32_t)gm->x[k] << 4) | ((uint32_t)gm->y[k] << 16));
+        for (unsigned k = 0; k < 6U; ++k)
+            lantern_mmio_write32(RCM_BASE + 0x34UL + 4U * k,
+                                 ((uint32_t)gm->slope[k] + 4U) & 0xFU);
+        lantern_mmio_write32(RCM_BASE + 0x4CUL, gm->clip);
+    } else {
+        for (unsigned k = 0; k < 5U; ++k) lantern_mmio_write32(RCM_BASE + 0x20UL + 4U * k, 0U);
+        for (unsigned k = 0; k < 6U; ++k) lantern_mmio_write32(RCM_BASE + 0x34UL + 4U * k, 0U);
+        lantern_mmio_write32(RCM_BASE + 0x4CUL, 0xFFFFU);
+    }
     for (unsigned k = 0; k < 4U; ++k) lantern_mmio_write32(RCM_BASE + 0x50UL + 4U * k, 0U);
     for (unsigned k = 0; k < 17U; ++k)
         lantern_mmio_write32(RCM_BASE + 0x60UL + 4U * k,
@@ -1590,6 +1666,23 @@ static void rcm_live_start(rcm_saved_t *sv, bool is14, uint32_t hstart, uint32_t
     lantern_mmio_write32(RCM_BASE + 0xB0UL, vstart);
     lantern_mmio_write32(RCM_BASE + 0xACUL, w);
     lantern_mmio_write32(RCM_BASE + 0xB4UL, h);
+    if (gm) {
+        __asm__ volatile("dsb sy" ::: "memory");
+        bool valid = lantern_mmio_read32(RCM_BASE + 0x4CUL) == gm->clip;
+        for (unsigned k = 0; k < 5; ++k)
+            valid &= lantern_mmio_read32(RCM_BASE + 0x20UL + k*4) ==
+                     (((uint32_t)gm->x[k] << 4) | ((uint32_t)gm->y[k] << 16));
+        for (unsigned k = 0; k < 6; ++k)
+            valid &= lantern_mmio_read32(RCM_BASE + 0x34UL + k*4) ==
+                     (((uint32_t)gm->slope[k] + 4U) & 0xFU);
+        for (unsigned k = 0; k < 13; ++k)
+            valid &= lantern_mmio_read32(RCM_BASE + 0x60UL + k*4) ==
+                     ((uint32_t)tbl[k].word | ((uint32_t)tbl[k].len << 16));
+        if (!valid) {
+            sv->active = true;
+            return false;
+        }
+    }
     lantern_mmio_write32(RCM_BASE + 0xF0UL, 0x1CU);
     lantern_mmio_write32(RCM_BASE + 0x104UL, 2U);
     lantern_mmio_write32(RCM_BASE + 0x108UL, 1U);
@@ -1599,6 +1692,7 @@ static void rcm_live_start(rcm_saved_t *sv, bool is14, uint32_t hstart, uint32_t
     lantern_mmio_write32(RCM_STAT_BASE + 0x58UL, sv->old_ctl2 & ~(1U << 28));
     __asm__ volatile("dsb sy" ::: "memory");
     sv->active = true;
+    return true;
 }
 
 static void rcm_live_arm(uint64_t pa)
@@ -1689,11 +1783,12 @@ static int rcm_live_busy_reason(uint32_t *st04_out, uint32_t *st68_out, uint32_t
     if (rcm00_out) *rcm00_out = 0U;
     return 0;
 }
-static void rcm_live_start(rcm_saved_t *sv, bool is14, uint32_t hstart, uint32_t vstart,
+static bool rcm_live_start(rcm_saved_t *sv, uint8_t codec_id, bool hi_iso, uint32_t hstart, uint32_t vstart,
                            uint32_t w, uint32_t h)
 {
-    (void)is14; (void)hstart; (void)vstart; (void)w; (void)h;
+    (void)codec_id; (void)hi_iso; (void)hstart; (void)vstart; (void)w; (void)h;
     if (sv) sv->active = true;
+    return true;
 }
 static void rcm_live_arm(uint64_t pa) { (void)pa; }
 static void rcm_live_stop(rcm_saved_t *sv, bool wait_idle)
@@ -1702,12 +1797,15 @@ static void rcm_live_stop(rcm_saved_t *sv, bool wait_idle)
     if (sv) sv->active = false;
 }
 
-static bool rcm_host_synth_frame(bool is14, uint32_t w, uint32_t h, uint32_t frame_idx,
+static bool rcm_host_synth_frame(uint8_t codec_id, bool hi_iso, uint32_t w, uint32_t h, uint32_t frame_idx,
                                  uint8_t *dst, size_t cap, uint32_t *bits_out)
 {
-    const rcm_code_t *tbl = is14 ? k_rcm_still14 : k_rcm_bounded12;
+    const bool is14 = (codec_id == S5RV_CODEC_RCM14);
+    const s5rv_gm_curve_t *gm = rcm_gm_for_codec(codec_id, hi_iso);
+    const rcm_code_t *tbl = is14 ? k_rcm_still14 :
+        (gm ? (s5rv_gm_index(codec_id) == 3U ? k_rcm_gm_tight : k_rcm_gm9) : k_rcm_bounded12);
     const uint32_t max_val = is14 ? 16383U : 4095U;
-    const uint32_t shift_max = is14 ? 14U : 12U;
+    const uint32_t shift_max = gm ? 9U : (is14 ? 14U : 12U);
     uint32_t prev_pair[2][2] = {{0U, 0U}, {0U, 0U}};
     size_t max_bits = cap * 8U;
     size_t bitpos = 0U;
@@ -1732,6 +1830,10 @@ static bool rcm_host_synth_frame(bool is14, uint32_t w, uint32_t h, uint32_t fra
                     uint32_t upy = py - 2U;
                     pred = (y_base + upy * (is14 ? 64U : 16U) + x * (is14 ? 48U : 12U) + ch * (is14 ? 120U : 30U));
                     if (pred > max_val) pred = max_val;
+                }
+                if (gm) {
+                    val = s5rv_gm_eval(val, gm, true);
+                    pred = s5rv_gm_eval(pred, gm, true);
                 }
                 (void)prev_pair;
                 int32_t diff = (int32_t)val - (int32_t)pred;
@@ -2454,6 +2556,7 @@ static uint8_t           g_txt_auto_q        = 0;
 static uint32_t          g_txt_q_frames[4];    /* frames per LOG9/8/7/6 in AUTO quality */
 static uint16_t          g_txt_s5r2_k_min    = 0;
 static uint16_t          g_txt_s5r2_k_max    = 0;
+static uint32_t          g_camera_iso_start;
 static const char       *g_txt_iso_src       = "MANUAL";  /* ISO_SOURCE in RAWnnn.TXT */
 /* STREAM loop timing: the HUD is redrawn only while the frame still has room for it. */
 static uint32_t          g_txt_hud_draws     = 0;
@@ -2462,6 +2565,40 @@ static uint32_t          g_txt_hud_max_us    = 0;
 static uint32_t          g_txt_loop_max_us   = 0;  /* frame done -> back waiting for the next one */
 static uint32_t          g_txt_scope_steps, g_txt_scope_max_us, g_txt_scope_samples, g_txt_scope_modes;
 static char              g_txt_date_time[24];
+static char              g_txt_tc_start[16];
+static uint8_t           g_raw_tc_mode;
+static uint8_t           g_raw_ltc_mute;
+static uint8_t           g_raw_tod_hh, g_raw_tod_mm, g_raw_tod_ss;
+static uint32_t          g_raw_tc_fps = 24U;
+static bool              g_raw_tc_fractional;
+static kern_ltc_state_t  g_raw_first_lock;
+static kern_audio_dsp_t  g_raw_aud_dsp;
+static int16_t           g_aud_fx_tmp[2048U * 2U];
+
+static void raw_fill_progress_tc(lantern_raw_rec_progress_t *prog)
+{
+    if (!prog) return;
+    kern_ltc_state_t ltc;
+    kern_ltc_get(&ltc);
+    if (ltc.locked) {
+        prog->ltc_flags = (uint8_t)(1U | ((ltc.channel & 1U) << 1) | ((ltc.drop_frame & 1U) << 2));
+        prog->ltc_hh = ltc.hh; prog->ltc_mm = ltc.mm;
+        prog->ltc_ss = ltc.ss; prog->ltc_ff = ltc.ff;
+        return;
+    }
+    if (g_raw_tc_mode == LRAW_TC_LTC_JAM &&
+        kern_ltc_jam_now(lantern_cntvct(), S5II_CNTVCT_HZ,
+                         &prog->ltc_hh, &prog->ltc_mm, &prog->ltc_ss, &prog->ltc_ff, &ltc.drop_frame)) {
+        prog->ltc_flags = (uint8_t)(1U | ((ltc.drop_frame & 1U) << 2) | (1U << 3)); /* bit3 = JAM */
+        return;
+    }
+    if (g_raw_tc_mode == LRAW_TC_TOD) {
+        kern_tc_from_base(g_raw_tod_hh, g_raw_tod_mm, g_raw_tod_ss,
+                          prog->elapsed_ms, g_raw_tc_fps,
+                          &prog->ltc_hh, &prog->ltc_mm, &prog->ltc_ss, &prog->ltc_ff);
+        prog->ltc_flags = (uint8_t)(1U | (1U << 4)); /* bit4 = TOD */
+    }
+}
 static uint16_t          g_txt_temp_start_dc, g_txt_temp_max_dc, g_txt_soc_max_dc;
 static uint32_t          g_txt_fan_state;
 static uint32_t          g_txt_scope_forced;
@@ -2537,17 +2674,66 @@ static void raw_audrec_cb(const int16_t *pcm_s16, uint32_t frames, uint32_t samp
     __atomic_store_n(&g_aud_peak_hold, prev_l, __ATOMIC_RELEASE);
     __atomic_store_n(&g_aud_peak_hold_r, prev_r, __ATOMIC_RELEASE);
 
+    /* Real-time pure-integer SMPTE 12M LTC detection on both L/R mic channels */
+    kern_ltc_feed_s16(pcm_s16, frames);
+    kern_ltc_state_t ltc_now;
+    kern_ltc_get(&ltc_now);
+    if (ltc_now.locked) {
+        if (!g_raw_first_lock.locked) g_raw_first_lock = ltc_now;
+        else if (ltc_now.channel == g_raw_first_lock.channel && ltc_now.frames_ok > g_raw_first_lock.frames_ok)
+            g_raw_first_lock.frames_ok = ltc_now.frames_ok;
+        if (g_raw_tc_mode == LRAW_TC_LTC_JAM)
+            kern_ltc_jam_update(lantern_cntvct(), g_raw_tc_fps, g_raw_tc_fractional);
+    }
+
+    const bool need_mute = (g_raw_ltc_mute != 0U && ltc_now.locked != 0U);
+    const bool need_dsp  = (g_raw_aud_dsp.cfg.enabled != 0U);
+
     uint8_t *dst = g_aud_pcm_buf;
     size_t   cap = g_aud_pcm_cap;
     if (dst && cap > 0U) {
         uint64_t w = __atomic_load_n(&g_aud_w, __ATOMIC_RELAXED);
         uint64_t r = __atomic_load_n(&g_aud_r, __ATOMIC_ACQUIRE);
         if (w - r + bytes <= cap) {
-            size_t off   = (size_t)(w % cap);
-            size_t first = (cap - off < bytes) ? (cap - off) : bytes;
-            memcpy(dst + off, pcm_s16, first);
-            if (first < bytes) memcpy(dst, (const uint8_t *)pcm_s16 + first, bytes - first);
-            __atomic_store_n(&g_aud_w, w + bytes, __ATOMIC_RELEASE);
+            if (!need_mute && !need_dsp) {
+                size_t off   = (size_t)(w % cap);
+                size_t first = (cap - off < bytes) ? (cap - off) : bytes;
+                memcpy(dst + off, pcm_s16, first);
+                if (first < bytes) memcpy(dst, (const uint8_t *)pcm_s16 + first, bytes - first);
+                __atomic_store_n(&g_aud_w, w + bytes, __ATOMIC_RELEASE);
+            } else {
+                uint32_t done = 0U;
+                uint64_t cur_w = w;
+                uint32_t fx_pk_l = 0U, fx_pk_r = 0U;
+                while (done < frames) {
+                    uint32_t n = frames - done;
+                    if (n > 2048U) n = 2048U;
+                    size_t nb = (size_t)n * 4U;
+                    memcpy(g_aud_fx_tmp, pcm_s16 + (size_t)done * 2U, nb);
+                    if (need_mute) {
+                        uint32_t ch = ltc_now.channel & 1U;
+                        for (uint32_t k = 0; k < n; ++k) g_aud_fx_tmp[k * 2U + ch] = 0;
+                    }
+                    if (need_dsp) {
+                        kern_audio_dsp_process_s16(&g_raw_aud_dsp, g_aud_fx_tmp, n);
+                        if (g_raw_aud_dsp.last_peak_l > fx_pk_l) fx_pk_l = g_raw_aud_dsp.last_peak_l;
+                        if (g_raw_aud_dsp.last_peak_r > fx_pk_r) fx_pk_r = g_raw_aud_dsp.last_peak_r;
+                    }
+                    size_t off   = (size_t)(cur_w % cap);
+                    size_t first = (cap - off < nb) ? (cap - off) : nb;
+                    memcpy(dst + off, g_aud_fx_tmp, first);
+                    if (first < nb) memcpy(dst, (const uint8_t *)g_aud_fx_tmp + first, nb - first);
+                    cur_w += nb;
+                    done += n;
+                }
+                __atomic_store_n(&g_aud_w, cur_w, __ATOMIC_RELEASE);
+                if (need_dsp) {
+                    uint8_t fpl = pcm_peak_to_db_pct(fx_pk_l);
+                    uint8_t fpr = pcm_peak_to_db_pct(fx_pk_r);
+                    __atomic_store_n(&g_aud_peak_hold, fpl, __ATOMIC_RELEASE);
+                    __atomic_store_n(&g_aud_peak_hold_r, fpr, __ATOMIC_RELEASE);
+                }
+            }
         } else {
             /* Ring full (the recorder could not drain): remember where the
              * hole is so the next chunk is placed after it, keeping sync. */
@@ -3516,6 +3702,37 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
                                     (unsigned)g_txt_audio_chunks,
                                     g_txt_audio_4ch ? "4CH_PAGES_CH12" : "STEREO");
         if (pos > cap) pos = cap;
+        {
+            static const char *const k_tc_names[LRAW_TC_COUNT] = { "REC_RUN", "FREE_RUN_TOD", "LTC_AUDIO", "LTC_JAM" };
+            kern_ltc_state_t ltc = g_raw_first_lock;
+            if (pos < cap)
+                pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
+                                        "TIMECODE_MODE=%s\n",
+                                        k_tc_names[g_raw_tc_mode < LRAW_TC_COUNT ? g_raw_tc_mode : 0U]);
+            if (pos > cap) pos = cap;
+            if (pos < cap && g_txt_tc_start[0])
+                pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
+                                        "TIMECODE_START=%s\n", g_txt_tc_start);
+            if (pos > cap) pos = cap;
+            if (pos < cap && ltc.locked)
+                pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
+                                        "AUDIO_LTC_CH=%c\nAUDIO_LTC_START=%02u:%02u:%02u%c%02u\nAUDIO_LTC_DF=%u\nAUDIO_LTC_FRAMES=%u\nAUDIO_LTC_MUTE=%u\n",
+                                        ltc.channel ? 'R' : 'L',
+                                        (unsigned)ltc.start_hh, (unsigned)ltc.start_mm,
+                                        (unsigned)ltc.start_ss, ltc.drop_frame ? ';' : ':',
+                                        (unsigned)ltc.start_ff, (unsigned)ltc.drop_frame,
+                                        (unsigned)ltc.frames_ok, (unsigned)g_raw_ltc_mute);
+            if (pos > cap) pos = cap;
+            if (pos < cap && g_raw_aud_dsp.cfg.enabled)
+                pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
+                                        "AUDIO_FX=1\nAUDIO_GATE=%s\nAUDIO_EQ=%d/%d/%d\nAUDIO_COMP=%s\nAUDIO_NORM=%s\n",
+                                        kern_audio_gate_label(g_raw_aud_dsp.cfg.gate_mode),
+                                        (int)g_raw_aud_dsp.cfg.eq_lo_db, (int)g_raw_aud_dsp.cfg.eq_mid_db,
+                                        (int)g_raw_aud_dsp.cfg.eq_hi_db,
+                                        kern_audio_comp_label(g_raw_aud_dsp.cfg.comp_mode),
+                                        kern_audio_norm_label(g_raw_aud_dsp.cfg.norm_mode));
+            if (pos > cap) pos = cap;
+        }
         if (pos < cap)
             pos += (size_t)snprintf(g_raw_txt + pos, cap - pos,
                                     "ENCODE_CORES=%u\nENCODE_CPUS=0x%x/0x%x/0x%x\n",
@@ -3568,8 +3785,8 @@ static void write_clip_sidecar_txt(const char *txt_req, const char *clip_path,
             /* The ISO key is held back during a take, but the camera can
              * still change ISO itself (Auto ISO, a selector left open). */
             if (pos < cap)
-                pos += (size_t)snprintf(g_raw_txt + pos, cap - pos, "CAMERA_ISO_NOW=%u\n",
-                                        (unsigned)kern_inst_camera_iso());
+                pos += (size_t)snprintf(g_raw_txt + pos, cap - pos, "CAMERA_ISO_START=%u\nCAMERA_ISO_NOW=%u\n",
+                                        (unsigned)g_camera_iso_start, (unsigned)kern_inst_camera_iso());
         }
         if (pos > cap) pos = cap;
         if (pos < cap) {
@@ -4467,6 +4684,90 @@ void kern_raw_monitor_preview(uint8_t tap, uint8_t crop)
                    (g.p2m_ofs & 0x7fffU) >> 4, false, true);
 }
 
+void kern_raw_pool_info(uint8_t **base_out, size_t *cap_out)
+{
+    if (base_out) *base_out = g_raw_pool;
+    if (cap_out)  *cap_out  = g_raw_pool_cap;
+}
+
+/* Capture one 16-bit Bayer frame from the idle SRO0 live tap into caller memory.
+ * Used by Computational Photography (Focus Stack / HDR Merge) without touching
+ * active video pipelines. Returns 0 on success or negative error code. */
+int kern_raw_capture_single_bayer(uint8_t *dst_buf, size_t dst_cap,
+                                  uint32_t *w_out, uint32_t *h_out,
+                                  uint32_t *stride_out, uint16_t *black_out)
+{
+    if (!dst_buf || dst_cap < 65536U) return -1;
+    if (stream_writer || g_enc_job.stage_base || kern_movie_active() || kern_ssd_busy())
+        return -16;
+
+    sro_geom_t g;
+    if (!read_live_b2b0_geom(&g, false)) return -19;
+#ifndef LANTERN_HOST_TEST
+    uint32_t cur_iso = kern_inst_camera_iso();
+    if (cur_iso == 0U) return -11;
+    if ((lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE) & 3U) != 3U ||
+        (lantern_mmio_read32(S5II_IMPRO_B2B0_P2M0_BASE + 0x100UL) & 3U) != 3U)
+        return -11;
+    if (g.p2m_ctl != 0x300U || g.pw_dw != 1U) return -22;
+#else
+    uint32_t cur_iso = 100U;
+    if (dst_cap < 4U * 1048576U) {
+        g.w_px = 128; g.h_half = 48; g.row_stride = 256; g.pair_lsize = 512;
+        g.p2m_ofs = 512U;
+    }
+#endif
+    size_t bytes = (size_t)g.pair_lsize * g.h_half;
+    if (bytes == 0U || bytes > dst_cap) return -12;
+
+    const uintptr_t p = S5II_IMPRO_SRO0_P2M0_BASE, w = S5II_IMPRO_SRO0_PWCH0_BASE;
+#ifndef LANTERN_HOST_TEST
+    for (unsigned i = 0; i <= 256; i += 256)
+        if (lantern_mmio_read32(p+i) != 2 || lantern_mmio_read32(w+i) != 2 ||
+            lantern_mmio_read32(p+i+4) || lantern_mmio_read32(w+i+4)) return -16;
+#endif
+    sen_dma_prepare_bytes(dst_buf, bytes);
+    uintptr_t old_p = g_tap_p2m0, old_w = g_tap_pwch0;
+    g_tap_p2m0  = p;
+    g_tap_pwch0 = w;
+    sro_saved_ch_t ch[2];
+    bool ok = false;
+    if (!sro_pair_is_busy()) {
+        sro_save_ch(p, w, ch);
+        sro_save_ch(p + 256, w + 256, ch + 1);
+        uint64_t pa = va_to_dma_pa(dst_buf);
+        sro_configure_regs(&g, pa);
+        sro_arm_bank(pa, g.row_stride);
+        uint32_t bus = 0;
+        bool aborted = false;
+        ok = sro_wait_pwf_preview(200U, cur_iso, &bus, &aborted) && !bus;
+        sro_stop_pair_wait();
+        if (aborted) {
+            lantern_mmio_write32(p + 0x04UL, 0U);
+            lantern_mmio_write32(p + 0x104UL, 0U);
+            lantern_mmio_write32(w + 0x04UL, 0U);
+            lantern_mmio_write32(w + 0x104UL, 0U);
+            lantern_mmio_write32(w + 0x20UL, 0x111U);
+            lantern_mmio_write32(w + 0x120UL, 0x111U);
+            ok = false;
+        } else {
+            restore_rec_pair(p, w, ch, ch + 1);
+        }
+    }
+    g_tap_p2m0  = old_p;
+    g_tap_pwch0 = old_w;
+    if (!ok) return -5;
+#ifdef LANTERN_HOST_TEST
+    static uint32_t s_comp_seq = 0U;
+    synth_host_bayer(dst_buf, g.w_px, 2U * g.h_half, g.row_stride, s_comp_seq++, false);
+#endif
+    if (w_out)      *w_out      = g.w_px;
+    if (h_out)      *h_out      = 2U * g.h_half;
+    if (stride_out) *stride_out = g.row_stride;
+    if (black_out)  *black_out  = (uint16_t)(g.p2m_ofs & 0x7FFFU);
+    return 0;
+}
+
 /* Warm up in the established packed format first. The same overlap
  * must match across every row in the new format, including both Bayer
  * phases, and shift 4 must leave all samples in range. */
@@ -4708,7 +5009,8 @@ static uint8_t scope_pick_profile(const uint16_t *src, unsigned x0, unsigned w, 
 }
 
 static int scope_prepare(scope_stream_t *stream, uint8_t *arena, size_t arena_bytes,
-                         unsigned out_w, unsigned h, sen_bank_t bank, unsigned seam, unsigned crop)
+                         unsigned out_w, unsigned h, sen_bank_t bank, unsigned seam, unsigned crop,
+                         uint8_t codec_id, bool hi_iso)
 {
     if (!arena || h < 1080U || h > RCM_OG_HEIGHT || (h & 3U) ||
         out_w < 64U || out_w > SEN_OUT || (out_w & 15U) ||
@@ -4735,7 +5037,8 @@ static int scope_prepare(scope_stream_t *stream, uint8_t *arena, size_t arena_by
     stream->split = split;
     stream->x[0] = left_x;
     stream->x[1] = right_x;
-    stream->profile = scope_pick_profile((const uint16_t *)bank.left, left_x, split, h);
+    stream->profile = s5rv_is_gm(codec_id) ? (uint8_t)((hi_iso ? 28U : 20U) + s5rv_gm_index(codec_id)) :
+        scope_pick_profile((const uint16_t *)bank.left, left_x, split, h);
     int rc = kern_rcm_scope_open(h);
     if (rc) return rc;
     kern_rcm_scope_set_profile(stream->profile);
@@ -4746,9 +5049,11 @@ static int scope_prepare(scope_stream_t *stream, uint8_t *arena, size_t arena_by
                                    arena + RCM_PREFIX, arena_bytes - RCM_PREFIX, &bits[k], true);
         if (rc) return rc;
     }
-    lantern_log_printf("RCMSCOPE: preflight OK %ux%u split=%u x=%u,%u left=%u right=%u tbl=%s\n",
+    lantern_log_printf("RCMSCOPE: preflight OK %ux%u split=%u x=%u,%u left=%u right=%u tbl=%s%s\n",
                        out_w, h, split, left_x, right_x, bits[0], bits[1],
-                       stream->profile == 3U ? "BOUNDED12_HI" : "BOUNDED12");
+                       stream->profile >= 12U ? s5rv_codec_name((s5rv_codec_t)codec_id) :
+                       stream->profile == 3U ? "BOUNDED12_HI" : "BOUNDED12",
+                       (stream->profile >= 28U && stream->profile <= 31U) ? " (HI-ISO)" : "");
     return 0;
 }
 
@@ -4799,7 +5104,9 @@ static size_t stream_scope(scope_stream_t *stream, async_writer_t *aw, const enc
     size_t prefix = align_up_sz(used + sizeof(s5rv_rcm_pair_t), 4096U);
     if (prefix > RCM_PREFIX || aw->queued || aw->async_inflight || aw->io_err || !sen->words) return 0;
     uint64_t t0 = lantern_cntvct();
-    s5rv_rcm_pair_t d = {0, stream->profile ? stream->profile : 2U, 4, 4095, 0, (uint32_t)(prefix - used),
+    const uint8_t prof = stream->profile ? stream->profile : 2U;
+    const uint16_t clip = (prof == 23U || prof == 31U) ? 0x00FFU : (prof >= 12U) ? 0x01FFU : 4095U;
+    s5rv_rcm_pair_t d = {0, prof, 4, clip, 0, (uint32_t)(prefix - used),
                          (uint16_t)stream->split, 0, S5RV_RCM_PAIR_MAGIC};
     size_t offset = stream->wr_off;
     if (scope_offset_needs_wrap(offset, stream->slot, stream->arena_bytes)) offset = 0;
@@ -4855,6 +5162,12 @@ static size_t stream_scope(scope_stream_t *stream, async_writer_t *aw, const enc
     return fr.payload_bytes;
 }
 
+uint32_t kern_raw_live_rcm_pixels(uint8_t crop)
+{
+    rcm_geom_t rg;
+    return read_live_rcm_geom(&rg, (s5rv_crop_t)crop) ? rg.w_px * rg.h_px : 0U;
+}
+
 #ifdef LANTERN_HOST_TEST
 bool kern_raw_host_live_rcm_geom(uint8_t crop, uint32_t *w, uint32_t *h)
 {
@@ -4871,7 +5184,7 @@ int kern_raw_host_scope_prepare(uint8_t *arena, size_t arena_bytes, unsigned out
 {
     scope_stream_t st;
     sen_bank_t bank = {left, right, SEN_W * 2U, true};
-    int rc = scope_prepare(&st, arena, arena_bytes, out_w, h, bank, seam, crop);
+    int rc = scope_prepare(&st, arena, arena_bytes, out_w, h, bank, seam, crop, S5RV_CODEC_RCM12, false);
     if (!rc) {
         if (split_out) *split_out = st.split;
         if (x0_out) *x0_out = st.x[0];
@@ -4912,7 +5225,8 @@ bool kern_raw_host_scope_wrap_check(void)
 const char *kern_sensor_config_error(uint8_t tap, uint8_t mode, uint8_t codec, uint8_t crop, bool ssd)
 {
     if (s5rv_codec_is_hw_rcm((s5rv_codec_t)codec)) {
-        if (tap == S5RV_TAP_SEN_1X1 && codec == S5RV_CODEC_RCM12)
+        if (tap == S5RV_TAP_SEN_1X1 &&
+            (codec == S5RV_CODEC_RCM12 || s5rv_is_gm(codec)))
             return mode == S5RV_REC_STREAM && ssd && crop < S5RV_CROP_COUNT ?
                 NULL : "6K RCM needs Stream and USB SSD";
         if (tap != S5RV_TAP_SRO0_BIN || mode != S5RV_REC_STREAM)
@@ -4945,8 +5259,11 @@ static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_res
         if (out) *out = res;
         return -16;
     }
+    if (kern_movie_direct_active() && !kern_movie_direct_recording()) {
+        kern_movie_direct_disarm();
+    }
     if (kern_movie_active()) {
-        snprintf(res.detail, sizeof(res.detail), "Movie Mirror owns SSD and capture RAM");
+        snprintf(res.detail, sizeof(res.detail), "SSD Movie active. Stop recording or disarm first.");
         if (out) *out = res;
         return -16;
     }
@@ -4965,19 +5282,25 @@ static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_res
     }
     /* Noise-matched S5RAW 2 codecs quantise to the noise of the ISO the camera is set to;
      * the clip's slices name it. Not set or unreadable: noise model v3. Before any encoder runs. */
+    g_camera_iso_start = kern_inst_camera_iso();
+    uint32_t eff_iso = 0U;
     {
         uint8_t im = cfg->iso_model;
         g_txt_iso_src = "MANUAL";
         if (im == LRAW_ISO_CAMERA) {
-            uint32_t ci = kern_inst_camera_iso();
+            uint32_t ci = g_camera_iso_start;
+            eff_iso = ci;
             im = s5r2_iso_model_of(ci);
             g_txt_iso_src = ci ? "CAMERA" : "CAMERA_UNREADABLE";
             lantern_log_printf("RAWREC: camera ISO %u%s\n", (unsigned)ci, ci ? "" : " (unreadable: noise model v3)");
         } else if (im > S5R2_ISO_STEPS) {
             im = 0U;
+        } else {
+            eff_iso = s5r2_iso_of_model(im);
         }
         s5r2_set_encode_noise_model(im);
     }
+    const bool rcm_hi_iso = (eff_iso >= S5RV_GM_HI_ISO_THRESH);
 
     const bool hw_rcm     = s5rv_codec_is_hw_rcm((s5rv_codec_t)cfg->codec_id);
     const bool rcm14      = (cfg->codec_id == S5RV_CODEC_RCM14);
@@ -5361,7 +5684,8 @@ static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_res
                     }
                     check = scope_prepare(&replay, arena, arena_bytes,
                                           sen_in_w, scope_h,
-                                          dual_banks[0], seam, seam_crop);
+                                          dual_banks[0], seam, seam_crop,
+                                          cfg->codec_id, rcm_hi_iso);
                 }
             }
             if (check) {
@@ -5401,8 +5725,10 @@ static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_res
         if (scope) {
             used = strlen(g_txt_readout);
             snprintf(g_txt_readout+used, sizeof(g_txt_readout)-used,
-                     "RCM_PAIR=1\nRCM_SHIFT=4\nRCM_PROFILE=%u\nRCM_TABLE=%s\nRCM_SPLIT=%u\nRCM_WINDOW_X=%u,%u\nRCM_WIDTH=%u\nRCM_HEIGHT=%u\nRCM_ARENA=TOP\n",
-                     (unsigned)replay.profile, replay.profile == 3U ? "BOUNDED12_HI" : "BOUNDED12",
+                     "RCM_PAIR=1\nRCM_SHIFT=%u\nRCM_PROFILE=%u\nRCM_TABLE=%s\nRCM_SPLIT=%u\nRCM_WINDOW_X=%u,%u\nRCM_WIDTH=%u\nRCM_HEIGHT=%u\nRCM_ARENA=TOP\n",
+                     replay.profile >= 12U ? 0U : 4U, (unsigned)replay.profile, replay.profile >= 20U ?
+                        ((replay.profile & 3U) == 3U ? "GM_TIGHT" : "GM9") :
+                        replay.profile == 3U ? "BOUNDED12_HI" : "BOUNDED12",
                      replay.split, replay.x[0], replay.x[1], replay.out_w, replay.h);
         }
         if (ssd_starting) ssd_stage("SENSOR_SYNCED", 0);
@@ -5508,6 +5834,10 @@ static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_res
     __atomic_store_n(&g_aud_first_ticks, 0ULL, __ATOMIC_RELEASE);
     __atomic_store_n(&g_aud_peak_hold, 0U, __ATOMIC_RELEASE);
     __atomic_store_n(&g_aud_hud_epoch, 0U, __ATOMIC_RELEASE);
+    g_raw_tc_fps = fps_den ? (fps_num + fps_den / 2U) / fps_den : 24U;
+    while (g_raw_tc_fps > 30U) g_raw_tc_fps = (g_raw_tc_fps + 1U) / 2U;
+    g_raw_tc_fractional = fps_den == 1001U;
+    kern_ltc_reset(S5RV_AUDIO_RATE_HZ);
     if (cfg->enable_audio && aud_buf && aud_cap >= 4096U) {
         int arc = kern_broker_audrec_start(raw_audrec_cb);
         if (arc == 0) {
@@ -5776,10 +6106,14 @@ static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_res
 #endif
         stream_writer = &aw;
         kern_disp_plane_set_nonblock(true);
-        rcm_live_start(&rcm_sv, rcm14, rcm_g.hstart, rcm_g.vstart, rcm_g.w_px, rcm_g.h_px);
-        rcm_live_arm(bpas[0]);
+        bool ready = rcm_live_start(&rcm_sv, cfg->codec_id, rcm_hi_iso, rcm_g.hstart, rcm_g.vstart, rcm_g.w_px, rcm_g.h_px);
+        if (ready) rcm_live_arm(bpas[0]);
+        else {
+            lantern_log_printf("RAWREC: GM curve or Huffman readback failed before arm\n");
+            res.stop_reason = 2U;
+        }
 
-        while (max_f == 0U || frames < max_f) {
+        while (ready && (max_f == 0U || frames < max_f)) {
             uint32_t bits = 0U, axi0 = 0U, axi1 = 0U, hw_us = 0U;
             uint64_t t_done = 0ULL;
             bool ok = false;
@@ -5787,7 +6121,7 @@ static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_res
             ok = rcm_live_wait(220U, &bits, &axi0, &axi1, &hw_us, &t_done);
 #else
             t_done = lantern_cntvct() + (uint64_t)(frames + 1U) * (S5II_CNTVCT_HZ / 24ULL);
-            ok = rcm_host_synth_frame(rcm14, rcm_g.w_px, rcm_g.h_px, frames, banks[cur], bank_bytes, &bits);
+            ok = rcm_host_synth_frame(cfg->codec_id, rcm_hi_iso, rcm_g.w_px, rcm_g.h_px, frames, banks[cur], bank_bytes, &bits);
             hw_us = 24000U;
 #endif
             if (!ok) {
@@ -5806,7 +6140,10 @@ static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_res
             uint32_t next = cur ^ 1U;
             uint32_t used_bytes = (uint32_t)((((uint64_t)bits + 255U) / 256U) * 32U);
             uint32_t stream_bytes = (bits + 7U) / 8U;
-            if (axi0 || axi1 || bits == 0U || used_bytes > bank_bytes || stream_bytes > bank_bytes) {
+            unsigned quality = s5rv_gm_index(cfg->codec_id);
+            uint32_t pixels = rcm_g.w_px * rcm_g.h_px;
+            bool invalid_gm = quality < 4U && (bits < pixels * (quality == 3U ? 1U : 2U) || bits > pixels * 16U);
+            if (axi0 || axi1 || bits == 0U || invalid_gm || used_bytes > bank_bytes || stream_bytes > bank_bytes) {
                 res.stop_reason = 2U;
                 lantern_log_printf("RAWREC: RCM error axi=%08x,%08x bits=%u bank=%u\n",
                                    (unsigned)axi0, (unsigned)axi1, (unsigned)bits, (unsigned)bank_bytes);
@@ -5829,19 +6166,23 @@ static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_res
                 raw_audrec_cb(spcm, 1024U, 48000U);
             }
 #endif
+            if (!frames && quality < 4U && !rcm_gm_prefix_ok(cfg->codec_id, rcm_hi_iso, banks[cur], bits)) {
+                lantern_log_printf("RAWREC: invalid live GM codes, quality=%u bits=%u\n", quality, bits);
+                res.stop_reason = 2U;
+                break;
+            }
             uint64_t e0 = lantern_cntvct();
             s5rv_rcm_hdr_t rh;
             rh.bits      = bits;
-            rh.profile   = rcm14 ? 1U : 0U;
+            rh.profile   = rcm_live_profile_for_codec(cfg->codec_id, rcm_hi_iso);
             rh.in_sft    = rcm14 ? 2U : 4U;
-            rh.huff_clip = rcm14 ? 0x3FFFU : 0x0FFFU;
+            rh.huff_clip = rcm_huff_clip_for_codec(cfg->codec_id);
 
             uint32_t plen = (uint32_t)sizeof(rh) + stream_bytes;
             uint32_t pcrc = 0U;
             if (cfg->enable_payload_crc) {
-                pcrc = s5rv_crc32_extend(0xFFFFFFFFU, &rh, sizeof(rh));
+                pcrc = s5rv_crc32(&rh, sizeof(rh));
                 pcrc = s5rv_crc32_extend(pcrc, banks[cur], stream_bytes);
-                pcrc = ~pcrc;
             }
             uint64_t e1 = lantern_cntvct();
             uint32_t cpu_us = (uint32_t)((e1 > e0 ? e1 - e0 : 0ULL) / S5II_TICKS_PER_US);
@@ -6005,6 +6346,7 @@ static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_res
                         g_txt_fan_state = fst;
                     }
                 }
+                raw_fill_progress_tc(&prog);
                 cb(&prog, cb_ctx);
                 last_hud_ticks = lantern_cntvct();
                 g_txt_hud_draws++;
@@ -6640,6 +6982,7 @@ static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_res
                     }
                 }
                 if (audio_started) {
+                    raw_fill_progress_tc(&prog);
                     /* audio_full now means "some audio was lost" (the ring ran over because
                      * the card stalled); audio_rem_sec is the ring headroom left. */
                     uint64_t aw_bytes = __atomic_load_n(&g_aud_w, __ATOMIC_ACQUIRE);
@@ -6761,7 +7104,8 @@ static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_res
         if (scope) {
             size_t used = strlen(g_txt_readout);
             snprintf(g_txt_readout + used, sizeof(g_txt_readout)-used,
-                     "RCM_REENCODES=%u\nRCM_FAILED=%u\n", replay.retries, (unsigned)replay_failed);
+                     "RCM_REENCODES=%u\nRCM_STRIPE_RETRIES=%u\nRCM_FAILED=%u\n",
+                     replay.retries, kern_rcm_scope_retries(), (unsigned)replay_failed);
         }
         stream_writer = NULL;
         /* Unconditionally stop & restore active tap channels! */
@@ -6937,11 +7281,46 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                     lantern_raw_rec_cb_t cb, void *cb_ctx)
 {
     g_txt_date_time[0]  = '\0';
+    g_txt_tc_start[0]   = '\0';
     g_txt_temp_start_dc = 0U;
     g_txt_temp_max_dc   = 0U;
     g_txt_soc_max_dc    = 0U;
     g_txt_fan_state     = 0U;
     (void)kern_rtc_dos_timestamp(NULL, g_txt_date_time, sizeof(g_txt_date_time));
+    memset(&g_raw_first_lock, 0, sizeof(g_raw_first_lock));
+    g_raw_tc_mode  = cfg ? cfg->tc_mode : 0U;
+    g_raw_ltc_mute = cfg ? cfg->ltc_mute : 0U;
+    g_raw_tod_hh = g_raw_tod_mm = g_raw_tod_ss = 0U;
+    if (strlen(g_txt_date_time) >= 19U) {
+        g_raw_tod_hh = (uint8_t)((g_txt_date_time[11] - '0') * 10 + (g_txt_date_time[12] - '0'));
+        g_raw_tod_mm = (uint8_t)((g_txt_date_time[14] - '0') * 10 + (g_txt_date_time[15] - '0'));
+        g_raw_tod_ss = (uint8_t)((g_txt_date_time[17] - '0') * 10 + (g_txt_date_time[18] - '0'));
+    }
+    if (g_raw_tc_mode == LRAW_TC_TOD && g_txt_date_time[0]) {
+        snprintf(g_txt_tc_start, sizeof(g_txt_tc_start), "%02u:%02u:%02u:00",
+                 (unsigned)g_raw_tod_hh, (unsigned)g_raw_tod_mm, (unsigned)g_raw_tod_ss);
+    } else if (g_raw_tc_mode == LRAW_TC_LTC_JAM && kern_ltc_jam_valid()) {
+        uint8_t jh, jm, js, jf, jdf;
+        if (kern_ltc_jam_now(lantern_cntvct(), S5II_CNTVCT_HZ, &jh, &jm, &js, &jf, &jdf))
+            snprintf(g_txt_tc_start, sizeof(g_txt_tc_start), "%02u:%02u:%02u%c%02u",
+                     (unsigned)jh, (unsigned)jm, (unsigned)js, jdf ? ';' : ':', (unsigned)jf);
+    } else if (g_raw_tc_mode == LRAW_TC_REC_RUN) {
+        snprintf(g_txt_tc_start, sizeof(g_txt_tc_start), "00:00:00:00");
+    }
+    {
+        kern_audio_dsp_cfg_t acfg;
+        memset(&acfg, 0, sizeof(acfg));
+        if (cfg && cfg->aud_fx_en) {
+            acfg.enabled   = 1U;
+            acfg.gate_mode = cfg->aud_gate;
+            acfg.eq_lo_db  = cfg->aud_eq_lo;
+            acfg.eq_mid_db = cfg->aud_eq_mid;
+            acfg.eq_hi_db  = cfg->aud_eq_hi;
+            acfg.comp_mode = cfg->aud_comp;
+            acfg.norm_mode = cfg->aud_norm;
+        }
+        kern_audio_dsp_init(&g_raw_aud_dsp, &acfg, S5RV_AUDIO_RATE_HZ, 0);
+    }
     {
         uint16_t bdc = 0U, sdc = 0U;
         uint32_t fst = 0U;
@@ -6967,7 +7346,8 @@ int kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *
                            (unsigned)(g_txt_temp_max_dc / 10U), (unsigned)(g_txt_temp_max_dc % 10U),
                            (unsigned)(g_txt_soc_max_dc / 10U), (unsigned)(g_txt_soc_max_dc % 10U));
     }
-    if (cfg && cfg->tap_source == S5RV_TAP_SEN_1X1 && cfg->codec_id == S5RV_CODEC_RCM12) {
+    if (cfg && cfg->tap_source == S5RV_TAP_SEN_1X1 &&
+        (cfg->codec_id == S5RV_CODEC_RCM12 || s5rv_is_gm(cfg->codec_id))) {
         kern_ssd_set_rcm_arena(NULL, 0);
         int release = kern_rcm_scope_close();
         kern_log_flush_sd(true);

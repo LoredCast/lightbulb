@@ -41,13 +41,14 @@ struct Stream {
 // Count both tables on every frame. For validation emit one complete stripe.
 using Counts = std::array<uint64_t, 15>;
 Counts analyze(const uint16_t* src, unsigned stride, unsigned w, unsigned height, unsigned shift,
-               Stream* stream = nullptr, Profile profile = Profile::Video12, unsigned offset = 0) {
+               Stream* stream = nullptr, Profile profile = Profile::Video12, unsigned offset = 0,
+               unsigned pad_rows = 4) {
   const auto& codes = codebook(profile);
   auto sample = [&](unsigned y, unsigned x) {
     return std::min(65535U, offset + (y < height ? src[y * stride + x] : 0U)) >> shift;
   };
   Counts hist{};
-  for (unsigned y = 0; y < height + 4; y += 2) {
+  for (unsigned y = 0; y < height + pad_rows; y += 2) {
     int prev[4] = {};
     if (y)
       for (unsigned k = 0; k < 4; ++k) prev[k] = sample(y - 2 + k % 2, k / 2);
@@ -575,6 +576,35 @@ static void enctest(const char* txt, const char* bin) {
   }
   require(verified, "encoder verification failed");
 }
+// Replay the measured live frame in software. Unlike the memory test, live
+// frames have no four-row flush. Check every reconstructed code including
+// the last partially filled byte, then estimate the centred scope crop.
+static void compare_presets(const std::vector<uint16_t>& px, unsigned w, unsigned h, unsigned measured) {
+  constexpr const char* names[] = {"Lossless", "Fine", "Balanced", "Compact", "Economy"};
+  const unsigned scope = std::min(h, (w * 100U / 239U) & ~3U);
+  if (!scope) return;
+  std::vector<uint16_t> codes(px.size()), back(px.size());
+  printf("Software estimate, 24p payload only. Full %ux%u, scope %ux%u\n", w, h, w, scope);
+  for (unsigned q = 0; q <= 4; ++q) {
+    auto p = q == 0 ? Profile::Bounded12 : q == 4 ? Profile::GmTight : Profile::Gm5_1;
+    uint64_t error = 0;
+    for (size_t i = 0; i < px.size(); ++i) {
+      codes[i] = q ? gm_forward(px[i], s5rv_gm_curves_v2[q-1]) : px[i];
+      if (q) error += std::abs(16 * int(px[i]) - int(kGmMid16V2[q-1][codes[i]]));
+    }
+    Stream stream;
+    auto counts = analyze(codes.data(), w, w, h, 0, &stream, p, 0, 0);
+    require(stream.bits == size_bits(counts, codebook(p)), "preset bit count mismatch");
+    if (!q) require(stream.bits == measured, "lossless size differs from live capture");
+    require(decode(stream.data, stream.bits, p, back, w, w, h).ok() && back == codes,
+            "preset round trip failed");
+    auto crop = codes.data() + size_t(((h - scope) / 2) & ~1U) * w;
+    auto cropped = analyze(crop, w, w, scope, 0, nullptr, p, 0, 0);
+    printf("  %-9s %.3f bpp, %.1f MB/s full, %.1f MB/s scope, mean absolute error %.2f codes\n",
+           names[q], double(stream.bits) / px.size(), stream.bits * 3e-6,
+           size_bits(cropped, codebook(p)) * 3e-6, double(error) / (16.0 * px.size()));
+  }
+}
 // Decode the camera's live-view encodes (RCMLIVEn.BIN, windows from the
 // LIVE_WIN / LIVE_RCM lines of RCMTESTn.TXT) and write one 16-bit PGM each.
 static void live(const char* txt, const char* bin, const char* out_prefix, int frame) {
@@ -658,6 +688,7 @@ static void live(const char* txt, const char* bin, const char* out_prefix, int f
     o.close();
     require(bool(o), "cannot write PGM");
     printf(", wrote %s\n", name.c_str());
+    if (frame == 0 && w.b12 && hi <= 4095) compare_presets(px, w.w, w.h, w.bits);
     any = true;
   }
   require(any, "no live window decoded");

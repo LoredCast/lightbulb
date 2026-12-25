@@ -56,6 +56,9 @@ static const lantern_module_t *const g_modules[] = {
     &g_mod_raw,
     &g_mod_dprobe,
     &g_mod_ssd,
+    &g_mod_files,
+    &g_mod_audio_fx,
+    &g_mod_comp,
 };
 
 #define LANTERN_MOD_COUNT ((uint32_t)(sizeof(g_modules) / sizeof(g_modules[0])))
@@ -179,6 +182,16 @@ static bool     g_lcd_had_video, g_lcd_dark;
 static uint32_t g_lcd_dark_since;
 static bool     g_warm_armed           = false;
 static bool     g_warm_upgrade_pending = false;
+static uint32_t g_warm_return_ms;
+
+static void warm_mark_healthy(void)
+{
+    lantern_mmio_write32(S5II_WARM_STATUS_VA, S5II_WARM_HEALTHY);
+#ifndef LANTERN_HOST_TEST
+    lantern_dc_cvac_range(S5II_WARM_STATUS_VA, 4U);
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
+}
 
 static void kern_warm_boot_set(bool enable)
 {
@@ -201,6 +214,8 @@ static void kern_warm_boot_set(bool enable)
          * armed stub (especially when booted via warm_osal_entry from that cave!). */
         if (wh == S5II_WARM_HOOK_ARMED &&
             memcmp(dst, g_lantern_warm_boot_stub, sizeof(g_lantern_warm_boot_stub)) == 0) {
+            /* An explicit Studio start can release a retained failed-boot latch. */
+            warm_mark_healthy();
             g_warm_armed = true;
             lantern_log_printf("WARM: stage-1 warm auto-start already armed (%u B @ 0x%lx)\n",
                                (unsigned)sizeof(g_lantern_warm_boot_stub),
@@ -222,9 +237,8 @@ static void kern_warm_boot_set(bool enable)
         *hook = S5II_WARM_HOOK_STOCK;
         lantern_dc_cvac_range((uintptr_t)hook, 4U);
         __asm__ volatile("dsb ish\n\tic ialluis\n\tdsb ish\n\tisb" ::: "memory");
-        memset(dst, 0, S5II_WARM_STUB_CAP);
-        lantern_dc_cvac_range((uintptr_t)dst, S5II_WARM_STUB_CAP);
-        __asm__ volatile("dsb ish" ::: "memory");
+        /* The caller can still be returning through this RAM on startup
+         * failure. Restoring the call site is sufficient to disarm it. */
         g_warm_armed = false;
         lantern_log_printf("WARM: disarmed stage-1 warm auto-start (stock)\n");
     }
@@ -620,7 +634,17 @@ int kern_settings_save_sd(void)
         "stable_display=%u\n"
         "background_diag=%u\n"
         "raw_rec_frame_crop=%u\n"
-        "modes_follow=%u\n",
+        "modes_follow=%u\n"
+        "startup_view=%u\n"
+        "raw_tc_mode=%u\n"
+        "raw_ltc_mute=%u\n"
+        "raw_aud_fx=%u\n"
+        "raw_aud_gate=%u\n"
+        "raw_aud_eq_lo=%d\n"
+        "raw_aud_eq_mid=%d\n"
+        "raw_aud_eq_hi=%d\n"
+        "raw_aud_comp=%u\n"
+        "raw_aud_norm=%u\n",
         (unsigned)g_settings.audio_enabled,
         (unsigned)g_settings.speaker_vol,
         (unsigned)g_settings.hide_gr1,
@@ -651,7 +675,17 @@ int kern_settings_save_sd(void)
         (unsigned)g_settings.rec_bank,
         (unsigned)g_settings.rec_mask,
         (unsigned)g_settings.stable_display, (unsigned)g_settings.background_diag,
-        (unsigned)g_settings.raw_rec_frame_crop, (unsigned)g_settings.modes_follow);
+        (unsigned)g_settings.raw_rec_frame_crop, (unsigned)g_settings.modes_follow,
+        (unsigned)g_settings.startup_view,
+        (unsigned)g_settings.raw_tc_mode,
+        (unsigned)g_settings.raw_ltc_mute,
+        (unsigned)g_settings.raw_aud_fx,
+        (unsigned)g_settings.raw_aud_gate,
+        (int)g_settings.raw_aud_eq_lo,
+        (int)g_settings.raw_aud_eq_mid,
+        (int)g_settings.raw_aud_eq_hi,
+        (unsigned)g_settings.raw_aud_comp,
+        (unsigned)g_settings.raw_aud_norm);
     if (n <= 0 || (size_t)n >= CFG_BUF_BYTES) return -1;
 
     /* Dynamically persist every registered built-in & SD-loaded patch choice */
@@ -798,6 +832,25 @@ int kern_settings_load_sd(void)
         else if (strcmp(k, "background_diag") == 0) s.background_diag = v <= 3U ? (uint8_t)v : 0U;
         else if (strcmp(k, "raw_rec_frame_crop") == 0) s.raw_rec_frame_crop = v ? 1U : 0U;
         else if (strcmp(k, "modes_follow") == 0) s.modes_follow = v ? 1U : 0U;
+        else if (strcmp(k, "startup_view") == 0) s.startup_view = v < LSTART_COUNT ? (uint8_t)v : 0U;
+        else if (strcmp(k, "raw_tc_mode") == 0)  s.raw_tc_mode  = v < LRAW_TC_COUNT ? (uint8_t)v : 0U;
+        else if (strcmp(k, "raw_ltc_mute") == 0) s.raw_ltc_mute = v ? 1U : 0U;
+        else if (strcmp(k, "raw_aud_fx") == 0)   s.raw_aud_fx   = v ? 1U : 0U;
+        else if (strcmp(k, "raw_aud_gate") == 0) s.raw_aud_gate = v <= 4U ? (uint8_t)v : 0U;
+        else if (strcmp(k, "raw_aud_eq_lo") == 0 || strcmp(k, "raw_aud_eq_mid") == 0 || strcmp(k, "raw_aud_eq_hi") == 0) {
+            const char *vp = eq + 1;
+            int neg = (*vp == '-');
+            if (neg || *vp == '+') vp++;
+            int sv = (int)parse_u32_simple(vp);
+            if (neg) sv = -sv;
+            if (sv < -6) sv = -6;
+            if (sv > 6) sv = 6;
+            if (strcmp(k, "raw_aud_eq_lo") == 0)       s.raw_aud_eq_lo  = (int8_t)sv;
+            else if (strcmp(k, "raw_aud_eq_mid") == 0) s.raw_aud_eq_mid = (int8_t)sv;
+            else                                       s.raw_aud_eq_hi  = (int8_t)sv;
+        }
+        else if (strcmp(k, "raw_aud_comp") == 0) s.raw_aud_comp = v <= 3U ? (uint8_t)v : 0U;
+        else if (strcmp(k, "raw_aud_norm") == 0) s.raw_aud_norm = v <= 5U ? (uint8_t)v : 0U;
         else if (strcmp(k, "stable_display") == 0) {
 #ifndef LANTERN_HOST_TEST
             if (cfg_ver >= 10U) s.stable_display = v ? 1U : 0U;
@@ -856,7 +909,8 @@ int kern_apply_settings(const lantern_settings_t *next)
         const bool s5r2 = c == S5RV_CODEC_S5R2_LL12 || c == S5RV_CODEC_S5R2_HQ || c == S5RV_CODEC_S5R2_STD ||
                           c == S5RV_CODEC_S5R2_CMP || c == S5RV_CODEC_S5R2_V30;
         const bool fast_raw = !a && (c == S5RV_CODEC_HW12P || c == S5RV_CODEC_LOG10_RAW || c == S5RV_CODEC_LOG8_RAW);
-        const bool hw_rcm   = !a && (c == S5RV_CODEC_RCM12 || c == S5RV_CODEC_RCM14);
+        const bool hw_rcm   = !a && (c == S5RV_CODEC_RCM12 || c == S5RV_CODEC_RCM14 ||
+                                     s5rv_is_gm(c));
         const bool auto_ok = s5r2 && c != S5RV_CODEC_S5R2_CMP;
         if ((!s5r2 && !fast_raw && !hw_rcm) || (a && !auto_ok)) s.raw_codec = 0x80U | S5RV_CODEC_S5R2_LL12;
     }
@@ -864,6 +918,19 @@ int kern_apply_settings(const lantern_settings_t *next)
     if (s.background_diag > 3U) s.background_diag = 0;
     s.raw_rec_frame_crop = s.raw_rec_frame_crop ? 1U : 0U;
     s.modes_follow = s.modes_follow ? 1U : 0U;
+    if (s.startup_view >= LSTART_COUNT) s.startup_view = LSTART_HOME;
+    if (s.raw_tc_mode >= LRAW_TC_COUNT) s.raw_tc_mode = LRAW_TC_REC_RUN;
+    s.raw_ltc_mute = s.raw_ltc_mute ? 1U : 0U;
+    s.raw_aud_fx   = s.raw_aud_fx ? 1U : 0U;
+    if (s.raw_aud_gate > 4U) s.raw_aud_gate = 0U;
+    if (s.raw_aud_eq_lo < -6) s.raw_aud_eq_lo = -6;
+    if (s.raw_aud_eq_lo > 6)  s.raw_aud_eq_lo = 6;
+    if (s.raw_aud_eq_mid < -6) s.raw_aud_eq_mid = -6;
+    if (s.raw_aud_eq_mid > 6)  s.raw_aud_eq_mid = 6;
+    if (s.raw_aud_eq_hi < -6) s.raw_aud_eq_hi = -6;
+    if (s.raw_aud_eq_hi > 6)  s.raw_aud_eq_hi = 6;
+    if (s.raw_aud_comp > 3U) s.raw_aud_comp = 0U;
+    if (s.raw_aud_norm > 5U) s.raw_aud_norm = 0U;
     bool follow_chg   = (s.modes_follow != g_settings.modes_follow);
     if (s.raw_tap >= S5RV_TAP_COUNT) s.raw_tap = S5RV_TAP_SRO0_BIN;
     if (s.raw_mode >= S5RV_REC_COUNT) s.raw_mode = S5RV_REC_STREAM;
@@ -908,7 +975,7 @@ int kern_apply_settings(const lantern_settings_t *next)
             lantern_log_printf("SET: stable display %s rc=%d\n", g_settings.stable_display ? "on" : "off", prc);
     }
     if (floor_chg)    kern_patches_set_tdnr_all_floor(g_settings.tdnr_all_floor != 0);
-    if (warm_chg)     kern_warm_boot_set(g_settings.keep_boot_hook != 0U);
+    if (warm_chg && !g_warm_upgrade_pending) kern_warm_boot_set(g_settings.keep_boot_hook != 0U);
     if (follow_chg) {
         int frc = kern_modes_set_follow(g_settings.modes_follow != 0U);
         if (frc != 0) lantern_log_printf("SET: modes follow quality rc=%d\n", frc);
@@ -1670,8 +1737,15 @@ void kern_log_open_sd(void)
 void kern_log_flush_sd(bool force)
 {
     if (!g_logf_path[0]) return;
+    if (kern_usb_dfs_busy()) return;
     uint64_t now = lantern_cntvct();
     if (!force && now - g_logf_last_t < LOG_FLUSH_TICKS) return;
+    /* Don't stall TSK4302 with a 74 KiB SD log write while the user is actively
+     * navigating menus; flush as soon as input has been quiet for 1.5 s. */
+    if (!force && g_os_visible) {
+        uint32_t lp = kern_input_last_press_ms();
+        if (lp != 0U && (kern_time_ms() - lp) < 1500U) return;
+    }
     g_logf_last_t = now;
     if (lantern_log_total() == g_logf_done) return;
     uint64_t skipped = 0;
@@ -1758,9 +1832,20 @@ bool kern_step_once(void)
         }
     }
 
-    if (g_warm_upgrade_pending && kern_time_ms() >= 1000U) {
-        g_warm_upgrade_pending = false;
-        if (g_settings.keep_boot_hook) kern_warm_boot_set(true);
+    if (g_warm_upgrade_pending && !g_shutdown_req) {
+        /* Do not replace the loader while it is still our caller. Wait
+         * through a second of shell activity AFTER it reports completion.
+         * Older stubs publish 1 on return instead of 7. */
+        uint32_t status = lantern_mmio_read32(S5II_WARM_STATUS_VA);
+        if (status == S5II_WARM_WAIT_SHELL || status == S5II_WARM_HEALTHY) {
+            uint32_t now = kern_time_ms();
+            if (!g_warm_return_ms) g_warm_return_ms = now;
+            else if (now - g_warm_return_ms >= 1000U) {
+                g_warm_upgrade_pending = false;
+                warm_mark_healthy();
+                kern_warm_boot_set(g_settings.keep_boot_hook != 0U);
+            }
+        }
     }
 
     if (g_duration_ms > 0 && kern_time_ms() >= g_duration_ms) {
@@ -1989,6 +2074,7 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
                        (unsigned)loaded_bytes, (unsigned)param0, g_bg_mode ? 1 : 0);
 
     boot_anchor_audit();
+    (void)kern_movie_heal_hooks();
     (void)kern_vote_probe_heal();
     kern_textmap_heal();
     lantern_doom_sections_capture_init();
@@ -1999,6 +2085,9 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     }
 
     bool start_hidden = (param0 & LANTERN_PARAM_START_HIDDEN) != 0UL;
+    /* Loading BULBCFG may change keep_boot_hook inside the warm callback. */
+    g_warm_upgrade_pending = start_hidden;
+    g_warm_return_ms = 0U;
     kern_patches_init();
     kern_broker_init(g_bg_mode, g_settings.audio_enabled != 0);
     kern_broker_set_speaker_vol(g_settings.speaker_vol);
@@ -2029,17 +2118,11 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
     kern_fwerr_report();
     kern_ringwatch_boot();
     kern_memsurvey_boot();
-    g_warm_upgrade_pending = false;
-    if (g_settings.keep_boot_hook) {
-        if (start_hidden) {
-            /* Booted via warm_osal_entry inside 0x1_0F93_7600: keep already-armed stub
-             * untouched during lantern_main() and defer any stub-bytes upgrade to LBGOS. */
-            g_warm_armed = true;
-            g_warm_upgrade_pending = true;
-            lantern_log_printf("WARM: resumed via stage-1 warm auto-start\n");
-        } else {
-            kern_warm_boot_set(true);
-        }
+    if (start_hidden) {
+        g_warm_armed = true;
+        lantern_log_printf("WARM: resumed via stage-1 warm auto-start\n");
+    } else if (g_settings.keep_boot_hook) {
+        kern_warm_boot_set(true);
     }
     home_ui_init();
     if (kern_patches_problem_count() != boot_problems0) {
@@ -2073,6 +2156,10 @@ void lantern_kernel_boot_common(uint64_t loaded_bytes, uint64_t param0)
         (void)kern_launch_module(0);
     } else if (param0 & LANTERN_PARAM_AUTOLAUNCH_DM) {
         (void)kern_launch_module(2);
+    } else if (!start_hidden && g_settings.startup_view == LSTART_RAW) {
+        (void)kern_launch_module(5);
+    } else if (!start_hidden && g_settings.startup_view == LSTART_HIDDEN) {
+        kern_os_set_visible(false);
     }
 
     update_status_page();
@@ -2158,6 +2245,12 @@ static void lantern_shell_task_entry(int32_t stacd, void *exinf)
 uint32_t lantern_main(uint64_t loaded_bytes, uint64_t param0)
 {
     lantern_status_page_t *st = (lantern_status_page_t *)LANTERN_STATUS_UNCACHED;
+    /* Final warm-only check, including an upgrade from an older retained
+     * loader. Intentional Studio starts use the service cable normally. */
+    if ((param0 & LANTERN_PARAM_START_HIDDEN) &&
+        (lantern_mmio_read32(S5II_USB_LINK_A_VA) ||
+         *(volatile uint8_t *)S5II_USB_LINK_MASK_VA))
+        return 0xE003U;
     /* Only treat as already-running if TSK4302 is STILL hooked (normal power-switch
      * preserves DRAM st->magic via self-refresh while resetting TSK4302 to stock!). */
     if ((param0 & LANTERN_PARAM_BG_MODE) &&

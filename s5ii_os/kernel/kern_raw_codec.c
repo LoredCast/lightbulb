@@ -207,6 +207,10 @@ const char *s5rv_codec_name(s5rv_codec_t codec)
         case S5RV_CODEC_LOG10_RAW:  return "LOG10_RAW";
         case S5RV_CODEC_RCM12:      return "HW_RCM12";
         case S5RV_CODEC_RCM14:      return "HW_RCM14";
+        case S5RV_CODEC_RCM_FINE: return "HW_RCM_FINE";
+        case S5RV_CODEC_RCM_ECONOMY: return "HW_RCM_ECONOMY";
+        case S5RV_CODEC_RCM_5_1:    return "HW_RCM_BALANCED";
+        case S5RV_CODEC_RCM_8_1:    return "HW_RCM_COMPACT";
         default:                    return "UNKNOWN";
     }
 }
@@ -271,6 +275,10 @@ size_t s5rv_codec_bound(s5rv_codec_t codec, uint32_t width, uint32_t height)
         case S5RV_CODEC_LOG10_RAW:
             return h * ((w * 10U + 7U) / 8U);
         case S5RV_CODEC_RCM12:
+        case S5RV_CODEC_RCM_FINE:
+        case S5RV_CODEC_RCM_ECONOMY:
+        case S5RV_CODEC_RCM_5_1:
+        case S5RV_CODEC_RCM_8_1:
             return 8U + w * h * 2U;
         case S5RV_CODEC_RCM14:
             return 8U + (w * h * 22U + 7U) / 8U;
@@ -1033,7 +1041,8 @@ bool s5rv_codec_is_fast_raw(s5rv_codec_t codec)
 
 bool s5rv_codec_is_hw_rcm(s5rv_codec_t codec)
 {
-    return codec == S5RV_CODEC_RCM12 || codec == S5RV_CODEC_RCM14;
+    return codec == S5RV_CODEC_RCM12 || codec == S5RV_CODEC_RCM14 ||
+           s5rv_is_gm(codec);
 }
 
 size_t s5rv_codec_fast_row_bytes(s5rv_codec_t codec, uint32_t width)
@@ -1069,7 +1078,8 @@ const uint16_t *s5rv_codec_pwl10_lut(void)
 size_t s5rv_codec_row_bound(s5rv_codec_t codec, uint32_t width)
 {
     if (s5r2_codec_is_s5r2(codec)) return s5r2_codec_row_bound(codec, width);
-    if (codec == S5RV_CODEC_RCM12) return (width >= 16U && !(width & 1U)) ? (size_t)width * 2U : 0U;
+    if (codec == S5RV_CODEC_RCM12 || s5rv_is_gm(codec))
+        return (width >= 16U && !(width & 1U)) ? (size_t)width * 2U : 0U;
     if (codec == S5RV_CODEC_RCM14) return (width >= 16U && !(width & 1U)) ? ((size_t)width * 22U + 7U) / 8U : 0U;
     if (!s5rv_codec_is_dpcm(codec) || width < 16U || (width & 1U)) return 0;
     size_t nb = (width + 15U) / 16U;

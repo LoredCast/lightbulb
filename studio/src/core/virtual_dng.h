@@ -29,6 +29,8 @@ struct VirtualDngOptions {
   uint8_t antialias = 0;      // s5rv_antialias strength (not for 8-bit)
   bool    fill_gaps = true;
   bool    timecode = true;
+  bool    use_audio_ltc = true;
+  bool    strip_ltc_audio = false;
   float   wb_gain_r = 0.0f;   // 0 = daylight D65
   float   wb_gain_b = 0.0f;
   uint32_t iso = 0;           // ISO as shot (EXIF), 0 = none
@@ -77,6 +79,9 @@ class VirtualDngFs {
     uint64_t wav_size = 0;
     int64_t  wav_first_sample = 0;
     uint64_t wav_num_samples = 0;
+    int64_t  tc_base_frame = 0;
+    bool     tc_drop_frame = false;
+    int      ltc_channel = -1;
     std::vector<uint8_t> wav_header;     // BWF header for in-clip S5AU audio
     std::filesystem::path wav_sidecar;   // non-empty if legacy external .WAV
     std::string manifest_json;

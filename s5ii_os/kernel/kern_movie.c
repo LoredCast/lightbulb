@@ -11,6 +11,7 @@
  *     camera's thumbnail/index pass. All hooks are removed on disarm or exit.
  */
 #include "lantern_internal.h"
+#include "lantern_mem.h"
 #include "lb_ssd.h"
 #include "lantern_raw.h"
 #include <stdio.h>
@@ -21,11 +22,13 @@
 
 /* ======================== 1. Movie Mirror (SD + SSD) ======================== */
 
-enum phase { IDLE, FOLLOW, FINISH };
+enum phase { IDLE, WAIT_AUTO, FOLLOW, FINISH };
 static struct {
     enum phase state;
-    bool opened, saw_temp;
+    bool opened, saw_temp, auto_mode, rename_hooked;
     char path[40], temp[40], status[80];
+    volatile uint32_t auto_ready;
+    char auto_path[40], auto_ssd[16];
     uint8_t *buf;
     uint32_t *hash;
     uint64_t staged, pos, size;
@@ -83,6 +86,7 @@ static struct {
     volatile uint32_t worker_alive;
     int32_t           worker_tid;
     uint32_t          av_calls, wr_calls, rd_calls;
+    uint32_t          takes_saved;
 } dm;
 
 static void dm_lock(void)
@@ -130,6 +134,8 @@ static bool path_might_be_dcim(const char *path)
 static bool path_eq_ci(const char *a, const char *b)
 {
     if (!a || !b || !a[0] || !b[0]) return false;
+    if (((a[0] >= 'A' && a[0] <= 'Z') || (a[0] >= 'a' && a[0] <= 'z')) && a[1] == ':') a += 2;
+    if (((b[0] >= 'A' && b[0] <= 'Z') || (b[0] >= 'a' && b[0] <= 'z')) && b[1] == ':') b += 2;
     while (*a && *b) {
         char ca = (*a == '/') ? '\\' : up_ascii(*a);
         char cb = (*b == '/') ? '\\' : up_ascii(*b);
@@ -200,12 +206,14 @@ void kern_movie_init(void *base, size_t bytes)
 }
 
 bool kern_movie_active(void) { return mv.state != IDLE || dm.armed; }
+bool kern_movie_mirror_active(void) { return mv.state != IDLE; }
 const char *kern_movie_status(void) { return mv.status; }
 bool kern_movie_direct_active(void) { return dm.armed; }
 bool kern_movie_direct_recording(void)
 {
     return dm.armed && (dm.state == DM_STREAMING || dm.state == DM_AV_CLOSED || dm.state == DM_FINALIZING);
 }
+uint32_t kern_movie_direct_takes_saved(void) { return dm.takes_saved; }
 const char *kern_movie_direct_status(void) { return dm.status; }
 
 static bool valid_name(const char *s)
@@ -281,22 +289,62 @@ void kern_movie_skip_existing(char dcim[22])
     memcpy(dcim, best, 22U);
 }
 
+static int  mv_install_rename_hook(void);
+static void mv_remove_rename_hook(void);
+
 static void finish(const char *reason, int rc)
 {
+    mv_remove_rename_hook();
     if (mv.opened) kern_exfat_abort_movie();
     mv.opened = false;
+    mv.auto_mode = false;
+    __atomic_store_n(&mv.auto_ready, 0U, __ATOMIC_RELEASE);
     mv.state = IDLE;
-    snprintf(mv.status,sizeof(mv.status),"%s  %.12s  %u MiB", reason, mv.path+15,
+    const char *label = mv.path[15] ? (mv.path + 15) : "auto";
+    snprintf(mv.status,sizeof(mv.status),"%s  %.12s  %u MiB", reason, label,
              (unsigned)((mv.pos ? mv.pos : mv.staged)/BLOCK));
     lantern_log_printf("MOVSSD: %s rc=%d live=%llu final=%llu size=%llu temp=%u\n",
                        mv.status, rc, (unsigned long long)mv.staged, (unsigned long long)mv.pos,
                        (unsigned long long)mv.size, (unsigned)mv.saw_temp);
 }
 
+void kern_movie_mirror_cancel(void)
+{
+    if (mv.state != IDLE) finish("Mirror cancelled", -1);
+}
+
 void kern_movie_cancel(void)
 {
     if (mv.state != IDLE) finish("Mirror cancelled", -1);
     if (dm.armed || dm.hooks_installed) kern_movie_direct_disarm();
+}
+
+int kern_movie_arm_auto(void)
+{
+    if (mv.state != IDLE || dm.armed || kern_rcm_trace_active()) return -16;
+    if (!mv.buf) return -22;
+    if (!kern_ssd_rtos_mounted()) return -19;
+    mv.path[0] = 0;
+    mv.temp[0] = 0;
+    mv.auto_path[0] = 0;
+    mv.auto_ssd[0] = 0;
+    __atomic_store_n(&mv.auto_ready, 0U, __ATOMIC_RELEASE);
+    mv.opened = false;
+    mv.staged = mv.pos = mv.size = 0;
+    mv.retries = mv.stable = 0;
+    mv.saw_temp = false;
+    mv.auto_mode = true;
+    mv.started = mv.next = kern_time_ms();
+    int hrc = mv_install_rename_hook();
+    if (hrc != 0) {
+        mv.auto_mode = false;
+        snprintf(mv.status, sizeof(mv.status), "Auto-detect hook unavailable (%d)", hrc);
+        return hrc;
+    }
+    mv.state = WAIT_AUTO;
+    snprintf(mv.status, sizeof(mv.status), "Auto-Mirror armed. Record any MOV/MP4 on SD.");
+    lantern_log_printf("MOVSSD: armed auto-detect\n");
+    return 0;
 }
 
 int kern_movie_arm(const char *dcim)
@@ -385,6 +433,24 @@ void kern_movie_tick(void)
     if (!kern_ssd_rtos_mounted()) { finish("SSD disconnected",-19); return; }
     size_t got = 0;
     int rc;
+    if (mv.state == WAIT_AUTO) {
+        if (__atomic_load_n(&mv.auto_ready, __ATOMIC_ACQUIRE)) {
+            int orc = kern_exfat_open_movie(mv.auto_ssd);
+            if (orc) { finish("SSD open failed", orc); return; }
+            snprintf(mv.path, sizeof(mv.path), "%s", mv.auto_path);
+            mv.opened = true;
+            mv.staged = mv.pos = mv.size = 0;
+            mv.retries = mv.stable = 0;
+            mv.state = FOLLOW;
+            mv.next = now + 200U;
+            snprintf(mv.status, sizeof(mv.status), "Detected %.12s...", mv.auto_ssd);
+            lantern_log_printf("MOVSSD: auto-detected %s -> SSD %s\n", mv.path, mv.auto_ssd);
+            return;
+        }
+        mv.next = now + 250U;
+        if (now - mv.started > 3600000U) finish("Mirror timed out", -110);
+        return;
+    }
     if (mv.state == FOLLOW) {
         /* Never open mv.temp (.mdt) while the camera's DFS_AvOpen streaming handle
          * owns it — concurrent DFS_Open on an active .mdt crashes stock DFS.
@@ -518,6 +584,32 @@ static uint16_t orig_dfs_avinfo(uint64_t fh, void *info_out)
 { (void)fh; (void)info_out; return 0xA401U; /* stock rejects non-table handles! */ }
 #endif
 
+/* Stage foreign (non-pool) buffers through g_pool_base in 2 MiB DMA-safe chunks
+ * so xHCI uses full 2 MiB transfers instead of 64 KiB bounce fragmentation (32x
+ * fewer USB TDs/doorbells on All-I 400/800 Mbps and 4K 48p streams).
+ * Caller MUST hold dm_lock(). */
+#define DMOV_STAGE_CHUNK (2U * 1024U * 1024U)
+static int dm_write_staged(uint64_t off, const void *buf, size_t len)
+{
+    if (!len) return 0;
+#ifndef LANTERN_HOST_TEST
+    if (!lantern_own_cached((uintptr_t)buf, len) && g_pool_base && g_pool_bytes >= DMOV_STAGE_CHUNK) {
+        const uint8_t *p = (const uint8_t *)buf;
+        size_t done = 0U;
+        while (done < len) {
+            size_t chunk = len - done;
+            if (chunk > DMOV_STAGE_CHUNK) chunk = DMOV_STAGE_CHUNK;
+            memcpy(g_pool_base, p + done, chunk);
+            int rc = kern_exfat_movie_write_at(off + done, g_pool_base, chunk);
+            if (rc) return rc;
+            done += chunk;
+        }
+        return 0;
+    }
+#endif
+    return kern_exfat_movie_write_at(off, buf, len);
+}
+
 static void dm_process_one(const dmov_req_t *req, uint32_t tail)
 {
     int rc = 0;
@@ -533,14 +625,22 @@ static void dm_process_one(const dmov_req_t *req, uint32_t tail)
             req->size > req->ring_end - cur) {
             size_t n1 = (size_t)(req->ring_end - cur);
             size_t n2 = req->size - n1;
-            rc = kern_exfat_movie_write_at(dm.av_pos, (const void *)cur, n1);
-            if (!rc) dm.av_pos += n1;
-            if (!rc && n2) {
-                rc = kern_exfat_movie_write_at(dm.av_pos, (const void *)req->ring_start, n2);
-                if (!rc) dm.av_pos += n2;
+            if (g_pool_base && g_pool_bytes >= DMOV_STAGE_CHUNK && n1 + n2 <= DMOV_STAGE_CHUNK) {
+                /* Coalesce wrapped ring tail + head into a single contiguous DMA write */
+                memcpy(g_pool_base, (const void *)cur, n1);
+                memcpy(g_pool_base + n1, (const void *)req->ring_start, n2);
+                rc = kern_exfat_movie_write_at(dm.av_pos, g_pool_base, n1 + n2);
+                if (!rc) dm.av_pos += n1 + n2;
+            } else {
+                rc = dm_write_staged(dm.av_pos, (const void *)cur, n1);
+                if (!rc) dm.av_pos += n1;
+                if (!rc && n2) {
+                    rc = dm_write_staged(dm.av_pos, (const void *)req->ring_start, n2);
+                    if (!rc) dm.av_pos += n2;
+                }
             }
         } else {
-            rc = kern_exfat_movie_write_at(dm.av_pos, req->buf, req->size);
+            rc = dm_write_staged(dm.av_pos, req->buf, req->size);
             if (!rc) dm.av_pos += req->size;
         }
         if (!rc) {
@@ -715,11 +815,13 @@ static int dm_try_commit_locked(void)
         dm.committed = true;
         dm.state = DM_SAVED;
         dm.written_bytes = sz;
-        snprintf(dm.status, sizeof(dm.status), "Direct saved %.12s  %u MiB",
-                 dm.ssd_name, (unsigned)(sz / BLOCK));
-        lantern_log_printf("DMOV: saved %s (%llu B, av=%u wr=%u rd=%u)\n",
+        dm.takes_saved++;
+        snprintf(dm.status, sizeof(dm.status), "Saved %.12s  %u MiB (%u)",
+                 dm.ssd_name, (unsigned)(sz / BLOCK), (unsigned)dm.takes_saved);
+        lantern_log_printf("DMOV: saved %s (%llu B, av=%u wr=%u rd=%u, takes=%u)\n",
                            dm.ssd_name, (unsigned long long)sz,
-                           (unsigned)dm.av_calls, (unsigned)dm.wr_calls, (unsigned)dm.rd_calls);
+                           (unsigned)dm.av_calls, (unsigned)dm.wr_calls, (unsigned)dm.rd_calls,
+                           (unsigned)dm.takes_saved);
     } else {
         dm.state = DM_ERROR;
         snprintf(dm.status, sizeof(dm.status), "Direct SSD close failed (%d)", rc);
@@ -734,7 +836,12 @@ uint16_t kern_movie_hook_dfs_avopen(uint64_t vol, uint64_t *fh_out, const char *
     bool is_mdt = false;
     if (dm.armed && mode == 1U && path && parse_dcim_movie_path(path, ssd_name, &is_mdt)) {
         dm_lock();
-        if ((dm.state == DM_ARMED || dm.state == DM_SAVED) && kern_ssd_rtos_mounted()) {
+        if ((dm.state == DM_ARMED || dm.state == DM_SAVED || dm.state == DM_ERROR) &&
+            kern_ssd_rtos_mounted()) {
+            if (dm.opened && !dm.committed) {
+                kern_exfat_abort_movie();
+                dm.opened = false;
+            }
             int rc = dm_begin_take(vol, path, ssd_name);
             if (!rc) {
                 dm.state = DM_STREAMING;
@@ -893,9 +1000,16 @@ uint16_t kern_movie_hook_dfs_open(uint64_t vol, uint64_t *fh_out, const char *pa
             dm_unlock();
             return 0U;
         }
-        /* 3. Non-AV write open for a brand-new DCIM .MOV/.MP4 take (leave .mdt exclusively to DFS_AvOpen) */
-        if ((dm.state == DM_ARMED || dm.state == DM_SAVED) && mode != 0U && kern_ssd_rtos_mounted() &&
+        /* 3. Non-AV write open for a brand-new DCIM .MOV/.MP4 take (leave .mdt exclusively to DFS_AvOpen,
+         * and never clobber an already-saved take on a post-save metadata/re-open pass!). */
+        if ((dm.state == DM_ARMED || dm.state == DM_SAVED || dm.state == DM_ERROR) && mode != 0U &&
+            kern_ssd_rtos_mounted() &&
+            !path_eq_ci(path, dm.path_final) && !path_eq_ci(path, dm.path_open) &&
             parse_dcim_movie_path(path, ssd_name, &is_mdt) && !is_mdt) {
+            if (dm.opened && !dm.committed) {
+                kern_exfat_abort_movie();
+                dm.opened = false;
+            }
             int rc = dm_begin_take(vol, path, ssd_name);
             if (!rc) {
                 dm.state = DM_FINALIZING;
@@ -956,7 +1070,7 @@ uint16_t kern_movie_hook_dfs_write(uint64_t fh, const void *buf, uint32_t len, u
         return orig_dfs_write(fh, buf, len, wrote_out, flag, opt);
     dm_lock();
     uint64_t *pos = (fh == DIRECT_FH_AV) ? &dm.av_pos : &dm.wr_pos;
-    int rc = len ? kern_exfat_movie_write_at(*pos, buf, len) : 0;
+    int rc = len ? dm_write_staged(*pos, buf, len) : 0;
     if (!rc) {
         *pos += len;
         uint64_t sz = kern_exfat_movie_size();
@@ -1034,15 +1148,16 @@ uint16_t kern_movie_hook_dfs_rename(uint64_t vol, const char *old_path, const ch
                     dm.committed = true;
                     dm.state = DM_SAVED;
                     dm.written_bytes = sz;
-                    snprintf(dm.status, sizeof(dm.status), "Direct saved %.12s  %u MiB",
-                             dm.ssd_name, (unsigned)(sz / BLOCK));
+                    dm.takes_saved++;
+                    snprintf(dm.status, sizeof(dm.status), "Saved %.12s  %u MiB (%u)",
+                             dm.ssd_name, (unsigned)(sz / BLOCK), (unsigned)dm.takes_saved);
                 } else {
                     dm.state = DM_ERROR;
                     snprintf(dm.status, sizeof(dm.status), "Direct SSD finalize failed (%d)", rc);
                 }
             } else if (!rc && dm.committed) {
-                snprintf(dm.status, sizeof(dm.status), "Direct saved %.12s  %u MiB",
-                         dm.ssd_name, (unsigned)(dm.written_bytes / BLOCK));
+                snprintf(dm.status, sizeof(dm.status), "Saved %.12s  %u MiB (%u)",
+                         dm.ssd_name, (unsigned)(dm.written_bytes / BLOCK), (unsigned)dm.takes_saved);
             }
             lantern_log_printf("DMOV: rename %s -> %s rc=%d\n", old_path, new_path, rc);
             dm_unlock();
@@ -1050,7 +1165,24 @@ uint16_t kern_movie_hook_dfs_rename(uint64_t vol, const char *old_path, const ch
         }
         dm_unlock();
     }
-    return orig_dfs_rename(vol, old_path, new_path, opt);
+    uint16_t ret = orig_dfs_rename(vol, old_path, new_path, opt);
+    /* Read-only passive observer for Auto-Detect Movie Mirror (does not alter SD rename) */
+    if (ret == 0U && mv.state == WAIT_AUTO && !__atomic_load_n(&mv.auto_ready, __ATOMIC_ACQUIRE) &&
+        new_path && path_might_be_dcim(new_path)) {
+        char ssd_name[16];
+        bool is_mdt = false;
+        if (parse_dcim_movie_path(new_path, ssd_name, &is_mdt) && !is_mdt) {
+            const char *p = new_path;
+            if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':') p += 2;
+            size_t i = 0U;
+            for (; p[i] && i + 1U < sizeof(mv.auto_path); ++i)
+                mv.auto_path[i] = (p[i] == '/') ? '\\' : up_ascii(p[i]);
+            mv.auto_path[i] = 0;
+            memcpy(mv.auto_ssd, ssd_name, 13U);
+            __atomic_store_n(&mv.auto_ready, 1U, __ATOMIC_RELEASE);
+        }
+    }
+    return ret;
 }
 
 static void wr_be32(uint8_t *p, uint32_t v)
@@ -1352,10 +1484,72 @@ static const dmov_hook_desc_t k_dmov_hooks[S5II_DMOV_HOOK_COUNT] = {
     { S5II_DFS_AVINFO_VA,         0xD10903FFU, (uintptr_t)kern_movie_hook_dfs_avinfo         },
 };
 
+/* Write the warm-stub restore descriptor at S5II_DMOV_DESC_VA BEFORE patching
+ * any DFS entry point, so a warm resume after power-off or crash restores
+ * every hooked DFS function cleanly before .app or \BULB.TXT touches SD. */
+static void dmov_desc_write(uint32_t count, const dmov_hook_desc_t *first, bool single)
+{
+    volatile uint32_t *d = (volatile uint32_t *)S5II_DMOV_DESC_VA;
+    d[0] = 0U;
+    d[1] = count;
+    for (unsigned i = 0U; i < count; ++i) {
+        const dmov_hook_desc_t *h = single ? first : &first[i];
+        d[2U + i * 2U]      = (uint32_t)(h->target_va & 0xFFFFFFFFUL);
+        d[2U + i * 2U + 1U] = h->stock_insn;
+    }
+    lantern_dc_cvac_range(S5II_DMOV_DESC_VA, 8U + count * 8U);
+    __asm__ volatile("dsb ish" ::: "memory");
+    d[0] = S5II_DMOV_DESC_MAGIC;
+    lantern_dc_cvac_range(S5II_DMOV_DESC_VA, 8U);
+    __asm__ volatile("dsb ish" ::: "memory");
+}
+
+static void dmov_desc_clear(void)
+{
+    volatile uint32_t *d = (volatile uint32_t *)S5II_DMOV_DESC_VA;
+    uint32_t words = (S5II_DMOV_WIPE_BYTES - S5II_DMOV_HOOK_COUNT * 16U) / 4U;
+    for (uint32_t i = 0U; i < words; ++i) d[i] = 0U;
+    lantern_dc_cvac_range(S5II_DMOV_DESC_VA, words * 4U);
+    __asm__ volatile("dsb ish" ::: "memory");
+}
+
+bool kern_movie_heal_hooks(void)
+{
+    unsigned healed = 0U;
+    for (unsigned i = 0U; i < S5II_DMOV_HOOK_COUNT; ++i) {
+        uintptr_t tramp = S5II_DMOV_CAVE_VA + (uintptr_t)i * 16UL;
+        int64_t delta   = (int64_t)tramp - (int64_t)k_dmov_hooks[i].target_va;
+        uint32_t b_insn = 0x14000000U | ((uint32_t)(delta >> 2) & 0x03FFFFFFU);
+        volatile uint32_t *site = (volatile uint32_t *)k_dmov_hooks[i].target_va;
+        if (*site == b_insn) {
+            *site = k_dmov_hooks[i].stock_insn;
+            lantern_flush_code_smp(k_dmov_hooks[i].target_va, 4U);
+            healed++;
+        }
+    }
+    bool dirty_cave = false;
+    const volatile uint32_t *c = (const volatile uint32_t *)S5II_DMOV_CAVE_VA;
+    for (uint32_t i = 0U; i < S5II_DMOV_WIPE_BYTES / 4U; ++i) {
+        if (c[i] != 0U) { dirty_cave = true; break; }
+    }
+    if (healed || dirty_cave) {
+        if (healed) {
+            uint64_t end = lantern_cntvct() + 20UL * S5II_TICKS_PER_MS;
+            while (lantern_cntvct() < end) {}
+        }
+        volatile uint32_t *cw = (volatile uint32_t *)S5II_DMOV_CAVE_VA;
+        for (uint32_t i = 0U; i < S5II_DMOV_WIPE_BYTES / 4U; ++i) cw[i] = 0U;
+        lantern_flush_code_smp(S5II_DMOV_CAVE_VA, S5II_DMOV_WIPE_BYTES);
+        lantern_log_printf("DMOV: healed %u retained DFS hooks from prior session\n", healed);
+        return true;
+    }
+    return false;
+}
+
 static int dm_install_hooks(void)
 {
     if (dm.hooks_installed) return 0;
-    /* 1. Verify every stock DFS prologue word and verify the 208 B cave is all-zero. */
+    /* 1. Verify every stock DFS prologue word and verify the cave is all-zero. */
     for (unsigned i = 0U; i < S5II_DMOV_HOOK_COUNT; ++i) {
         if (*(volatile uint32_t *)k_dmov_hooks[i].target_va != k_dmov_hooks[i].stock_insn) {
             lantern_log_printf("DMOV: prologue mismatch at slot %u (0x%08x)\n",
@@ -1369,7 +1563,8 @@ static int dm_install_hooks(void)
             return -16;
         }
     }
-    /* 2. Populate all 13 16-byte trampolines in the cave and flush I/D caches first. */
+    /* 2. Publish warm-stub restore descriptor + populate all 20 trampolines. */
+    dmov_desc_write(S5II_DMOV_HOOK_COUNT, k_dmov_hooks, false);
     for (unsigned i = 0U; i < S5II_DMOV_HOOK_COUNT; ++i) {
         uintptr_t tramp = S5II_DMOV_CAVE_VA + (uintptr_t)i * 16UL;
         volatile uint32_t *t32 = (volatile uint32_t *)tramp;
@@ -1404,9 +1599,54 @@ static void dm_remove_hooks(void)
     for (unsigned i = 0U; i < S5II_DMOV_HOOK_COUNT * 4U; ++i)
         ((volatile uint32_t *)S5II_DMOV_CAVE_VA)[i] = 0U;
     lantern_flush_code_smp(S5II_DMOV_CAVE_VA, S5II_DMOV_HOOK_COUNT * 16U);
+    dmov_desc_clear();
     dm.hooks_installed = false;
     lantern_log_printf("DMOV: removed RTOS DFS hooks cleanly\n");
 }
+
+/* Single read-only DFS_Rename trampoline (slot 6) for Auto-Detect Movie Mirror. */
+#define MV_RENAME_SLOT 6U
+static int mv_install_rename_hook(void)
+{
+    if (mv.rename_hooked) return 0;
+    if (dm.hooks_installed) return -16;
+    const dmov_hook_desc_t *h = &k_dmov_hooks[MV_RENAME_SLOT];
+    if (*(volatile uint32_t *)h->target_va != h->stock_insn) return -22;
+    uintptr_t tramp = S5II_DMOV_CAVE_VA + (uintptr_t)MV_RENAME_SLOT * 16UL;
+    const volatile uint32_t *tw = (const volatile uint32_t *)tramp;
+    if (tw[0] || tw[1] || tw[2] || tw[3]) return -16;
+    dmov_desc_write(1U, h, true);
+    volatile uint32_t *t32 = (volatile uint32_t *)tramp;
+    volatile uint64_t *t64 = (volatile uint64_t *)(tramp + 8UL);
+    t32[0] = 0x58000050U;
+    t32[1] = 0xD61F0200U;
+    *t64   = (uint64_t)h->hook_va;
+    lantern_flush_code_smp(tramp, 16U);
+    int64_t delta   = (int64_t)tramp - (int64_t)h->target_va;
+    uint32_t b_insn = 0x14000000U | ((uint32_t)(delta >> 2) & 0x03FFFFFFU);
+    *(volatile uint32_t *)h->target_va = b_insn;
+    lantern_flush_code_smp(h->target_va, 4U);
+    mv.rename_hooked = true;
+    return 0;
+}
+
+static void mv_remove_rename_hook(void)
+{
+    if (!mv.rename_hooked) return;
+    const dmov_hook_desc_t *h = &k_dmov_hooks[MV_RENAME_SLOT];
+    *(volatile uint32_t *)h->target_va = h->stock_insn;
+    lantern_flush_code_smp(h->target_va, 4U);
+    kern_sleep_ms(5);
+    uintptr_t tramp = S5II_DMOV_CAVE_VA + (uintptr_t)MV_RENAME_SLOT * 16UL;
+    for (unsigned i = 0U; i < 4U; ++i) ((volatile uint32_t *)tramp)[i] = 0U;
+    lantern_flush_code_smp(tramp, 16U);
+    dmov_desc_clear();
+    mv.rename_hooked = false;
+}
+#else
+bool kern_movie_heal_hooks(void) { return false; }
+static int mv_install_rename_hook(void) { mv.rename_hooked = true; return 0; }
+static void mv_remove_rename_hook(void) { mv.rename_hooked = false; }
 #endif
 
 int kern_movie_direct_arm(void)
@@ -1436,12 +1676,12 @@ int kern_movie_direct_arm(void)
 
 void kern_movie_direct_disarm(void)
 {
+    /* Stop accepting new takes first, then drain all in-flight AvWrite callbacks
+     * BEFORE unhooking DFS and stopping the worker task! */
     dm.armed = false;
-#ifndef LANTERN_HOST_TEST
-    dm_remove_hooks();
-#endif
     dm_drain_queue();
 #ifndef LANTERN_HOST_TEST
+    dm_remove_hooks();
     dm_worker_stop();
 #endif
     dm_lock();

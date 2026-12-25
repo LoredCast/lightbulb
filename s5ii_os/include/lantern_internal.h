@@ -106,6 +106,9 @@ void     kern_disp_plane_status(lantern_disp_plane_status_t *out);
 int      kern_disp_plane_variant(int v);
 void     kern_disp_plane_log(void);
 void     kern_disp_plane_shutdown(void);
+/* RGB preview data is borrowed until clear/release, on the shell thread. */
+void     kern_disp_plane_preview(const uint8_t *rgb, unsigned width, unsigned height,
+                                 int x, int y, int w, int h);
 void     kern_disp_plane_scale_rows(uint32_t *dst, size_t pitch_words, const uint8_t *fb, int s0, int s1,
                                     bool clean);
 void     kern_disp_repaint_port2_all(void);
@@ -137,6 +140,7 @@ void     kern_input_inject(lantern_btn_t btn, bool pressed);
 int      kern_input_pop(lantern_input_ev_t *ev_out);
 uint32_t kern_input_held_mask(void);
 void     kern_input_flush(void);
+uint32_t kern_input_last_press_ms(void);
 bool     kern_input_home_chord_triggered(void);
 void     kern_input_clear_home_chord(void);
 bool     kern_input_toggle_triggered(void);
@@ -227,6 +231,10 @@ int      kern_broker_file_read_prog(const char *path, void *dst, size_t max_byte
                                     lantern_progress_cb_t cb, void *ctx);
 int      kern_broker_file_write(const char *path, const void *src, size_t bytes,
                                 char *actual_path_out, size_t actual_path_cap);
+bool     kern_usb_dfs_busy(void);
+#ifdef LANTERN_HOST_TEST
+void     kern_broker_host_set_usb_dfs_busy(bool busy);
+#endif
 int      kern_broker_file_open(const char *path, uint32_t mode,
                                char *actual_path_out, size_t actual_path_cap);
 int      kern_broker_file_write_fd(int fd, const void *src, size_t bytes, size_t *out_written);
@@ -240,6 +248,7 @@ int      kern_broker_file_seek(int fd, uint64_t offset);
 int      kern_broker_file_sync(int fd);
 int      kern_broker_file_close(int fd);
 int      kern_broker_file_append(const char *path, const void *src, size_t bytes);
+int      kern_broker_dir_list(const char *dir_path, lantern_dir_entry_t *out, uint32_t cap, uint32_t *count_out);
 int      kern_broker_file_has_size(const char *path, uint64_t min_bytes, bool *exists_ok);
 void     kern_broker_file_close_all(void);
 int      kern_broker_crus_read(uint32_t reg, uint32_t *val_out);
@@ -306,6 +315,10 @@ void kern_raw_host_bad_word_probe(bool bad);
 void     kern_raw_rec_init(void *frame_pool, size_t frame_pool_bytes,
                            void *export_mem, size_t export_bytes);
 int      kern_raw_fmt_probe(lantern_raw_fmt_result_t *out);
+void     kern_raw_pool_info(uint8_t **base_out, size_t *cap_out);
+int      kern_raw_capture_single_bayer(uint8_t *dst_buf, size_t dst_cap,
+                                       uint32_t *w_out, uint32_t *h_out,
+                                       uint32_t *stride_out, uint16_t *black_out);
 int      kern_raw_record(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_result_t *out,
                          lantern_raw_rec_cb_t cb, void *cb_ctx);
 int      kern_raw_audio_in_probe(char *detail_out, size_t detail_cap);
@@ -517,6 +530,10 @@ int      kern_exfat_mount(const lb_msc_info_t *msc, lb_exfat_info_t *out);
 void     kern_exfat_unmount(void);
 bool     kern_exfat_is_mounted(void);
 int      kern_exfat_open_movie(const char *name);
+int      kern_exfat_open_file(const char *name);
+int      kern_exfat_list_root(lantern_dir_entry_t *out, uint32_t cap, uint32_t *count_out);
+int      kern_exfat_read_file_at(const char *name, uint64_t off, void *buf, size_t cap, size_t *got, uint64_t *size_out);
+void     kern_exfat_read_cache_clear(void);
 int      kern_exfat_open_bench(char *name_out, size_t cap);
 int      kern_exfat_set_movie_name(const char *name);
 uint32_t kern_exfat_cluster_bytes(void);
@@ -585,6 +602,7 @@ int      host_hal_file_seek(int fd, uint64_t offset);
 int      host_hal_file_sync(int fd);
 int      host_hal_file_close(int fd);
 int      host_hal_file_has_size(const char *path, uint64_t min_bytes, bool *exists_ok);
+int      host_hal_dir_list(const char *dir_path, lantern_dir_entry_t *out, uint32_t cap, uint32_t *count_out);
 void     host_hal_file_close_all(void);
 void     host_hal_file_reset_stats(void);
 uint32_t host_hal_file_open_count(void);

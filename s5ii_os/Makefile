@@ -55,6 +55,9 @@ KERN_SRCS := \
     kernel/kern_broker.c \
     kernel/kern_instruments.c \
     kernel/kern_raw_codec.c \
+    kernel/kern_ltc.c \
+    kernel/kern_audio_dsp.c \
+    kernel/kern_jpeg.c \
     kernel/s5raw2_codec.c \
     kernel/kern_usb_xhci.c \
     kernel/kern_usb_msc.c \
@@ -82,7 +85,10 @@ KERN_SRCS := \
     modules/mod_patches.c \
     modules/mod_ssd.c \
     modules/mod_raw.c \
-    modules/mod_dprobe.c
+    modules/mod_dprobe.c \
+    modules/mod_files.c \
+    modules/mod_audio_fx.c \
+    modules/mod_comp.c
 
 A64_KERN_OBJS := \
     $(BUILD)/a64/crt0.o \
@@ -197,6 +203,15 @@ $(BUILD)/a64/kern_instruments.o: kernel/kern_instruments.c include/*.h | $(BUILD
 $(BUILD)/a64/kern_raw_codec.o: kernel/kern_raw_codec.c include/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -O3 -mcpu=cortex-a53 -c $< -o $@
 
+$(BUILD)/a64/kern_ltc.o: kernel/kern_ltc.c include/*.h | $(BUILD)/a64
+	$(CLANG) $(A64_KERN_CFLAGS) -O3 -mcpu=cortex-a53 -c $< -o $@
+
+$(BUILD)/a64/kern_audio_dsp.o: kernel/kern_audio_dsp.c include/*.h | $(BUILD)/a64
+	$(CLANG) $(A64_KERN_CFLAGS) -O3 -mcpu=cortex-a53 -c $< -o $@
+
+$(BUILD)/a64/kern_jpeg.o: kernel/kern_jpeg.c include/*.h | $(BUILD)/a64
+	$(CLANG) $(A64_KERN_CFLAGS) -O3 -mcpu=cortex-a53 -c $< -o $@
+
 $(BUILD)/a64/s5raw2_codec.o: kernel/s5raw2_codec.c include/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -O3 -mcpu=cortex-a53 -c $< -o $@
 
@@ -281,6 +296,15 @@ $(BUILD)/a64/mod_raw.o: modules/mod_raw.c include/*.h | $(BUILD)/a64
 $(BUILD)/a64/mod_dprobe.o: modules/mod_dprobe.c include/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
 
+$(BUILD)/a64/mod_files.o: modules/mod_files.c include/*.h | $(BUILD)/a64
+	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
+
+$(BUILD)/a64/mod_audio_fx.o: modules/mod_audio_fx.c include/*.h | $(BUILD)/a64
+	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
+
+$(BUILD)/a64/mod_comp.o: modules/mod_comp.c include/*.h | $(BUILD)/a64
+	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
+
 # --- AArch64 Isolated Doom Objects ---
 $(BUILD)/a64_dg/w_file_lantern.o: modules/w_file_lantern.c include/*.h | $(BUILD)/a64_dg
 	$(CLANG) $(A64_DOOM_CFLAGS) -c $< -o $@.tmp
@@ -328,6 +352,15 @@ $(BUILD)/host/kern_instruments.o: kernel/kern_instruments.c include/*.h | $(BUIL
 
 $(BUILD)/host/kern_raw_codec.o: kernel/kern_raw_codec.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
+
+$(BUILD)/host/kern_ltc.o: kernel/kern_ltc.c include/*.h | $(BUILD)/host
+	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
+
+$(BUILD)/host/kern_audio_dsp.o: kernel/kern_audio_dsp.c include/*.h | $(BUILD)/host
+	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
+
+$(BUILD)/host/kern_jpeg.o: kernel/kern_jpeg.c include/*.h | $(BUILD)/host
+	$(CLANG) $(HOST_COMMON_FLAGS) -O3 -c $< -o $@
 
 $(BUILD)/host/s5raw2_codec.o: kernel/s5raw2_codec.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -O3 -c $< -o $@
@@ -414,6 +447,15 @@ $(BUILD)/host/mod_raw.o: modules/mod_raw.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
 $(BUILD)/host/mod_dprobe.o: modules/mod_dprobe.c include/*.h | $(BUILD)/host
+	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
+
+$(BUILD)/host/mod_files.o: modules/mod_files.c include/*.h | $(BUILD)/host
+	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
+
+$(BUILD)/host/mod_audio_fx.o: modules/mod_audio_fx.c include/*.h | $(BUILD)/host
+	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
+
+$(BUILD)/host/mod_comp.o: modules/mod_comp.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
 $(BUILD)/host/lantern_host_test.o: host_test/lantern_host_test.c include/*.h | $(BUILD)/host

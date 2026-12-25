@@ -113,19 +113,19 @@ S5Protocol::S5Protocol(std::unique_ptr<UsbPipe> pipe, Options o)
 }
 
 void S5Protocol::pace_write() {
-  if (custom_sleep_) {
-    opt_.sleep(std::chrono::milliseconds(0));
-  } else if (opt_.write_pace_us > 0) {
+  if (opt_.write_pace_us <= 0) return;
+  if (custom_sleep_)
+    opt_.sleep(std::chrono::ceil<std::chrono::milliseconds>(std::chrono::microseconds(opt_.write_pace_us)));
+  else
     pause_us(opt_.write_pace_us);
-  }
 }
 
 void S5Protocol::pace_read() {
-  if (custom_sleep_) {
-    opt_.sleep(std::chrono::milliseconds(0));
-  } else if (opt_.read_pace_us > 0) {
+  if (opt_.read_pace_us <= 0) return;
+  if (custom_sleep_)
+    opt_.sleep(std::chrono::ceil<std::chrono::milliseconds>(std::chrono::microseconds(opt_.read_pace_us)));
+  else
     pause_us(opt_.read_pace_us);
-  }
 }
 
 Result<std::vector<uint8_t>> S5Protocol::read_bulk_exact(size_t expected) {

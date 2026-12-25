@@ -55,7 +55,9 @@ const uint32_t s5r2_iso_steps[S5R2_ISO_STEPS] = {
 /* Noise-matched tables of the encoder's noise model (g_tab_model), one per ladder step:
  * 32 KiB encode + 8 KiB decode each. */
 static uint16_t g_v3_enc[S5R2_K_STEPS][S5R2_V3_LUT_SIZE];
+#if !defined(S5II_NO_FLOAT) || defined(LANTERN_HOST_TEST)
 static uint16_t g_v3_dec[S5R2_K_STEPS][S5R2_V3_MAX_CODES];
+#endif
 static uint16_t g_v3_ncodes[S5R2_K_STEPS];
 static uint8_t  g_v3_bits[S5R2_K_STEPS];
 static uint8_t  g_tab_model = 0U;
@@ -68,7 +70,9 @@ static bool     g_s5r2_fast_blk16 = false;
 
 /* Precomputed encode/decode LUTs for each k step (true S5 II noise model v2: 1.13 + 0.194*sig).
  * V2 produces 185..715 codes (8..10 bits -> uint16_t LUT, 8 KiB per active k step in L1). */
+#if !defined(S5II_NO_FLOAT) || defined(LANTERN_HOST_TEST)
 static uint16_t g_s5r2_dec[S5R2_K_STEPS][1024];
+#endif
 static uint16_t g_s5r2_ncodes[S5R2_K_STEPS];
 static uint8_t  g_s5r2_bits[S5R2_K_STEPS];
 static uint8_t  g_s5r2_hlut[4096]; /* 16-bin perceptual exposure histogram LUT */
@@ -283,11 +287,19 @@ void s5r2_codec_init(void)
     if (g_s5r2_inited) return;
     for (uint32_t i = 0; i < S5R2_K_STEPS; i++) {
         uint8_t cb = 9U;
+#if !defined(S5II_NO_FLOAT) || defined(LANTERN_HOST_TEST)
         uint32_t nc = build_noise_lut_ex(s5r2_k_ladder[i], false, NULL, g_s5r2_dec[i], &cb);
         g_s5r2_ncodes[i] = (uint16_t)nc;
         g_s5r2_bits[i]   = cb;
         g_v3_ncodes[i] = (uint16_t)s5r2_build_model_lut(g_tab_model, s5r2_k_ladder[i], g_v3_enc[i], g_v3_dec[i],
                                                         NULL, &g_v3_bits[i]);
+#else
+        uint32_t nc = build_noise_lut_ex(s5r2_k_ladder[i], false, NULL, NULL, &cb);
+        g_s5r2_ncodes[i] = (uint16_t)nc;
+        g_s5r2_bits[i]   = cb;
+        g_v3_ncodes[i] = (uint16_t)s5r2_build_model_lut(g_tab_model, s5r2_k_ladder[i], g_v3_enc[i], NULL,
+                                                        NULL, &g_v3_bits[i]);
+#endif
     }
     /* Perceptual 16-bin histogram mapping (matches LOG6 >> 2 bins) */
     static const uint16_t k_ends[5] = { 64U, 256U, 512U, 1536U, 4096U };
@@ -323,8 +335,13 @@ void s5r2_set_encode_noise_model(uint8_t model)
     g_v3_enc12_idx = -1;
     g_v3_enc12_model = 0xFFU;
     for (uint32_t i = 0; i < S5R2_K_STEPS; i++)
+#if !defined(S5II_NO_FLOAT) || defined(LANTERN_HOST_TEST)
         g_v3_ncodes[i] = (uint16_t)s5r2_build_model_lut(model, s5r2_k_ladder[i], g_v3_enc[i], g_v3_dec[i],
                                                         NULL, &g_v3_bits[i]);
+#else
+        g_v3_ncodes[i] = (uint16_t)s5r2_build_model_lut(model, s5r2_k_ladder[i], g_v3_enc[i], NULL,
+                                                        NULL, &g_v3_bits[i]);
+#endif
 }
 
 uint8_t s5r2_encode_noise_model(void)
@@ -2003,10 +2020,14 @@ int s5r2_decode_slice(const uint8_t *frame_in, size_t frame_len,
         const bool v2 = (sh->flags & S5R2_SLICE_FLAGS_BRICE2) == S5R2_SLICE_FLAGS_BRICE2;
         if ((sh->flags & (S5R2_SLICE_FLAG_NOISE_V3 | S5R2_SLICE_FLAG_NOISE_ISO)) && sh->k_x1000) {
             const uint16_t *d16;
+            uint16_t custom16[S5R2_V3_MAX_CODES];
+#if !defined(S5II_NO_FLOAT) || defined(LANTERN_HOST_TEST)
             int idx = find_k_step(sh->k_x1000);
             if (s5r2_k_ladder[idx] == sh->k_x1000 && model == g_tab_model) {
                 d16 = g_v3_dec[idx];
-            } else {
+            } else
+#endif
+            {
 #if defined(LB_STUDIO_BUILD) || defined(LANTERN_HOST_TEST)
                 /* Studio decodes clips of any model on many threads: one table per thread,
                  * kept while the model and k stay the same (AUTO changes k now and then). */
@@ -2018,8 +2039,8 @@ int s5r2_decode_slice(const uint8_t *frame_in, size_t frame_len,
                     tl_key = key;
                 }
                 d16 = tl_dec;
+                (void)custom16;
 #else
-                uint16_t custom16[S5R2_V3_MAX_CODES];
                 (void)s5r2_build_model_lut(model, sh->k_x1000, NULL, custom16, NULL, NULL);
                 d16 = custom16;
 #endif
@@ -2045,10 +2066,13 @@ int s5r2_decode_slice(const uint8_t *frame_in, size_t frame_len,
     if (sh->k_x1000 == 0U) {
         out_shift = (sh->flags & S5R2_SLICE_FLAG_10B_LIN) ? 6U : 4U;
     } else if ((sh->flags & (S5R2_SLICE_FLAG_NOISE_V3 | S5R2_SLICE_FLAG_NOISE_ISO)) != 0U) {
+#if !defined(S5II_NO_FLOAT) || defined(LANTERN_HOST_TEST)
         int idx = find_k_step(sh->k_x1000);
         if (s5r2_k_ladder[idx] == sh->k_x1000 && model == g_tab_model) {
             out16 = g_v3_dec[idx];
-        } else {
+        } else
+#endif
+        {
 #if defined(LB_STUDIO_BUILD) || defined(LANTERN_HOST_TEST)
             static _Thread_local uint16_t tl_dec_b[S5R2_V3_MAX_CODES];
             static _Thread_local uint32_t tl_key_b = 0U;
@@ -2070,10 +2094,13 @@ int s5r2_decode_slice(const uint8_t *frame_in, size_t frame_len,
         dec_lut = custom_dec;
         out_shift = 4U;
     } else {
+#if !defined(S5II_NO_FLOAT) || defined(LANTERN_HOST_TEST)
         int idx = find_k_step(sh->k_x1000);
         if (s5r2_k_ladder[idx] == sh->k_x1000) {
             dec_lut = g_s5r2_dec[idx];
-        } else {
+        } else
+#endif
+        {
             (void)build_noise_lut_ex(sh->k_x1000, false, NULL, custom_dec, NULL);
             dec_lut = custom_dec;
         }
@@ -2287,8 +2314,12 @@ uint16_t s5r2_white_level_model(uint8_t model, uint16_t k_x1000)
     if (!g_s5r2_inited) s5r2_codec_init();
     const uint32_t clip16 = 3999U << 4;
     int idx = find_k_step(k_x1000);
+#if !defined(S5II_NO_FLOAT) || defined(LANTERN_HOST_TEST)
     if (s5r2_k_ladder[idx] == k_x1000 && model == g_tab_model)
         return g_v3_dec[idx][g_v3_enc[idx][s5r2_v3_index(clip16)]];
+#else
+    (void)idx;
+#endif
     uint16_t dec[S5R2_V3_MAX_CODES], lo[S5R2_V3_MAX_CODES];
     uint32_t n = s5r2_build_model_lut(model, k_x1000, NULL, dec, lo, NULL);
     uint32_t c = 0U;

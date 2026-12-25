@@ -11,9 +11,17 @@ _start:
     adr  x2, _start
     ldr  x3, 9f
     cmp  x2, x3
+    b.ne 7f
+    /* Every loader supplies its actual byte count. Reject incomplete
+     * images before clearing BSS or entering C, even on a short USB read. */
+    adrp x3, __image_load_end
+    add  x3, x3, :lo12:__image_load_end
+    sub  x3, x3, x2
+    cmp  x0, x3
     b.eq 8f
+7:
     movz w0, #0x10AD
-    movk w0, #0xB0AD, lsl #16       /* 0xB0AD10AD: wrong load address */
+    movk w0, #0xB0AD, lsl #16       /* 0xB0AD10AD: wrong load address or size */
     ret
 .balign 8
 9:  .quad _start

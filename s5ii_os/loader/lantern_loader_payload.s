@@ -16,7 +16,7 @@ payload:
     movk w12, #0xAA00, lsl #16
     str  w12, [x11]
     dsb  sy
-    ic   iallu
+    ic   ialluis
     dsb  sy
     isb
 
@@ -50,6 +50,7 @@ payload:
     /* DFS_Open(volume_A, &fh, "\\BULB.TXT", 0, 2, NULL) */
     ldr  x10, .L_vol_tbl
     ldr  x0,  [x10]
+    cbz  x0,  done
     add  x1,  x19, #0x220
     add  x2,  x19, #0x210
     mov  w3,  #0
@@ -103,7 +104,7 @@ iv_loop:
     cmp  x10, x11
     b.lo iv_loop
     dsb  sy
-    ic   iallu
+    ic   ialluis
     dsb  sy
     isb
 

@@ -70,24 +70,28 @@ Result<ToolOutput> boot(S5Protocol& cam, bool warm, const StepProgress& progress
 
   prog("Checking camera state", 0.05f);
   NB_READ(w_h, cam.read32_48(HANDLER_VA));
-  NB_READ(w_a0, cam.read32_48(SITE_A_VA));
+  NB_READ(w_a, cam.read32_48(SITE_A_VA));
   NB_READ(w_b, cam.read32_48(SITE_B_VA));
-  uint32_t w_a = w_a0;
   say(fmt("Anchors: op66=0x%08x siteA=0x%08x siteB=0x%08x", w_h, w_a, w_b));
-  if (w_h == HANDLER_STOCK && w_a == SITE_A_HOOK && w_b == SITE_B_OK) {
-    say("Armed AF-ON+DISP boot hook found; disarming it first");
-    prog("Disarming button boot hook", 0.10f);
-    LB_TRY(cam.write_block(SITE_A_VA, le(SITE_A_OK, 4)));
-    LB_TRY(cam.write_block(0x11FCF0270, std::vector<uint8_t>(16, 0)));
-    NB_READ(again, cam.read32_48(SITE_A_VA));
-    w_a = again;
-  }
+  // The live menu, warm loader and legacy shortcut all use the same branch.
+  // Never remove it from the host, even if a stale BOOT marker is present.
+  if (w_a == SITE_A_HOOK)
+    return err("Lightbulb is running or starting. Wait for startup, then use Exit to Stock before starting again.");
   if (w_h == BRANCH_WORD && w_a == SITE_A_OK && w_b == SITE_B_OK)
     return err("USB patches or recording modes are armed in this camera session. "
                "Switch the camera off and on (or pull the battery for 5 s), then start Lightbulb first.");
   if (w_h != HANDLER_STOCK || w_a != SITE_A_OK || w_b != SITE_B_OK)
     return err("The camera is not in a clean state. Switch it off and on, start service mode again and retry. "
                "(" + fmt("op66 0x%08x, siteA 0x%08x, siteB 0x%08x", w_h, w_a, w_b) + ")");
+  // During a warm load the callback restores site A before opening BULB.TXT.
+  // Check its retained status too, before any write to the shared workspace.
+  auto check_resume = [&]() -> Status {
+    NB_READ(resume, cam.read32_48(0x10F937BF0));
+    if (resume == 3 || resume == 4 || resume == 6 || resume == 7)
+      return err("Camera auto-start is busy. Wait for it to finish before starting Lightbulb.");
+    return {};
+  };
+  LB_TRY(check_resume());
   cam.pause(milliseconds(50));
 
   auto blob = assets::loader();
@@ -107,12 +111,16 @@ Result<ToolOutput> boot(S5Protocol& cam, bool warm, const StepProgress& progress
              0.15f + 0.65f * float(done) / float(std::max<size_t>(1, total)));
     }));
   }
+  // Upload can span a USB reconnect. Check ownership again before triggering.
+  LB_TRY(check_resume());
+  NB_READ(input_now, cam.read32_48(SITE_A_VA));
+  if (input_now != SITE_A_OK) return err("Camera input changed during startup. Check camera status.");
   prog("Arming boot trigger", 0.85f);
   LB_TRY(cam.write_block(PARAM0_VA, le(PARAM0, 8)));
   LB_TRY(cam.write_block(0x11FCF02C0, le(0, 4)));
 
   NB_READ(hb, cam.read_bytes75(HANDLER_VA, 4));
-  if (u32(hb, 0) != BRANCH_WORD) {
+  {
     if (u32(hb, 0) != HANDLER_STOCK) return err(fmt("Refusing to start: the handler is 0x%08x", u32(hb, 0)));
     LB_TRY(cam.write_block(HANDLER_VA, le(BRANCH_WORD, 4)));
     NB_READ(back, cam.read_bytes75(HANDLER_VA, 4));

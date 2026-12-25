@@ -13,6 +13,7 @@ typedef struct {
 lb_sensor_t kern_sensor_live(void);
 bool kern_sensor_open_gate(lb_sensor_t s);
 void kern_sensor_hint(lb_sensor_t s, char *out, size_t cap);
+uint32_t kern_raw_live_rcm_pixels(uint8_t crop);
 const char *kern_sensor_config_error(uint8_t tap, uint8_t mode, uint8_t codec, uint8_t crop, bool ssd);
 size_t kern_sensor_report(char *buf, size_t cap);
 size_t kern_sensor_drive_state(char *buf, size_t cap);
@@ -49,6 +50,7 @@ int kern_rcm_scope_open(unsigned height);
 /* profile: 2 = Bounded12 (low/mid ISO), 3 = Bounded12High (high ISO / textured). */
 void kern_rcm_scope_set_profile(uint8_t profile);
 int kern_rcm_scope_close(void);
+unsigned kern_rcm_scope_retries(void);
 /* Run fn(ctx) once, during the next scope stripe's hardware encode. NULL cancels. */
 void kern_rcm_scope_idle(void (*fn)(void *), void *ctx);
 int kern_rcm_scope_stripe(const uint16_t *src, unsigned x, unsigned width,

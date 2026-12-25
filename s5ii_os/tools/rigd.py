@@ -5,13 +5,13 @@ Lumix Lightbulb OS v0.3 — Persistent Camera Session Daemon (tools/rigd.py)
 Transport behavior and write checks:
   - Persistent USB session for 04DA:2370 (or --mock HIL Camera for offline/CI).
   - Auto-reset / re-enumerate on USB timeout; waits for device to return.
-  - Exactly THREE 4-byte op 0x48 anchor reads only (cached once per session):
+  - Exactly THREE 4-byte op 0x48 anchor reads (refreshed on every boot):
       0x1_1FCF_02D0 (0xAA0003E4), 0x1_1D0A_BA10 (0x97FFFCAC), 0x1_1D0A_BB80 (0x97F09EBC).
   - op 0x75 ONLY for all high-ring status/log/command reads (op 0x48 is not used >= 0x1_C000_0000).
   - Conservative paced op 0x76 uploads (2.0 ms/word default, 8 s transfer timeout).
   - 1.5 s timeout ONLY for the op 0x66 trigger reply.
   - Volatile as of now (writes go to cave 0x1FCF0000..0x1FCF02D3 and cmd page 0x1F100F100..F).
-  - On failed arm: restores stock handler word with stock check, clears trampoline, leaves camera stock.
+  - Never clear a potentially live input trampoline from USB.
 """
 
 from __future__ import annotations
@@ -216,8 +216,12 @@ class LiveUSBCamera(CameraTransport):
         return {"armed": True, "trigger_dropped": dropped}
 
     def restore_stock_handler(self) -> None:
-        self.write76_paced(HANDLER_VA, struct.pack("<I", HANDLER_STOCK), pace_ms=2.0)
-        self.write76_paced(TRAMP_SLOT_VA, b"\x00" * 16, pace_ms=2.0)
+        # No writes after an uncertain trigger if the camera already took
+        # ownership. The input trampoline belongs to the running shell.
+        if self.read32_anchor(TSK4302_SITE_A_VA) != TSK4302_SITE_A_OK:
+            return
+        if self.read32_anchor(HANDLER_VA) == 0x17FFFF4C:
+            self.write76_paced(HANDLER_VA, struct.pack("<I", HANDLER_STOCK), pace_ms=2.0)
 
     def close(self) -> None:
         if self.cam is not None:
@@ -510,12 +514,19 @@ class RigDaemon:
         self.preflight_done = ok
         return {"cached": False, "ok": ok, "anchors": self.anchors_cache}
 
-    def boot(self, param0: int, warm: bool = True) -> dict[str, Any]:
-        enforce_write_class(2, persistent_camera_write=False)
-        pf = self.preflight()
+    def _check_boot_idle(self) -> None:
+        # Never reuse an earlier clean result across a power switch or a second boot.
+        pf = self.preflight(force=True)
         if not pf["ok"]:
             raise RuntimeError(f"Anchor mismatch before boot: {pf['anchors']}")
 
+        resume = self._with_recovery(lambda: self.tx.read75(0x1_0F93_7BF0, 4))
+        if struct.unpack("<I", resume)[0] in (3, 4, 6, 7):
+            raise RuntimeError("Camera auto-start is busy")
+
+    def boot(self, param0: int, warm: bool = True) -> dict[str, Any]:
+        enforce_write_class(2, persistent_camera_write=False)
+        self._check_boot_idle()
         if not LOADER_BIN.exists():
             raise RuntimeError(f"Missing loader binary: {LOADER_BIN}")
         loader_bytes = LOADER_BIN.read_bytes()
@@ -534,20 +545,27 @@ class RigDaemon:
             else:
                 warm_reject_reason = f"marker mismatch first4=0x{cur_first4:08x} path4=0x{cur_path4:08x}"
 
+        arming = False
         try:
             if not used_warm:
                 self._with_recovery(lambda: self.tx.write76_paced(CAVE_PAYLOAD_VA, loader_bytes, self.pace_ms))
                 self.loader_resident_sha = loader_sha
             self._with_recovery(lambda: self.tx.write76_paced(CAVE_PARAM0_VA, struct.pack("<Q", param0), self.pace_ms))
             self._with_recovery(lambda: self.tx.write76_paced(CAVE_MARKER_VA, struct.pack("<I", 0), self.pace_ms))
-            trig = self._with_recovery(lambda: self.tx.arm_and_trigger(trigger_timeout_s=1.5))
+            # A timeout may mean the camera already started. Do not retry
+            # this non-idempotent step or touch the live input hook.
+            self._check_boot_idle()
+            arming = True
+            trig = self.tx.arm_and_trigger(trigger_timeout_s=1.5)
         except Exception as exc:
-            # Roll back immediately on failed arm!
-            try:
-                self.tx.restore_stock_handler()
-            except Exception:
-                pass
-            raise RuntimeError(f"Boot failed (rolled back stock handler): {exc}") from exc
+            self.loader_resident_sha = None
+            self.preflight_done = False
+            if arming:
+                try:
+                    self.tx.restore_stock_handler()
+                except Exception:
+                    pass
+            raise RuntimeError(f"Boot interrupted. Check camera status before retrying. {exc}") from exc
 
         return {
             "ok": True,
@@ -677,7 +695,7 @@ class RigDaemon:
         except Exception:
             pass
 
-        # 2. Reset USB link & restore stock handler + clear trampoline
+        # 2. Reset USB link and check the stock handler
         self.tx.reset_link()
         self.tx.restore_stock_handler()
         self.loader_resident_sha = None

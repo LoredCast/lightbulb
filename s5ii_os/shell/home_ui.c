@@ -205,12 +205,12 @@ void home_ui_render(void)
         tx += tw + 34;
     }
 
-    /* --- Clean Spacious Menu Rows (y=114..384): zero borders on unselected items --- */
+    /* --- Clean Spacious Menu Rows (y=104..384): zero borders on unselected items --- */
     int row_x = 20;
     int row_w = 680;
-    int row_h = ntab >= 4 ? 48 : 54;
-    int pitch = ntab >= 4 ? 54 : 62;
-    int cur_y = 116;
+    int row_h = ntab >= 5 ? 40 : (ntab >= 4 ? 48 : 54);
+    int pitch = ntab >= 5 ? 44 : (ntab >= 4 ? 54 : 62);
+    int cur_y = ntab >= 5 ? 104 : 116;
 
     for (uint32_t v = 0; v < ntab; v++) {
         uint32_t reg_idx = tab_mods[v];
@@ -243,10 +243,24 @@ void home_ui_render(void)
                 st_c = th->fg_dim;
             }
         } else if (m->category == LANTERN_MOD_CAT_STORAGE) {
-            snprintf(st_buf, sizeof(st_buf), "%s", kern_ssd_rtos_mounted() ? "Mounted" : "USB-C");
-            st_c = kern_ssd_rtos_mounted() ? th->ok : th->fg_dim;
+            if (m->id == 8U) {
+                snprintf(st_buf, sizeof(st_buf), "%s", kern_ssd_rtos_mounted() ? "SSD Ready" : "SD -> SSD");
+                st_c = kern_ssd_rtos_mounted() ? th->ok : th->fg_dim;
+            } else if (kern_movie_direct_recording()) {
+                snprintf(st_buf, sizeof(st_buf), "SSD REC");
+                st_c = th->err;
+            } else if (kern_movie_direct_active()) {
+                snprintf(st_buf, sizeof(st_buf), "DIRECT ARMED");
+                st_c = th->ok;
+            } else if (kern_movie_mirror_active()) {
+                snprintf(st_buf, sizeof(st_buf), "MIRROR ARMED");
+                st_c = th->accent;
+            } else {
+                snprintf(st_buf, sizeof(st_buf), "%s", kern_ssd_rtos_mounted() ? "Mounted" : "USB-C");
+                st_c = kern_ssd_rtos_mounted() ? th->ok : th->fg_dim;
+            }
         } else if (m->category == LANTERN_MOD_CAT_SYSTEM) {
-            snprintf(st_buf, sizeof(st_buf), "20 Items");
+            snprintf(st_buf, sizeof(st_buf), "22 Items");
             st_c = th->fg_dim;
         } else if (st == MOD_RUNNING) {
             snprintf(st_buf, sizeof(st_buf), "ACTIVE");
@@ -262,7 +276,7 @@ void home_ui_render(void)
     /* --- Exit to Stock OS (critical action in tasteful red, flat monochrome outline when selected) --- */
     bool shut_sel = (g_selected == ntab);
     int exit_y = cur_y + 6;
-    if (exit_y > 338) exit_y = 338;
+    if (exit_y > 356) exit_y = 356;
     if (shut_sel) {
         kern_disp_fill_rect(row_x, exit_y, row_w, row_h, th->sel_bg);
         kern_disp_draw_rect(row_x, exit_y, row_w, row_h, th->sel_border);

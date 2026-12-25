@@ -23,7 +23,7 @@ static mod_status_t state;
 enum { MOUNT, MIRROR, DIRECT, TEST, TRACE, PROBE, HOME, ROWS };
 enum { VIEW_MENU, VIEW_MIRROR, VIEW_DIRECT };
 static unsigned row, view, cursor = 16;
-static bool tracing, named, resumed, was_active;
+static bool tracing, named, manual_edit, resumed, was_active;
 static char name[22] = "100_PANA/P1000001.MOV";
 static char message[96], last_status[96];
 static uint32_t last_draw;
@@ -48,41 +48,46 @@ static void draw(void)
     svc->disp_ui_text_right(696, 15, drive, mounted ? t->ok : t->fg_dim, LUI_FONT_SM);
 
     if (view == VIEW_MIRROR) {
-        svc->disp_ui_text(22, 64, "Next SD movie in DCIM (SD + SSD mirror)", t->fg_dim, LUI_FONT_SM);
-        svc->disp_ui_text_right(696, 64, mirror_on ? "ARMED" : "NOT ARMED (SET)",
+        svc->disp_ui_text(22, 64,
+                          manual_edit ? "Manual SD movie in DCIM (SD + SSD mirror)"
+                                      : "Auto-Detect SD movie (or press arrows for manual)",
+                          t->fg_dim, LUI_FONT_SM);
+        svc->disp_ui_text_right(696, 64, mirror_on ? "ARMED" : (manual_edit ? "MANUAL (SET)" : "AUTO (SET)"),
                                 mirror_on ? t->ok : t->warn, LUI_FONT_SM);
         for (unsigned i = 0; i < 21; ++i) {
             char c[2] = { name[i], 0 };
-            bool on = !mirror_on && (i == cursor || (cursor == 18 && i > 18));
+            bool on = !mirror_on && manual_edit && (i == cursor || (cursor == 18 && i > 18));
             int x = 26 + 30 * (int)i;
             if (on) {
                 svc->disp_fill_rect(x - 5, 102, 29, 38, t->sel_bg);
                 svc->disp_draw_rect(x - 5, 102, 29, 38, t->sel_border);
             }
-            svc->disp_ui_text(x, 108, c, on ? t->sel_fg : t->fg, LUI_FONT_LG);
+            svc->disp_ui_text(x, 108, c, on ? t->sel_fg : (manual_edit ? t->fg : t->fg_dim), LUI_FONT_LG);
         }
         char instructions[80];
         snprintf(instructions, sizeof(instructions), "1. Press SET to arm, then %s to return to camera.",
                  kern_toggle_hotkey_short_label(cfg->toggle_hotkey));
         svc->disp_ui_text(22, 182, instructions, t->fg, LUI_FONT_SM);
-        svc->disp_ui_text(22, 218, "2. Record one movie on SD, stop, then return here.", t->fg, LUI_FONT_SM);
+        svc->disp_ui_text(22, 218, "2. Record any movie on SD, stop, then return here.", t->fg, LUI_FONT_SM);
         svc->disp_ui_text(22, 254, "Keep both drives connected until SSD saved.", t->fg, LUI_FONT_SM);
         svc->disp_ui_text(22, 290, "Original stays on SD; copy starts after REC stops.", t->fg_dim, LUI_FONT_SM);
     } else if (view == VIEW_DIRECT) {
         svc->disp_fill_rect(20, 70, 680, 52, t->sel_bg);
         svc->disp_draw_rect(20, 70, 680, 52, t->sel_border);
         svc->disp_ui_text(38, 84, "Direct SSD Movie Sink", t->sel_fg, LUI_FONT_LG);
-        svc->disp_ui_text_right(680, 87, direct_on ? "ARMED" : "IDLE",
-                                direct_on ? t->ok : t->fg_dim, LUI_FONT_SM);
+        svc->disp_ui_text_right(680, 87,
+                                kern_movie_direct_recording() ? "RECORDING" : (direct_on ? "ARMED" : "IDLE"),
+                                kern_movie_direct_recording() ? t->err : (direct_on ? t->ok : t->fg_dim),
+                                LUI_FONT_SM);
 
         char instructions[88];
-        snprintf(instructions, sizeof(instructions), "1. %s to return to Stock OS live view.",
+        snprintf(instructions, sizeof(instructions), "1. %s (or Q -> Home) to return to Live View.",
                  kern_toggle_hotkey_short_label(cfg->toggle_hotkey));
         svc->disp_ui_text(22, 152, instructions, t->fg, LUI_FONT_SM);
         svc->disp_ui_text(22, 188, "2. Press camera REC to write MOV / MP4 straight to SSD.", t->fg, LUI_FONT_SM);
-        svc->disp_ui_text(22, 224, "3. Stop REC, return here, confirm saved, then unmount SSD.", t->fg, LUI_FONT_SM);
-        svc->disp_ui_text(22, 266, "Keep the SD card inserted for movie metadata.", t->fg_dim, LUI_FONT_SM);
-        svc->disp_ui_text(22, 298, "Test with stock HEVC first. All-I and 48p can stall.", t->fg_dim, LUI_FONT_SM);
+        svc->disp_ui_text(22, 224, "3. Stays armed for multiple takes (green dot on Live View).", t->fg, LUI_FONT_SM);
+        svc->disp_ui_text(22, 266, "Keep SD card inserted for metadata. Unmount SSD before unplug.", t->fg_dim, LUI_FONT_SM);
+        svc->disp_ui_text(22, 298, "2 MiB DMA staging active for HEVC, All-I 400/800M & 48p.", t->fg_dim, LUI_FONT_SM);
     } else {
         const char *labels[ROWS] = {
             mounted ? "Unmount USB SSD" : "Mount USB SSD",
@@ -111,7 +116,7 @@ static void draw(void)
                                         mirror_on ? t->ok : t->fg_dim, LUI_FONT_SM);
             } else if (i == DIRECT) {
                 svc->disp_ui_text_right(680, y + 11,
-                                        direct_on ? "ARMED (SSD Only)" : (mounted ? "SSD Only" : "Mount SSD"),
+                                        direct_on ? "ARMED (SSD Only)" : (mounted ? "SSD Only" : "Auto-Mount + Arm"),
                                         direct_on ? t->ok : (mounted ? t->fg : t->fg_dim), LUI_FONT_SM);
             }
         }
@@ -120,15 +125,16 @@ static void draw(void)
     const char *status = message;
     if (view == VIEW_MIRROR && !message[0]) {
         status = (mirror_on || was_active) ? kern_movie_status()
-               : (named ? "Confirm folder, filename and extension."
-                        : "No Studio hint. Edit the next filename before arming.");
+               : (manual_edit ? "Confirm folder, filename and extension, then SET."
+                              : "Press SET for Auto-Detect, or arrows to edit filename.");
     } else if (view == VIEW_DIRECT && !message[0]) {
         status = direct_on ? kern_movie_direct_status() : "Press SET to arm Direct SSD movie recording.";
     }
     snprintf(last_status, sizeof(last_status), "%s", status);
     svc->disp_fill_rect(0, 368, 720, 1, t->border);
     svc->disp_ui_text(22, 384, last_status,
-                      (strstr(last_status, "saved") || strstr(last_status, "ARMED") || strstr(last_status, "armed"))
+                      (strstr(last_status, "saved") || strstr(last_status, "Saved") ||
+                       strstr(last_status, "ARMED") || strstr(last_status, "armed"))
                           ? t->ok : (strstr(last_status, "failed") || strstr(last_status, "Cannot")) ? t->err : t->fg,
                       LUI_FONT_SM);
 
@@ -136,9 +142,9 @@ static void draw(void)
     svc->disp_fill_rect(0, 424, 720, 1, t->border);
     const char *help = tracing ? "SET / Q  Stop trace"
         : (view == VIEW_MENU)   ? "UP/DOWN  Select     SET  Open     Q  Home"
-        : (view == VIEW_DIRECT) ? (direct_on ? "SET  Disarm     Q  Disarm & Back" : "SET  Arm Direct SSD     Q  Back")
+        : (view == VIEW_DIRECT) ? (direct_on ? "SET  Disarm     Q  Keep Armed & Back" : "SET  Arm Direct SSD     Q  Back")
         : (mirror_on            ? "Q  Cancel & Back"
-                                : "LEFT/RIGHT  Field    UP/DOWN  Edit    SET  Arm    Q  Back");
+                                : "SET  Arm Auto     LEFT/RIGHT/UP/DOWN  Manual Name     Q  Back");
     svc->disp_ui_text(22, 444, help, t->fg_dim, LUI_FONT_SM);
     svc->disp_commit();
     last_draw = svc->time_ms();
@@ -163,19 +169,27 @@ static void edit_mirror(unsigned btn)
 {
     message[0] = 0;
     if (btn == LBTN_SET || btn == LBTN_JOY_PRESS) {
-        if (!named) return;
-        int rc = kern_movie_arm(name);
+        if (!kern_ssd_rtos_mounted()) {
+            snprintf(message, sizeof(message), "Mounting SSD...");
+            draw();
+            if (kern_ssd_rtos_mount(message, sizeof(message)) != 0) return;
+            message[0] = 0;
+        }
+        int rc = manual_edit ? kern_movie_arm(name) : kern_movie_arm_auto();
         if (!rc) was_active = true;
         else snprintf(message, sizeof(message), "%s",
                       rc == -17 ? "Name already used. Select the next file." :
                       rc == -19 ? "Mount USB SSD first." :
+                      rc == -16 ? "Disarm Direct Movie first." :
                                   "Cannot arm. Check the name and SSD.");
         return;
     }
     if (btn == LBTN_LEFT || btn == LBTN_RIGHT) {
+        manual_edit = true;
         do cursor = (cursor + (btn == LBTN_RIGHT ? 1U : 18U)) % 19U;
         while (cursor == 8 || cursor == 17);
     } else if (btn == LBTN_UP || btn == LBTN_DOWN) {
+        manual_edit = true;
         if (cursor == 18) memcpy(name + 18, name[19] == 'O' ? "MP4" : "MOV", 3);
         else {
             const char *chars = (cursor < 3 || cursor >= 13) ? "0123456789"
@@ -197,7 +211,9 @@ static void select_row(void)
     case MOUNT:
         if (kern_ssd_rtos_mounted()) {
             int rc = kern_ssd_rtos_unmount();
-            snprintf(message, sizeof(message), "%s", rc ? "SSD close failed" : "USB SSD unmounted safely");
+            snprintf(message, sizeof(message), "%s",
+                     rc == -16 ? "Cannot unmount while SSD recording is active." :
+                     rc ? "SSD close failed" : "USB SSD unmounted safely");
         } else {
             snprintf(message, sizeof(message), "Mounting SSD...");
             draw();
@@ -207,6 +223,7 @@ static void select_row(void)
     case MIRROR:
         view = VIEW_MIRROR;
         was_active = false;
+        manual_edit = false;
         if (!kern_movie_active()) {
             if (!named) named = kern_movie_hint(name);
             if (named) kern_movie_skip_existing(name);
@@ -214,8 +231,10 @@ static void select_row(void)
         break;
     case DIRECT:
         if (!kern_ssd_rtos_mounted()) {
-            snprintf(message, sizeof(message), "Mount USB SSD first.");
-            break;
+            snprintf(message, sizeof(message), "Mounting SSD...");
+            draw();
+            if (kern_ssd_rtos_mount(message, sizeof(message)) != 0) break;
+            message[0] = 0;
         }
         view = VIEW_DIRECT;
         if (!kern_movie_direct_active()) {
@@ -262,7 +281,8 @@ static bool tick(void)
         }
         if (back) {
             if (view == VIEW_MENU) { state = MOD_IDLE; return false; }
-            kern_movie_cancel();
+            /* Back from Mirror cancels Mirror; Back from Direct keeps Direct Movie armed! */
+            if (view == VIEW_MIRROR) kern_movie_mirror_cancel();
             view = VIEW_MENU;
             message[0] = 0;
             dirty = true;
@@ -275,8 +295,12 @@ static bool tick(void)
             if (set) {
                 message[0] = 0;
                 if (kern_movie_direct_active()) {
-                    kern_movie_direct_disarm();
-                    snprintf(message, sizeof(message), "Direct SSD disarmed.");
+                    if (kern_movie_direct_recording()) {
+                        snprintf(message, sizeof(message), "Cannot disarm while recording.");
+                    } else {
+                        kern_movie_direct_disarm();
+                        snprintf(message, sizeof(message), "Direct SSD disarmed.");
+                    }
                 } else {
                     int rc = kern_movie_direct_arm();
                     if (rc) snprintf(message, sizeof(message), "%s", kern_movie_direct_status());
@@ -321,7 +345,8 @@ static int stop(void)
     if (tracing) kern_ssd_trace_poll(true, message, sizeof(message));
     tracing = false;
     resumed = !kern_os_is_visible();
-    if (!resumed) kern_movie_cancel();
+    /* Keep Direct Movie persistently armed across Home / Live View; only cancel Mirror on menu exit. */
+    if (!resumed) kern_movie_mirror_cancel();
     state = MOD_IDLE;
     return 0;
 }

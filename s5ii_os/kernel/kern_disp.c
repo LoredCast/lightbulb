@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <string.h>
 #include "lantern_internal.h"
+#include "lb_ssd.h"
 #include "lantern_font8x8.h"
 #include "lantern_ui_font.h"
 
@@ -83,6 +84,7 @@ uint32_t kern_disp_full_commit_count(void) { return g_full_commits; }
 
 void kern_disp_clear(uint8_t color)
 {
+    kern_disp_plane_preview(NULL, 0, 0, 0, 0, 0, 0);
     if (!g_backbuf) return;
     memset(g_backbuf, color, FB_BYTES);
 }
@@ -758,6 +760,35 @@ static void ready_dot(volatile uint8_t *base, size_t pitch)
 #else
         (void)changed;
 #endif
+    }
+    /* Secondary 8x8 Live View SSD status dot right below the ready dot when
+     * Direct Movie or Movie Mirror is armed: green=armed, red=SSD REC, cyan=mirror. */
+    uint8_t ssd_col = 0U;
+    if (kern_movie_direct_recording())      ssd_col = LCOL_RED;
+    else if (kern_movie_direct_active())    ssd_col = LCOL_GREEN;
+    else if (kern_movie_mirror_active())    ssd_col = LCOL_CYAN;
+    if (ssd_col) {
+        volatile uint8_t *stop = base + 252U * pitch + 18U;
+#ifndef LANTERN_HOST_TEST
+        for (int i = 0; i < 8; i++)
+            __asm__ volatile("dc civac, %0" :: "r"(stop + i * pitch) : "memory");
+        __asm__ volatile("dsb sy" ::: "memory");
+#endif
+        for (int y = -4; y <= 3; y++) {
+            volatile uint8_t *row = stop + (y + 4) * pitch;
+            bool changed = false;
+            for (int x = -4; x <= 3; x++) {
+                int dx = 2*x + 1, dy = 2*y + 1;
+                if (dx*dx + dy*dy > 62 || row[x] != LCOL_TRANSP) continue;
+                row[x] = ssd_col;
+                changed = true;
+            }
+#ifndef LANTERN_HOST_TEST
+            if (changed) __asm__ volatile("dc cvac, %0" :: "r"(row) : "memory");
+#else
+            (void)changed;
+#endif
+        }
     }
 #ifndef LANTERN_HOST_TEST
     __asm__ volatile("dsb sy" ::: "memory");

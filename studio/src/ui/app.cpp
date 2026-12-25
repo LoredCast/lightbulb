@@ -1782,6 +1782,8 @@ void App::boot(bool dry) {
     if (!pre->ok) return err(pre->explain());
     auto st = w->cam->status();
     if (!st) return err(st.error());
+    if (!dry && (st->os_running || !st->sitea_stock))
+      return err("Camera input is already in use. Wait for startup or choose Exit to Stock before starting again.");
     ctx.progress("Checking active camera patches", 0.08f);
     if (st->modes_active)
       return err("Recording modes are still active in camera memory. Turn off the camera, remove the battery for 5 seconds, then reconnect and start Lightbulb before applying USB patches. This keeps your SD settings.");

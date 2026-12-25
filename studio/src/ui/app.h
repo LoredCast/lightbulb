@@ -20,6 +20,7 @@
 #include "core/log.h"
 #include "core/ram_dumper.h"
 #include "core/raw_dng.h"
+#include "core/comp_photo.h"
 #include "core/raw_master.h"
 #include "core/raw_prefetch.h"
 #include "core/sd_card.h"
@@ -137,6 +138,9 @@ class App {
   std::filesystem::path raw_proxy_cube_;
   std::optional<MasterReport> raw_master_;
   bool raw_export_audio_ = true;      // write <STEM>.wav next to the DNGs
+  bool raw_export_use_ltc_ = true;    // align DNG/WAV/MOV timecode from audio LTC if present
+  bool raw_export_strip_ltc_ = false; // replace LTC audio channel with clean mono on export
+  std::string raw_ltc_sync_note_;     // status note for standalone MOV/MP4 LTC sync
   bool raw_export_fill_gaps_ = true;  // repeat the last frame over dropped frames
   int raw_export_dng_bits_ = 12;      // 16, 12, 10 (LJ92) or 8
   bool raw_export_dng_lj92_ = true;   // Lossless JPEG (LJ92, Blackmagic CinemaDNG)
@@ -242,6 +246,7 @@ class App {
   // Developer Test Harness tab + Whole-RAM to SD Dumper (S5 II, S5 IIX, S9)
   int dev_dump_cam_ = 0;         // 0=S5 II (3.7), 1=S5 IIX (2.7), 2=S9 (2.1)
   int dev_dump_profile_ = 1;     // 0=Smoke, 1=RTOS, 2=Full 1G, 3=Full 4G
+  int dev_dump_pace_ = 0;
   bool dev_dump_open_ = true;
   bool dev_dump_ok_ = true;
   std::string dev_dump_result_;
@@ -290,7 +295,17 @@ class App {
   float nav_h_ = 0;              // height of the bottom navigation (0 without it)
   float nav_reserve_ = 0;        // what the footer leaves free for it
   bool settings_dev_open_ = false, card_cfg_open_ = false;
-  int raw_panel_ = 0;            // RAW tab below the player: 0 Grade, 1 Clips, 2 Export, 3 Details
+  int raw_panel_ = 0;            // RAW tab below the player: 0 Grade, 1 Clips, 2 Export, 3 Details, 4 Comp
+  int comp_mode_ = 0;            // 0 = Focus Stacking, 1 = HDR Merge
+  int comp_start_frame_ = 1;
+  int comp_end_frame_ = 5;
+  bool comp_align_ = true;
+  bool comp_write_tiff_ = true;
+  float comp_fs_power_ = 4.0f;
+  float comp_hdr_rolloff_ = 0.75f;
+  float comp_hdr_ev_ = 0.0f;
+  std::optional<CompPhotoReport> last_comp_report_;
+  std::string comp_status_;
   int tools_tab_ = TabDiag;      // phone bar: the Tools page shown last (Diagnostics or Stability testing)
   float content_scroll_y_ = -1;  // for the touch scroll indicator
   Clock::time_point content_scrolled_at_{};

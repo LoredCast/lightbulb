@@ -23,11 +23,15 @@ _Static_assert(offsetof(lb_ssd_mailbox_t, ready) == 64, "mailbox layout");
 
 /* Optional one-take MOV/MP4 mirror and direct SSD movie sink. */
 void kern_movie_init(void *base, size_t bytes);
+bool kern_movie_heal_hooks(void);
 bool kern_movie_active(void);
 void kern_movie_cancel(void);
 void kern_movie_tick(void);
 const char *kern_movie_status(void);
 int kern_movie_arm(const char *dcim);
+int kern_movie_arm_auto(void);
+bool kern_movie_mirror_active(void);
+void kern_movie_mirror_cancel(void);
 bool kern_movie_hint(char dcim[22]);
 void kern_movie_skip_existing(char dcim[22]);
 
@@ -36,6 +40,7 @@ int  kern_movie_direct_arm(void);
 void kern_movie_direct_disarm(void);
 bool kern_movie_direct_active(void);
 bool kern_movie_direct_recording(void);
+uint32_t kern_movie_direct_takes_saved(void);
 const char *kern_movie_direct_status(void);
 #ifdef LANTERN_HOST_TEST
 /* Direct DFS hook entry points exposed for full host lifecycle replay tests. */

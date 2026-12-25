@@ -47,6 +47,20 @@ typedef uint16_t (*dfs_write_fn)(uint64_t fh, const void *buf, uint32_t len,
 typedef uint16_t (*dfs_seek_fn)(uint64_t fh, int64_t offset, uint16_t whence,
                                 uint16_t flag, void *opt);
 typedef uint16_t (*dfs_close_fn)(uint64_t fh, void *opt);
+typedef struct {
+    const char *dir_path;
+    uint16_t    flags;
+    uint16_t    max_entries;
+    uint32_t    pad;
+    uint64_t    reserved;
+    uint32_t  (*filter_cb)(const char *name, void *cb_slot);
+    void       *filter_ctx;
+} dfs_find_param_t;
+typedef uint16_t (*dfs_findfirst_fn)(uint64_t vol, const dfs_find_param_t *param,
+                                     uint64_t *find_h1_out, void *entries_out,
+                                     uint32_t *count_out, uint32_t opt_flags,
+                                     uint64_t *find_h2_out);
+typedef uint16_t (*dfs_findclose_fn)(uint64_t find_h1, uint64_t find_h2);
 
 typedef uint32_t (*disp_set_mask_fn)(uint32_t pipe, uint32_t mask, void *arg, void (*cb)(void *));
 typedef void     (*aud_void_fn)(void);
@@ -127,6 +141,7 @@ typedef enum {
     BROK_OP_AUDREC_START   = 15,
     BROK_OP_AUDREC_STOP    = 16,
     BROK_OP_READ_AT        = 17,
+    BROK_OP_DIR_LIST       = 18,
 } broker_op_t;
 
 typedef struct {
@@ -433,12 +448,26 @@ static int osal_do_restore_gr1(void)
     return any_err;
 }
 
+/* True while stock USB (MSC/PTP/UVC/etc.) is starting, stopping, or owning SD.
+ * Active Service Mode (st==2, mode==2, 04DA:2370) keeps SD mounted for Studio. */
+bool kern_usb_dfs_busy(void)
+{
+    uint32_t st = lantern_mmio_read32(S5II_USB_LINK_A_VA);
+    uint8_t  mk = *(volatile uint8_t *)S5II_USB_LINK_MASK_VA;
+    if (mk != 0U) return true;
+    if (st == 0U) return false;
+    if (st == 2U && lantern_mmio_read32(S5II_USB_LINK_B_VA) == 2U)
+        return false;
+    return true;
+}
+
 /* Reopen each chunk so the camera can finalize or rename a growing
  * movie between polls. Never fall back to another directory or write
  * to the card. Only the broker task calls the native file service. */
 static int osal_read_at(const char *path, uint64_t off, void *dst, size_t cap, volatile size_t *out)
 {
     *out = 0;
+    if (kern_usb_dfs_busy()) return -16;
     uint64_t vol = *(volatile uint64_t *)S5II_DFS_VOL_TBL, fh = 0;
     if (!vol) return -19;
     uint16_t rc = ((dfs_open_fn)S5II_DFS_OPEN_VA)(vol, &fh, path, 0, 2, NULL);
@@ -461,6 +490,7 @@ static int osal_do_file_read(const char *path, void *dst, size_t max_bytes, vola
 {
     if (out_bytes) *out_bytes = 0;
     if (!path || !dst || max_bytes == 0) return -1;
+    if (kern_usb_dfs_busy()) return -16;
 
     dfs_open_fn  dfs_open  = (dfs_open_fn)S5II_DFS_OPEN_VA;
     dfs_read_fn  dfs_read  = (dfs_read_fn)S5II_DFS_READ_VA;
@@ -526,6 +556,7 @@ static int osal_do_file_write(const char *path, const void *src, size_t bytes,
         return -5;
     }
     if (!path || !src) return -1;
+    if (kern_usb_dfs_busy()) return -16;
 
     dfs_open_fn  dfs_open  = (dfs_open_fn)S5II_DFS_OPEN_VA;
     dfs_write_fn dfs_write = (dfs_write_fn)S5II_DFS_WRITE_VA;
@@ -587,6 +618,7 @@ static int osal_do_file_open(const char *path, uint32_t mode,
         return -5;
     }
     if (!path || !path[0]) return -1;
+    if (kern_usb_dfs_busy()) return -16;
 
     uint32_t slot_idx = LANTERN_MAX_OPEN_FILES;
     for (uint32_t i = 0; i < LANTERN_MAX_OPEN_FILES; i++) {
@@ -716,6 +748,8 @@ static int osal_do_file_write_fd(int fd, const void *src, size_t bytes,
     if (!slot->in_use || slot->mode == LANTERN_FMODE_READ) return -9;
     if (bytes == 0) return 0;
     if (!src) return -1;
+    if (kern_usb_dfs_busy()) return -16;
+    if (*(volatile uint64_t *)S5II_DFS_VOL_TBL == 0ULL) return -19;
 
     dfs_write_fn dfs_write = (dfs_write_fn)S5II_DFS_WRITE_VA;
     lantern_dc_cvac_range((uintptr_t)src, bytes);
@@ -783,6 +817,7 @@ static int osal_do_file_has_size(const char *path, uint64_t min_bytes, uint32_t 
 {
     if (exists_ok_out) *exists_ok_out = 0U;
     if (!path || !path[0]) return -1;
+    if (kern_usb_dfs_busy()) return -16;
 
     dfs_open_fn  dfs_open  = (dfs_open_fn)S5II_DFS_OPEN_VA;
     dfs_seek_fn  dfs_seek  = (dfs_seek_fn)S5II_DFS_SEEK_VA;
@@ -817,6 +852,132 @@ static int osal_do_file_has_size(const char *path, uint64_t min_bytes, uint32_t 
             *exists_ok_out = 1U;
     }
     dfs_close(fh, NULL);
+    return 0;
+}
+
+typedef struct {
+    lantern_dir_entry_t *out;
+    uint32_t             cap;
+    uint32_t             count;
+} dfs_dir_ctx_t;
+
+static uint32_t dfs_dir_filter_cb(const char *entry_name, void *cb_slot)
+{
+    if (!entry_name || !cb_slot) return 1U;
+    dfs_dir_ctx_t *ctx = *(dfs_dir_ctx_t *const *)((const uint8_t *)cb_slot + 8U);
+    if (!ctx || !ctx->out || ctx->count >= ctx->cap) return 1U;
+
+    /* FW 3.7 0x11d11e680 (opendir callback): x0 is the DFS dirent struct:
+     *   +0x000: 8.3 short name
+     *   +0x1FF: long filename (if present)
+     *   +0x408: exact 64-bit byte size (uint64_t)
+     *   +0x410: FAT attributes (bit 4 = 0x10 = ATTR_DIRECTORY)
+     * Reading size & is_dir directly here eliminates 34 DFS_Seek calls per file! */
+    const uint8_t *raw = (const uint8_t *)entry_name;
+    const char *lfn = (const char *)(raw + 0x1FFU);
+    const char *src = (lfn[0] >= 0x20 && lfn[0] < 0x7F) ? lfn : entry_name;
+    if (src[0] == '\0' || strcmp(src, ".") == 0 || strcmp(src, "..") == 0)
+        return 1U;
+    /* Keep basename only if DFS passes a path prefix */
+    const char *base = strrchr(src, '\\');
+    base = base ? (base + 1) : src;
+    if (!base[0] || strcmp(base, ".") == 0 || strcmp(base, "..") == 0) return 1U;
+
+    uint32_t attr = 0U;
+    uint64_t fsz  = 0ULL;
+    memcpy(&attr, raw + 0x410U, sizeof(attr));
+    memcpy(&fsz,  raw + 0x408U, sizeof(fsz));
+
+    lantern_dir_entry_t *e = &ctx->out[ctx->count++];
+    memset(e, 0, sizeof(*e));
+    snprintf(e->name, sizeof(e->name), "%s", base);
+    e->is_dir = (attr & 0x10U) ? 1U : 0U;
+    e->size   = e->is_dir ? 0ULL : fsz;
+    return 1U;
+}
+
+static uint64_t osal_probe_file_size_fast(uint64_t vol_a, const char *path, bool *is_dir_out)
+{
+    dfs_open_fn  dfs_open  = (dfs_open_fn)S5II_DFS_OPEN_VA;
+    dfs_seek_fn  dfs_seek  = (dfs_seek_fn)S5II_DFS_SEEK_VA;
+    dfs_read_fn  dfs_read  = (dfs_read_fn)S5II_DFS_READ_VA;
+    dfs_close_fn dfs_close = (dfs_close_fn)S5II_DFS_CLOSE_VA;
+    uint64_t fh = 0;
+    if (dfs_open(vol_a, &fh, path, 0, 2, NULL) != 0) {
+        if (is_dir_out) *is_dir_out = true;
+        return 0ULL;
+    }
+    if (is_dir_out) *is_dir_out = false;
+    /* Binary search exact byte length via DFS_Seek + 1-byte read (<= 34 seeks) */
+    uint64_t lo = 0ULL, hi = 1ULL;
+    uint32_t got = 0;
+    if (dfs_read(fh, g_size_probe_buf, 1U, &got, 0, NULL) != 0 || got == 0U) {
+        dfs_close(fh, NULL);
+        return 0ULL;
+    }
+    lo = 1ULL;
+    while (hi < (1ULL << 36)) {
+        if (dfs_seek(fh, (int64_t)hi, 0, 0, NULL) != 0) break;
+        got = 0;
+        if (dfs_read(fh, g_size_probe_buf, 1U, &got, 0, NULL) != 0 || got == 0U) break;
+        lo = hi + 1ULL;
+        hi <<= 1;
+    }
+    while (lo < hi) {
+        uint64_t mid = lo + ((hi - lo) >> 1);
+        got = 0;
+        if (dfs_seek(fh, (int64_t)mid, 0, 0, NULL) == 0 &&
+            dfs_read(fh, g_size_probe_buf, 1U, &got, 0, NULL) == 0 && got == 1U) {
+            lo = mid + 1ULL;
+        } else {
+            hi = mid;
+        }
+    }
+    dfs_close(fh, NULL);
+    return lo;
+}
+
+static int osal_do_dir_list(const char *dir_path, lantern_dir_entry_t *out, uint32_t cap, volatile size_t *count_out)
+{
+    if (count_out) *count_out = 0U;
+    if (!dir_path || !out || cap == 0U) return -1;
+    if (kern_usb_dfs_busy()) return -16;
+
+    uint64_t vol_a = *(volatile uint64_t *)S5II_DFS_VOL_TBL;
+    if (vol_a == 0ULL) return -19;
+
+    dfs_findfirst_fn dfs_findfirst = (dfs_findfirst_fn)S5II_DFS_FINDFIRST_VA;
+    dfs_findclose_fn dfs_findclose = (dfs_findclose_fn)S5II_DFS_FINDCLOSE_VA;
+
+    dfs_dir_ctx_t ctx;
+    ctx.out   = out;
+    ctx.cap   = cap;
+    ctx.count = 0U;
+
+    /* Match FW 3.7 opendir (0x11d11e740): DFS_FindFirst expects a wildcard
+     * pattern ("*.*" when dir_path ends with '\\', otherwise "\\*.*"). */
+    char pat[160];
+    size_t dlen = strlen(dir_path);
+    bool trail = (dlen > 0U && dir_path[dlen - 1U] == '\\');
+    snprintf(pat, sizeof(pat), "%s%s*.*", dir_path, trail ? "" : "\\");
+
+    dfs_find_param_t param;
+    memset(&param, 0, sizeof(param));
+    param.dir_path    = pat;
+    param.flags       = 3U;
+    param.max_entries = 0U;
+    param.filter_cb   = dfs_dir_filter_cb;
+    param.filter_ctx  = &ctx;
+
+    uint64_t find_h1 = 0ULL;
+    uint64_t find_h2 = 0ULL;
+    uint32_t dummy_cnt = 0U;
+    uint16_t rc = dfs_findfirst(vol_a, &param, &find_h1, NULL, &dummy_cnt, 0U, &find_h2);
+    if (find_h1 != 0ULL || find_h2 != 0ULL) (void)dfs_findclose(find_h1, find_h2);
+    lantern_log_printf("DFS: dir_list '%s' rc=0x%x n=%u\n",
+                       pat, (unsigned)rc, (unsigned)ctx.count);
+    if (rc != 0U && rc != 0xA508U && ctx.count == 0U) return -(int)rc;
+    if (count_out) *count_out = ctx.count;
     return 0;
 }
 
@@ -1118,6 +1279,10 @@ void kern_broker_osal_poll_once(void)
         case BROK_OP_READ_AT:
             rc = osal_read_at(g_brok_req.path, g_brok_req.offset, g_brok_req.buf,
                               g_brok_req.len, &g_brok_req.out_len);
+            break;
+        case BROK_OP_DIR_LIST:
+            rc = osal_do_dir_list(g_brok_req.path, (lantern_dir_entry_t *)g_brok_req.buf,
+                                  (uint32_t)g_brok_req.len, &g_brok_req.out_len);
             break;
         case BROK_OP_FILE_HAS_SIZE:
             rc = osal_do_file_has_size(g_brok_req.path, g_brok_req.offset, &g_brok_req.exists_ok);
@@ -1471,6 +1636,20 @@ int kern_broker_file_has_size(const char *path, uint64_t min_bytes, bool *exists
     return rc;
 }
 
+int kern_broker_dir_list(const char *dir_path, lantern_dir_entry_t *out, uint32_t cap, uint32_t *count_out)
+{
+    if (count_out) *count_out = 0U;
+    if (!dir_path || !dir_path[0] || !out || cap == 0U) return -1;
+    strncpy(g_brok_req.path, dir_path, sizeof(g_brok_req.path) - 1);
+    g_brok_req.path[sizeof(g_brok_req.path) - 1] = '\0';
+    g_brok_req.buf     = out;
+    g_brok_req.len     = cap;
+    g_brok_req.out_len = 0U;
+    int rc = submit_broker_req(BROK_OP_DIR_LIST);
+    if (rc == 0 && count_out) *count_out = (uint32_t)g_brok_req.out_len;
+    return rc;
+}
+
 void kern_broker_file_close_all(void)
 {
     g_append_cache_fd = -1;
@@ -1541,6 +1720,7 @@ static lantern_audrec_cb_t g_host_audrec_cb = NULL;
 static int      g_host_async_rc      = 0;
 static size_t   g_host_async_wrote   = 0;
 static bool     g_host_async_have    = false;
+static bool     g_host_usb_dfs_busy  = false;
 
 void kern_broker_init(bool bg_mode, bool audio_allowed)
 {
@@ -1555,6 +1735,7 @@ void kern_broker_init(bool bg_mode, bool audio_allowed)
     g_host_async_rc      = 0;
     g_host_async_wrote   = 0;
     g_host_async_have    = false;
+    g_host_usb_dfs_busy  = false;
     g_append_cache_fd    = -1;
     g_append_cache_path[0] = '\0';
     host_hal_file_close_all();
@@ -1570,18 +1751,22 @@ void kern_broker_log_votes(const char *tag) { (void)tag; }
 static bool g_host_dials_asleep;
 void kern_broker_host_dials_asleep(bool asleep) { g_host_dials_asleep = asleep; }
 bool kern_broker_lcd_dials_asleep(void) { return g_host_dials_asleep; }
+void kern_broker_host_set_usb_dfs_busy(bool busy) { g_host_usb_dfs_busy = busy; }
+bool kern_usb_dfs_busy(void) { return g_host_usb_dfs_busy; }
 bool kern_broker_req_pending(void)      { return false; }
 uint8_t kern_broker_gr1_slot19_base(void) { return g_host_gr1_hidden ? S5II_DISP_VOTE_HIDE_GR1_GR2 : S5II_DISP_VOTE_ALLOW_ALL; }
 void kern_broker_osal_kick(void)        { kern_disp_plane_osal_service(); }
 
 int kern_broker_read_at(const char *path, uint64_t off, void *dst, size_t cap, size_t *got)
 {
+    if (g_host_usb_dfs_busy) { if (got) *got = 0U; return -16; }
     return host_hal_read_at(path, off, dst, cap, got);
 }
 
 int kern_broker_file_read_prog(const char *path, void *dst, size_t max_bytes, size_t *out_bytes,
                                lantern_progress_cb_t cb, void *ctx)
 {
+    if (g_host_usb_dfs_busy) { if (out_bytes) *out_bytes = 0U; return -16; }
     int rc = host_hal_file_read(path, dst, max_bytes, out_bytes);
     if (cb && out_bytes) cb(*out_bytes, max_bytes, ctx);
     return rc;
@@ -1589,6 +1774,7 @@ int kern_broker_file_read_prog(const char *path, void *dst, size_t max_bytes, si
 
 int kern_broker_file_read(const char *path, void *dst, size_t max_bytes, size_t *out_bytes)
 {
+    if (g_host_usb_dfs_busy) { if (out_bytes) *out_bytes = 0U; return -16; }
     return host_hal_file_read(path, dst, max_bytes, out_bytes);
 }
 
@@ -1596,6 +1782,7 @@ int kern_broker_file_write(const char *path, const void *src, size_t bytes,
                            char *actual_path_out, size_t actual_path_cap)
 {
     if (g_inject_export_fail) return -5;
+    if (g_host_usb_dfs_busy) return -16;
     return host_hal_file_write(path, src, bytes, actual_path_out, actual_path_cap);
 }
 
@@ -1603,6 +1790,7 @@ int kern_broker_file_open(const char *path, uint32_t mode,
                           char *actual_path_out, size_t actual_path_cap)
 {
     if (g_inject_export_fail && mode != LANTERN_FMODE_READ) return -5;
+    if (g_host_usb_dfs_busy) return -16;
     return host_hal_file_open(path, mode, actual_path_out, actual_path_cap);
 }
 
@@ -1611,6 +1799,7 @@ int kern_broker_file_write_fd_chunk(int fd, const void *src, size_t bytes,
 {
     (void)dfs_chunk_bytes;
     if (g_inject_export_fail) return -5;
+    if (g_host_usb_dfs_busy) { if (out_written) *out_written = 0U; return -16; }
     return host_hal_file_write_fd(fd, src, bytes, out_written);
 }
 
@@ -1668,7 +1857,15 @@ int kern_broker_file_close(int fd)
 
 int kern_broker_file_has_size(const char *path, uint64_t min_bytes, bool *exists_ok)
 {
+    if (g_host_usb_dfs_busy) { if (exists_ok) *exists_ok = false; return -16; }
     return host_hal_file_has_size(path, min_bytes, exists_ok);
+}
+
+int kern_broker_dir_list(const char *dir_path, lantern_dir_entry_t *out, uint32_t cap, uint32_t *count_out)
+{
+    if (count_out) *count_out = 0U;
+    if (g_host_usb_dfs_busy) return -16;
+    return host_hal_dir_list(dir_path, out, cap, count_out);
 }
 
 void kern_broker_file_close_all(void)

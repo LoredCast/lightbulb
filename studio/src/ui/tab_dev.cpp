@@ -387,10 +387,12 @@ void App::start_dev_ram_dump() {
     return;
   }
 
+  RamDumpOptions options;
+  if (dev_dump_pace_ == 1) options.read_pace_us = options.write_pace_us = 16000;
   auto w = worker_;
   jobs_.submit(
       title,
-      [this, w, cam, prof](JobContext& ctx) -> Status {
+      [this, w, cam, prof, options](JobContext& ctx) -> Status {
         w->cam.reset();
         ctx.progress("Opening camera in Service Mode (04DA:2370)...", 0.01f);
         auto pipe = platform::open_s5_usb();
@@ -405,7 +407,7 @@ void App::start_dev_ram_dump() {
         }
         auto r = run_service_ram_dump(
             std::move(*pipe), cam, prof,
-            [&](const std::string& st, float f) { return ctx.progress(st, f); });
+            [&](const std::string& st, float f) { return ctx.progress(st, f); }, options);
         if (!r) {
           std::string e = r.error();
           ctx.post([this, e] {
@@ -500,9 +502,15 @@ void App::tab_dev() {
     const char* usb_why = b ? "Busy" : (!has_usb ? "Native USB (libusb) is not enabled in this build" : nullptr);
 
     if (cam == DumpCamera::S5II || cam == DumpCamera::S5IIX) {
+      TextSmallDim("USB pacing");
+      const char* auto_label = cam == DumpCamera::S5IIX ? "Auto (8 ms)" : "Auto";
+      if (Segmented("##dump_pace", {auto_label, "Slow (16 ms)"}, &dev_dump_pace_, -1))
+        dev_dump_result_.clear();
+      TextSmallWrappedDim("After a USB timeout, wait for card activity to stop, power-cycle the camera and try Slow. Smoke uses the same USB setup as RTOS.");
+      VSpace(6);
       TextSmallWrappedDim("1. Insert a formatted SD card in Slot 1 (allow 300 MB for RTOS or 2-4 GB for Full 4 GiB).");
       TextSmallWrappedDim("2. Start the camera in Service Mode (hold Playback + AF-ON while switching on) and connect USB-C.");
-      TextSmallWrappedDim("100%% volatile: stages an AArch64 dumper in RAM cave 0x11FC16400, writes RTDMP00.BIN.. + RTDMP.TXT to SD root, and restores all modified RAM.");
+      TextSmallWrappedDim("Uses temporary camera RAM. Move previous RTDMP files off the card first. Keep USB connected until cleanup finishes.");
       VSpace(8);
       if (PrimaryButton("Dump RAM to SD", {narrow_ ? ImGui::GetContentRegionAvail().x : 0.f, 0}, !b && has_usb, usb_why)) {
         start_dev_ram_dump();

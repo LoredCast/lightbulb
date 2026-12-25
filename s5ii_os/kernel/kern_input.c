@@ -100,9 +100,11 @@ static void push_ev(lantern_btn_t btn, bool pressed, uint32_t now_ms)
 #define KNOWN_B2 0x0040001FU  /* joystick, AF-ON */
 
 static volatile uint32_t g_bank_now[3];   /* latest k19 banks, written per packet */
-/* Bits that went down in any packet since the last poll. A take polls once per
- * loop, and an SD-bound loop can take 190 ms: a REC tap is shorter than that. */
+/* Bits that went down or came up in any packet since the last poll. A take or slow
+ * UI frame can span a full tap or release+re-press; tracking both catches every press. */
 static uint32_t          g_bank_taps[3];
+static uint32_t          g_bank_rels[3];
+static volatile uint32_t g_last_press_ms;
 /* Key packets, REC press packets and REC presses that came with their own release in the
  * same packet (a starved key task coalesces a tap): cumulative, for take reports. */
 static uint32_t          g_key_counts[5];   /* + other messages, GPIO REC presses */
@@ -111,14 +113,23 @@ static uint32_t          g_key_counts[5];   /* + other messages, GPIO REC presse
  * packet with both the press and the release set, so the held state never shows it. */
 static void note_press(const uint32_t press[3], const uint32_t rel[3])
 {
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 3; i++) {
         if (press[i]) __atomic_fetch_or(&g_bank_taps[i], press[i], __ATOMIC_RELEASE);
+        if (rel[i])   __atomic_fetch_or(&g_bank_rels[i], rel[i], __ATOMIC_RELEASE);
+    }
+    if ((press[0] | press[1] | press[2]) && kern_os_is_visible())
+        __atomic_store_n(&g_last_press_ms, kern_time_ms(), __ATOMIC_RELAXED);
     __atomic_fetch_add(&g_key_counts[0], 1U, __ATOMIC_RELAXED);
     unsigned bank = g_rec_bank;
     if (bank < 3U && (press[bank] & g_rec_mask)) {
         __atomic_fetch_add(&g_key_counts[1], 1U, __ATOMIC_RELAXED);
         if (rel[bank] & g_rec_mask) __atomic_fetch_add(&g_key_counts[2], 1U, __ATOMIC_RELAXED);
     }
+}
+
+uint32_t kern_input_last_press_ms(void)
+{
+    return __atomic_load_n(&g_last_press_ms, __ATOMIC_RELAXED);
 }
 
 void kern_input_key_counts(uint32_t out[5])
@@ -438,8 +449,11 @@ static bool take_running(void);
 static void process_banks(uint32_t now_ms)
 {
     uint32_t b0 = g_bank_now[0], b1 = g_bank_now[1], b2 = g_bank_now[2];
-    uint32_t taps[3];
-    for (int i = 0; i < 3; i++) taps[i] = __atomic_exchange_n(&g_bank_taps[i], 0U, __ATOMIC_ACQUIRE);
+    uint32_t taps[3], rels[3];
+    for (int i = 0; i < 3; i++) {
+        taps[i] = __atomic_exchange_n(&g_bank_taps[i], 0U, __ATOMIC_ACQUIRE);
+        rels[i] = __atomic_exchange_n(&g_bank_rels[i], 0U, __ATOMIC_ACQUIRE);
+    }
 
     /* Always evaluate the OS toggle (works both VISIBLE and HIDDEN) */
     update_toggle(false, 0, 0, 0);
@@ -474,6 +488,15 @@ static void process_banks(uint32_t now_ms)
             g_rec_veto = true;
             g_rec_vetoed++;
         }
+    }
+
+    /* A key that was released and re-pressed between polls must emit release -> press
+     * instead of looking continuously held and dropping the second press. */
+    uint32_t r0 = taps[0] & rels[0] & b0 & g_prev_banks[0];
+    uint32_t r1 = taps[1] & rels[1] & b1 & g_prev_banks[1];
+    uint32_t r2 = taps[2] & rels[2] & b2 & g_prev_banks[2];
+    if (r0 | r1 | r2) {
+        emit_edges(g_prev_banks[0] & ~r0, g_prev_banks[1] & ~r1, g_prev_banks[2] & ~r2, now_ms);
     }
 
     /* A key that went down and came back up since the last poll is still a press. */
@@ -1143,6 +1166,10 @@ void kern_input_flush(void)
 {
     g_ev_tail   = g_ev_head;
     g_held_mask = 0;
+    for (int i = 0; i < 3; i++) {
+        __atomic_store_n(&g_bank_taps[i], 0U, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_bank_rels[i], 0U, __ATOMIC_RELEASE);
+    }
 }
 
 bool kern_input_home_chord_triggered(void) { return g_home_chord; }

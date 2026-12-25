@@ -27,7 +27,9 @@
 #include "core/native_boot.h"
 #include "core/native_usb_link.h"
 #include "core/lj92.h"
+#include "core/ltc_decoder.h"
 #include "core/raw_dng.h"
+#include "core/comp_photo.h"
 #include "core/raw_master.h"
 #include "core/raw_movies.h"
 #include "core/rcm_v8.h"
@@ -927,7 +929,13 @@ static void test_native_boot() {
     CHECK(raw->log == c["log"].get<std::vector<std::string>>());
     CHECK(raw->protocol_errors == 0);
     if (c["name"] == "cold") CHECK(r->ok && r->out.find("Started (459808") != std::string::npos);
-    if (c["name"] == "hook armed") CHECK(!r->ok && !r->err.empty());  // loader never reported done
+    if (c["aborted"].get<bool>()) {
+      CHECK(!r.ok());
+      CHECK(raw->mem.size() == c["mem"].size());
+      for (auto& [k, v] : c["mem"].items()) CHECK(raw->mem.at(std::stoull(k)) == v.get<uint32_t>());
+      for (const auto& msg : raw->log)
+        if (msg.starts_with("out:")) CHECK(msg.substr(10, 2) == "48");  // reads only
+    }
   }
   auto pipe = std::make_unique<lbtest::MemPipe>();
   auto* raw = pipe.get();
@@ -3298,20 +3306,22 @@ void test_s5raw2_lj92_vdng() {
     CHECK(st_lj.exists && st_lj.size > 200 && st_lj.size < st0.size);
 
     // Mode C: anti-alias keeps the O(1) sizes (only the pixels change) and reads back whole
-    VirtualDngFs vfs_aa;
-    VirtualDngOptions vo_aa;
-    vo_aa.dng_bits = 12; vo_aa.dng_lj92 = false; vo_aa.antialias = kAntiAliasLight;
-    CHECK(vfs_aa.open(td.p / "card", vo_aa).ok());
-    auto st_aa = vfs_aa.stat("/RAW099/RAW099_000000.dng");
-    CHECK(st_aa.exists && st_aa.size == st0.size);
-    std::vector<uint8_t> aa_dng(st_aa.size);
-    size_t aa_got = 0;
-    while (aa_got < aa_dng.size()) {
-      int r = vfs_aa.read("/RAW099/RAW099_000000.dng", aa_got, aa_dng.data() + aa_got, aa_dng.size() - aa_got);
-      if (r <= 0) break;
-      aa_got += static_cast<size_t>(r);
+    for (auto strength : {kAntiAliasLight, kBayerLowPass}) {
+      VirtualDngFs vfs_aa;
+      VirtualDngOptions vo_aa;
+      vo_aa.dng_bits = 12; vo_aa.dng_lj92 = false; vo_aa.antialias = strength;
+      CHECK(vfs_aa.open(td.p / "card", vo_aa).ok());
+      auto st_aa = vfs_aa.stat("/RAW099/RAW099_000000.dng");
+      CHECK(st_aa.exists && st_aa.size == st0.size);
+      std::vector<uint8_t> aa_dng(st_aa.size);
+      size_t aa_got = 0;
+      while (aa_got < aa_dng.size()) {
+        int r = vfs_aa.read("/RAW099/RAW099_000000.dng", aa_got, aa_dng.data() + aa_got, aa_dng.size() - aa_got);
+        if (r <= 0) break;
+        aa_got += static_cast<size_t>(r);
+      }
+      CHECK(aa_got == aa_dng.size() && aa_dng[0] == 'I');
     }
-    CHECK(aa_got == aa_dng.size() && aa_dng[0] == 'I');
   }
 }
 
@@ -3529,10 +3539,13 @@ void test_hot_pixel_correction() {
   dirty[hot_gb] = static_cast<uint16_t>(clean[hot_gb] + 3500U);
   dirty[dead_b] = blk;
 
-  // 3. Hardware-corrected SRO0 tap (tap == 1) must skip DPC completely.
+  // 3. SRO0 should repair obvious residual defects but preserve small differences.
   auto sro0 = dirty;
-  CHECK(lb::s5rv_correct_hot_pixels(sro0.data(), W, H, blk, 1U << 4, 1) == 0);
-  CHECK(sro0 == dirty);
+  CHECK(lb::s5rv_correct_hot_pixels(sro0.data(), W, H, blk, 1U << 4, 1) == 4);
+  auto mild = clean;
+  mild[hot_r] += 300;
+  CHECK(lb::s5rv_correct_hot_pixels(mild.data(), W, H, blk, 1U << 4, 1) == 0);
+  CHECK(mild[hot_r] == clean[hot_r] + 300);
 
   // 4. 1x1 SEN tap (tap == 2): single-threaded and 4-threaded produce identical, exact repairs
   // while leaving the optical highlight and all non-defective pixels untouched.
@@ -3542,6 +3555,7 @@ void test_hot_pixel_correction() {
   size_t n4 = lb::s5rv_correct_hot_pixels(fixed4.data(), W, H, blk, 2U << 4, 4);
   CHECK(n1 == 4 && n4 == 4);
   CHECK(fixed1 == fixed4);
+  CHECK(sro0 == fixed1);
   CHECK(fixed1[hot_r] == clean[hot_r]);
   CHECK(fixed1[hot_gr] == clean[hot_gr]);
   CHECK(std::abs(static_cast<int>(fixed1[hot_gb]) - static_cast<int>(clean[hot_gb])) <= 4);
@@ -4192,6 +4206,13 @@ static void test_ram_dumper() {
     uint64_t status_va = 0x11FC16FC0ull;
     uint32_t sim_status = 0;
     bool drop_trigger_reply = false;
+    bool still_running = false;
+    bool pacing_violation = false;
+    int required_gap_ms = 0;
+    int64_t clock_ms = 0, last_ms = -1000;
+    uint64_t timeout_read = 0, timeout_write = 0;
+    int timeouts_left = 0;
+    int read_starts = 0, second_window = 0;
     int triggers = 0;
     int writes = 0;
 
@@ -4248,10 +4269,18 @@ static void test_ram_dumper() {
     Status bulk_out(const std::vector<uint8_t>& data, int) override {
       if (data.size() < 16) return err("short frame");
       uint8_t op = data[3];
+      if (st->clock_ms - st->last_ms < st->required_gap_ms) st->pacing_violation = true;
+      st->last_ms = st->clock_ms;
       if (op == s5::OP_READ16) {
         uint32_t idx = uint32_t(data[4]) | (uint32_t(data[5]) << 8) | (uint32_t(data[6]) << 16) |
                        (uint32_t(data[7]) << 24);
         uint64_t va = s5::CACHE_BASE + uint64_t(idx) * 2ull;
+        if (va == 0x11FC16400ull) ++st->read_starts;
+        if (va == 0x11FC16800ull) ++st->second_window;
+        if (va == st->timeout_read && st->timeouts_left > 0) {
+          --st->timeouts_left;
+          return err("timeout (simulated read)");
+        }
         uint16_t v = st->mem16.count(va) ? st->mem16[va] : 0u;
         st->rx_queue.push_back({0x08});
         st->rx_queue.push_back(s5::build_frame(0x08, s5::OP_READ16_REPLY,
@@ -4261,6 +4290,10 @@ static void test_ram_dumper() {
                        (uint32_t(data[7]) << 24);
         uint16_t v = uint16_t(data[8]) | (uint16_t(data[9]) << 8);
         uint64_t va = s5::CACHE_BASE + uint64_t(idx) * 2ull;
+        if (va == st->timeout_write && st->timeouts_left > 0) {
+          --st->timeouts_left;
+          return err("timeout (simulated write)");
+        }
         st->mem16[va] = v;
         ++st->writes;
         st->rx_queue.push_back({0x08});
@@ -4269,7 +4302,7 @@ static void test_ram_dumper() {
         ++st->triggers;
         if (st->get32(st->handler_va) == st->handler_branch) {
           st->set32(st->handler_va, st->handler_stock);
-          st->set32(st->status_va + 0, 0x44444444u);
+          st->set32(st->status_va + 0, st->still_running ? 0x52554E31u : 0x44444444u);
           st->set32(st->status_va + 4, st->sim_status);
           st->set64(st->status_va + 8, st->sim_status == 0 ? 0x400000ull : 0ull);
           st->set64(st->status_va + 16, 0x10FD26000ull);
@@ -4316,6 +4349,47 @@ static void test_ram_dumper() {
     auto r = run_service_ram_dump(std::make_unique<MockServicePipe>(st), DumpCamera::S5IIX, DumpProfile::Rtos, {}, fast_opt);
     CHECK(r.ok() && r->cleaned_up && st->triggers == 1 && st->get32(0x11FCEFD50ull) == 0xAA0003E4u);
     CHECK(st->get32(0x11FC16400ull) == 0u);
+  }
+  // Model defaults and explicit Slow must pace individual reads, window
+  // boundaries and writes alike, even with an injected clock.
+  for (int gap : {8, 16}) {
+    auto st = MockServiceState::make(DumpCamera::S5IIX);
+    st->required_gap_ms = gap;
+    st->timeout_read = 0x11FC16902ull;
+    st->timeouts_left = 1;
+    RamDumpOptions paced;
+    if (gap == 16) paced.write_pace_us = paced.read_pace_us = 16000;
+    paced.sleep = [st](std::chrono::milliseconds d) { st->clock_ms += d.count(); };
+    auto r = run_service_ram_dump(std::make_unique<MockServicePipe>(st), DumpCamera::S5IIX,
+                                  gap == 8 ? DumpProfile::Rtos : DumpProfile::Smoke, {}, paced);
+    CHECK(r.ok() && r->cleaned_up && !st->pacing_violation && st->triggers == 1);
+    CHECK(st->read_starts == 2 && st->second_window == 3 && st->timeouts_left == 0);
+    CHECK(st->clock_ms >= 5900 * gap);
+  }
+  for (auto address : {0x10F93601Cull, 0x11FC164CAull, 0x11FC16538ull}) {
+    auto st = MockServiceState::make(DumpCamera::S5IIX);
+    st->timeout_read = address;
+    st->timeouts_left = 5;
+    auto r = run_service_ram_dump(std::make_unique<MockServicePipe>(st), DumpCamera::S5IIX,
+                                  DumpProfile::Smoke, {}, fast_opt);
+    CHECK(!r.ok() && st->triggers == 0 && st->writes == 0 && st->timeouts_left == 0);
+  }
+  {
+    auto st = MockServiceState::make(DumpCamera::S5IIX);
+    st->timeout_write = 0x11FC16902ull;
+    st->timeouts_left = 4;
+    auto r = run_service_ram_dump(std::make_unique<MockServicePipe>(st), DumpCamera::S5IIX,
+                                  DumpProfile::Rtos, {}, fast_opt);
+    CHECK(!r.ok() && st->triggers == 0 && st->timeouts_left == 0);
+    CHECK(st->get32(0x11FC16400ull) == 0 && st->get32(st->handler_va) == st->handler_stock);
+  }
+  {
+    auto st = MockServiceState::make(DumpCamera::S5IIX);
+    st->still_running = true;
+    auto r = run_service_ram_dump(std::make_unique<MockServicePipe>(st), DumpCamera::S5IIX, DumpProfile::Smoke,
+                                  [](const std::string& msg, float) { return !msg.starts_with("Dumping to SD"); },
+                                  fast_opt);
+    CHECK(!r.ok() && st->triggers == 1 && st->get32(st->status_va) == 0x52554E31u);
   }
   // S5 IIX wrong model -> refused with zero writes
   {
@@ -4584,6 +4658,447 @@ static void test_ram_dumper() {
   }
 }
 
+static void test_hw_rcm_gm_companding() {
+  using namespace lb::rcm;
+  // 1. Curve monotonicity and 1:1 shadow preservation (<48) on Gm5_1
+  for (uint16_t v = 0; v < 48; ++v) {
+    uint16_t c = gm_forward(v, kGm5_1);
+    CHECK(c == v && kGm5_1Inv[c] == v);
+  }
+  uint16_t prev5 = 0, prev8 = 0;
+  for (uint16_t v = 0; v < 4096; ++v) {
+    uint16_t c5 = gm_forward(v, kGm5_1);
+    uint16_t c8 = gm_forward(v, kGm8_1);
+    CHECK(c5 >= prev5 && c5 <= 272 && c8 >= prev8 && c8 <= 193);
+    prev5 = c5;
+    prev8 = c8;
+  }
+
+  // 2. Single-stripe live decode (profiles 4 & 5) + dual-stripe 6K decode (profiles 6 & 7)
+  constexpr unsigned w = 128, h = 64, split = 64;
+  std::vector<uint16_t> lin(w * h);
+  std::mt19937 rng(777);
+  for (unsigned y = 0; y < h; ++y) {
+    for (unsigned x = 0; x < w; ++x) {
+      uint32_t v = (x < 32) ? (x + (y & 7)) : (400 + ((x * 29 + y * 17 + (rng() % 90)) % 3500));
+      lin[y * w + x] = uint16_t(v);
+    }
+  }
+  // The two old profiles must remain readable alongside all four new qualities.
+  for (unsigned y = 18; y < 41; ++y)
+    for (unsigned x = 44; x < 82; ++x) lin[y * w + x] = 512;
+  lin[28*w+56] = 4095;
+  lin[28*w+68] = 0;
+  // Legacy (4..7), v1 (8..15), v2 Base-ISO (16..23), and v2 High-ISO (24..31) must all decode cleanly.
+  for (unsigned mode = 0; mode < 14; ++mode) {
+    const bool old = mode < 2;
+    const bool v2 = mode >= 6 && mode < 10;
+    const bool hi = mode >= 10;
+    const unsigned index = old ? mode + 1 : hi ? mode - 10 : v2 ? mode - 6 : mode - 2;
+    const Profile prof = old ? (mode ? Profile::Gm8_1 : Profile::Gm5_1)
+                             : (v2 || hi) ? (index == 3 ? Profile::GmTight : Profile::Gm5_1)
+                                          : (index < 2 ? Profile::Bounded12 : Profile::Sparse12);
+    const GmCurve& curve = hi ? s5rv_gm_curves_hi[index] : v2 ? s5rv_gm_curves_v2[index] : s5rv_gm_curves[index];
+    const auto& inv  = hi ? kGmInverseHi[index] : v2 ? kGmInverseV2[index] : kGmInverse[index];
+    const auto& mid  = hi ? kGmMid16Hi[index]   : v2 ? kGmMid16V2[index]   : kGmMid16V1[index];
+    bool centered = true;
+    unsigned first = 0;
+    for (unsigned v = 0; v <= 65535; ++v) {
+      unsigned code = s5rv_gm_eval16(v, &curve, true);
+      if (v < 65535 && s5rv_gm_eval16(v+1, &curve, true) == code) continue;
+      centered &= mid[code] == (code ? (first + v + 1U)/2U : 0U) &&
+                  s5rv_gm_eval16(mid[code], &curve, true) == code;
+      first = v+1;
+    }
+    CHECK(centered);
+    const uint8_t codec_id = s5rv_gm_codecs[index];
+    const uint8_t live_prof = old ? uint8_t(mode + 4) : hi ? uint8_t(index + 24) : v2 ? uint8_t(index + 16) : uint8_t(index + 8);
+    const uint8_t pair_prof = old ? uint8_t(mode + 6) : hi ? uint8_t(index + 28) : v2 ? uint8_t(index + 20) : uint8_t(index + 12);
+    const uint16_t exp_clip = curve.clip;
+    bool valid = true;
+    unsigned previous = 0;
+    for (unsigned v = 0; v < 4096; ++v) {
+      const unsigned code = gm_forward(v, curve);
+      valid &= code >= previous && code == s5rv_gm_eval(v, &curve, true) &&
+               std::abs(int(inv[code]) - int(v)) <= (1 << (curve.slope[5] - 1));
+      previous = code;
+    }
+    CHECK(valid);
+
+    std::vector<uint16_t> comp(w * h);
+    for (size_t i = 0; i < lin.size(); ++i) comp[i] = gm_forward(lin[i], curve);
+
+    // Single-stripe live payload (8B header + bitstream)
+    uint64_t bits = 0;
+    auto stream = rcm_encode_test(comp, w, h, prof, exp_clip, bits);
+    std::vector<uint8_t> live_pay(8 + stream.size());
+    live_pay[0] = uint8_t(bits);
+    live_pay[1] = uint8_t(bits >> 8);
+    live_pay[2] = uint8_t(bits >> 16);
+    live_pay[3] = uint8_t(bits >> 24);
+    live_pay[4] = live_prof;
+    live_pay[5] = 4U;
+    live_pay[6] = uint8_t(exp_clip & 0xFFU);
+    live_pay[7] = uint8_t(exp_clip >> 8);
+    std::memcpy(live_pay.data() + 8, stream.data(), stream.size());
+
+    auto dec_live = decode_s5rv_payload(codec_id, live_pay.data(), live_pay.size(), w, h, 0);
+    CHECK(dec_live.ok() && dec_live->size() == w * h);
+    CHECK(!decode_s5rv_payload(s5rv_gm_codecs[(index+1)%4], live_pay.data(), live_pay.size(), w, h, 0).ok());
+    CHECK(!decode_s5rv_payload(codec_id, live_pay.data(), live_pay.size()-1, w, h, 0).ok());
+    if (dec_live.ok()) {
+      bool in_bin = true;
+      for (size_t i = 0; i < lin.size(); ++i) {
+        const uint16_t c = comp[i];
+        const int diff = std::abs(int((*dec_live)[i]) - int(mid[c]));
+        if (diff != 0) { in_bin = false; break; }
+      }
+      for (unsigned tap : {1U, 2U}) {
+        auto repaired = *dec_live;
+        lb::s5rv_correct_hot_pixels(repaired.data(), w, h, 0, tap << 4, 1);
+        const uint16_t c512 = comp[28*w+54];
+        CHECK(std::abs(int(repaired[28*w+56]) - int(mid[c512])) == 0);
+        CHECK(std::abs(int(repaired[28*w+68]) - int(mid[c512])) == 0);
+      }
+      CHECK(in_bin);
+    }
+
+    // Dual-stripe 6K payload (s5rv_rcm_pair_t + left + right)
+    std::vector<uint16_t> lc(split * h), rc((w - split) * h);
+    for (unsigned y = 0; y < h; ++y) {
+      std::memcpy(lc.data() + y * split, comp.data() + y * w, split * 2);
+      std::memcpy(rc.data() + y * (w - split), comp.data() + y * w + split, (w - split) * 2);
+    }
+    uint64_t lbits = 0, rbits = 0;
+    auto ls = rcm_encode_test(lc, split, h, prof, -1, lbits);
+    auto rs = rcm_encode_test(rc, w - split, h, prof, -1, rbits);
+    const size_t lspan = s5rv_rcm_span(uint32_t(lbits));
+    const size_t rspan = s5rv_rcm_span(uint32_t(rbits));
+    s5rv_rcm_pair_t pair{uint32_t(lbits), pair_prof, 4, exp_clip, uint32_t(rbits), 64, uint16_t(split), 0, S5RV_RCM_PAIR_MAGIC};
+    std::vector<uint8_t> pair_pay(64 + lspan + rspan, 0);
+    std::memcpy(pair_pay.data(), &pair, sizeof(pair));
+    std::memcpy(pair_pay.data() + 64, ls.data(), ls.size());
+    std::memcpy(pair_pay.data() + 64 + lspan, rs.data(), rs.size());
+    auto dec_pair = decode_s5rv_payload(codec_id, pair_pay.data(), pair_pay.size(), w, h, 0);
+    CHECK(dec_pair.ok() && dec_pair->size() == w * h);
+    CHECK(!decode_s5rv_payload(s5rv_gm_codecs[(index+1)%4], pair_pay.data(), pair_pay.size(), w, h, 0).ok());
+    if (dec_pair.ok() && dec_live.ok()) {
+      // Single-stripe and dual-stripe decode must match pixel-for-pixel.
+      CHECK(*dec_pair == *dec_live);
+    }
+  }
+  // Compact and Economy may use only one bit per sample on black.
+  for (unsigned q : {2U, 3U}) {
+    std::vector<uint8_t> zero(8 + w*h/8);
+    zero[1] = uint8_t(w*h >> 8);
+    zero[4] = uint8_t(8 + q);
+    zero[5] = 4;
+    zero[6] = 255;
+    zero[7] = 1;
+    auto d = decode_s5rv_payload(s5rv_gm_codecs[q], zero.data(), zero.size(), w, h, 0);
+    CHECK(d.ok() && *d == std::vector<uint16_t>(w*h, 0));
+    zero[6] = 254;
+    CHECK(!decode_s5rv_payload(s5rv_gm_codecs[q], zero.data(), zero.size(), w, h, 0).ok());
+  }
+  CHECK(std::string(lb::antialias_name(lb::kBayerLowPass)) == "lowpass");
+  // Colour planes remain isolated, even on the first and last rows/columns.
+  std::vector<uint16_t> pixels(w*h), expected(w*h);
+  for (unsigned y = 0; y < h; ++y)
+    for (unsigned x = 0; x < w; ++x) {
+      const unsigned base = 1000 * (1 + (y%2)*2 + x%2);
+      pixels[y*w+x] = base + (x&2 ? 400 : 0) + (y&2 ? 800 : 0);
+      expected[y*w+x] = base + (x&2 ? 300 : 100) + (y&2 ? 600 : 200);
+    }
+  lb::s5rv_antialias(pixels.data(), 0, w, h, 0, 0, lb::kBayerLowPass);
+  CHECK(pixels == expected);
+}
+
+static void test_audio_ltc_and_export() {
+  using namespace lb::ltc;
+  // 1. Round-trip SMPTE 12M LTC across 23.976, 24, 25, 29.97 DF (minute rollover!), and 30 fps
+  struct Case { int32_t fn, fd, base; uint8_t hh, mm, ss, ff; bool df; int ch; int phase; };
+  const Case cases[] = {
+      {24000, 1001, 24, 10, 20, 30, 12, false, 0,  1},
+      {24,    1,    24, 23, 59, 59, 22, false, 1, -1},
+      {25,    1,    25, 05, 11, 44, 23, false, 0, -1},
+      {30000, 1001, 30, 01, 00, 59, 28, true,  1,  1},  // crosses 01:00:59;29 -> 01:01:00;02
+      {30,    1,    30, 12, 34, 56, 28, false, 0,  1},
+  };
+  for (const auto& c : cases) {
+    std::vector<int16_t> mono;
+    int phase = c.phase;
+    double cur = 0.0;
+    int64_t fn0 = smpte_to_frame_number(c.hh, c.mm, c.ss, c.ff, c.base, c.df);
+    for (int f = 0; f < 6; ++f) {
+      uint8_t hh, mm, ss, ff;
+      frame_number_to_smpte(fn0 + f, c.base, c.df, hh, mm, ss, ff);
+      encode_frame_pcm(hh, mm, ss, ff, c.df, c.fn, c.fd, 48000, 14000, phase, cur, mono);
+    }
+    std::vector<int16_t> stereo(mono.size() * 2, 0);
+    for (size_t i = 0; i < mono.size(); ++i) {
+      stereo[i * 2 + c.ch] = mono[i];
+      stereo[i * 2 + (1 - c.ch)] = static_cast<int16_t>(std::sin(double(i) * 0.05) * 4000.0);
+    }
+    auto res = decode_pcm_stereo(stereo.data(), mono.size(), 48000, c.fn, c.fd);
+    CHECK(res.valid);
+    CHECK(res.channel == c.ch);
+    CHECK(res.drop_frame == c.df);
+    CHECK(res.fps_num == c.fn && res.fps_den == c.fd);
+    // Frame 0 lacks a leading edge before sample 0 and frame 5 lacks the trailing edge of bit 79,
+    // so frames 1..4 decode completely and frame_number_at_sample(..., 0.0) recovers exact fn0!
+    CHECK(res.frames_decoded >= 4);
+    int64_t f_at_0 = frame_number_at_sample(res, 0.0, 48000);
+    CHECK(f_at_0 == fn0);
+    uint8_t eh = 0, em = 0, es = 0, ef = 0;
+    frame_number_to_smpte(f_at_0, c.base, c.df, eh, em, es, ef);
+    CHECK(eh == c.hh && em == c.mm && es == c.ss && ef == c.ff);
+  }
+
+  // 2. Reject pure sine wave & silence cleanly (0 false positives)
+  {
+    std::vector<int16_t> sine(48000 * 2, 0);
+    for (size_t i = 0; i < 48000; ++i) {
+      int16_t v = static_cast<int16_t>(std::sin(2.0 * 3.14159265358979 * 1000.0 * double(i) / 48000.0) * 16000.0);
+      sine[i * 2] = v;
+      sine[i * 2 + 1] = 0;
+    }
+    auto res = decode_pcm_stereo(sine.data(), 48000, 48000);
+    CHECK(!res.valid);
+  }
+
+  // 3. End-to-end S5RV .BIN with embedded S5AU audio carrying 29.97 DF LTC on Left + clean tone on Right
+  {
+    TempDir td;
+    const fs::path bin_p = td.p / "RAW777.BIN";
+    constexpr uint32_t W = 64, H = 32;
+    const uint64_t tick0 = 100000000ULL;
+    const uint64_t fstep = 800800ULL;  // 24MHz / (30000/1001) = 800800 ticks/frame exact
+
+    // Build 10 frames of 29.97 DF LTC starting at 01:00:59;28 on Left, clean +7777 DC/square on Right
+    std::vector<int16_t> ltc_mono;
+    int phase = 1;
+    double cur = 0.0;
+    const int64_t fn_start = smpte_to_frame_number(1, 0, 59, 28, 30, true);
+    for (int f = 0; f < 10; ++f) {
+      uint8_t hh, mm, ss, ff;
+      frame_number_to_smpte(fn_start + f, 30, true, hh, mm, ss, ff);
+      encode_frame_pcm(hh, mm, ss, ff, true, 30000, 1001, 48000, 14000, phase, cur, ltc_mono);
+    }
+    std::vector<int16_t> aud_lr(ltc_mono.size() * 2);
+    for (size_t i = 0; i < ltc_mono.size(); ++i) {
+      aud_lr[i * 2 + 0] = ltc_mono[i];
+      aud_lr[i * 2 + 1] = 1234;  // clean mono mic channel
+    }
+
+    // Write valid S5RV container with 4 RAW16 frames + S5AU audio chunk aligned to frame 0
+    s5rv_file_hdr_t fh{};
+    fh.magic = S5RV_FILE_MAGIC; fh.version = 1; fh.header_bytes = 64;
+    fh.width = W; fh.height = H; fh.bits_in = 16; fh.black_level = 512;
+    fh.cfa_phase = 0; fh.codec_id = 0; fh.rec_mode = 0; fh.crop_id = 0;
+    fh.cntvct_hz = 24000000; fh.flags = S5RV_FLAG_AUDIO_CHUNKS;
+    fh.start_ticks = tick0; fh.fps_num = 30000; fh.fps_den = 1001;
+    fh.header_crc32 = raw_crc32(reinterpret_cast<const uint8_t*>(&fh), offsetof(s5rv_file_hdr_t, header_crc32));
+
+    std::ofstream fo(bin_p, std::ios::binary);
+    fo.write(reinterpret_cast<const char*>(&fh), sizeof(fh));
+
+    // Interleave S5AU chunk whose sample 0 corresponds to tick0 (block_frames=0)
+    s5rv_audio_hdr_t ah{};
+    ah.magic = S5RV_AUDIO_MAGIC; ah.seq = 0;
+    ah.start_ticks = tick0;
+    ah.payload_bytes = static_cast<uint32_t>(aud_lr.size() * 2);
+    ah.first_sample = 0; ah.block_frames = 0; ah.flags = 0;
+    ah.header_crc32 = raw_crc32(reinterpret_cast<const uint8_t*>(&ah), offsetof(s5rv_audio_hdr_t, header_crc32));
+    fo.write(reinterpret_cast<const char*>(&ah), sizeof(ah));
+    fo.write(reinterpret_cast<const char*>(aud_lr.data()), static_cast<std::streamsize>(aud_lr.size() * 2));
+
+    std::vector<uint16_t> pix(W * H, 4096);
+    for (uint32_t f = 0; f < 4; ++f) {
+      s5rv_frame_hdr_t fr{};
+      fr.magic = S5RV_FRAME_MAGIC; fr.seq = f; fr.ticks = tick0 + f * fstep;
+      fr.payload_bytes = W * H * 2; fr.flags = 0;
+      fr.header_crc32 = raw_crc32(reinterpret_cast<const uint8_t*>(&fr), offsetof(s5rv_frame_hdr_t, header_crc32));
+      fo.write(reinterpret_cast<const char*>(&fr), sizeof(fr));
+      fo.write(reinterpret_cast<const char*>(pix.data()), static_cast<std::streamsize>(pix.size() * 2));
+    }
+    fo.close();
+
+    auto det = inspect_s5rv_clip_detailed(bin_p);
+    CHECK(det.ok() && det->ltc.valid && det->ltc.channel == 0 && det->ltc.drop_frame);
+    CHECK(det->ltc_start_tc == "01:00:59;28");
+
+    // Export CinemaDNG + WAV with use_audio_ltc + strip_ltc_audio
+    RawExportOptions opt;
+    opt.dng_bits = 16; opt.dng_lj92 = false; opt.timecode = true;
+    opt.use_audio_ltc = true; opt.strip_ltc_audio = true; opt.write_audio = true;
+    auto rep = export_s5rv_to_cinemadng(bin_p, td.p, nullptr, opt);
+    CHECK(rep.ok() && rep->frames_exported == 4 && rep->audio_copied);
+    if (rep.ok()) {
+      // Verify frame 0 DNG tag 51043 has BCD 01:00:59;28 with DF bit 0x40 on frame byte (0x28 | 0x40 = 0x68)
+      // and frame 2 DNG tag 51043 rolled over to 01:01:00;02 (frame byte 0x02 | 0x40 = 0x42)!
+      auto read_dng_tc = [](const fs::path& dp) -> std::array<uint8_t, 4> {
+        std::ifstream f(dp, std::ios::binary);
+        std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)), {});
+        uint16_t nent = uint16_t(b[8]) | (uint16_t(b[9]) << 8);
+        for (uint16_t i = 0; i < nent; ++i) {
+          size_t o = 10 + i * 12;
+          uint16_t tag = uint16_t(b[o]) | (uint16_t(b[o + 1]) << 8);
+          if (tag == 51043) {
+            uint32_t voff = uint32_t(b[o + 8]) | (uint32_t(b[o + 9]) << 8) |
+                            (uint32_t(b[o + 10]) << 16) | (uint32_t(b[o + 11]) << 24);
+            return {b[voff], b[voff + 1], b[voff + 2], b[voff + 3]};
+          }
+        }
+        return {0, 0, 0, 0};
+      };
+      auto tc0 = read_dng_tc(rep->out_dir / "RAW777_000000.dng");
+      auto tc2 = read_dng_tc(rep->out_dir / "RAW777_000002.dng");
+      CHECK(tc0[0] == 0x68 && tc0[1] == 0x59 && tc0[2] == 0x00 && tc0[3] == 0x01);
+      CHECK(tc2[0] == 0x42 && tc2[1] == 0x00 && tc2[2] == 0x01 && tc2[3] == 0x01);
+
+      // Verify exported WAV has non-zero BWF TimeReference AND Left channel was replaced by clean Right (+1234)
+      std::ifstream wf(rep->out_dir / "RAW777.wav", std::ios::binary);
+      std::vector<uint8_t> wb((std::istreambuf_iterator<char>(wf)), {});
+      CHECK(wb.size() > 660 && std::memcmp(wb.data() + 12, "bext", 4) == 0);
+      uint64_t tref = 0;
+      std::memcpy(&tref, wb.data() + 20 + 256 + 32 + 32 + 10 + 8, 8);
+      CHECK(tref > 48000ULL * 3600ULL);
+      // First sample pair after BWF header (12 + 8+602 + 8+16 + 8 = 654)
+      int16_t sL = 0, sR = 0;
+      std::memcpy(&sL, wb.data() + 654, 2);
+      std::memcpy(&sR, wb.data() + 656, 2);
+      CHECK(sL == 1234 && sR == 1234);
+    }
+  }
+}
+
+static void test_comp_photo_and_tc_blacklevel() {
+  // 1) Focus Stacking: Frame 0 sharp on left half, Frame 1 sharp on right half.
+  //    Merged Bayer frame must preserve high-frequency detail on BOTH halves!
+  {
+    const uint32_t W = 64, H = 64;
+    std::vector<uint16_t> f0(W * H, 16000), f1(W * H, 16000);
+    for (uint32_t y = 0; y < H; ++y) {
+      for (uint32_t x = 0; x < W; ++x) {
+        uint16_t hi = (((x / 2) + (y / 2)) & 1) ? 32000 : 8000;
+        if (x < W / 2) f0[y * W + x] = hi;
+        else           f1[y * W + x] = hi;
+      }
+    }
+    FocusStackOptions fs_opt;
+    fs_opt.align = false;
+    fs_opt.smooth_radius = 2;
+    fs_opt.sharpness_power = 4.0f;
+    auto merged = focus_stack_bayer({f0.data(), f1.data()}, W, H, 512, 0, fs_opt);
+    CHECK(merged.ok() && merged->size() == W * H);
+    auto contrast = [&](const std::vector<uint16_t>& img, uint32_t x0, uint32_t x1) {
+      double acc = 0.0;
+      for (uint32_t y = 8; y < H - 8; y += 2)
+        for (uint32_t x = x0; x + 2 < x1; x += 2)
+          acc += std::fabs(double(img[y * W + x + 2]) - double(img[y * W + x]));
+      return acc;
+    };
+    double c_left_m  = contrast(*merged, 4, W / 2 - 4);
+    double c_right_m = contrast(*merged, W / 2 + 4, W - 4);
+    double c_right_0 = contrast(f0, W / 2 + 4, W - 4);
+    double c_left_1  = contrast(f1, 4, W / 2 - 4);
+    CHECK(c_left_m > 50000.0 && c_right_m > 50000.0 && c_right_0 < 1.0 && c_left_1 < 1.0);
+  }
+
+  // 2) HDR Exposure Merge: Frame 0 (-2 EV, protects bright highlight) + Frame 1 (+2 EV, clean shadows).
+  //    Merged Bayer must recover both highlight variation AND clean shadow detail, and estimate ~4 EV span.
+  {
+    const uint32_t W = 64, H = 64;
+    const uint16_t blk = 512;
+    std::vector<uint16_t> dark(W * H), bright(W * H);
+    for (uint32_t y = 0; y < H; ++y) {
+      for (uint32_t x = 0; x < W; ++x) {
+        // True scene radiance: left=midtone (8000), center=shadow (1000), right=bright highlight (40000)
+        float rad = (x < 22) ? 8000.0f : (x < 44 ? 1000.0f : (x < 54 ? 36000.0f : 56000.0f));
+        dark[y * W + x]   = static_cast<uint16_t>(std::clamp(blk + rad * 0.25f, 0.0f, 65535.0f));
+        bright[y * W + x] = static_cast<uint16_t>(std::clamp(blk + rad * 4.0f,  0.0f, 65535.0f));
+      }
+    }
+    HdrMergeOptions h_opt;
+    h_opt.align = false;
+    h_opt.highlight_rolloff = 0.75f;
+    std::vector<float> evs;
+    auto hdr = hdr_merge_bayer({dark.data(), bright.data()}, W, H, blk, 0, h_opt, nullptr, &evs);
+    CHECK(hdr.ok() && hdr->size() == W * H && evs.size() == 2);
+    CHECK(std::fabs((evs[1] - evs[0]) - 4.0f) < 0.25f);
+    // Right highlight sub-regions (x=48 vs x=58) were both clipped at 65535 in `bright`,
+    // yet must remain distinct in the merged HDR output!
+    CHECK(bright[32 * W + 48] == 65535 && bright[32 * W + 58] == 65535);
+    CHECK((*hdr)[32 * W + 58] > (*hdr)[32 * W + 48] + 200);
+  }
+
+  // 3) 16-bit RGB TIFF writer sanity check
+  {
+    TempDir td;
+    RawClipInfo info{};
+    info.width = info.height = 16;
+    info.black_level = 512;
+    std::vector<uint16_t> ramp(16*16);
+    for (size_t i = 0; i < ramp.size(); ++i) ramp[i] = uint16_t(512 + 73*i);
+    auto rgb16 = render_s5rv_rgb16(ramp.data(), info);
+    CHECK(rgb16.size() == 16*16*3 && std::count_if(rgb16.begin(), rgb16.end(),
+          [](uint16_t v) { return v % 257 != 0; }) > 500);
+    auto p = td.p / "comp_test.tif";
+    CHECK(write_tiff_rgb16(p, rgb16.data(), 16, 16).ok());
+    std::ifstream f(p, std::ios::binary | std::ios::ate);
+    CHECK(f.good() && f.tellg() >= static_cast<std::streamoff>(16 * 16 * 6 + 144));
+    f.seekg(0);
+    char mag[4] = {};
+    f.read(mag, 4);
+    CHECK(mag[0] == 'I' && mag[1] == 'I' && mag[2] == 42 && mag[3] == 0);
+  }
+
+  // 4) Sidecar TIMECODE_START fallback & per-ISO black level refinement (#15)
+  {
+    TempDir td;
+    const uint32_t W = 32, H = 24;
+    auto bin_path = td.p / "RAW777.BIN";
+    auto txt_path = td.p / "RAW777.TXT";
+    s5rv_file_hdr_t fh{};
+    fh.magic = S5RV_FILE_MAGIC; fh.version = S5RV_VERSION; fh.header_bytes = 64;
+    fh.width = W; fh.height = H; fh.bits_in = 16; fh.black_level = 512;
+    fh.cfa_phase = 0; fh.codec_id = S5RV_CODEC_RAW16;
+    fh.cntvct_hz = 24000000; fh.flags = S5RV_FLAG_TAP_SEN_1X1;
+    fh.fps_num = 24000; fh.fps_den = 1001;
+    fh.header_crc32 = test_crc32(reinterpret_cast<const uint8_t*>(&fh), 60);
+    std::vector<uint16_t> px(W * H, 4096);
+    s5rv_frame_hdr_t fr{};
+    fr.magic = S5RV_FRAME_MAGIC; fr.seq = 0; fr.ticks = 24000000;
+    fr.payload_bytes = static_cast<uint32_t>(px.size() * 2);
+    fr.header_crc32 = test_crc32(reinterpret_cast<const uint8_t*>(&fr), 28);
+    s5rv_end_hdr_t en{};
+    en.magic = S5RV_END_MAGIC; en.frame_count = 1; en.total_bytes = 64 + 32 + fr.payload_bytes;
+    en.footer_crc32 = test_crc32(reinterpret_cast<const uint8_t*>(&en), 28);
+    {
+      std::ofstream f(bin_path, std::ios::binary);
+      f.write(reinterpret_cast<const char*>(&fh), sizeof(fh));
+      f.write(reinterpret_cast<const char*>(&fr), sizeof(fr));
+      f.write(reinterpret_cast<const char*>(px.data()), fr.payload_bytes);
+      f.write(reinterpret_cast<const char*>(&en), sizeof(en));
+    }
+    {
+      std::ofstream t(txt_path);
+      t << "ISO=12800\nTIMECODE_MODE=TOD_FREERUN\nTIMECODE_START=14:22:33:07\n";
+    }
+    auto det = inspect_s5rv_clip_detailed(bin_path);
+    CHECK(det.ok());
+    CHECK(det->iso == 12800);
+    CHECK(det->info.black_level == 499);  // Issue #15: SEN 1x1 @ ISO 12800 -> 499
+    CHECK(det->ltc_start_tc == "14:22:33:07");
+    { std::ofstream t(txt_path); t << "ISO=640\nCAMERA_ISO_START=1600\nCAMERA_ISO_NOW=3200\n"; }
+    auto actual = inspect_s5rv_clip_detailed(bin_path);
+    CHECK(actual && actual->iso == 1600);
+    std::filesystem::rename(bin_path, td.p / "COMPFS001.BIN");
+    auto stacks = scan_sd_raw_clips(td.p);
+    CHECK(stacks.size() == 1 && stacks[0].name == "COMPFS001.BIN");
+  }
+}
+
 int main() {
   struct { const char* name; void (*fn)(); } tests[] = {
       {"activity log file and job details", test_log_and_jobs},
@@ -4623,7 +5138,7 @@ int main() {
       {"S5RAW2 BRICE2 predictors and BRICE clips from before", test_s5raw2_brice2},
       {"anti-alias (false colour, flat noise, clipped highlights, CFA phases)", test_antialias},
       {"IMX410 1x1 SEN PDAF row auto-detection and Blue interpolation", test_pdaf_row_correction},
-      {"1x1 SEN Bayer hot/dead pixel correction with optical-PSF guard", test_hot_pixel_correction},
+      {"Binned and 1x1 Bayer hot/dead pixel correction with optical-PSF guard", test_hot_pixel_correction},
       {"Fast-RAW LOG7/LOG6 decode, SEN 1x1 PDAF, deband, WAV sync & DNG export", test_fast_raw_studio_offload},
       {"Two independent hardware RCM scope stripes", test_rcm_scope},
       {"Table RCM decoder matches the bit-serial reference", test_rcm_fast_decoder},
@@ -4631,6 +5146,9 @@ int main() {
       {"leftover card driver after a pulled card", test_stale_card_driver},
       {"bench test harness (plan, faults, recovery, resume, evidence)", test_harness_suite},
       {"whole-RAM to SD dumper (S5 II, S5 IIX, S9 USB & console)", test_ram_dumper},
+      {"HW RCM legacy and current GM curves, single and dual-stripe decode", test_hw_rcm_gm_companding},
+      {"SMPTE 12M audio LTC decode, DF rollover, CinemaDNG/BWF sync & mute", test_audio_ltc_and_export},
+      {"Computational photo (Focus Stack, HDR Merge, TIFF16) + TC/ISO black level", test_comp_photo_and_tc_blacklevel},
   };
   for (auto& t : tests) {
     int before = g_fail;

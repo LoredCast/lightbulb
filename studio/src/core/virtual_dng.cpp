@@ -84,6 +84,16 @@ Status VirtualDngFs::open(const fs::path& source, VirtualDngOptions opt) {
     vc.detail = std::move(*det);
     const auto& info = vc.detail.info;
     const auto& frames = vc.detail.frames;
+    if (opt_.timecode && opt_.use_audio_ltc && vc.detail.ltc.valid) {
+      vc.ltc_channel = vc.detail.ltc.channel;
+      vc.tc_drop_frame = vc.detail.ltc.drop_frame;
+      if (info.audio_in_clip) {
+        const double f0_s = raw_audio_sample_at_ticks(info, frames.front().ticks);
+        vc.tc_base_frame = ltc::frame_number_at_sample(vc.detail.ltc, f0_s, kRawAudioRate);
+      } else {
+        vc.tc_base_frame = ltc::frame_number_at_sample(vc.detail.ltc, 0.0, kRawAudioRate);
+      }
+    }
 
     const double period_ticks = (info.fps_num > 0 && info.fps_den > 0 && info.cntvct_hz > 0)
                                     ? static_cast<double>(info.cntvct_hz) * info.fps_den / info.fps_num
@@ -112,7 +122,8 @@ Status VirtualDngFs::open(const fs::path& source, VirtualDngOptions opt) {
         fp.white_level = s5rv_white_level(fp.codec_id);
         fp.iso = opt_.iso ? opt_.iso : vc.detail.iso;  // the setting, else what Lightbulb recorded
         if (opt_.timecode) {
-          fp.timecode_frame = static_cast<int64_t>(out_idx);
+          fp.timecode_frame = vc.tc_base_frame + static_cast<int64_t>(out_idx);
+          fp.timecode_drop_frame = vc.tc_drop_frame;
           fp.reel = vc.stem;
         }
         vf.uncomp_size = cinemadng_uncompressed_size(fp);
@@ -146,7 +157,10 @@ Status VirtualDngFs::open(const fs::path& source, VirtualDngOptions opt) {
       }
       vc.wav_first_sample = std::llround(first_s);
       vc.wav_num_samples  = static_cast<uint64_t>(std::max(0.0, std::round(len_sec * kRawAudioRate)));
-      vc.wav_header       = build_bwf_wav_header(vc.wav_num_samples, kRawAudioRate, 0ULL,
+      const uint64_t tc_samples = opt_.timecode && info.fps_num > 0 && vc.tc_base_frame > 0
+          ? static_cast<uint64_t>(std::llround(static_cast<double>(vc.tc_base_frame) * info.fps_den / info.fps_num * kRawAudioRate))
+          : 0ULL;
+      vc.wav_header       = build_bwf_wav_header(vc.wav_num_samples, kRawAudioRate, tc_samples,
                                                  vc.stem + " (" + info.codec_name + ")");
       vc.wav_size         = vc.wav_header.size() + vc.wav_num_samples * 4ULL;
     } else if (!info.audio_wav_path.empty() && fs::is_regular_file(info.audio_wav_path, ec)) {
@@ -241,7 +255,7 @@ std::shared_ptr<std::vector<uint8_t>> VirtualDngFs::materialize_dng(size_t clip_
 
   const int threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1U, 4U));
   const bool deband = opt_.deband && opt_.dng_bits != 8;
-  const bool aa = opt_.antialias != kAntiAliasOff && opt_.antialias <= kAntiAliasStrong && opt_.dng_bits != 8;
+  const bool aa = opt_.antialias != kAntiAliasOff && opt_.antialias <= kBayerLowPass && opt_.dng_bits != 8;
   if (deband) s5rv_deband(pix.data(), fcurve, info.width, info.height, threads);
   if (aa) s5rv_antialias(pix.data(), fcurve, info.width, info.height, info.black_level, info.cfa_phase,
                          opt_.antialias, threads);
@@ -258,7 +272,8 @@ std::shared_ptr<std::vector<uint8_t>> VirtualDngFs::materialize_dng(size_t clip_
   fp.white_level = s5rv_white_level(fcurve);
   fp.iso = opt_.iso ? opt_.iso : vc.detail.iso;
   if (opt_.timecode) {
-    fp.timecode_frame = static_cast<int64_t>(vf.out_idx);
+    fp.timecode_frame = vc.tc_base_frame + static_cast<int64_t>(vf.out_idx);
+    fp.timecode_drop_frame = vc.tc_drop_frame;
     fp.reel = vc.stem;
   }
   auto dng = build_cinemadng_frame(fp, pix.data());

@@ -1,5 +1,48 @@
 # Hardware RAW compression and 10-bit packing on the S5 II (FW 3.7)
 
+## Choosing a compression preset (December 25, 2026)
+
+In **Direct RAW Video → SET**, choose **Stream**, the binned tap for internal SD or the 1×1 tap for SSD, then **Codec → HW RCM 12-Bit**. Use **Compression** to choose quality. Enable **Show experimental** for the four lossy presets. The separate 6K→3K oversampling path uses S5RAW2.
+
+Lossless preserves the packed 12-bit input. Fine, Balanced, Compact and Economy use progressively coarser quantization before prediction. Their base-ISO curves begin with one-code steps up to the first knot at 128, 80, 48 and 48 respectively. Their coarsest highlight steps are 32, 32, 64 and 128 codes. Economy carries the greatest banding risk. When the selected noise model reaches ISO 2000, the curves start at two-code steps. The camera ISO and a manually selected model can differ. The sidecar records both. Use Auto unless testing a particular model.
+
+V2 uses profiles 16–19 for live input and 20–23 for two stripes. The high-ISO equivalents are 24–27 and 28–31. The first three presets use GM9 and Economy uses GM-Tight. Studio also reads the earlier profile IDs. Rates vary with scene detail and noise.
+
+### Offline rate and quality checks
+
+For binned 3K, the Run 48 sensor frame gives the following 24p **payload estimates** in MB/s. These exclude audio, padding, card stalls and scheduling. Use the same diagnostic pair with `studio/build/release/rcm_lab --full RCMLIVE1.TXT RCMFULL1.BIN /tmp/rcm` to check the original bit count and re-encode each preset.
+
+| Preset | 2976×1984 | 2976×1244 |
+| --- | ---: | ---: |
+| Lossless | 64.5 | 37.8 |
+| Fine | 56.7 | 34.4 |
+| Balanced | 55.1 | 33.6 |
+| Compact | 52.4 | 31.9 |
+| Economy | 42.5 | 25.7 |
+
+For internal recording, check the card benchmark with room for stalls. Start with Economy on V60 or Balanced on V90, then test detailed scenes at high ISO. Full 1×1 uses SSD.
+
+The verified two-stripe layout rounds the 16-bit input before prediction. Studio now reconstructs each code at the midpoint of the sensor values that actually map to it, including curve knots and clipped ends, preserving zero. The previous inverse added half a step and synthetic noise. The table compares RMS error in 12-bit codes on one lossless 5952×3968 frame from RAW419, using the same rounded forward transform and the same encoded samples for both decoders. Rate estimates use the two-stripe predictor with the split at 2992. This measures sample accuracy on a single scene. It does not establish a universal optimum.
+
+| Base ISO | Bits per pixel | Previous RMS | Updated RMS |
+| --- | ---: | ---: | ---: |
+| Fine | 4.085 | 1.473 | 0.702 |
+| Balanced | 3.848 | 1.770 | 1.014 |
+| Compact | 3.382 | 3.939 | 1.900 |
+| Economy | 2.861 | 7.297 | 3.852 |
+
+### RAW429 and the next camera test
+
+RAW429 stopped after 66 complete 6K open-gate Balanced frames. The right stripe returned 601 bits for 2960×3968 pixels despite both readers and the completion interrupt finishing. GM9 requires at least two bits per pixel. No SSD error or preceding dropped frame was logged. The cause of the impossible bit count is unknown. All 66 saved frames decoded in Studio.
+
+Streaming now retries one invalid stripe from the same source bank after clean teardown and an idle check. A timeout, bus error, guard failure or second invalid result stops the take. An extra encode can exceed the frame interval. No partial frame should reach the SSD. The two-stripe startup comparison requires a rounded transfer matching Studio.
+
+Repeat with 5952×3968, Balanced, 24p, ISO 1600, sustained motion and fine detail. Check `RCM_STRIPE_RETRIES`, `RCM_FAILED`, `DROPPED` and the final frame. Also check a flat dark scene, gradients and the stripe seam against Lossless. The live path checks the first 128 samples for valid codes. Confirm its rounding separately.
+
+Studio repairs isolated hot and dead samples after decompression, with a higher threshold on the binned tap. The optional **Anti-alias → Low-pass** applies a separable [1, 6, 1]/8 filter to each Bayer colour independently after correction. Use paused preview or export other than 8-bit LOG. It softens fine detail and cannot reverse aliasing at capture. Neither operation alters the recording or lowers camera write rates.
+
+## Earlier hardware investigation
+
 December 20, 2026. **Both memory routes now produce bit-exact 12-bit tiles on the camera.** The experimental recorder uses SRO1 to encode a pair of full-height CinemaScope stripes. Full-frame fidelity, data rate and sustained 24p still need a camera run. See [Run 50](#run-50-camera-test-plan).
 
 The goal is to reduce SSD traffic without moving compression onto the RTOS cores. The software Log10 path achieved 8 fps at full 6K on RAW344. RCM could offload entropy coding if the hardware can take the live stream, sustain the required pixel rate and coexist with live view.

@@ -2,6 +2,7 @@
 #define LANTERN_RAW_H
 
 #include <stdint.h>
+#include "s5rv_rcm_profiles.h"
 #include <stddef.h>
 #include <stdbool.h>
 
@@ -41,7 +42,11 @@ typedef enum {
     S5RV_CODEC_LOG10_RAW  = 17, /* ARRI-style 12->10-bit PWL packed Log-RAW (1:1 shadows, 1.25 B/px, >82 dB) */
     S5RV_CODEC_RCM12      = 18, /* Hardware RCM 12-bit lossless (B2B0->WNR0->RCM, in_sft=4, bounded12, 0% CPU) */
     S5RV_CODEC_RCM14      = 19, /* Hardware RCM 14-bit lossless (B2B0->WNR0->RCM, in_sft=2, still14, 0% CPU) */
-    S5RV_CODEC_COUNT      = 20,
+    S5RV_CODEC_RCM_5_1    = 20, /* Balanced, historical codec ID */
+    S5RV_CODEC_RCM_8_1    = 21, /* Compact, historical codec ID */
+    S5RV_CODEC_RCM_FINE   = 22,
+    S5RV_CODEC_RCM_ECONOMY = 23,
+    S5RV_CODEC_COUNT      = 24,
 } s5rv_codec_t;
 
 typedef enum {
@@ -137,12 +142,12 @@ typedef struct {
     uint32_t header_crc32;  /* +0x1C: CRC-32/ISO-HDLC over bytes 0..27 */
 } s5rv_frame_hdr_t;
 
-/* 8-byte little-endian prefix inside payload of S5RV_CODEC_RCM12 / RCM14 frames. */
+/* 8-byte little-endian prefix inside payload of HW RCM frames. */
 typedef struct {
     uint32_t bits;          /* exact hardware bitstream bit count from RCM + 0xD4 */
-    uint8_t  profile;       /* 0 = Bounded12, 1 = Still14, 2 = s5rv_rcm_pair_t (Bounded12), 3 = s5rv_rcm_pair_t (Bounded12High) */
+    uint8_t  profile;       /* 0..3 lossless, 4..7 legacy GM, 8..11 live GM, 12..15 paired GM */
     uint8_t  in_sft;        /* 4 (12-bit) or 2 (14-bit) */
-    uint16_t huff_clip;     /* 0x0FFF (12-bit) or 0x3FFF (14-bit) */
+    uint16_t huff_clip;     /* 0x0FFF (12-bit), 0x3FFF (14-bit), or 0x01FF (GM 9-bit) */
 } s5rv_rcm_hdr_t;
 
 /* Audio chunk, interleaved between frames when S5RV_FLAG_AUDIO_CHUNKS is set.

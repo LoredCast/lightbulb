@@ -418,6 +418,7 @@ int kern_exfat_mount(const lb_msc_info_t *msc, lb_exfat_info_t *out)
 
 void kern_exfat_unmount(void)
 {
+    kern_exfat_read_cache_clear();
     kern_exfat_abort_movie();
     if (g_ef.clip_open) (void)kern_exfat_close_clip();
     memset(&g_ef, 0, sizeof(g_ef));
@@ -585,9 +586,9 @@ static uint16_t exfat_entry_set_checksum(const uint8_t *entries, size_t bytes)
     return csum;
 }
 
-static int open_root_file(const char *fname, bool movie)
+static int scan_root_file(const char *fname, bool movie, bool check_only)
 {
-    if (!g_ef.mounted || g_ef.clip_open) return -16;
+    if (!g_ef.mounted || (g_ef.clip_open && !check_only)) return -16;
     size_t flen = strlen(fname);
     if (!flen || flen > 15) return -22;
 
@@ -660,6 +661,7 @@ static int open_root_file(const char *fname, bool movie)
     return -5;
 
 scan_done:
+    if (check_only) return 0;
     if (!found_slots) return -28;
     memcpy(g_ef.clip_name, fname, flen + 1U);
     g_ef.movie = movie;
@@ -683,6 +685,11 @@ scan_done:
     g_ef.write_error    = 0;
     g_ef.clip_open      = true;
     return 0;
+}
+
+static int open_root_file(const char *fname, bool movie)
+{
+    return scan_root_file(fname, movie, false);
 }
 
 int kern_exfat_open_clip(uint32_t clip_idx)
@@ -724,6 +731,100 @@ int kern_exfat_open_movie(const char *name)
     if (!valid_movie_fname(name)) return -22;
     g_last_mv.valid = false;
     return open_root_file(name, true);
+}
+
+int kern_exfat_open_file(const char *name)
+{
+    if (!name || !name[0]) return -22;
+    size_t len = strlen(name);
+    if (len == 0U || len > 15U) return -22;
+    for (size_t i = 0; i < len; ++i) {
+        char c = name[i];
+        if (c < 0x20 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+            return -22;
+    }
+    return open_root_file(name, false);
+}
+
+int kern_exfat_list_root(lantern_dir_entry_t *out, uint32_t cap, uint32_t *count_out)
+{
+    if (count_out) *count_out = 0U;
+    if (!g_ef.mounted || !out || cap == 0U) return -22;
+
+    uint8_t *buf = meta;
+    uint32_t cl = g_ef.info.root_cluster;
+    uint32_t cl_count = g_ef.info.cluster_count;
+    uint32_t max_batch = (uint32_t)(sizeof(meta) / g_ef.bps);
+    if (max_batch > 32U) max_batch = 32U;
+    if (max_batch < 1U)  max_batch = 1U;
+
+    uint32_t cnt = 0U;
+    uint8_t  phase = 0U;
+    uint8_t  cur_is_dir = 0U;
+    uint8_t  name_expect = 0U;
+    uint8_t  name_pos = 0U;
+    uint64_t cur_size = 0ULL;
+    char     cur_name[64];
+    cur_name[0] = '\0';
+
+    for (uint32_t hops = 0U; hops < 256U && cl >= 2U && cl <= cl_count + 1U; hops++) {
+        uint64_t cl_lba = cluster_to_lba(cl);
+        for (uint32_t s = 0U; s < g_ef.spc; ) {
+            uint32_t chunk = g_ef.spc - s;
+            if (chunk > max_batch) chunk = max_batch;
+            int rc = kern_msc_read(cl_lba + s, chunk, buf);
+            if (rc != 0) return rc;
+            for (uint32_t k = 0U; k < chunk; k++) {
+                const uint8_t *sec = buf + (size_t)k * g_ef.bps;
+                for (uint32_t off = 0U; off < g_ef.bps; off += 32U) {
+                    uint8_t et = sec[off];
+                    if (et == 0x00U) goto list_done;
+                    if ((et & 0x80U) == 0U) { phase = 0U; continue; }
+                    if (et == 0x85U) {
+                        uint16_t attr = (uint16_t)sec[off + 4U] | ((uint16_t)sec[off + 5U] << 8);
+                        cur_is_dir = (attr & 0x10U) ? 1U : 0U;
+                        phase = 1U;
+                        name_pos = 0U;
+                        name_expect = 0U;
+                        cur_size = 0ULL;
+                    } else if (et == 0xC0U && phase == 1U) {
+                        name_expect = sec[off + 3U];
+                        cur_size = rd_le64(sec + off + 8U);
+                        phase = 2U;
+                    } else if (et == 0xC1U && phase == 2U) {
+                        for (uint32_t j = 0U; j < 15U && name_pos < name_expect; j++) {
+                            uint16_t ch = (uint16_t)sec[off + 2U + j * 2U] | ((uint16_t)sec[off + 3U + j * 2U] << 8);
+                            if (name_pos < sizeof(cur_name) - 1U)
+                                cur_name[name_pos] = (ch >= 0x20U && ch < 0x7FU) ? (char)ch : '_';
+                            name_pos++;
+                        }
+                        if (name_pos >= name_expect) {
+                            uint32_t nlen = name_pos < sizeof(cur_name) - 1U ? name_pos : (uint32_t)(sizeof(cur_name) - 1U);
+                            cur_name[nlen] = '\0';
+                            if (cnt < cap && cur_name[0] != '\0') {
+                                memset(&out[cnt], 0, sizeof(out[cnt]));
+                                memcpy(out[cnt].name, cur_name, nlen + 1U);
+                                out[cnt].size   = cur_size;
+                                out[cnt].is_dir = cur_is_dir;
+                                cnt++;
+                            }
+                            phase = 0U;
+                        }
+                    } else {
+                        phase = 0U;
+                    }
+                }
+            }
+            s += chunk;
+        }
+        uint32_t nxt = 0U;
+        if (read_fat_next(cl, &nxt) != 0) break;
+        if (nxt >= 0xFFFFFFF8U || nxt < 2U || nxt > cl_count + 1U) break;
+        cl = nxt;
+    }
+list_done:
+    if (count_out) *count_out = cnt;
+    return 0;
 }
 
 uint32_t kern_exfat_cluster_bytes(void)
@@ -1073,21 +1174,174 @@ int kern_exfat_last_movie_read_at(uint64_t off, void *buf, size_t cap, size_t *g
                              g_last_mv.size, NULL, off, buf, cap, got);
 }
 
+/* Cached open-for-read state for SSD file reading (Audio Studio / copier) */
+static struct {
+    char         name[64];
+    uint64_t     size;
+    exfat_extent_t ext[256];
+    uint32_t     nextents;
+    bool         valid;
+} g_rd_cache;
+
+static bool ascii_eq_ci_utf16le(const char *s, size_t n, const uint8_t *u16)
+{
+    for (size_t i = 0; i < n; i++) {
+        uint16_t c = (uint16_t)u16[i * 2U] | ((uint16_t)u16[i * 2U + 1U] << 8);
+        char a = s[i];
+        char b = (c < 128U) ? (char)c : 0;
+        if (a >= 'a' && a <= 'z') a = (char)(a - 'a' + 'A');
+        if (b >= 'a' && b <= 'z') b = (char)(b - 'a' + 'A');
+        if (a != b) return false;
+    }
+    return true;
+}
+
+void kern_exfat_read_cache_clear(void)
+{
+    g_rd_cache.valid = false;
+    g_rd_cache.name[0] = '\0';
+}
+
+int kern_exfat_read_file_at(const char *name, uint64_t off, void *buf, size_t cap,
+                            size_t *got, uint64_t *size_out)
+{
+    if (got) *got = 0U;
+    if (size_out) *size_out = 0ULL;
+    if (!g_ef.mounted || !name || !name[0] || !buf || !got) return -22;
+
+    if (!g_rd_cache.valid || strcmp(g_rd_cache.name, name) != 0) {
+        size_t flen = strlen(name);
+        if (flen == 0U || flen >= sizeof(g_rd_cache.name)) return -22;
+
+        uint8_t *mb = meta;
+        uint32_t cl = g_ef.info.root_cluster;
+        uint32_t cl_count = g_ef.info.cluster_count;
+        uint32_t max_batch = (uint32_t)(sizeof(meta) / g_ef.bps);
+        if (max_batch > 32U) max_batch = 32U;
+        if (max_batch < 1U)  max_batch = 1U;
+
+        uint8_t  phase = 0U, flags = 0U, nlen = 0U, npos = 0U;
+        uint32_t first_cl = 0U;
+        uint64_t fsize = 0ULL;
+        bool     matched = false;
+        bool     name_ok = false;
+
+        for (uint32_t hops = 0U; hops < 256U && cl >= 2U && cl <= cl_count + 1U; hops++) {
+            uint64_t cl_lba = cluster_to_lba(cl);
+            for (uint32_t s = 0U; s < g_ef.spc; ) {
+                uint32_t chunk = g_ef.spc - s;
+                if (chunk > max_batch) chunk = max_batch;
+                int rc = kern_msc_read(cl_lba + s, chunk, mb);
+                if (rc != 0) return rc;
+                for (uint32_t k = 0U; k < chunk; k++) {
+                    const uint8_t *sec = mb + (size_t)k * g_ef.bps;
+                    for (uint32_t o = 0U; o < g_ef.bps; o += 32U) {
+                        uint8_t et = sec[o];
+                        if (et == 0x00U) goto rd_scan_end;
+                        if ((et & 0x80U) == 0U) { phase = 0U; continue; }
+                        if (et == 0x85U) {
+                            uint16_t attr = (uint16_t)sec[o + 4U] | ((uint16_t)sec[o + 5U] << 8);
+                            phase = (attr & 0x10U) ? 0U : 1U;
+                        } else if (et == 0xC0U && phase == 1U) {
+                            flags    = sec[o + 1U];
+                            nlen     = sec[o + 3U];
+                            fsize    = rd_le64(sec + o + 8U);
+                            first_cl = rd_le32(sec + o + 20U);
+                            npos     = 0U;
+                            name_ok  = (nlen == (uint8_t)flen);
+                            phase    = name_ok ? 2U : 0U;
+                        } else if (et == 0xC1U && phase == 2U) {
+                            uint32_t rem = nlen - npos;
+                            uint32_t take = rem > 15U ? 15U : rem;
+                            if (!ascii_eq_ci_utf16le(name + npos, take, sec + o + 2U)) {
+                                name_ok = false;
+                                phase = 0U;
+                            } else {
+                                npos += (uint8_t)take;
+                                if (npos >= nlen && name_ok) { matched = true; goto rd_scan_end; }
+                            }
+                        } else {
+                            phase = 0U;
+                        }
+                    }
+                }
+                s += chunk;
+            }
+            uint32_t nxt = 0U;
+            if (read_fat_next(cl, &nxt) != 0) break;
+            if (nxt >= 0xFFFFFFF8U || nxt < 2U || nxt > cl_count + 1U) break;
+            cl = nxt;
+        }
+rd_scan_end:
+        if (!matched) return -2;
+        if (fsize > (uint64_t)cl_count * g_ef.cl_bytes ||
+            (fsize && (first_cl < 2U || first_cl > cl_count + 1U))) return -5;
+        g_rd_cache.valid = false;
+        g_rd_cache.nextents = 0U;
+        g_rd_cache.size = fsize;
+        uint32_t need_cl = (uint32_t)((fsize + g_ef.cl_bytes - 1ULL) / g_ef.cl_bytes);
+        if (fsize > 0ULL && first_cl >= 2U) {
+            if (flags & 0x02U) {
+                if (need_cl > cl_count - (first_cl - 2U)) return -5;
+                g_rd_cache.ext[0].start = first_cl;
+                g_rd_cache.ext[0].count = need_cl;
+                g_rd_cache.nextents = 1U;
+            } else {
+                uint32_t c = first_cl, rem = need_cl;
+                while (rem > 0U && c >= 2U && c <= cl_count + 1U) {
+                    if (g_rd_cache.nextents > 0U &&
+                        g_rd_cache.ext[g_rd_cache.nextents - 1U].start + g_rd_cache.ext[g_rd_cache.nextents - 1U].count == c) {
+                        g_rd_cache.ext[g_rd_cache.nextents - 1U].count++;
+                    } else if (g_rd_cache.nextents < 256U) {
+                        g_rd_cache.ext[g_rd_cache.nextents].start = c;
+                        g_rd_cache.ext[g_rd_cache.nextents].count = 1U;
+                        g_rd_cache.nextents++;
+                    } else {
+                        break;
+                    }
+                    rem--;
+                    if (rem == 0U) break;
+                    uint32_t nxt = 0U;
+                    if (read_fat_next(c, &nxt) != 0 || nxt >= 0xFFFFFFF8U) break;
+                    c = nxt;
+                }
+                if (rem) return -5;
+            }
+        }
+        memcpy(g_rd_cache.name, name, flen + 1U);
+        g_rd_cache.valid = true;
+    }
+
+    if (size_out) *size_out = g_rd_cache.size;
+    if (off >= g_rd_cache.size || cap == 0U) return 0;
+    return read_from_extents(g_rd_cache.ext, g_rd_cache.nextents, g_rd_cache.size,
+                             g_rd_cache.size, NULL, off, buf, cap, got);
+}
+
 int kern_exfat_set_movie_name(const char *name)
 {
     if (!g_ef.mounted || !valid_movie_fname(name)) return -22;
     if (g_ef.clip_open && g_ef.movie && !g_ef.published) {
+        if (strcmp(g_ef.clip_name, name) == 0) return 0;
+        int rc = scan_root_file(name, true, true);
+        if (rc) return rc;
         memcpy(g_ef.clip_name, name, 13U);
         return 0;
     }
     if (g_last_mv.valid && !g_ef.clip_open) {
         if (strcmp(g_last_mv.name, name) == 0) return 0;
+        int rc = scan_root_file(name, true, true);
+        if (rc) return rc;
+        kern_exfat_read_cache_clear();
         /* Update the already-published 96-byte exFAT entry set in-place (same 12-char length). */
         uint8_t es[96];
         for (uint32_t k = 0U; k < 3U; ++k) {
             if (kern_msc_read(g_last_mv.dir_lba[k], 1U, meta) != 0) return -5;
             memcpy(es + k * 32U, meta + g_last_mv.dir_off[k], 32U);
         }
+        if (es[0] != 0x85U || es[1] != 2U || es[32] != 0xC0U || es[35] != 12U ||
+            es[64] != 0xC1U || !ascii_eq_utf16le(g_last_mv.name, 12U, es + 66U) ||
+            rd_le16(es + 2U) != exfat_entry_set_checksum(es, 96U)) return -5;
         size_t flen = 12U;
         wr_le16(es + 32U + 4U, exfat_name_hash(name, flen));
         for (size_t i = 0U; i < flen; ++i) wr_le16(es + 64U + 2U + i * 2U, (uint16_t)(uint8_t)name[i]);

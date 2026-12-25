@@ -189,7 +189,27 @@ typedef struct {
     uint8_t  background_diag;         /* bit 0 skips ready dot, bit 1 defers periodic SD logging */
     uint8_t  raw_rec_frame_crop;      /* 0 = Full 3:2 screen outline, 1 = Active crop outline */
     uint8_t  modes_follow;            /* 1 = recording modes only act while their own quality is selected */
+    uint8_t  startup_view;            /* 0 = Home, 1 = Direct RAW Live, 2 = Hidden (Issue #19) */
+    uint8_t  raw_tc_mode;             /* 0 = Record Run, 1 = Free Run (TOD), 2 = LTC Audio, 3 = LTC Jam */
+    uint8_t  raw_ltc_mute;            /* 1 = mute LTC channel in-clip when locked */
+    uint8_t  raw_aud_fx;              /* 1 = apply live integer Audio DSP during RAW recording */
+    uint8_t  raw_aud_gate;            /* 0=Off, 1=-50dB, 2=-42dB, 3=-36dB, 4=-30dB */
+    int8_t   raw_aud_eq_lo;           /* -6..+6 dB low shelf (100 Hz) */
+    int8_t   raw_aud_eq_mid;          /* -6..+6 dB mid peak (1 kHz) */
+    int8_t   raw_aud_eq_hi;           /* -6..+6 dB high shelf (8 kHz) */
+    uint8_t  raw_aud_comp;            /* 0=Off, 1=Gentle 2:1, 2=Broadcast 4:1, 3=Limiter 8:1 */
+    uint8_t  raw_aud_norm;            /* 0=Off, 1=Peak -1dB, 2=Peak -3dB, 3=LUFS -14, 4=LUFS -16, 5=LUFS -23 */
 } lantern_settings_t;
+
+enum { LSTART_HOME = 0, LSTART_RAW = 1, LSTART_HIDDEN = 2, LSTART_COUNT = 3 };
+enum { LRAW_TC_REC_RUN = 0, LRAW_TC_TOD = 1, LRAW_TC_LTC = 2, LRAW_TC_LTC_JAM = 3, LRAW_TC_COUNT = 4 };
+
+typedef struct {
+    char     name[64];
+    uint64_t size;
+    uint8_t  is_dir;
+    uint8_t  _pad[7];
+} lantern_dir_entry_t;
 
 #define LBG_NO_DOT 1U
 #define LBG_DEFER_LOG 2U
@@ -566,7 +586,16 @@ typedef struct {
     uint8_t  usb_ssd; /* Per-session STREAM destination, never persisted. */
     uint8_t  tap_source; /* s5rv_tap_t: 0=SRO0 binned tap, 1=SEN 1x1 full readout tap */
     uint8_t  fan_boost;  /* 1=boost cooling fan to FAST during recording, restore NORMAL on stop */
-    uint8_t  _pad_cfg[2];
+    uint8_t  tc_mode;    /* LRAW_TC_REC_RUN / TOD / LTC / LTC_JAM */
+    uint8_t  ltc_mute;   /* 1=mute detected LTC channel in recorded stereo stream */
+    uint8_t  aud_fx_en;  /* 1=apply live Audio DSP chain before S5AU write */
+    uint8_t  aud_gate;   /* Noise gate preset (0..4) */
+    int8_t   aud_eq_lo;  /* 3-band EQ Low (-6..+6 dB) */
+    int8_t   aud_eq_mid; /* 3-band EQ Mid (-6..+6 dB) */
+    int8_t   aud_eq_hi;  /* 3-band EQ High (-6..+6 dB) */
+    uint8_t  aud_comp;   /* Compressor preset (0..3) */
+    uint8_t  aud_norm;   /* Normalizer preset (0..5) */
+    uint8_t  _pad_cfg[3];
 } lantern_raw_rec_cfg_t;
 
 typedef struct {
@@ -595,7 +624,11 @@ typedef struct {
     uint16_t temp_body_dc;       /* board thermistor, tenths of deg C (0 = unavailable) */
     uint16_t temp_soc_dc;        /* SoC thermistor, tenths of deg C (0 = unavailable) */
     uint8_t  fan_state;          /* live cooling fan state */
-    uint8_t  _pad_temp;
+    uint8_t  ltc_flags;          /* bit0=locked, bit1=ch(0=L,1=R), bit2=drop_frame */
+    uint8_t  ltc_hh;             /* live SMPTE LTC hours   (0..23) when locked */
+    uint8_t  ltc_mm;             /* live SMPTE LTC minutes (0..59) */
+    uint8_t  ltc_ss;             /* live SMPTE LTC seconds (0..59) */
+    uint8_t  ltc_ff;             /* live SMPTE LTC frames  (0..29) */
 } lantern_raw_rec_progress_t;
 
 typedef bool (*lantern_raw_rec_cb_t)(const lantern_raw_rec_progress_t *prog, void *ctx);

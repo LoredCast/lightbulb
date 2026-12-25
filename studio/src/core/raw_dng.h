@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/ltc_decoder.h"
 #include "core/result.h"
 #include "core/sd_card.h"
 
@@ -157,6 +158,9 @@ struct RawClipDetail {
   // ISO set in Lightbulb when recording (the S5RAW 2 ISO noise model of the first frame);
   // 0 = not recorded (older clips, ISO not set, other codecs).
   uint32_t iso = 0;
+  // SMPTE 12M LTC decoded from in-clip S5AU audio or sidecar WAV (if present).
+  ltc::LtcResult ltc;
+  std::string ltc_start_tc;  // formatted LTC aligned to clip frame 0 (empty if none)
 };
 
 struct RawPreviewImage {
@@ -189,6 +193,8 @@ struct RawExportOptions {
   bool deband = true;                    // smooth steps coarser than the noise (not for 8-bit)
   uint8_t antialias = 0;                 // s5rv_antialias strength (not for 8-bit)
   bool timecode = true;                  // write SMPTE TimeCodes and ReelName (Resolve's audio sync)
+  bool use_audio_ltc = true;             // when audio contains SMPTE LTC, use it as clip start timecode
+  bool strip_ltc_audio = false;          // replace detected LTC audio channel with clean mono from other channel
   uint32_t iso = 0;                      // ISO as shot (EXIF ISOSpeedRatings); 0 = not written
   // Name of the sequence folder; "{clip}" is replaced by the clip name (RAW028). Empty = "{clip}_CinemaDNG".
   std::string folder_name;
@@ -322,6 +328,9 @@ RawPreviewImage demosaic_bayer_preview(const uint16_t* pixels_u16le,
                                        int downsample = 1,
                                        std::vector<uint8_t>* reuse_rgba = nullptr);
 
+// Full-resolution, daylight-balanced sRGB for 16-bit still export.
+std::vector<uint16_t> render_s5rv_rgb16(const uint16_t* pixels, const RawClipInfo& info);
+
 // The decoded value of a sensor-clipped pixel for this curve key or codec id (the DNG WhiteLevel).
 // The sensor saturates at ~63995; LOG codecs decode it to the middle of the top bin it falls in.
 uint16_t s5rv_white_level(uint32_t curve);
@@ -346,11 +355,11 @@ void s5rv_deband(uint16_t* pixels, uint32_t curve, uint32_t width, uint32_t heig
 int s5rv_correct_pdaf_rows(uint16_t* pixels, uint32_t width, uint32_t height,
                            uint16_t black_level, uint8_t cfa_phase, uint32_t file_flags = 0);
 
-// Defect Pixel Correction (DPC) for unbinned 1x1 SEN / 6K->3K taps that bypass the camera's
-// hardware SRO DPC block. Detects isolated hot/stuck and dead photodiodes using same-color
+// Defect Pixel Correction (DPC) after decoding each compression mode.
+// Detects isolated hot/stuck and dead photodiodes using same-color
 // gradient-adaptive thresholding plus a cross-channel optical-PSF guard (preserving real
 // pinpoint highlights and sharp edges), and replaces them via edge-directed same-color
-// interpolation. Skips hardware-corrected 2x2 binned SRO0 taps (tap == 1).
+// interpolation. Uses a higher threshold on hardware-corrected binned frames.
 // Returns the number of corrected pixels.
 size_t s5rv_correct_hot_pixels(uint16_t* pixels, uint32_t width, uint32_t height,
                                uint16_t black_level, uint32_t file_flags = 0, int threads = 1);
@@ -362,11 +371,11 @@ size_t s5rv_correct_hot_pixels(uint16_t* pixels, uint32_t width, uint32_t height
 // lands), smooths the colour ratios (false colour) and writes it back as the same Bayer mosaic,
 // so any debayer gets cleaner input. It acts only where there is detail above the sensor noise:
 // flat areas and grain stay as recorded (no banding at 10-bit). Pixels near clipped ones stay
-// untouched. strength: kAntiAliasOff / Light / Strong. curve: the frame's curve key (noise model).
-inline constexpr uint8_t kAntiAliasOff = 0, kAntiAliasLight = 1, kAntiAliasStrong = 2;
+// untouched. The separate Bayer low-pass option smooths each colour plane uniformly. curve: the frame's curve key (noise model).
+inline constexpr uint8_t kAntiAliasOff = 0, kAntiAliasLight = 1, kAntiAliasStrong = 2, kBayerLowPass = 3;
 void s5rv_antialias(uint16_t* pixels, uint32_t curve, uint32_t width, uint32_t height,
                     uint16_t black_level, uint8_t cfa_phase, uint8_t strength, int threads = 1);
-const char* antialias_name(uint8_t strength);  // "off", "light", "strong"
+const char* antialias_name(uint8_t strength);  // "off", "light", "strong", "lowpass"
 
 // Build a single CinemaDNG 1.4 frame in memory (used by both disk export and Virtual DNG).
 // 16-bit linear; 12-bit and 10-bit as a noise-matched curve plus LinearizationTable (12-bit steps
@@ -385,6 +394,7 @@ struct DngFrameParams {
   uint8_t  dng_bits = 16;
   bool     dng_lj92 = false;
   int64_t  timecode_frame = -1;
+  bool     timecode_drop_frame = false;
   std::string reel;
   uint32_t iso = 0;            // ISO as shot, 0 = none
 };

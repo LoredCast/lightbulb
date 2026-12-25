@@ -196,6 +196,66 @@ static void dst_rows_for(int s0, int s1, int *dy0, int *dy1)
     *dy1 = b;
 }
 
+/* The Copy module keeps RGB in its frame pool until the next clear.
+ * Composite after the CLUT scale, before cache clean, for every back buffer.
+ * Rectangle inputs are menu coordinates, sampling uses native plane pixels. */
+static struct {
+    const uint8_t *rgb;
+    unsigned sw, sh, dx, dy, w, h, step_x, step_y;
+    int first, last;
+} preview;
+
+static void mark_all_dirty(int s0, int s1);
+
+void kern_disp_plane_preview(const uint8_t *rgb, unsigned sw, unsigned sh,
+                             int x, int y, int w, int h)
+{
+    if (preview.rgb) mark_all_dirty(preview.first, preview.last);
+    preview.rgb = NULL;
+    if (!rgb || !sw || !sh || sw > 8192 || sh > 8192 || x < 0 || y < 0 ||
+        w < 1 || h < 1 || w > SRC_W || h > SRC_H || x > SRC_W-w || y > SRC_H-h) return;
+    unsigned dw = (unsigned)w*4/3, dh = (unsigned)h*4/3;
+    unsigned rw = dw, rh = dh;
+    if (sw*dh > sh*dw) rh = sh*dw/sw;
+    else rw = sw*dh/sh;
+    if (!rw || !rh) return;
+    preview.sw = sw; preview.sh = sh;
+    preview.dx = ((unsigned)x*4+2)/3 + (dw-rw)/2;
+    preview.dy = ((unsigned)y*4+2)/3 + (dh-rh)/2;
+    preview.w = rw; preview.h = rh;
+    preview.step_x = (sw << 16)/rw;
+    preview.step_y = (sh << 16)/rh;
+    preview.first = y; preview.last = y+h;
+    preview.rgb = rgb;
+    mark_all_dirty(y, y+h);
+}
+
+static inline unsigned sample_pos(unsigned i, unsigned step, unsigned n)
+{
+    unsigned v = i*step + step/2;
+    v = v > 32768U ? v-32768U : 0U;
+    return v < ((n-1)<<16) ? v : ((n-1)<<16);
+}
+
+static void preview_row(uint32_t *dst, unsigned y)
+{
+    unsigned sy = sample_pos(y-preview.dy, preview.step_y, preview.sh);
+    unsigned fy = (sy>>8)&255U, pitch = preview.sw*3;
+    const uint8_t *a = preview.rgb + (sy>>16)*pitch;
+    const uint8_t *b = fy ? a+pitch : a;
+    for (unsigned x = 0; x < preview.w; ++x) {
+        unsigned sx = sample_pos(x, preview.step_x, preview.sw);
+        unsigned fx = (sx>>8)&255U, i = (sx>>16)*3, j = fx ? i+3 : i;
+        uint32_t pixel = (g_variant & PL_VAR_ALPHA_INV) ? 0U : 0xff000000U;
+        for (unsigned k = 0; k < 3; ++k) {
+            unsigned top = a[i+k]*(256-fx) + a[j+k]*fx;
+            unsigned bot = b[i+k]*(256-fx) + b[j+k]*fx;
+            pixel |= ((top*(256-fy)+bot*fy+32768U)>>16) << (8*k);
+        }
+        dst[preview.dx+x] = pixel; /* mode 1 reads 0xAABBGGRR */
+    }
+}
+
 /* Converts source rows [s0, s1) of fb into dst (pitch in 32-bit words); destination row y
  * samples source row 0.75 * y. Cleans each written row to memory when clean is set. */
 void kern_disp_plane_scale_rows(uint32_t *dst, size_t pitch_words, const uint8_t *fb, int s0, int s1,
@@ -237,6 +297,7 @@ void kern_disp_plane_scale_rows(uint32_t *dst, size_t pitch_words, const uint8_t
             for (int x = 0; x < DST_W; x++)
                 o[x] = mix4(ri[x], rj[x], wi);
         }
+        if (preview.rgb && (unsigned)y-preview.dy < preview.h) preview_row(o, (unsigned)y);
 #ifndef LANTERN_HOST_TEST
         if (clean) {
             uintptr_t p = (uintptr_t)o, end = p + DST_W * 4U;

@@ -59,7 +59,7 @@ Settings Settings::load() {
       s.raw_export_dng_bits = 12;
     s.raw_export_dng_lj92 = j.value("raw_export_dng_lj92", true);
     s.raw_export_iso = std::clamp(j.value("raw_export_iso", 0), 0, 409600);
-    s.raw_export_antialias = std::clamp(j.value("raw_export_antialias", 0), 0, 2);
+    s.raw_export_antialias = std::clamp(j.value("raw_export_antialias", 0), 0, 3);
     s.raw_export_folder = j.value("raw_export_folder", std::string("{clip}_CinemaDNG"));
     s.raw_deband = j.value("raw_deband", true);
     s.developer_mode = j.value("developer_mode", false);

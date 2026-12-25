@@ -615,11 +615,13 @@ RawExportOptions App::raw_export_options(bool whole_clip) const {
     opt.wb_gain_b = g.second;
   }
   opt.write_audio = raw_export_audio_;
+  opt.use_audio_ltc = raw_export_use_ltc_;
+  opt.strip_ltc_audio = raw_export_strip_ltc_;
   opt.fill_gaps = raw_export_fill_gaps_;
   opt.dng_bits = static_cast<uint8_t>(raw_export_dng_bits_);
   opt.dng_lj92 = raw_export_dng_lj92_;
   opt.deband = raw_deband_;
-  opt.antialias = static_cast<uint8_t>(std::clamp(settings_.raw_export_antialias, 0, 2));
+  opt.antialias = static_cast<uint8_t>(std::clamp(settings_.raw_export_antialias, 0, 3));
   opt.iso = static_cast<uint32_t>(std::max(0, settings_.raw_export_iso));
   opt.folder_name = settings_.raw_export_folder;
 #ifndef __ANDROID__
@@ -822,7 +824,7 @@ void App::open_raw_clip(const fs::path& clip_path) {
   const int wb = raw_wb_preset_;
   const int vm = raw_view_mode_;
   const bool deband = raw_deband_;
-  const uint8_t aa = static_cast<uint8_t>(std::clamp(settings_.raw_export_antialias, 0, 2));
+  const uint8_t aa = static_cast<uint8_t>(std::clamp(settings_.raw_export_antialias, 0, 3));
 
   // Fully asynchronous clip inspect + frame 0 decode + demosaic + WAV load:
   // ZERO UI freezes even on 400+ MB clips over USB SD card readers!
@@ -886,6 +888,15 @@ void App::open_raw_clip(const fs::path& clip_path) {
           if (gen != raw_load_gen_) return;
           raw_loading_ = false;
           raw_clip_ = std::move(bundle->det);
+          // Camera stacks put the composite first. Default to the originals
+          // only, and reset the range when switching to a shorter clip.
+          const auto& info = raw_clip_->info;
+          const bool stack = info.rec_mode == 1 && info.codec_id == 0 &&
+              (info.stem.starts_with("COMPFS") || info.stem.starts_with("COMPHD"));
+          comp_start_frame_ = stack ? 2 : 1;
+          comp_end_frame_ = std::min(int(raw_clip_->frames.size()), comp_start_frame_ + 4);
+          if (stack) comp_mode_ = info.stem.starts_with("COMPHD") ? 1 : 0;
+          last_comp_report_.reset();
           raw_frame_idx_ = 0;
           raw_trim_in_ = 0;
           raw_trim_out_ = std::max(0, static_cast<int>(raw_clip_->frames.size()) - 1);
@@ -1715,7 +1726,7 @@ void App::tab_raw() {
     const bool want_full = !raw_playing_ &&
         (raw_full_inspect_ || (raw_fullscreen_ && raw_fs_full_) || raw_vp_zoom_ > 1.001f);
     RawLook look{raw_exposure_ev_, raw_wb_preset_, raw_view_mode_, raw_deband_ && !raw_playing_,
-                 static_cast<uint8_t>(raw_playing_ ? 0 : std::clamp(settings_.raw_export_antialias, 0, 2)),
+                 static_cast<uint8_t>(raw_playing_ ? 0 : std::clamp(settings_.raw_export_antialias, 0, 3)),
                  want_full,
                  raw_playing_ && raw_clip_->info.width >= 4000U};
     if (raw_gl_w_ > 0 && look.full != (raw_gl_w_ >= raw_clip_->info.width)) raw_look_dirty_ = true;
@@ -1920,6 +1931,10 @@ void App::tab_raw() {
       ImGui::InvisibleButton("##raw_viewport", {img_w, img_h});
       bool vp_hov = ImGui::IsItemHovered();
       ImGuiIO& io = ImGui::GetIO();
+      const bool vp_wants_wheel = io.KeyCtrl || raw_vp_zoom_ > 1.001f;
+      if (vp_hov && vp_wants_wheel) {
+        ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+      }
       const float fb_scale = std::max(1.0f, io.DisplayFramebufferScale.x);
       const float px_per_sensor_fit = img_w * fb_scale / static_cast<float>(std::max(1u, info.width));
       const float z_one = std::max(1.f, 1.f / std::max(0.01f, px_per_sensor_fit));
@@ -1936,7 +1951,7 @@ void App::tab_raw() {
         if (z > 1.001f && raw_playing_) raw_set_playing(false);
         if ((prev > 1.001f) != (z > 1.001f)) raw_look_dirty_ = true;
       };
-      if (vp_hov && io.MouseWheel != 0.f) {
+      if (vp_hov && vp_wants_wheel && io.MouseWheel != 0.f) {
         vp_zoom_at(std::pow(1.15f, io.MouseWheel), io.MousePos);
       }
       if (ImGui::IsItemActive() && raw_vp_zoom_ > 1.001f && ImGui::IsMouseDragging(0, 4 * sc)) {
@@ -2007,7 +2022,8 @@ void App::tab_raw() {
       ImGui::SetCursorScreenPos(fp);
       bool show_fs = TouchUi() || vp_hov || ImGui::IsMouseHoveringRect(fp, {fp.x + fd, fp.y + fd});
       if (show_fs) dl->AddRectFilled(fp, {fp.x + fd, fp.y + fd}, IM_COL32(0, 0, 0, 140), 10 * sc);
-      if (IconButton("##fs_open", show_fs ? Icon::Fullscreen : Icon::None, "Fullscreen (F or double-click)", fd))
+      if (IconButton("##fs_open", show_fs ? Icon::Fullscreen : Icon::None,
+                     "Fullscreen (F or double-click) · Ctrl+Scroll to zoom", fd))
         raw_fullscreen_ = true;
       ImGui::SetCursorScreenPos({p0.x - pad_x, p1.y});
       ImGui::Dummy({avail_w, 0});
@@ -2209,7 +2225,7 @@ void App::tab_raw() {
   // =========================================================================
   int panel = 1;
   if (raw_clip_) {
-    static const std::vector<const char*> kPanels{"Grade", "Clips", "Export", "Details"};
+    static const std::vector<const char*> kPanels{"Grade", "Clips", "Export", "Details", "Comp"};
     Segmented("##raw_panel", kPanels, &raw_panel_, -1);  // full width, like the cards below
     VSpace(8);
     panel = raw_panel_;
@@ -2564,7 +2580,8 @@ void App::tab_raw() {
         if (raw_prores_ || raw_proxy_) TextSmallDim("Movie exports use new folders");
         TextSmallDim("Whole clips as %s%s%s%s", raw_export_dng_ ? fmt : "ProRes", raw_export_audio_ ? ", with audio" : "",
                      raw_deband_ ? ", de-banded" : "",
-                     settings_.raw_export_antialias == 2   ? ", anti-alias strong"
+                     settings_.raw_export_antialias == 3   ? ", Bayer low-pass"
+                     : settings_.raw_export_antialias == 2   ? ", anti-alias strong"
                      : settings_.raw_export_antialias == 1 ? ", anti-alias light"
                                                            : "");
         if (!raw_batch_note_.empty()) {
@@ -2711,6 +2728,49 @@ void App::tab_raw() {
         save_settings();
       }
       if (ImGui::IsItemHovered()) Tooltip("Cut to the exported frames, sample-aligned to the first one");
+      if (raw_clip_->ltc.valid) {
+        TextColored(col::Ok, "Audio LTC (%s): %s",
+                    raw_clip_->ltc.channel == 0 ? "L" : "R",
+                    raw_clip_->ltc_start_tc.empty() ? raw_clip_->ltc.formatted.c_str()
+                                                    : raw_clip_->ltc_start_tc.c_str());
+        SwitchRow("Use audio LTC timecode", &raw_export_use_ltc_);
+        if (ImGui::IsItemHovered())
+          Tooltip("Writes sample-aligned SMPTE LTC into CinemaDNG TimeCodes, BWF WAV TimeReference, and ProRes timecode");
+        if (raw_export_audio_) {
+          SwitchRow("Mute LTC channel on export", &raw_export_strip_ltc_);
+          if (ImGui::IsItemHovered())
+            Tooltip("Replaces the LTC timecode channel with a clean mono copy of the other audio channel");
+        }
+      }
+#ifndef __ANDROID__
+      VSpace(4);
+      if (SecondaryButton("Sync MOV/MP4 Audio LTC...", {ImGui::GetContentRegionAvail().x, 0}, !busy())) {
+        const bool strip = raw_export_strip_ltc_;
+        show_dialog(false, [strip](App& a, std::string p) {
+          if (p.empty()) return;
+          fs::path src(p);
+          a.jobs_.submit(
+              "Syncing Audio LTC",
+              [&a, src, strip](JobContext& ctx) -> Status {
+                ctx.progress("Decoding SMPTE LTC from audio...", 0.35f);
+                auto r = ltc::sync_movie_file_ltc(src, {}, strip);
+                if (!r) {
+                  std::string em = r.error();
+                  ctx.post([&a, em] { a.raw_ltc_sync_note_ = em; });
+                  return err(r.error());
+                }
+                std::string note = "Saved " + r->out_path.filename().string() +
+                                   " (" + r->start_timecode + (strip ? ", LTC muted)" : ")");
+                ctx.post([&a, note] { a.raw_ltc_sync_note_ = note; });
+                return {};
+              },
+              false, false);
+        });
+      }
+      if (ImGui::IsItemHovered())
+        Tooltip("Decodes 3.5mm audio LTC from any Panasonic MOV/MP4 and writes a lossless-video copy with a QuickTime tmcd track");
+      if (!raw_ltc_sync_note_.empty()) TextSmallWrappedDim("%s", raw_ltc_sync_note_.c_str());
+#endif
       if (SwitchRow("Fill dropped frames", &raw_export_fill_gaps_)) {
         settings_.raw_export_fill_gaps = raw_export_fill_gaps_;
         save_settings();
@@ -2765,16 +2825,13 @@ void App::tab_raw() {
       VSpace(6);
       TextSmallDim("Anti-alias (stair steps, false colour)");
       if (ImGui::IsItemHovered())
-        Tooltip("The S5 II has no optical low-pass filter, so fine detail (cranes, wires, scaffolding, "
-                "fabric) folds back as stair-stepped diagonals, false lines and coloured fringes that "
-                "crawl when anything moves.\n"
-                "Light: removes the false colour and most of the stair steps, a little softer at the "
-                "finest detail. Strong: smooth edges like a camera with a low-pass filter, visibly softer.\n"
-                "Only detail above the sensor noise is touched: skies, flat areas and grain stay as "
-                "recorded. Shown on paused frames (zoom in to judge it). Not for 8-bit LOG.");
+        Tooltip("Light and Strong target fine detail and false colour above the noise floor.\n"
+                "Low-pass gently softens every Bayer colour plane, including grain and highlights. "
+                "It cannot recover detail lost during capture.\n"
+                "Check paused frames at full zoom. Available for export except 8-bit LOG.");
       {
         int& aa = settings_.raw_export_antialias;
-        if (Segmented("##aa", {"Off", "Light", "Strong"}, &aa, -1)) {
+        if (Segmented("##aa", {"Off", "Light", "Strong", "Low-pass"}, &aa, -1)) {
           save_settings();
           raw_look_dirty_ = true;
         }
@@ -2974,6 +3031,99 @@ void App::tab_raw() {
     EndCard();
 #endif
 
+  }
+
+  if (panel == 4 && raw_clip_) {
+    const auto& info = raw_clip_->info;
+    const int nframes = static_cast<int>(raw_clip_->frames.size());
+    SectionLabel("COMPUTATIONAL PHOTOGRAPHY (FOCUS STACKING & HDR MERGING)");
+    BeginCard("raw_comp");
+    TextSmallWrappedDim(
+        "Combine multiple RAW frames from this clip (including on-camera Comp. Photo stacks) "
+        "into a single 16-bit linear CinemaDNG and optional 16-bit RGB TIFF.");
+    VSpace(8);
+    static const std::vector<const char*> kCompModes{"Focus Stacking", "HDR Exposure Merge"};
+    Segmented("##comp_mode", kCompModes, &comp_mode_, -1);
+    VSpace(8);
+
+    if (comp_start_frame_ < 1) comp_start_frame_ = 1;
+    if (comp_end_frame_ > nframes) comp_end_frame_ = nframes;
+    if (comp_end_frame_ < comp_start_frame_ + 1 && nframes >= 2)
+      comp_end_frame_ = std::min(nframes, comp_start_frame_ + 4);
+
+    if (nframes < 2) {
+      TextColored(col::Warn, "Need at least 2 frames in this clip to run Focus Stacking or HDR Merging.");
+    } else {
+      ImGui::SetNextItemWidth(140 * sc);
+      ImGui::InputInt("Start Frame", &comp_start_frame_);
+      ImGui::SameLine(0, 14 * sc);
+      ImGui::SetNextItemWidth(140 * sc);
+      ImGui::InputInt("End Frame", &comp_end_frame_);
+      comp_start_frame_ = std::clamp(comp_start_frame_, 1, std::max(1, nframes - 1));
+      comp_end_frame_   = std::clamp(comp_end_frame_, comp_start_frame_ + 1, std::min(nframes, comp_start_frame_ + 23));
+
+      VSpace(4);
+      ImGui::Checkbox("Auto-Align Frames (Bayer-phase-safe +/-16 px)", &comp_align_);
+      ImGui::Checkbox("Also write demosaiced 16-bit RGB TIFF", &comp_write_tiff_);
+      VSpace(4);
+      if (comp_mode_ == 0) {
+        ImGui::SetNextItemWidth(220 * sc);
+        ImGui::SliderFloat("Sharpness Weight Power", &comp_fs_power_, 1.5f, 8.0f, "%.1f");
+      } else {
+        ImGui::SetNextItemWidth(220 * sc);
+        ImGui::SliderFloat("HDR Highlight Roll-Off", &comp_hdr_rolloff_, 0.0f, 1.0f, "%.2f");
+        ImGui::SetNextItemWidth(220 * sc);
+        ImGui::SliderFloat("Output Exposure Bias (EV)", &comp_hdr_ev_, -2.0f, 2.0f, "%+.2f EV");
+      }
+      VSpace(8);
+      auto jv = jobs_.view();
+      bool comp_busy = jv.busy && jv.title.rfind("Computational", 0) == 0;
+      if (comp_busy) {
+        TextSmallDim("%s", jv.stage.empty() ? "Processing stack..." : jv.stage.c_str());
+        VSpace(3);
+        Progress(jv.fraction, {ImGui::GetContentRegionAvail().x, 8 * sc});
+      } else {
+        const char* btn = comp_mode_ == 0 ? "Focus Stack -> Save DNG/TIFF..." : "HDR Merge -> Save DNG/TIFF...";
+        if (PrimaryButton(btn, {ImGui::GetContentRegionAvail().x, 0}, !busy())) {
+          auto clip_copy = *raw_clip_;
+          bool is_hdr = (comp_mode_ == 1);
+          size_t f0 = static_cast<size_t>(comp_start_frame_ - 1);
+          size_t f1 = static_cast<size_t>(comp_end_frame_ - 1);
+          FocusStackOptions fs_opt{comp_align_, 4, comp_fs_power_};
+          HdrMergeOptions hdr_opt{comp_align_, comp_hdr_rolloff_, comp_hdr_ev_};
+          bool do_tiff = comp_write_tiff_;
+          folder_picked([clip_copy, is_hdr, f0, f1, fs_opt, hdr_opt, do_tiff](App& a, std::string picked) {
+            if (picked.empty()) return;
+            a.comp_status_.clear();
+            a.jobs_.submit(
+                is_hdr ? "Computational HDR Merge" : "Computational Focus Stack",
+                [&a, clip_copy, is_hdr, f0, f1, fs_opt, hdr_opt, do_tiff, picked](JobContext& ctx) -> Status {
+                  auto res = run_comp_photo_clip(
+                      clip_copy, is_hdr, f0, f1, fs::path(picked), fs_opt, hdr_opt, do_tiff,
+                      [&ctx](float frac, const std::string& st) { ctx.progress(st, frac); });
+                  if (!res) return Error(res.error());
+                  auto rep = *res;
+                  ctx.post([&a, rep] {
+                    a.last_comp_report_ = rep;
+                    a.comp_status_ = "Saved " + rep.output_dng.string();
+                  });
+                  return {};
+                },
+                false, false);
+          });
+        }
+      }
+      if (last_comp_report_) {
+        VSpace(6);
+        TextColored(col::Ok, "Merged %u frames (%ux%u) -> %s",
+                    static_cast<unsigned>(last_comp_report_->frames_merged),
+                    last_comp_report_->width, last_comp_report_->height,
+                    last_comp_report_->output_dng.filename().string().c_str());
+        if (!last_comp_report_->output_tiff.empty())
+          TextSmallDim("16-bit TIFF: %s", last_comp_report_->output_tiff.filename().string().c_str());
+      }
+    }
+    EndCard();
   }
 
   if (panel == 3 && raw_clip_) {

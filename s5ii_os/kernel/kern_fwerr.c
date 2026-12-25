@@ -41,41 +41,98 @@ static char         g_host_file[32];
 #define PAGE ((volatile fwerr_page_t *)&g_host_page)
 #endif
 
+#define FWERR_HASH_CAP 256U /* power of 2, > 2 * FWERR_SITES */
+
 static fwerr_site_t     g_last[FWERR_SITES];   /* what the crashed session left */
 static uint32_t         g_last_n;
+static fwerr_site_t     g_cache[FWERR_SITES];  /* cached mirror: avoids uncached linear scans */
+static uint16_t         g_ht_idx[FWERR_HASH_CAP]; /* 1-based index into g_cache, 0 = empty */
 static uint32_t         g_used;                /* sites claimed, cached: atomics need cached memory */
 static uint32_t         g_shown;
-static bool             g_hooked, g_failed;
+static bool             g_hooked, g_failed, g_healed;
 static volatile int32_t g_in_hook;
+
+static inline uint32_t fwerr_hash(uint32_t lr, uint32_t line)
+{
+    uint32_t h = lr ^ (line * 0x9E3779B1U);
+    h ^= h >> 16;
+    return h & (FWERR_HASH_CAP - 1U);
+}
 
 void kern_fwerr_record(uint32_t level, uint32_t file, uint32_t line, uint32_t lr)
 {
+    /* FW 3.7 calls 0x11D3B3A20 with level=1 thousands of times/sec for routine
+     * AF/AE/AWB/UART/I2C trace. Recording only level==0 (real errors) prevents
+     * CPU starvation and bus contention while keeping crash diagnostics intact. */
+    if (level != 0U) return;
+
     volatile fwerr_page_t *p = PAGE;
     uint32_t now = kern_time_ms();
+
+    /* Fast O(1) lookup in cached RAM (zero uncached reads on hot path). */
+    uint32_t slot = fwerr_hash(lr, line);
+    for (uint32_t step = 0; step < 16U; step++) {
+        uint16_t idx1 = __atomic_load_n(&g_ht_idx[(slot + step) & (FWERR_HASH_CAP - 1U)], __ATOMIC_ACQUIRE);
+        if (idx1 == 0U) break;
+        uint32_t idx = (uint32_t)idx1 - 1U;
+        if (idx < FWERR_SITES && g_cache[idx].lr == lr && g_cache[idx].line == line) {
+            g_cache[idx].last_ms = now;
+            uint32_t cnt = ++g_cache[idx].count;
+            p->site[idx].last_ms = now;
+            p->site[idx].count   = cnt;
+            return;
+        }
+    }
+
     uint32_t n = __atomic_load_n(&g_used, __ATOMIC_ACQUIRE), oldest = 0U, age = 0U;
     if (n > FWERR_SITES) n = FWERR_SITES;
     for (uint32_t i = 0; i < n; i++) {
-        volatile fwerr_site_t *s = &p->site[i];
-        if (s->lr == lr && s->line == line) {
-            s->last_ms = now;
-            s->count++;
+        if (g_cache[i].lr == lr && g_cache[i].line == line) {
+            g_cache[i].last_ms = now;
+            uint32_t cnt = ++g_cache[i].count;
+            p->site[i].last_ms = now;
+            p->site[i].count   = cnt;
             return;
         }
-        if (now - s->last_ms >= age) { age = now - s->last_ms; oldest = i; }
+        if (now - g_cache[i].last_ms >= age) { age = now - g_cache[i].last_ms; oldest = i; }
     }
     uint32_t i = n;
     if (n < FWERR_SITES) i = __atomic_fetch_add(&g_used, 1U, __ATOMIC_ACQ_REL);
-    if (i >= FWERR_SITES) { i = oldest; p->replaced++; }  /* full: the last reports matter most */
+    if (i >= FWERR_SITES) {
+        i = oldest;
+        p->replaced++;
+        /* Evict stale hash slot for the replaced entry if present. */
+        uint32_t old_slot = fwerr_hash(g_cache[i].lr, g_cache[i].line);
+        for (uint32_t step = 0; step < 16U; step++) {
+            uint32_t hs = (old_slot + step) & (FWERR_HASH_CAP - 1U);
+            if (__atomic_load_n(&g_ht_idx[hs], __ATOMIC_RELAXED) == (uint16_t)(i + 1U)) {
+                __atomic_store_n(&g_ht_idx[hs], 0U, __ATOMIC_RELEASE);
+                break;
+            }
+        }
+    }
+    g_cache[i].lr = lr; g_cache[i].file = file; g_cache[i].line = line; g_cache[i].level = level;
+    g_cache[i].first_ms = now; g_cache[i].last_ms = now; g_cache[i].count = 1U;
+
     volatile fwerr_site_t *s = &p->site[i];
     s->count = 0U;
     s->lr = lr; s->file = file; s->line = line; s->level = level;
     s->first_ms = now; s->last_ms = now;
     s->count = 1U;
+
+    for (uint32_t step = 0; step < 16U; step++) {
+        uint32_t hs = (slot + step) & (FWERR_HASH_CAP - 1U);
+        uint16_t exp = 0U;
+        if (__atomic_compare_exchange_n(&g_ht_idx[hs], &exp, (uint16_t)(i + 1U), false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+            break;
+    }
 }
 
 #ifndef LANTERN_HOST_TEST
 static void fwerr_hook(uint32_t level, const char *file, uint32_t line)
 {
+    if (level != 0U) return;
     __atomic_fetch_add(&g_in_hook, 1, __ATOMIC_ACQ_REL);
     kern_fwerr_record(level, (uint32_t)(uintptr_t)file, line,
                       (uint32_t)(uintptr_t)__builtin_return_address(0));
@@ -125,12 +182,33 @@ void kern_fwerr_boot_capture(void)
     p->magic = 0U;
     p->replaced = 0U;
     for (uint32_t i = 0; i < FWERR_SITES; i++) p->site[i].count = 0U;
+    memset(g_cache, 0, sizeof(g_cache));
+    memset(g_ht_idx, 0, sizeof(g_ht_idx));
     __atomic_store_n(&g_used, 0U, __ATOMIC_RELEASE);
     g_shown = 0U;
+    g_healed = false;
+#ifndef LANTERN_HOST_TEST
+    /* Heal a retained FWERR hook left by a prior session that ended without
+     * Exit (e.g. cold/manual USB boot or older warm stub). */
+    volatile uint32_t *w = (volatile uint32_t *)S5II_ERR_REPORT_VA;
+    if (w[0] == 0x58000050U && w[1] == 0xD61F0200U) {
+        w[0] = S5II_ERR_REPORT_W0;
+        lantern_flush_code_smp(S5II_ERR_REPORT_VA, 4);
+        uint64_t end = lantern_cntvct() + 20UL * S5II_TICKS_PER_MS;
+        while (lantern_cntvct() < end) {}
+        w[1] = 0U; w[2] = 0U; w[3] = 0U;
+        lantern_flush_code_smp(S5II_ERR_REPORT_VA, 16);
+        g_healed = true;
+    }
+#endif
 }
 
 void kern_fwerr_report(void)
 {
+    if (g_healed) {
+        g_healed = false;
+        lantern_log_printf("FWERR: healed retained error-report hook from prior session\n");
+    }
     if (g_last_n == 0U) return;
     lantern_log_printf("FWERR: %u places reported errors before the last session ended, oldest first\n",
                        (unsigned)g_last_n);

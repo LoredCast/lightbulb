@@ -2,7 +2,33 @@
 
 ## Unreleased
 
-**Test build for the S5 II on firmware 3.7.** A camera shut down during a 3K Open Gate 50p test. Avoid 50p with the combined 50/60p patch. Use 48p for testing. Back up the card and use expendable footage.
+**Update Studio and Lightbulb OS together.** Use this Studio build to open the new compressed RAW profiles. Lightbulb OS targets the S5 II on firmware 3.7. The S5 IIX update below applies only to Studio’s standalone RAM dumper.
+
+**Known camera shutdowns** have been reported at 95.90p in 3K modes and at 50p in 3K Open Gate with the combined 50/60p patch. Avoid those combinations. Use 48p for Open Gate testing. Back up your card and use expendable footage.
+
+### Changes since nightly 1.9.0.30
+
+#### Compressed RAW
+
+- In **Direct RAW Video → SET**, choose **HW RCM 12-Bit** and use the new **Compression** row. Lossless preserves the 12-bit input. Enable **Settings → Experimental** for Fine, Balanced, Compact and Economy. These four presets are lossy. Rates vary with ISO, detail and motion.
+- Use binned 3K for internal SD testing and a USB 3 SSD for full-width 6K. Check the estimated data rate against your media benchmark and watch the dropped-frame counter.
+- Studio now matches the camera’s rounding when decoding compressed samples. This reduces brightness bias and removes synthetic noise without increasing file size. The optional **Anti-alias → Low-pass** filter is available for paused inspection and export.
+- A 6K Open Gate Balanced take stopped after the encoder reported an impossible stripe length. The recorder now retries once after confirming the encoder is idle. A second invalid result stops the take. Long recordings still need camera testing. Please include the matching RAW sidecar and session log with any report.
+
+#### Recording and offload
+
+- **SD → SSD Copy** lets you select files on the camera. Press **RIGHT** for a larger JPEG or RW2 preview. Stable Display now renders previews in full colour. Interrupted copies no longer publish an incomplete file.
+- **Movie Mirror** can detect the next SD movie automatically. **Direct Movie** can stay armed across takes. SSD filenames are checked for collisions. Test both modes with expendable clips.
+- **Comp. Photo** captures two to five frames for a focus stack or HDR merge. Keep the source frames to merge again in Studio and export a 16-bit TIFF.
+- **Audio Studio** adds a gate, EQ, compression and normalization. RAW recording supports audio LTC and jam sync. Studio can use LTC for export and mute the timecode channel. A lost LTC signal now releases the live mute.
+
+#### Startup and diagnostics
+
+- Choose **Home Menu**, **RAW Live** or **Hidden** in **Settings → Startup View**. Settings save after a pause or on exit. Warm startup now checks for USB activity and suppresses repeated startup attempts after a failed boot.
+- Restoring sharpening also updates the active image pipeline (#23). Crash logging filters routine firmware messages to reduce overhead.
+- **S5 IIX firmware 2.7** — Studio’s RAM dumper was skipping USB delays on Android and desktop. **Dev → USB pacing** now defaults to 8 ms on this camera, with a 16 ms Slow option and 1 KiB read windows. Physical verification is pending. Move old dump files off the card and try **Smoke** before **RTOS**. After a timeout, wait for card activity to stop and power-cycle before retrying.
+
+## Earlier nightlies through 1.9.0.30
 
 ### Changes since nightly 1.9.0.29
 

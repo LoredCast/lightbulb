@@ -26,16 +26,17 @@
 #include <stdio.h>
 #include "lantern_mod.h"
 
-#define SET_ID_COUNT     21  /* setting ids (switch cases below) */
-#define SET_ROW_COUNT    21
+#define SET_ID_COUNT     22  /* setting ids (switch cases below) */
+#define SET_ROW_COUNT    22
 #define SET_ID_REC       17
 #define SET_ID_STABLE    18
 #define SET_ID_BACKGROUND 19
 #define SET_ID_FOLLOW    20
+#define SET_ID_STARTUP   21
 #define SET_VISIBLE_ROWS  6
 
 /* Display order: camera behaviour, then looks, then Doom, then system/config. */
-static const int k_order[SET_ROW_COUNT] = { 2, 7, 17, 9, 13, 3, 4, 5, 6, 8, 15, 0, 1, 10, 11, 12, 14, SET_ID_FOLLOW, SET_ID_BACKGROUND, 18, 16 };
+static const int k_order[SET_ROW_COUNT] = { 2, 7, 17, 9, 13, 3, 4, 5, 6, 8, 15, 0, 1, 10, 11, 12, 14, SET_ID_STARTUP, SET_ID_FOLLOW, SET_ID_BACKGROUND, 18, 16 };
 
 static const lantern_svc_table_t *g_svc = NULL;
 static mod_status_t g_status = MOD_IDLE;
@@ -43,6 +44,17 @@ static int          g_sel    = 0;
 static int          g_scroll = 0;
 static char         g_summary[64] = "Themes, Opacity, Toggle, Audio, SD Cfg";
 static char         g_save_msg[48] = "SET: Save \\DATA\\BULBCFG.TXT";
+static bool         g_save_pending = false;
+static uint32_t     g_save_due_ms  = 0U;
+
+static void settings_flush_save(void)
+{
+    if (!g_save_pending || !g_svc || !g_svc->settings_save_sd) return;
+    g_save_pending = false;
+    int src = g_svc->settings_save_sd();
+    snprintf(g_save_msg, sizeof(g_save_msg),
+             src == 0 ? "AUTO-SAVED TO SD!" : "SAVE ERR (rc=%d)", src);
+}
 
 /* REC button learning page */
 static bool         g_learning      = false;
@@ -126,6 +138,11 @@ static void settings_format_val(const lantern_settings_t *s, int row, char *buf,
         case SET_ID_FOLLOW:
             snprintf(buf, cap, "%s", s->modes_follow ? "ON (Test)" : "Off");
             break;
+        case SET_ID_STARTUP: {
+            static const char *const sv[LSTART_COUNT] = { "Home Menu", "RAW Live", "Hidden" };
+            snprintf(buf, cap, "%s", sv[s->startup_view < LSTART_COUNT ? s->startup_view : 0]);
+            break;
+        }
         case SET_ID_STABLE: {
             lantern_disp_plane_status_t ps;
             memset(&ps, 0, sizeof(ps));
@@ -183,6 +200,9 @@ static void settings_adjust(int row, int dir)
             s.background_diag = (uint8_t)((s.background_diag + (dir > 0 ? 1U : 3U)) & 3U);
             break;
         case SET_ID_FOLLOW: s.modes_follow = s.modes_follow ? 0U : 1U; break;
+        case SET_ID_STARTUP:
+            s.startup_view = (uint8_t)((s.startup_view + LSTART_COUNT + (dir > 0 ? 1 : -1)) % LSTART_COUNT);
+            break;
         case SET_ID_STABLE: {
             if (!s.stable_display && g_svc->disp_plane_status && g_svc->disp_plane_set) {
                 lantern_disp_plane_status_t ps;
@@ -208,12 +228,11 @@ static void settings_adjust(int row, int dir)
         default: break;
     }
     (void)g_svc->settings_apply(&s);
-    /* Auto-persist settings to \DATA\BULBCFG.TXT immediately on every change! */
-    if (g_svc->settings_save_sd) {
-        int src = g_svc->settings_save_sd();
-        snprintf(g_save_msg, sizeof(g_save_msg),
-                 src == 0 ? "AUTO-SAVED TO SD!" : "SAVE ERR (rc=%d)", src);
-    }
+    /* Defer SD persistence until 1.2 s after the last edit (or on exit) so
+     * pressing Left/Right never stalls the UI/input task on DFS writes. */
+    g_save_pending = true;
+    g_save_due_ms  = (g_svc->time_ms ? g_svc->time_ms() : 0U) + 1200U;
+    snprintf(g_save_msg, sizeof(g_save_msg), "PENDING SAVE...");
     snprintf(g_summary, sizeof(g_summary), "Theme:%u | BG:%u | Tog:%u",
              (unsigned)s.theme_id, (unsigned)s.bg_mode, (unsigned)s.toggle_hotkey);
 }
@@ -385,6 +404,7 @@ static void settings_render(void)
         "Stable Display",
         "Background Test",
         "Modes Follow Quality",
+        "Startup View",
     };
 
     /* 6 Spacious Rows (y=66..414, 58px pitch, zero borders on unselected items) */
@@ -498,11 +518,17 @@ static bool settings_tick(void)
                 settings_adjust(k_order[g_sel], +1);
                 break;
             case LBTN_Q:
+                settings_flush_save();
                 g_status = MOD_IDLE;
                 return false;
             default:
                 break;
         }
+    }
+
+    if (g_save_pending && g_svc->time_ms && (int32_t)(g_svc->time_ms() - g_save_due_ms) >= 0) {
+        settings_flush_save();
+        dirty = true;
     }
 
     if (dirty && !g_learning) settings_render();
@@ -520,6 +546,7 @@ static const char  *settings_get_summary(void) { return g_summary; }
 
 static void settings_release(void)
 {
+    settings_flush_save();
     if (g_learning && g_svc && g_svc->input_rec_learn_stop) g_svc->input_rec_learn_stop();
     g_learning = false;
     if (g_svc && g_svc->disp_release) g_svc->disp_release();

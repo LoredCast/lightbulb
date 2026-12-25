@@ -50,7 +50,7 @@ HANDLER_VA          = 0x1_1FCF02D0
 HANDLER_STOCK       = 0xAA0003E4
 TSK4302_SITE_A_VA   = 0x1_1D0A_BA10
 TSK4302_SITE_A_OK   = 0x97FFFCAC
-TSK4302_SITE_A_HOOK = 0x94B11218  # bl 0x1_1FCF_0270 (armed AF-ON+DISP SD boot hook)
+TSK4302_SITE_A_HOOK = 0x94B11218  # bl 0x1_1FCF_0270 (shared by warm boot and the live menu)
 TSK4302_SITE_B_VA   = 0x1_1D0A_BB80
 TSK4302_SITE_B_OK   = 0x97F09EBC
 CAVE_PARAM0_VA      = 0x1_1FCF0200
@@ -194,14 +194,13 @@ def cmd_boot(args: argparse.Namespace) -> int:
         w_a = fb.read32(cam, TSK4302_SITE_A_VA)
         w_b = fb.read32(cam, TSK4302_SITE_B_VA)
         print(f"Anchors: op66=0x{w_h:08x} siteA=0x{w_a:08x} siteB=0x{w_b:08x}")
-        if w_h == HANDLER_STOCK and w_a == TSK4302_SITE_A_HOOK and w_b == TSK4302_SITE_B_OK:
-            print("Detected armed volatile AF-ON+DISP boot hook; disarming siteA before USB boot...")
-            fb.write_block(cam, TSK4302_SITE_A_VA, struct.pack("<I", TSK4302_SITE_A_OK))
-            fb.write_block(cam, 0x1_1FCF0270, b"\x00" * 16)
-            w_a = fb.read32(cam, TSK4302_SITE_A_VA)
+        if w_a == TSK4302_SITE_A_HOOK:
+            raise SystemExit("ABORT: input hook in use. Wait for startup or Exit to Stock before starting again.")
         if w_h != HANDLER_STOCK or w_a != TSK4302_SITE_A_OK or w_b != TSK4302_SITE_B_OK:
             raise SystemExit("ABORT: anchor mismatch! Power-cycle camera into clean Service Mode.")
 
+        if fb.read32(cam, 0x1_0F93_7BF0) in (3, 4, 6, 7):
+            raise SystemExit("ABORT: camera auto-start is busy. Wait for it to finish.")
         time.sleep(0.05)  # let the service link settle after the probes
         loader_bytes = LOADER_BIN.read_bytes()
         skip_upload = False
@@ -216,6 +215,9 @@ def cmd_boot(args: argparse.Namespace) -> int:
 
         if not skip_upload:
             fb.write_block(cam, fb.PAYLOAD_VA, loader_bytes)
+        if (fb.read32(cam, 0x1_0F93_7BF0) in (3, 4, 6, 7) or
+                fb.read32(cam, TSK4302_SITE_A_VA) != TSK4302_SITE_A_OK):
+            raise SystemExit("ABORT: camera startup changed during upload.")
         fb.write_block(cam, CAVE_PARAM0_VA, struct.pack("<Q", p0))
         fb.write_block(cam, 0x1_1FCF02C0, struct.pack("<I", 0))
         fb.arm_branch(cam)

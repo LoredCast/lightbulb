@@ -214,6 +214,10 @@ const char* codec_name_str(uint8_t id) {
     case 17: return "LOG10_RAW";
     case 18: return "HW_RCM12";
     case 19: return "HW_RCM14";
+    case 20: return "RCM Balanced";
+    case 21: return "RCM Compact";
+    case 22: return "RCM Fine";
+    case 23: return "RCM Economy";
     default: return "UNKNOWN";
   }
 }
@@ -865,7 +869,8 @@ std::vector<RawClipInfo> scan_sd_raw_clips(const fs::path& sd_root,
   for (size_t i = 0; i < ents.size(); ++i) {
     if (interrupted && interrupted()) return {};
     const std::string& up = names_upper[i];
-    if (up.rfind("RAW", 0) != 0 || up.size() < 8 || (up.substr(up.size() - 4) != ".BIN" && !is_raw_master(ents[i].path))) continue;
+    if ((up.rfind("RAW", 0) != 0 && up.rfind("COMPFS", 0) != 0 && up.rfind("COMPHD", 0) != 0) ||
+        up.size() < 8 || (up.substr(up.size() - 4) != ".BIN" && !is_raw_master(ents[i].path))) continue;
     // Stat-keyed cache: avoid re-reading every clip's headers on each 2-second card poll.
     std::string wav_up = up.substr(0, up.size() - 4) + ".WAV";
     std::string wav_cur;
@@ -988,19 +993,42 @@ Status decode_hw_rcm_into(uint8_t codec_id, const uint8_t* payload, size_t len,
   const uint32_t bits = rd_u32(payload);
   const uint8_t profile = payload[4];
   const uint16_t huff_clip = rd_u16(payload + 6);
-  if (profile == 2 || profile == 3) {
+  const bool modern_v1 = profile >= 8 && profile <= 15;
+  const bool modern_v2 = profile >= 16 && profile <= 23;
+  const bool modern_hi = profile >= 24 && profile <= 31;
+  const bool modern = modern_v1 || modern_v2 || modern_hi;
+  const unsigned curve_set = modern_hi ? 2U : modern_v2 ? 1U : 0U;
+  const unsigned quality = s5rv_gm_index(codec_id);
+  const uint16_t gm_expected_clip = ((modern_v2 || modern_hi) && quality == 3U) ? 255U : 511U;
+  if (modern && (quality != (profile & 3U) || payload[5] != 4 || huff_clip != gm_expected_clip))
+    return err("RCM curve and codec disagree");
+  const auto entropy = (modern_v2 || modern_hi)
+      ? (quality == 3U ? lb::rcm::Profile::GmTight : lb::rcm::Profile::Gm5_1)
+      : (quality >= 2U ? lb::rcm::Profile::Sparse12 : lb::rcm::Profile::Bounded12);
+  const bool is_pair = profile == 2 || profile == 3 || profile == 6 || profile == 7 ||
+                       (modern_v1 && profile >= 12) || (modern_v2 && profile >= 20) ||
+                       (modern_hi && profile >= 28);
+  if (is_pair) {
     static_assert(sizeof(s5rv_rcm_pair_t) == 24);
     s5rv_rcm_pair_t pair{};
-    if (codec_id != 18 || width < 64 || width > 5952 || (width & 1U) ||
+    const bool is_gm = modern || profile == 6 || profile == 7;
+    const uint8_t want_codec = modern ? s5rv_gm_codecs[profile & 3U] : (profile == 6) ? 20U : (profile == 7) ? 21U : 18U;
+    const uint16_t want_clip = is_gm ? gm_expected_clip : 4095U;
+    if (codec_id != want_codec || width < 64 || width > 5952 || (width & 1U) ||
         height < 64 || height > 3968 || (height & 1U) || len < sizeof(pair))
       return err("Unexpected two-stripe RCM geometry");
     memcpy(&pair, payload, sizeof(pair));
-    if (pair.magic != S5RV_RCM_PAIR_MAGIC || pair.reserved || pair.clip != 4095 || pair.in_sft != 4 ||
+    if (pair.magic != S5RV_RCM_PAIR_MAGIC || pair.reserved || pair.clip != want_clip || pair.in_sft != 4 ||
         pair.skip < sizeof(pair) || pair.skip > 256U * 1024U ||
         pair.split < 16 || pair.split >= width || (pair.split & 15))
       return err("Invalid two-stripe RCM header");
-    const auto rcm_prof = (profile == 3) ? lb::rcm::Profile::Bounded12High : lb::rcm::Profile::Bounded12;
-    const uint32_t min_bpp = (profile == 3) ? 5U : 2U;
+    const auto rcm_prof = modern ? entropy : (profile == 6)   ? lb::rcm::Profile::Gm5_1
+                          : (profile == 7) ? lb::rcm::Profile::Gm8_1
+                          : (profile == 3) ? lb::rcm::Profile::Bounded12High
+                                           : lb::rcm::Profile::Bounded12;
+    const uint32_t min_bpp = profile == 3 ? 5U
+                           : ((modern_v1 && quality >= 2U) || ((modern_v2 || modern_hi) && quality == 3U)) ? 1U
+                           : 2U;
     size_t offset = pair.skip, start[2];
     for (unsigned side = 0; side < 2; ++side) {
       const unsigned w = side ? width - pair.split : pair.split;
@@ -1019,7 +1047,11 @@ Status decode_hw_rcm_into(uint8_t codec_id, const uint8_t* payload, size_t len,
       const uint32_t n = side ? pair.right_bits : pair.left_bits;
       st[side] = lb::rcm::decode(std::span<const uint8_t>(payload + start[side], (n + 7U) / 8U), n,
                                  rcm_prof, std::span<uint16_t>(out).subspan(x),
-                                 width, w, height, -1, 4U, &diag[side]);
+                                 width, w, height, -1, is_gm ? 0U : 4U, &diag[side]);
+      if (st[side].ok() && is_gm) {
+        st[side] = lb::rcm::apply_gm_inverse(std::span<uint16_t>(out).subspan(x), width, w, height,
+                                             quality, curve_set);
+      }
     };
     if (threads == 1) {
       stripe(0);
@@ -1044,15 +1076,28 @@ Status decode_hw_rcm_into(uint8_t codec_id, const uint8_t* payload, size_t len,
     }
     return {};
   }
-  if (profile > 1 || bits == 0 ||
-      len < 8 + static_cast<size_t>((static_cast<uint64_t>(bits) + 7ULL) / 8ULL) ||
-      huff_clip == 0)
+  const bool valid_single = modern || (profile == 0 && codec_id == 18) ||
+                            (profile == 1 && codec_id == 19) || (profile == 4 && codec_id == 20) ||
+                            (profile == 5 && codec_id == 21);
+  const bool is_gm = modern || profile == 4 || profile == 5;
+  const uint32_t single_min_bpp = ((modern_v1 && quality >= 2U) || ((modern_v2 || modern_hi) && quality == 3U)) ? 1U : 2U;
+  if (modern && (bits < npix * single_min_bpp || bits > npix * 16U ||
+                 len != 8 + (uint64_t(bits) + 7ULL) / 8ULL))
+    return err("Invalid live RCM bit count");
+  if (!valid_single || bits == 0 || len < 8 + (uint64_t(bits) + 7ULL) / 8ULL ||
+      huff_clip == 0 || (is_gm && (payload[5] != 4 || huff_clip != gm_expected_clip)))
     return err("Invalid HW RCM frame header");
-  const auto prof = profile ? lb::rcm::Profile::Still14 : lb::rcm::Profile::Bounded12;
-  const unsigned sh = profile ? 2U : 4U;
+  const auto prof = modern ? entropy : (profile == 4)   ? lb::rcm::Profile::Gm5_1
+                    : (profile == 5) ? lb::rcm::Profile::Gm8_1
+                    : (profile == 1) ? lb::rcm::Profile::Still14
+                                     : lb::rcm::Profile::Bounded12;
+  const unsigned sh = is_gm ? 0U : (profile == 1 ? 2U : 4U);
   lb::rcm::DecodeDiag diag{};
   auto st = lb::rcm::decode(std::span<const uint8_t>(payload + 8, len - 8), bits, prof,
-                            out, width, width, height, static_cast<int>(huff_clip), sh, &diag);
+                            out, width, width, height, is_gm ? -1 : static_cast<int>(huff_clip), sh, &diag);
+  if (st.ok() && is_gm) {
+    st = lb::rcm::apply_gm_inverse(out, width, width, height, quality, curve_set);
+  }
   if (!st.ok()) {
     char detail[192];
     std::snprintf(detail, sizeof(detail), "%s (p%u, x=%u, y=%u, val=%d, bit=%llu/%u)",
@@ -1210,7 +1255,7 @@ Result<std::vector<uint16_t>> decode_s5rv_payload(uint8_t codec_id,
     return out;
   }
 
-  if (codec_id == 18 || codec_id == 19) {  // HW_RCM12 / HW_RCM14
+  if (codec_id >= 18 && codec_id <= 23) {
     auto st = decode_hw_rcm_into(codec_id, payload, len, width, height, out, 0);
     if (!st.ok()) return err(st.error());
     return out;
@@ -1635,7 +1680,7 @@ uint16_t s5rv_white_level(uint32_t curve) {
       }
     }
   }
-  if (codec_id == 18 || codec_id == 19) return 63480U;  // optical-black-subtracted (3999 - 32) << 4
+  if (codec_id >= 18 && codec_id <= 23) return 63480U;  // optical-black-subtracted (3999 - 32) << 4
   return static_cast<uint16_t>(kSensorClip12 << 4);
 }
 
@@ -1778,6 +1823,7 @@ struct DngLayout {
   uint32_t white = 63984;                // in linearised units
   const std::vector<uint16_t>* lin = nullptr;  // code -> 16-bit linear (LinearizationTable), none = linear
   int64_t timecode_frame = -1;           // SMPTE TimeCodes tag (frames from 00:00:00:00), -1 = none
+  bool timecode_drop_frame = false;      // SMPTE 12M drop-frame flag (bit 6 of frame BCD byte)
   std::string reel;                      // CinemaDNG ReelName
   uint32_t iso = 0;                      // ISOSpeedRatings (IFD0 per TIFF/EP, and an EXIF IFD); 0 = none
   uint64_t pixel_bytes() const { return lj92 ? uint64_t(strip_bytes) : (uint64_t(width) * height * bits / 8U); }
@@ -1908,10 +1954,12 @@ std::vector<uint8_t> cinemadng_header(const DngLayout& L) {
     // SMPTE 12M time code, BCD: frames, seconds, minutes, hours, then 4 bytes of user bits.
     const int32_t base = std::max<int32_t>(1, static_cast<int32_t>(
         std::lround(static_cast<double>(L.fps_num) / std::max<int32_t>(1, L.fps_den))));
-    int64_t f = L.timecode_frame;
-    int64_t ff = f % base, ss = (f / base) % 60, mm = (f / base / 60) % 60, hh = (f / base / 3600) % 24;
-    auto bcd = [](int64_t v) { return static_cast<uint8_t>(((v / 10) << 4) | (v % 10)); };
-    std::vector<uint8_t> tc = {bcd(ff), bcd(ss), bcd(mm), bcd(hh), 0, 0, 0, 0};
+    uint8_t hh = 0, mm = 0, ss = 0, ff = 0;
+    ltc::frame_number_to_smpte(L.timecode_frame, base, L.timecode_drop_frame && base == 30, hh, mm, ss, ff);
+    auto bcd = [](uint8_t v) { return static_cast<uint8_t>(((v / 10) << 4) | (v % 10)); };
+    uint8_t fbyte = bcd(ff);
+    if (L.timecode_drop_frame && base == 30) fbyte |= 0x40U;
+    std::vector<uint8_t> tc = {fbyte, bcd(ss), bcd(mm), bcd(hh), 0, 0, 0, 0};
     put_blob(51043, 1, 8, tc);                           // TimeCodes
   }
   put_rational(51044, 10, {{L.fps_num, L.fps_den > 0 ? L.fps_den : 1}});  // FrameRate
@@ -2065,6 +2113,7 @@ DngLayout layout_from_params(const DngFrameParams& p) {
   L.bits = p.dng_bits; L.lj92 = p.dng_lj92;
   L.white = p.white_level ? p.white_level : s5rv_white_level(p.codec_id);
   L.timecode_frame = p.timecode_frame;
+  L.timecode_drop_frame = p.timecode_drop_frame;
   L.reel = p.reel;
   L.iso = p.iso;
   return L;
@@ -2212,9 +2261,29 @@ Result<RawClipDetail> inspect_s5rv_clip_detailed(const fs::path& clip_path) {
   fs::path txt_path = clip_path;
   txt_path.replace_extension(".TXT");
   if (!side_file_exists(txt_path)) txt_path.replace_extension(".txt");
+  auto parse_txt_val = [](const std::string& txt, const char* key) -> std::string {
+    const std::string k = std::string(key) + "=";
+    size_t pos = 0;
+    while (pos < txt.size()) {
+      size_t nl = txt.find('\n', pos);
+      size_t end = (nl == std::string::npos) ? txt.size() : nl;
+      std::string line = txt.substr(pos, end - pos);
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      if (line.rfind(k, 0) == 0) return line.substr(k.size());
+      pos = (nl == std::string::npos) ? txt.size() : nl + 1;
+    }
+    return {};
+  };
   if (auto txt = read_side_text(txt_path, 32 * 1024)) {
     det.sidecar_txt = *txt;
     resolve_clip_tap(det.info, &det.sidecar_txt);
+    if (det.iso == 0) {
+      std::string iso_s = parse_txt_val(det.sidecar_txt, "ISO");
+      if (!iso_s.empty()) {
+        int v = std::atoi(iso_s.c_str());
+        if (v > 0 && v <= 204800) det.iso = static_cast<uint32_t>(v);
+      }
+    }
   }
   // The ISO: the first frame's first slice names its ISO noise model (16 B header + 4 B extension).
   if (!det.frames.empty() && info.codec_id >= 9 && info.codec_id <= 14 && det.frames[0].payload_bytes >= 20) {
@@ -2223,6 +2292,58 @@ Result<RawClipDetail> inspect_s5rv_clip_detailed(const fs::path& clip_path) {
       if ((*rd)->read_at(det.frames[0].payload_offset, h, sizeof(h)) &&
           rd_u32(h) == S5R2_SLICE_MAGIC && (h[9] & S5R2_SLICE_FLAG_NOISE_ISO))
         det.iso = s5r2_iso_of_model(h[16]);
+    }
+  }
+  // The manual noise model may differ from actual exposure (e.g. RAW429).
+  // Never substitute the end-of-take Auto ISO for the starting value.
+  const std::string start_iso = parse_txt_val(det.sidecar_txt, "CAMERA_ISO_START");
+  if (!start_iso.empty() && start_iso.size() <= 6 && start_iso.find_first_not_of("0123456789") == std::string::npos) {
+    unsigned iso = unsigned(std::atoi(start_iso.c_str()));
+    if (iso && iso <= 204800) det.iso = iso;
+  }
+  // Issue #15: S5 II 6K 1x1 full-readout measured lens-cap black level sits slightly below the
+  // nominal 512 header value (505 at ISO 640-4000, 499 at ISO 12800, 495 at ISO 25600).
+  if (info.tap_id == 2 && info.black_level == 512 && det.iso > 0) {
+    if (det.iso > 16000U) info.black_level = 495;
+    else if (det.iso > 6400U) info.black_level = 499;
+    else info.black_level = 505;
+  }
+  // Auto-detect SMPTE 12M audio LTC from first ~2.5 s of in-clip S5AU audio or sidecar WAV.
+  if (info.audio_in_clip && !det.audio.empty() && !det.frames.empty()) {
+    if (auto rd = RawFileReader::open(info.path)) {
+      const int64_t scan_s0 = static_cast<int64_t>(det.audio.front().first_sample);
+      const uint64_t avail = info.audio_end_sample > info.audio_first_sample
+                                 ? (info.audio_end_sample - info.audio_first_sample)
+                                 : 0ULL;
+      const size_t scan_n = static_cast<size_t>(std::min<uint64_t>(avail, kRawAudioRate * 3ULL));
+      if (scan_n >= 2048U) {
+        std::vector<int16_t> pcm(scan_n * 2U);
+        if (read_clip_audio(det, **rd, scan_s0, scan_n, pcm.data())) {
+          auto ltc = ltc::decode_pcm_stereo(pcm.data(), scan_n, kRawAudioRate, info.fps_num, info.fps_den);
+          if (ltc.valid) {
+            ltc.scan_first_sample = scan_s0;
+            const double f0_samp = raw_audio_sample_at_ticks(info, det.frames.front().ticks);
+            const int64_t f0_tc = ltc::frame_number_at_sample(ltc, f0_samp, kRawAudioRate);
+            det.ltc = ltc;
+            det.ltc_start_tc = ltc::format_frame_number(f0_tc, ltc.fps_base, ltc.drop_frame);
+          }
+        }
+      }
+    }
+  } else if (!info.audio_wav_path.empty() && !card_backend(info.audio_wav_path)) {
+    auto ltc = ltc::decode_wav_file(info.audio_wav_path, 3.0, info.fps_num, info.fps_den);
+    if (ltc.valid) {
+      const int64_t f0_tc = ltc::frame_number_at_sample(ltc, 0.0, kRawAudioRate);
+      det.ltc = ltc;
+      det.ltc_start_tc = ltc::format_frame_number(f0_tc, ltc.fps_base, ltc.drop_frame);
+    }
+  }
+  // Fallback to camera-recorded sidecar TIMECODE_START / AUDIO_LTC_START (TOD, Jam-Sync, Record Run).
+  if (det.ltc_start_tc.empty() && !det.sidecar_txt.empty()) {
+    std::string tc = parse_txt_val(det.sidecar_txt, "TIMECODE_START");
+    if (tc.empty()) tc = parse_txt_val(det.sidecar_txt, "AUDIO_LTC_START");
+    if (tc.size() == 11 && tc[2] == ':' && tc[5] == ':' && (tc[8] == ':' || tc[8] == ';')) {
+      det.ltc_start_tc = tc;
     }
   }
   return det;
@@ -2305,8 +2426,8 @@ size_t s5rv_correct_hot_pixels(uint16_t* px, uint32_t width, uint32_t height,
                                uint16_t black_level, uint32_t file_flags, int threads) {
   if (!px || width < 64 || height < 48 || (width & 1U) || (height & 1U)) return 0;
   const unsigned tap = (file_flags & kS5rvFlagTapMask) >> kS5rvFlagTapShift;
-  // 2x2 binned SRO0 readout (tap == 1) already passes through hardware SRO DPC.
-  if (tap == 1) return 0;
+  // The binned tap already has hardware DPC. Only correct strong residual
+  // outliers there. Always work after decompression, in linear sensor units.
 
   if (threads <= 0) {
     threads = static_cast<int>(std::thread::hardware_concurrency());
@@ -2327,8 +2448,8 @@ size_t s5rv_correct_hot_pixels(uint16_t* px, uint32_t width, uint32_t height,
     const uint32_t y0 = 3U + ((height - 6U) * static_cast<uint32_t>(tid)) / static_cast<uint32_t>(threads);
     const uint32_t y1 = 3U + ((height - 6U) * static_cast<uint32_t>(tid + 1)) / static_cast<uint32_t>(threads);
     auto& out = per_thread[static_cast<size_t>(tid)];
-    constexpr int kAbsFloor = 176;  // 11 codes in 12-bit (<< 4): above read noise, catches ISO 640+ hot pixels
-    constexpr uint16_t kFloor16 = static_cast<uint16_t>(kAbsFloor);
+    const int kAbsFloor = tap == 1 ? 512 : 176;
+    const uint16_t kFloor16 = static_cast<uint16_t>(kAbsFloor);
     const uint32_t x_end = width - 3U;
 
     auto inspect_pixel = [&](uint32_t y, uint32_t cx,
@@ -2448,7 +2569,7 @@ Status decode_s5rv_frame_into(const RawClipDetail& clip, size_t frame_idx,
     return err("Frame payload CRC mismatch");
   }
   const uint8_t codec_id = s5rv_frame_codec(clip.info, fe.flags);
-  if (codec_id == 18 || codec_id == 19) {
+  if (codec_id >= 18 && codec_id <= 23) {
     if (curve_out) *curve_out = codec_id;
     auto st = decode_hw_rcm_into(codec_id, scratch.payload.data(), fe.payload_bytes,
                                  clip.info.width, clip.info.height, scratch.bayer, threads);
@@ -2869,6 +2990,14 @@ void movie_rgb(const uint16_t* px, const RawClipInfo& c, const RawExportOptions&
 }
 }  // namespace
 
+std::vector<uint16_t> render_s5rv_rgb16(const uint16_t* pixels, const RawClipInfo& info) {
+  std::vector<uint16_t> rgb;
+  if (pixels && info.width >= 2 && info.height >= 2 && !((info.width | info.height) & 1U) &&
+      info.width <= 16384 && info.height <= 16384)
+    movie_rgb(pixels, info, RawExportOptions{}, info.codec_id, false, rgb);
+  return rgb;
+}
+
 Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
                                                  const fs::path& out_parent_dir,
                                                  const Progress& progress,
@@ -2945,7 +3074,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
   const uint8_t dng_bits = (opt.dng_bits == 8 || opt.dng_bits == 10 || opt.dng_bits == 12) ? opt.dng_bits : 16;
   const bool dng_lj92 = opt.dng_lj92;
   const bool deband = opt.deband && (!opt.cinema_dng || dng_bits != 8);
-  const uint8_t antialias = (!opt.cinema_dng || dng_bits != 8) && opt.antialias <= kAntiAliasStrong ? opt.antialias : kAntiAliasOff;
+  const uint8_t antialias = (!opt.cinema_dng || dng_bits != 8) && opt.antialias <= kBayerLowPass ? opt.antialias : kAntiAliasOff;
   const bool reworked = deband || antialias != kAntiAliasOff;  // pixels are no longer the codes
   const int deband_threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1U, 4U));
   std::map<uint32_t, uint32_t> bits_used;  // depth -> frames
@@ -2954,6 +3083,30 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     std::snprintf(suffix, sizeof(suffix), "_%06u.dng", static_cast<unsigned>(idx));
     return info->stem + suffix;
   };
+  // Resolve starting SMPTE timecode: use decoded audio LTC (sample-aligned to frames[start_f])
+  // when enabled and available, otherwise fall back to 00:00:00:00 + start_f.
+  int64_t tc_base_frame = static_cast<int64_t>(start_f);
+  bool tc_drop_frame = false;
+  int ltc_channel = -1;
+  if (opt.timecode && opt.use_audio_ltc) {
+    ltc::LtcResult active_ltc = det->ltc;
+    if (!opt.audio_wav_path.empty() && !card_backend(opt.audio_wav_path)) {
+      auto ext_ltc = ltc::decode_wav_file(opt.audio_wav_path, 3.0, use_fps_num, use_fps_den);
+      if (ext_ltc.valid) active_ltc = ext_ltc;
+    }
+    if (active_ltc.valid) {
+      ltc_channel = active_ltc.channel;
+      tc_drop_frame = active_ltc.drop_frame;
+      if (info->audio_in_clip && opt.audio_wav_path.empty()) {
+        const double f_samp = raw_audio_sample_at_ticks(*info, frames[start_f].ticks);
+        tc_base_frame = ltc::frame_number_at_sample(active_ltc, f_samp, kRawAudioRate);
+      } else {
+        const double dt_s = std::max(0.0, double(frames[start_f].ticks) - double(frames.front().ticks)) /
+                            std::max<double>(1.0, info->cntvct_hz);
+        tc_base_frame = ltc::frame_number_at_sample(active_ltc, dt_s * kRawAudioRate, kRawAudioRate);
+      }
+    }
+  }
   // Writes one DNG; returns its size, 0 on failure (err_out says why).
   std::string err_out;
   auto write_dng = [&](const fs::path& p, const uint16_t* px, uint32_t curve, uint32_t seq_no) -> uint64_t {
@@ -2966,7 +3119,8 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     L.lj92 = dng_lj92;
     L.white = s5rv_white_level(curve);
     if (opt.timecode) {
-      L.timecode_frame = static_cast<int64_t>(start_f) + seq_no;
+      L.timecode_frame = tc_base_frame + static_cast<int64_t>(seq_no);
+      L.timecode_drop_frame = tc_drop_frame;
       L.reel = info->stem;
     }
     uint8_t bps = 16;  // the depth used: 8-bit falls back to 12 for codecs with more than 256 codes
@@ -2995,18 +3149,24 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
     }
     const int64_t s0 = std::llround(first_s);
     const uint64_t n = static_cast<uint64_t>(std::max(0.0, std::round(len_sec * kRawAudioRate)));
-    const uint64_t tc_samples = opt.timecode && use_fps_num > 0
-        ? static_cast<uint64_t>(std::llround(static_cast<double>(start_f) * use_fps_den / use_fps_num * kRawAudioRate))
+    const uint64_t tc_samples = opt.timecode && use_fps_num > 0 && tc_base_frame >= 0
+        ? static_cast<uint64_t>(std::llround(static_cast<double>(tc_base_frame) * use_fps_den / use_fps_num * kRawAudioRate))
         : 0ULL;
     WavSink sink(seq_dir / wav_out_name);
     auto st = sink.begin(n, tc_samples, info->stem + " (" + info->codec_name + ")");
     std::vector<int16_t> blk;
+    const bool mute_ltc = opt.strip_ltc_audio && (ltc_channel == 0 || ltc_channel == 1);
     for (uint64_t done = 0; st && done < n;) {
       if (progress && !progress("Writing audio...", 0.0f)) return err("Export cancelled");
       size_t take = static_cast<size_t>(std::min<uint64_t>(n - done, kRawAudioRate));
       blk.resize(take * 2);
       if (!read_clip_audio(*det, **rd, s0 + static_cast<int64_t>(done), take, blk.data()))
         return err("Could not read RAW audio. Check the source file.");
+      if (mute_ltc) {
+        const size_t clean = static_cast<size_t>(1 - ltc_channel);
+        const size_t dirty = static_cast<size_t>(ltc_channel);
+        for (size_t i = 0; i < take; ++i) blk[i * 2U + dirty] = blk[i * 2U + clean];
+      }
       st = sink.add(blk.data(), take);
       done += take;
     }
@@ -3047,9 +3207,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
   }
 
   const int base = std::max(1, int(std::lround(double(use_fps_num)/std::max(1,use_fps_den))));
-  char tc[40];
-  std::snprintf(tc, sizeof(tc), "%02u:%02u:%02u:%02u", (start_f / base / 3600) % 24,
-                (start_f / base / 60) % 60, (start_f / base) % 60, start_f % base);
+  const std::string tc = ltc::format_frame_number(tc_base_frame, base, tc_drop_frame && base == 30);
   std::vector<std::unique_ptr<MovieWriter>> movies;
   std::vector<MovieSpec> specs;
   std::vector<uint16_t> rgb;
@@ -3258,12 +3416,44 @@ struct AaParams {
 }  // namespace
 
 const char* antialias_name(uint8_t strength) {
+  if (strength == kBayerLowPass) return "lowpass";
   return strength == kAntiAliasStrong ? "strong" : strength == kAntiAliasLight ? "light" : "off";
+}
+
+// Separable [1 6 1]/8 on each CFA lattice, including separate green sites.
+// Mirror same-colour samples at the edges. Keep three unrounded horizontal
+// sums so the in-place vertical pass never feeds back into the next row.
+static void bayer_low_pass(uint16_t* px, unsigned width, unsigned height) {
+  std::vector<uint32_t> lines(3U * width);
+  auto horizontal = [width](const uint16_t* src, uint32_t* dst) {
+    for (unsigned x = 0; x < width; ++x) {
+      unsigned l = x < 2 ? x+2 : x-2;
+      unsigned r = x+2 < width ? x+2 : x-2;
+      dst[x] = src[l] + 6U*src[x] + src[r];
+    }
+  };
+  for (unsigned phase = 0; phase < 2; ++phase) {
+    uint32_t* prev = lines.data();
+    uint32_t* cur = prev + width;
+    uint32_t* next = cur + width;
+    horizontal(px + phase*width, cur);
+    for (unsigned y = phase; y < height; y += 2) {
+      auto* dst = px + size_t(y)*width;
+      if (y+2 < height) horizontal(dst + 2U*width, next);
+      const auto* above = y < 2 ? next : prev;
+      const auto* below = y+2 < height ? next : prev;
+      for (unsigned x = 0; x < width; ++x)
+        dst[x] = uint16_t((above[x] + 6U*cur[x] + below[x] + 32U) >> 6);
+      std::swap(prev, cur);
+      std::swap(cur, next);
+    }
+  }
 }
 
 void s5rv_antialias(uint16_t* px, uint32_t curve, uint32_t width, uint32_t height,
                     uint16_t black_level, uint8_t cfa_phase, uint8_t strength, int threads) {
   if (!px || strength == kAntiAliasOff || width < 16 || height < 16) return;
+  if (strength == kBayerLowPass) return bayer_low_pass(px, width, height);
   const AaParams P = strength == kAntiAliasStrong ? AaParams{0.25f, 0.64f} : AaParams{0.125f, 0.38f};
   const int W = static_cast<int>(width), H = static_cast<int>(height);
   const int ox = cfa_phase & 1, oy = (cfa_phase >> 1) & 1;

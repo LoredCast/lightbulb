@@ -25,6 +25,8 @@
 #include "lantern_mod.h"
 #include "lantern_raw.h"
 #include "s5raw2_codec.h"
+#include "kern_audio_dsp.h"
+#include "kern_ltc.h"
 extern void home_ui_set_banner(const char *msg, uint8_t color);
 extern void kern_disp_set_force_full(bool full);
 extern uint32_t kern_inst_camera_iso(void);
@@ -38,14 +40,33 @@ static const lantern_svc_table_t *g_svc = NULL;
 static mod_status_t g_status = MOD_IDLE;
 static char g_summary[96] = "Direct Bayer RAW: 12-bit lossless & S5RAW 2, Live HUD & SD Test";
 
-enum { ROW_REC, ROW_MODE, ROW_SSD, ROW_CODEC, ROW_ISO, ROW_CROP, ROW_TAP, ROW_AUDIO, ROW_SPLIT, ROW_FAN, ROW_HUD, ROW_BENCH, ROW_DIAG,
+enum { ROW_REC, ROW_MODE, ROW_SSD, ROW_CODEC, ROW_COMPRESSION, ROW_ISO, ROW_CROP, ROW_TAP, ROW_AUDIO, ROW_SPLIT, ROW_FAN, ROW_HUD, ROW_BENCH, ROW_DIAG,
        ROW_HOME, ROW_COUNT };
 #define RAW_VIS_ROWS 8
 static int     g_sel         = ROW_CODEC;
 static int     g_scroll      = 0;
 /* What the screen shows: the live view with the RAW HUD (ready to record) or the settings. */
-enum { VIEW_LIVE, VIEW_SETTINGS };
+enum { VIEW_LIVE, VIEW_SETTINGS, VIEW_AUDIO };
 static uint8_t  g_view       = VIEW_LIVE;
+static int      g_aud_sel    = 0;
+static int      g_aud_scroll = 0;
+#define AUD_ROW_COUNT 10
+#define AUD_VIS_ROWS  7
+static uint8_t  g_rec_tc_mode  = LRAW_TC_REC_RUN;
+static uint8_t  g_rec_ltc_mute = 0U;
+static uint8_t  g_rec_aud_fx   = 0U;
+static uint8_t  g_rec_aud_gate = 0U;
+static int8_t   g_rec_aud_lo   = 0;
+static int8_t   g_rec_aud_mid  = 0;
+static int8_t   g_rec_aud_hi   = 0;
+static uint8_t  g_rec_aud_comp = 0U;
+static uint8_t  g_rec_aud_norm = 0U;
+
+static const char *tc_mode_short(uint8_t m)
+{
+    static const char *const k[LRAW_TC_COUNT] = { "RecRun", "TOD", "LTC", "LTC Jam" };
+    return k[m < LRAW_TC_COUNT ? m : 0U];
+}
 static uint32_t g_live_drawn_ms = 0;   /* last standby HUD refresh */
 static uint8_t *g_fb;                  /* 720x480 overlay back buffer */
 static uint32_t g_mon_drawn;           /* monitors on screen after the last draw */
@@ -106,6 +127,8 @@ static bool raw_codec_allowed(uint8_t c, bool show_exp)
     const uint8_t base = c & 0x7FU;
     if (g_rec_tap == S5RV_TAP_SEN_1X1) {
         if (base == S5RV_CODEC_RCM12) return true;
+        if (show_exp && s5rv_is_gm(c))
+            return true;
         if (base == S5RV_CODEC_HW12P) return (c & RAW_CODEC_AUTO) == 0U;
         if (show_exp && (c == S5RV_CODEC_LOG10_RAW || c == S5RV_CODEC_LOG8_RAW))
             return true;
@@ -117,8 +140,11 @@ static bool raw_codec_allowed(uint8_t c, bool show_exp)
         return true;
     }
     /* S5RV_TAP_SRO0_BIN (Live 3K / 4K) */
-    if (s5rv_codec_is_hw_rcm((s5rv_codec_t)base))
+    if (s5rv_codec_is_hw_rcm((s5rv_codec_t)base)) {
+        if (s5rv_is_gm(base) && !show_exp)
+            return false;
         return g_rec_mode == S5RV_REC_STREAM && (c & RAW_CODEC_AUTO) == 0U;
+    }
     if (s5r2_codec_is_s5r2((s5rv_codec_t)base))
         return show_exp || c != (RAW_CODEC_AUTO | S5RV_CODEC_S5R2_V30);
     if (c == S5RV_CODEC_HW12P) return true;
@@ -132,7 +158,7 @@ static bool raw_crop_allowed(uint8_t tap, uint8_t codec, uint8_t crop, bool show
     if (crop >= S5RV_CROP_COUNT) return false;
     const uint8_t base = codec & 0x7FU;
     if (tap == S5RV_TAP_SEN_1X1) {
-        if (base == S5RV_CODEC_RCM12) return true;
+        if (base == S5RV_CODEC_RCM12 || s5rv_is_gm(base)) return true;
         if (base == S5RV_CODEC_HW12P) {
             if (!show_exp && (crop == S5RV_CROP_FULL || crop == S5RV_CROP_16_9))
                 return false;
@@ -201,6 +227,15 @@ static void raw_load_settings(void)
     g_rec_frame_crop = s->raw_rec_frame_crop ? 1U : 0U;
     g_rec_iso   = (s->raw_iso_model <= S5R2_ISO_STEPS) ? s->raw_iso_model : 0U;
     g_rec_iso_cam = s->raw_iso_camera ? 1U : 0U;
+    g_rec_tc_mode  = s->raw_tc_mode < LRAW_TC_COUNT ? s->raw_tc_mode : LRAW_TC_REC_RUN;
+    g_rec_ltc_mute = s->raw_ltc_mute ? 1U : 0U;
+    g_rec_aud_fx   = s->raw_aud_fx ? 1U : 0U;
+    g_rec_aud_gate = s->raw_aud_gate < LAUD_GATE_COUNT ? s->raw_aud_gate : 0U;
+    g_rec_aud_lo   = s->raw_aud_eq_lo;
+    g_rec_aud_mid  = s->raw_aud_eq_mid;
+    g_rec_aud_hi   = s->raw_aud_eq_hi;
+    g_rec_aud_comp = s->raw_aud_comp < LAUD_COMP_COUNT ? s->raw_aud_comp : 0U;
+    g_rec_aud_norm = s->raw_aud_norm < LAUD_NORM_COUNT ? s->raw_aud_norm : 0U;
     g_cfg_dirty = false;
 }
 
@@ -219,6 +254,15 @@ static void raw_save_settings(void)
     s.raw_rec_frame_crop = g_rec_frame_crop;
     s.raw_iso_model = g_rec_iso;
     s.raw_iso_camera = g_rec_iso_cam;
+    s.raw_tc_mode    = g_rec_tc_mode;
+    s.raw_ltc_mute   = g_rec_ltc_mute;
+    s.raw_aud_fx     = g_rec_aud_fx;
+    s.raw_aud_gate   = g_rec_aud_gate;
+    s.raw_aud_eq_lo  = g_rec_aud_lo;
+    s.raw_aud_eq_mid = g_rec_aud_mid;
+    s.raw_aud_eq_hi  = g_rec_aud_hi;
+    s.raw_aud_comp   = g_rec_aud_comp;
+    s.raw_aud_norm   = g_rec_aud_norm;
     (void)g_svc->settings_apply(&s);
     if (g_svc->settings_save_sd && g_svc->settings_save_sd() != 0) {
         home_ui_set_banner("RAW settings save failed", LCOL_RED);
@@ -242,10 +286,13 @@ static char g_diag_msg[96];
  * Fast-RAW codecs (Direct 12-bit, Fast 10-bit Log, Fast 8-bit Log) protect tonal
  * precision first — skipping entropy coding for low-CPU 4K/5K/6K 24p SSD streaming
  * while offloading linearization, PDAF repair & lossless DNG packing to Studio. */
-#define K_CODEC_CHOICES 14U
-static const uint8_t k_codec_order[K_CODEC_CHOICES] = {
+static const uint8_t k_codec_order[] = {
     RAW_CODEC_AUTO | S5RV_CODEC_S5R2_LL12, /* 12-bit lossless, adaptive noise step when behind */
-    S5RV_CODEC_RCM12,                      /* Hardware RCM 12-bit lossless (0% CPU, B2B0->WNR0->RCM) */
+    S5RV_CODEC_RCM12,  /* Quality variants share one Codec row entry. */
+    S5RV_CODEC_RCM_FINE,
+    S5RV_CODEC_RCM_5_1,
+    S5RV_CODEC_RCM_8_1,
+    S5RV_CODEC_RCM_ECONOMY,
     S5RV_CODEC_RCM14,                      /* Hardware RCM 14-bit lossless (0% CPU, B2B0->WNR0->RCM) */
     S5RV_CODEC_S5R2_LL12,                  /* 12-bit lossless, never less */
     RAW_CODEC_AUTO | S5RV_CODEC_S5R2_HQ,   /* S5RAW 2 AUTO from 1.0 sigma */
@@ -259,6 +306,25 @@ static const uint8_t k_codec_order[K_CODEC_CHOICES] = {
     S5RV_CODEC_LOG10_RAW,                  /* Fast 10-bit PWL Log RAW (1.25 B/px, 1:1 shadows, >82 dB) */
     S5RV_CODEC_LOG8_RAW,                   /* Fast 8-bit PWL Log RAW (1.0 B/px, lightweight 6K/5K) */
 };
+
+#define K_CODEC_CHOICES (sizeof(k_codec_order) / sizeof(k_codec_order[0]))
+
+static bool raw_rcm12(uint8_t codec)
+{
+    return codec == S5RV_CODEC_RCM12 || s5rv_is_gm(codec);
+}
+
+static const char *rcm_quality(uint8_t codec)
+{
+    static const char *const labels[] = {
+        "Fine (~3:1)",
+        "Balanced (~3.5:1)",
+        "Compact (~4:1)",
+        "Economy (~5:1)",
+        "Lossless (~2.5:1)",
+    };
+    return labels[s5rv_gm_index(codec)];
+}
 
 static bool codec_offered(uint8_t c)
 {
@@ -291,7 +357,11 @@ static const char *codec_friendly_label(uint8_t c)
         case S5RV_CODEC_LOG10_RAW:  return "Fast 10-Bit Log (SSD)";
         case S5RV_CODEC_LOG8_RAW:   return "Fast 8-Bit Log (SSD)";
         case S5RV_CODEC_HW12P:      return "Direct 12-Bit (SSD)";
-        case S5RV_CODEC_RCM12:      return g_rec_tap == S5RV_TAP_SEN_1X1 ? "HW RCM 12-Bit (6K SSD)" : "HW RCM 12-Bit (0% CPU)";
+        case S5RV_CODEC_RCM12:      return "RCM Lossless (~2.5:1)";
+        case S5RV_CODEC_RCM_FINE:   return "RCM Fine (~3:1)";
+        case S5RV_CODEC_RCM_5_1:    return "RCM Balanced (~3.5:1)";
+        case S5RV_CODEC_RCM_8_1:    return "RCM Compact (~4:1)";
+        case S5RV_CODEC_RCM_ECONOMY:return "RCM Economy (~5:1)";
         case S5RV_CODEC_RCM14:      return "HW RCM 14-Bit (0% CPU)";
         default:                    return s5rv_codec_name((s5rv_codec_t)(c & 0x7FU));
     }
@@ -314,6 +384,10 @@ static const char *codec_hud_label(uint8_t c)
         case S5RV_CODEC_LOG8_RAW:   return "LOG8";
         case S5RV_CODEC_HW12P:      return "HW12P";
         case S5RV_CODEC_RCM12:      return "RCM12";
+        case S5RV_CODEC_RCM_5_1:    return "RCM Bal";
+        case S5RV_CODEC_RCM_8_1:    return "RCM Cmp";
+        case S5RV_CODEC_RCM_FINE:   return "RCM Fine";
+        case S5RV_CODEC_RCM_ECONOMY:return "RCM Eco";
         case S5RV_CODEC_RCM14:      return "RCM14";
         default:                    return "RAW";
     }
@@ -365,13 +439,21 @@ static uint32_t est_mbps_24p(uint8_t codec, uint8_t crop)
         case S5RV_CODEC_LOG8_RAW:   bpp_x10 = 80U; break;
         case S5RV_CODEC_LOG10_RAW:  bpp_x10 = 100U; break;
         case S5RV_CODEC_HW12P:      bpp_x10 = 120U; break;
-        /* Hardware RCM lossless (measured: ~3.5-4.0 bpp on RAW393/394 6K OG, ~4.2 bpp 3K live) */
-        case S5RV_CODEC_RCM12:      bpp_x10 = g_rec_tap == S5RV_TAP_SEN_1X1 ? 38U : 42U; break;
+        /* Planning values, variable with noise and scene detail. */
+        case S5RV_CODEC_RCM12:      bpp_x10 = 45U; break;
+        case S5RV_CODEC_RCM_FINE:   bpp_x10 = 39U; break;
+        case S5RV_CODEC_RCM_5_1:    bpp_x10 = 35U; break;
+        case S5RV_CODEC_RCM_8_1:    bpp_x10 = 32U; break;
+        case S5RV_CODEC_RCM_ECONOMY:bpp_x10 = 26U; break;
         case S5RV_CODEC_RCM14:      bpp_x10 = 56U; break;
         default: break;
     }
     /* MB/s = (mp_x10 / 10) * (bpp_x10 / 80) * 24 = (mp_x10 * bpp_x10 * 3) / 100 */
-    return (mp_x10 * bpp_x10 * 3U) / 100U;
+    if (g_rec_tap == S5RV_TAP_SRO0_BIN && s5rv_codec_is_hw_rcm((s5rv_codec_t)codec)) {
+        uint32_t pixels = kern_raw_live_rcm_pixels(crop);
+        if (pixels) return (uint32_t)(((uint64_t)pixels * bpp_x10 * 3U + 9999999U) / 10000000U);
+    }
+    return (mp_x10 * bpp_x10 * 3U + 99U) / 100U;
 }
 
 static void raw_refresh_summary(void)
@@ -810,10 +892,18 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
         g_svc->disp_ui_text(28, 7, "REC", LCOL_RED, LUI_FONT_SM);
     }
 
-    /* Record-run timecode, non-drop, frame base = nominal rate (23.976 -> 24). */
-    char tbuf[16];
+    /* Live SMPTE LTC from 3.5mm audio if locked, else record-run timecode. */
+    char tbuf[20];
     int x = 84;
-    if (hud & LRAW_HUD_TIMECODE) {
+    uint8_t tcol = LCOL_WHITE;
+    if (prog && (prog->ltc_flags & 1U)) {
+        const char *tag = (prog->ltc_flags & 8U) ? "JAM" : ((prog->ltc_flags & 16U) ? "TOD" : "LTC");
+        snprintf(tbuf, sizeof(tbuf), "%s %02u:%02u:%02u%c%02u",
+                 tag, (unsigned)prog->ltc_hh, (unsigned)prog->ltc_mm,
+                 (unsigned)prog->ltc_ss, (prog->ltc_flags & 4U) ? ';' : ':',
+                 (unsigned)prog->ltc_ff);
+        tcol = (prog->ltc_flags & 16U) ? LCOL_WHITE : ((prog->ltc_flags & 8U) ? LCOL_CYAN : LCOL_GREEN);
+    } else if (hud & LRAW_HUD_TIMECODE) {
         uint32_t hz100 = sen_hz ? sen_hz : 2400U;
         uint32_t base  = (hz100 + 50U) / 100U;
         if (base == 0U) base = 24U;
@@ -827,7 +917,7 @@ static void raw_draw_rec_hud(const lantern_raw_rec_progress_t *prog, bool init_c
         uint32_t sec = ms / 1000U;
         snprintf(tbuf, sizeof(tbuf), "%02u:%02u", (unsigned)((sec / 60U) % 100U), (unsigned)(sec % 60U));
     }
-    g_svc->disp_ui_text(x, 7, tbuf, LCOL_WHITE, LUI_FONT_SM);
+    g_svc->disp_ui_text(x, 7, tbuf, tcol, LUI_FONT_SM);
     x += g_svc->disp_ui_measure(tbuf, LUI_FONT_SM) + 18;
 
     if ((hud & LRAW_HUD_CLIPNAME) && prog) {
@@ -1017,7 +1107,7 @@ static void raw_draw_live_hud(bool init_clear)
         /* Lossy S5RAW 2 codecs quantise to this ISO's noise. If the camera is set to a
          * different ISO, a lower one shows coarser steps and a higher one wastes space. */
         const uint8_t c = g_rec_codec & 0x7FU;
-        const bool noise_codec = (g_rec_codec & RAW_CODEC_AUTO) ||
+        const bool noise_codec = (g_rec_codec & RAW_CODEC_AUTO) || s5rv_is_gm(c) ||
                                  (c >= S5RV_CODEC_S5R2_HQ && c <= S5RV_CODEC_S5R2_V30);
         const uint32_t ci = kern_inst_camera_iso();
         iso_off = noise_codec && ci && s5r2_iso_model_of(ci) != g_rec_iso;
@@ -1298,7 +1388,7 @@ static void raw_render(void)
     badge_l[0] = badge_r[0] = '\0';
     uint8_t bcol = th->fg_dim;
     if (g_rec_ssd) {
-        snprintf(badge_l, sizeof(badge_l), "%u MB/s", (unsigned)est);
+        snprintf(badge_l, sizeof(badge_l), "~%u MB/s 24p", (unsigned)est);
         snprintf(badge_r, sizeof(badge_r), "%s", kern_ssd_slow_link() ? "USB 2" : (kern_ssd_present() ? "SSD" : "OFF"));
         bcol = kern_ssd_slow_link() ? th->warn : (kern_ssd_present() ? th->ok : th->fg_dim);
     } else if (g_rec_mode == S5RV_REC_BURST) {
@@ -1306,9 +1396,13 @@ static void raw_render(void)
         snprintf(badge_r, sizeof(badge_r), "DDR");
         bcol = th->fg_dim;
     } else {
-        snprintf(badge_l, sizeof(badge_l), "%u MB/s", (unsigned)est);
-        snprintf(badge_r, sizeof(badge_r), "%s", est <= 36U ? "V30" : (est <= 60U ? "V60" : "V90"));
-        bcol = th->fg_dim;
+        snprintf(badge_l, sizeof(badge_l), "~%u MB/s 24p", (unsigned)est);
+        snprintf(badge_r, sizeof(badge_r), "%s", est <= 24U ? "V30" : est <= 48U ? "V60" : est <= 72U ? "V90" : "Test SD");
+        uint32_t tail = g_bench.sustained_tail_mbps_x10;
+        if (!tail || (g_bench.mbps_x10 && g_bench.mbps_x10 < tail)) tail = g_bench.mbps_x10;
+        bool slow = g_have_bench && tail && 4U * tail < 50U * est;
+        if (slow) snprintf(badge_r, sizeof(badge_r), "SD slow");
+        bcol = slow || est > 72U ? th->warn : th->fg_dim;
     }
     int rw = g_svc->disp_ui_measure(badge_r, LUI_FONT_SM);
     g_svc->disp_ui_text_right(696, 15, badge_r, bcol, LUI_FONT_SM);
@@ -1344,6 +1438,7 @@ static void raw_render(void)
         "Mode",
         "USB SSD",
         "Codec",
+        "Compression",
         "Codec ISO",
         "Crop",
         "Sensor Tap",
@@ -1417,7 +1512,16 @@ static void raw_render(void)
                 }
                 break;
             case ROW_CODEC:
-                snprintf(val, sizeof(val), "%s", codec_friendly_label(g_rec_codec));
+                snprintf(val, sizeof(val), "%s", raw_rcm12(g_rec_codec) ? "HW RCM 12-Bit" :
+                         codec_friendly_label(g_rec_codec));
+                break;
+            case ROW_COMPRESSION:
+                if (raw_rcm12(g_rec_codec))
+                    snprintf(val, sizeof(val), "%s", rcm_quality(g_rec_codec));
+                else {
+                    snprintf(val, sizeof(val), "Set by codec");
+                    if (!sel) vcol = th->fg_dim;
+                }
                 break;
             case ROW_ISO:
                 if (g_rec_iso_cam) {
@@ -1446,8 +1550,15 @@ static void raw_render(void)
                 else if (g_rec_tap == S5RV_TAP_SEN_3K) vcol = th->ok;
                 break;
             case ROW_AUDIO:
-                snprintf(val, sizeof(val), "%s", g_rec_audio ? "48kHz (In-Clip)" : "Off");
-                if (!g_rec_audio && !sel) vcol = th->fg_dim;
+                if (!g_rec_audio) {
+                    snprintf(val, sizeof(val), "Off (%s) [SET]", tc_mode_short(g_rec_tc_mode));
+                    if (!sel) vcol = th->fg_dim;
+                } else if (g_rec_aud_fx) {
+                    snprintf(val, sizeof(val), "48k+FX * %s [SET]", tc_mode_short(g_rec_tc_mode));
+                    vcol = th->ok;
+                } else {
+                    snprintf(val, sizeof(val), "48kHz * %s [SET]", tc_mode_short(g_rec_tc_mode));
+                }
                 break;
             case ROW_SPLIT:
                 snprintf(val, sizeof(val), "%s", g_rec_split ? "3.5 GB (~4 min)" : "Single File");
@@ -1516,8 +1627,18 @@ static void raw_render(void)
     /* Subtle Sub-Bar (y=400..424): latest clip/diag status or helpful tip */
     char stat[76];
     uint8_t scol = th->fg_dim;
-    if (g_sel == ROW_ISO) {
-        snprintf(stat, sizeof(stat), "Noise model and DNG metadata only. Set gain on the camera.");
+    if (g_sel == ROW_COMPRESSION) {
+        const char *tip = !raw_rcm12(g_rec_codec) ? "Select HW RCM 12-Bit to adjust compression." :
+            !raw_show_experimental() ? "Enable Experimental in Settings for lossy compression." :
+            !g_rec_ssd && g_rec_tap == S5RV_TAP_SRO0_BIN ?
+                "SD at 24p: start with 1080p or Scope. Check drops on detailed shots." :
+            s5rv_is_gm(g_rec_codec) ? "Experimental. Coarser steps save space. Rate varies with detail." :
+                "Preserves all 12 bits. Rate varies with ISO and detail.";
+        snprintf(stat, sizeof(stat), "%s", tip);
+    } else if (g_sel == ROW_ISO) {
+        snprintf(stat, sizeof(stat), s5rv_is_gm(g_rec_codec) ?
+                 "Camera follows gain. Manual selects the RAW curve. High ISO from 2000." :
+                 "Sets the noise model. Set gain on the camera.");
     } else if ((g_sel == ROW_TAP && g_rec_tap != S5RV_TAP_SRO0_BIN) || (g_sel == ROW_REC && blocked)) {
         if (why && !wrong_sensor) snprintf(stat, sizeof(stat), "%s", why);
         else kern_sensor_hint(live, stat, sizeof(stat));
@@ -1561,10 +1682,10 @@ static void raw_render(void)
                g_rec_crop != S5RV_CROP_1080P) {
         snprintf(stat, sizeof(stat), "USB 2 is too slow for 6K 24p. Check cable and link.");
         scol = th->warn;
-    } else if (g_rec_tap == S5RV_TAP_SEN_1X1 && g_rec_codec == S5RV_CODEC_RCM12) {
-        snprintf(stat, sizeof(stat),
-                 "HW 6K lossless (0%% CPU) to USB 3 SSD. Set camera to 6K 24p.");
-        scol = th->fg_dim;
+    } else if (raw_rcm12(g_rec_codec)) {
+        snprintf(stat, sizeof(stat), "RCM %s%s. Variable rate; check drops at your speed.",
+                 rcm_quality(g_rec_codec), s5rv_is_gm(g_rec_codec) ? " lossy" : "");
+        scol = s5rv_is_gm(g_rec_codec) ? th->warn : th->fg_dim;
     } else if (s5rv_codec_is_fast_raw((s5rv_codec_t)(g_rec_codec & 0x7FU)) && g_rec_tap == S5RV_TAP_SEN_1X1) {
         if (g_rec_ssd && (g_rec_codec & 0x7FU) == S5RV_CODEC_HW12P && est >= 553U) {
             snprintf(stat, sizeof(stat), "Dual plane 12-bit. 24p needs %u MB/s. Use updated Studio.", (unsigned)est);
@@ -1633,6 +1754,15 @@ static void raw_do_record(void)
     cfg.max_frames         = 0U;
     cfg.split_bytes        = g_rec_split ? S5RV_DEFAULT_SPLIT_BYTES : 0ULL;
     cfg.fan_boost          = g_rec_fan;
+    cfg.tc_mode            = g_rec_tc_mode;
+    cfg.ltc_mute           = g_rec_ltc_mute;
+    cfg.aud_fx_en          = (g_rec_audio && g_rec_aud_fx) ? 1U : 0U;
+    cfg.aud_gate           = g_rec_aud_gate;
+    cfg.aud_eq_lo          = g_rec_aud_lo;
+    cfg.aud_eq_mid         = g_rec_aud_mid;
+    cfg.aud_eq_hi          = g_rec_aud_hi;
+    cfg.aud_comp           = g_rec_aud_comp;
+    cfg.aud_norm           = g_rec_aud_norm;
 
     memset(&g_rec, 0, sizeof(g_rec));
     /* Dials keep working during the take. The ISO key does not: the
@@ -1964,11 +2094,14 @@ static void cycle_option(int dir)
         g_rec_tap = (uint8_t)((g_rec_tap + S5RV_TAP_COUNT + (uint32_t)dir) % S5RV_TAP_COUNT);
         raw_coerce_config();
         g_cfg_dirty = true;
-    } else if (g_sel == ROW_CODEC) {
+    } else if (g_sel == ROW_CODEC || g_sel == ROW_COMPRESSION) {
+        bool quality = g_sel == ROW_COMPRESSION;
+        if (quality && !raw_rcm12(g_rec_codec)) return;
         const bool show_exp = raw_show_experimental();
         uint32_t idx = codec_order_idx(g_rec_codec);
         for (uint32_t step = 0; step < K_CODEC_CHOICES; step++) {
-            idx = (idx + K_CODEC_CHOICES + (uint32_t)dir) % K_CODEC_CHOICES;
+            idx = (idx + K_CODEC_CHOICES + dir) % K_CODEC_CHOICES;
+            if (quality ? !raw_rcm12(k_codec_order[idx]) : s5rv_is_gm(k_codec_order[idx])) continue;
             if (raw_codec_allowed(k_codec_order[idx], show_exp)) {
                 g_rec_codec = k_codec_order[idx];
                 break;
@@ -2032,6 +2165,154 @@ static void raw_show(uint8_t view)
     else raw_render();
 }
 
+/* ---------- Integrated Audio DSP & Timecode Sub-Menu (VIEW_AUDIO) ---------- */
+static void raw_audio_render(void)
+{
+    if (!g_svc || !g_svc->disp_clear) return;
+    const lantern_theme_t *th = g_svc->get_theme();
+    if (g_aud_sel < g_aud_scroll) g_aud_scroll = g_aud_sel;
+    if (g_aud_sel >= g_aud_scroll + AUD_VIS_ROWS) g_aud_scroll = g_aud_sel - AUD_VIS_ROWS + 1;
+    if (g_aud_scroll < 0) g_aud_scroll = 0;
+    if (g_aud_scroll > AUD_ROW_COUNT - AUD_VIS_ROWS) g_aud_scroll = AUD_ROW_COUNT - AUD_VIS_ROWS;
+
+    g_svc->disp_clear(th->bg);
+    g_svc->disp_fill_rect(0, 0, 720, 48, th->header_bg);
+    g_svc->disp_fill_rect(0, 48, 720, 1, th->border);
+    g_svc->disp_ui_text(20, 12, "AUDIO DSP & TIMECODE", LCOL_WHITE, LUI_FONT_LG);
+    g_svc->disp_ui_text_right(696, 15, g_rec_aud_fx ? "LIVE FX ON" : "RAW PCM",
+                              g_rec_aud_fx ? th->ok : th->fg_dim, LUI_FONT_SM);
+
+    static const char *const k_lbl[AUD_ROW_COUNT] = {
+        "Audio Capture",
+        "Timecode Mode",
+        "Mute LTC Channel",
+        "Noise Gate",
+        "EQ Low (100 Hz)",
+        "EQ Mid (1 kHz)",
+        "EQ High (8 kHz)",
+        "Compressor",
+        "Normalizer",
+        "Back to RAW Menu",
+    };
+
+    int y0 = 60, pitch = 46;
+    for (int vis = 0; vis < AUD_VIS_ROWS; ++vis) {
+        int r = g_aud_scroll + vis;
+        if (r >= AUD_ROW_COUNT) break;
+        int y = y0 + vis * pitch;
+        bool sel = (r == g_aud_sel);
+        if (sel) {
+            g_svc->disp_fill_rect(20, y, 680, 40, th->sel_bg);
+            g_svc->disp_draw_rect(20, y, 680, 40, th->sel_border);
+            g_svc->disp_ui_icon(32, y + 15, LUI_ICON_PTR, LCOL_WHITE);
+        }
+        g_svc->disp_ui_text(50, y + 10, k_lbl[r], sel ? th->sel_fg : th->fg, LUI_FONT_SM);
+
+        char val[48];
+        uint8_t vc = sel ? LCOL_WHITE : th->fg_dim;
+        switch (r) {
+            case 0:
+                snprintf(val, sizeof(val), "%s", !g_rec_audio ? "Off" : (g_rec_aud_fx ? "48kHz + Live FX" : "48kHz (In-Clip)"));
+                if (g_rec_audio && g_rec_aud_fx) vc = th->ok;
+                break;
+            case 1:
+                snprintf(val, sizeof(val), "%s%s", tc_mode_short(g_rec_tc_mode),
+                         (g_rec_tc_mode == LRAW_TC_LTC_JAM && kern_ltc_jam_valid()) ? " (JAMMED)" : "");
+                if (g_rec_tc_mode != LRAW_TC_REC_RUN) vc = th->ok;
+                break;
+            case 2:
+                snprintf(val, sizeof(val), "%s", g_rec_ltc_mute ? "ON (Mute LTC Track)" : "Off");
+                if (g_rec_ltc_mute) vc = th->ok;
+                break;
+            case 3:
+                snprintf(val, sizeof(val), "%s", kern_audio_gate_label(g_rec_aud_gate));
+                if (g_rec_aud_gate) vc = th->ok;
+                break;
+            case 4:
+                snprintf(val, sizeof(val), "%+d dB", (int)g_rec_aud_lo);
+                if (g_rec_aud_lo != 0) vc = th->ok;
+                break;
+            case 5:
+                snprintf(val, sizeof(val), "%+d dB", (int)g_rec_aud_mid);
+                if (g_rec_aud_mid != 0) vc = th->ok;
+                break;
+            case 6:
+                snprintf(val, sizeof(val), "%+d dB", (int)g_rec_aud_hi);
+                if (g_rec_aud_hi != 0) vc = th->ok;
+                break;
+            case 7:
+                snprintf(val, sizeof(val), "%s", kern_audio_comp_label(g_rec_aud_comp));
+                if (g_rec_aud_comp) vc = th->ok;
+                break;
+            case 8:
+                snprintf(val, sizeof(val), "%s", kern_audio_norm_label(g_rec_aud_norm));
+                if (g_rec_aud_norm) vc = th->ok;
+                break;
+            default:
+                snprintf(val, sizeof(val), "SET / Q");
+                break;
+        }
+        g_svc->disp_ui_text_right(684, y + 10, val, vc, LUI_FONT_SM);
+    }
+
+    g_svc->disp_fill_rect(0, 432, 720, 48, th->header_bg);
+    g_svc->disp_fill_rect(0, 432, 720, 1, th->border);
+    g_svc->disp_ui_text(20, 448, "UP/DN Select   L/R Adjust   SET/Q Back", th->fg_dim, LUI_FONT_SM);
+    g_svc->disp_commit();
+}
+
+static void raw_audio_adjust(int row, int dir)
+{
+    switch (row) {
+        case 0: {
+            int st = !g_rec_audio ? 0 : (g_rec_aud_fx ? 2 : 1);
+            st = (st + 3 + (dir > 0 ? 1 : -1)) % 3;
+            g_rec_audio  = (st > 0) ? 1U : 0U;
+            g_rec_aud_fx = (st == 2) ? 1U : 0U;
+            break;
+        }
+        case 1:
+            g_rec_tc_mode = (uint8_t)((g_rec_tc_mode + LRAW_TC_COUNT + (dir > 0 ? 1 : -1)) % LRAW_TC_COUNT);
+            break;
+        case 2:
+            g_rec_ltc_mute = g_rec_ltc_mute ? 0U : 1U;
+            break;
+        case 3:
+            g_rec_aud_gate = (uint8_t)((g_rec_aud_gate + LAUD_GATE_COUNT + (dir > 0 ? 1 : -1)) % LAUD_GATE_COUNT);
+            if (g_rec_aud_gate) { g_rec_audio = 1U; g_rec_aud_fx = 1U; }
+            break;
+        case 4:
+            g_rec_aud_lo = (int8_t)(g_rec_aud_lo + (dir > 0 ? 2 : -2));
+            if (g_rec_aud_lo > 6) g_rec_aud_lo = -6;
+            if (g_rec_aud_lo < -6) g_rec_aud_lo = 6;
+            if (g_rec_aud_lo) { g_rec_audio = 1U; g_rec_aud_fx = 1U; }
+            break;
+        case 5:
+            g_rec_aud_mid = (int8_t)(g_rec_aud_mid + (dir > 0 ? 2 : -2));
+            if (g_rec_aud_mid > 6) g_rec_aud_mid = -6;
+            if (g_rec_aud_mid < -6) g_rec_aud_mid = 6;
+            if (g_rec_aud_mid) { g_rec_audio = 1U; g_rec_aud_fx = 1U; }
+            break;
+        case 6:
+            g_rec_aud_hi = (int8_t)(g_rec_aud_hi + (dir > 0 ? 2 : -2));
+            if (g_rec_aud_hi > 6) g_rec_aud_hi = -6;
+            if (g_rec_aud_hi < -6) g_rec_aud_hi = 6;
+            if (g_rec_aud_hi) { g_rec_audio = 1U; g_rec_aud_fx = 1U; }
+            break;
+        case 7:
+            g_rec_aud_comp = (uint8_t)((g_rec_aud_comp + LAUD_COMP_COUNT + (dir > 0 ? 1 : -1)) % LAUD_COMP_COUNT);
+            if (g_rec_aud_comp) { g_rec_audio = 1U; g_rec_aud_fx = 1U; }
+            break;
+        case 8:
+            g_rec_aud_norm = (uint8_t)((g_rec_aud_norm + LAUD_NORM_COUNT + (dir > 0 ? 1 : -1)) % LAUD_NORM_COUNT);
+            if (g_rec_aud_norm) { g_rec_audio = 1U; g_rec_aud_fx = 1U; }
+            break;
+        default:
+            return;
+    }
+    g_cfg_dirty = true;
+}
+
 static bool raw_tick(void)
 {
     if (!g_svc || g_status != MOD_RUNNING) return false;
@@ -2061,6 +2342,22 @@ static bool raw_tick(void)
             raw_do_record();
             raw_show(VIEW_LIVE);
             dirty = false;
+            continue;
+        }
+        if (g_view == VIEW_AUDIO) {
+            dirty = true;
+            if (btn == LBTN_Q || btn == LBTN_DISP || btn == LBTN_PLAY ||
+                (g_aud_sel == AUD_ROW_COUNT - 1 && (btn == LBTN_SET || btn == LBTN_JOY_PRESS))) {
+                g_view = VIEW_SETTINGS;
+            } else if (btn == LBTN_UP) {
+                g_aud_sel = (g_aud_sel + AUD_ROW_COUNT - 1) % AUD_ROW_COUNT;
+            } else if (btn == LBTN_DOWN) {
+                g_aud_sel = (g_aud_sel + 1) % AUD_ROW_COUNT;
+            } else if (btn == LBTN_LEFT) {
+                raw_audio_adjust(g_aud_sel, -1);
+            } else if (btn == LBTN_RIGHT || btn == LBTN_SET || btn == LBTN_JOY_PRESS) {
+                raw_audio_adjust(g_aud_sel, 1);
+            }
             continue;
         }
         if (btn == LBTN_Q || btn == LBTN_PLAY) {
@@ -2102,6 +2399,7 @@ static bool raw_tick(void)
             case LBTN_SET:
             case LBTN_JOY_PRESS:
                 if (g_sel == ROW_REC) { raw_save_settings(); raw_show(VIEW_LIVE); dirty = false; }
+                else if (g_sel == ROW_AUDIO) { g_view = VIEW_AUDIO; g_aud_sel = 0; g_aud_scroll = 0; dirty = true; }
                 else if (g_sel == ROW_SSD) raw_toggle_ssd_mount(false);
                 else if (g_sel == ROW_HOME) { raw_go_home(); return false; }
                 else if (g_sel == ROW_BENCH) raw_do_sd_bench();
@@ -2175,7 +2473,8 @@ static bool raw_tick(void)
             raw_draw_live_hud(dirty);
         }
     } else if (dirty) {
-        raw_render();
+        if (g_view == VIEW_AUDIO) raw_audio_render();
+        else raw_render();
     }
     return g_status == MOD_RUNNING;
 }

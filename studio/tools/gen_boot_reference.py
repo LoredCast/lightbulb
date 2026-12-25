@@ -49,6 +49,10 @@ cases = [("cold", {**clean, **diag}, False, False),
          ("warm", {**clean, **diag, 0x11FCF0000: loader4, 0x11FCF0210: 0x4C55425C}, True, False),
          ("warm but not resident", {**clean, **diag}, True, False),
          ("hook armed", {**clean, 0x11D0ABA10: 0x94B11218}, False, False),
+         ("warm retry", {**clean, 0x10F937BF0: 3}, False, False),
+         ("warm shell", {**clean, 0x10F937BF0: 7}, True, False),
+         ("warm loading", {**clean, 0x10F937BF0: 4}, True, False),
+         ("warm pending", {**clean, 0x10F937BF0: 6}, False, False),
          ("not clean", {**clean, 0x11D0ABB80: 1}, False, False),
          ("no reply", dict(clean), False, True)]
 out = {"boot": []}

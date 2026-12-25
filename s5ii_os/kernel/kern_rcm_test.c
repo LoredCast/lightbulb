@@ -6,6 +6,7 @@
 #include "lantern_internal.h"
 #include "lantern_mem.h"
 #include "lb_sensor.h"
+#include "s5rv_rcm_profiles.h"
 #include "lb_ssd.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -153,10 +154,15 @@ static const code_t k_bounded[17] = {
 static const code_t k_bounded_hi[17] = {
     {28,5},{10,4},{11,4},{0,3},{1,3},{2,3},{3,3},{4,3},{12,4},{29,5},
     {62,6},{30,5},{13,4},{252,8},{253,8},{254,8},{255,8}};
+static const code_t k_sparse[17] = {S5RV_RCM_SPARSE_CODES};
+static const code_t k_gm9[17] = {S5RV_RCM_GM9_CODES};
+static const code_t k_gm_tight[17] = {S5RV_RCM_GMTIGHT_CODES};
 
 typedef struct {
     const char *name;
     const code_t *table;
+    const s5rv_gm_curve_t *gm;
+    uint8_t gm_mode; /* 0: in_sft=0 x<<4|y<<16, 1: in_sft=0 y|(x<<4)<<16, 2: in_sft=4 x|y<<16, 3: in_sft=4 y|x<<16 */
     uint32_t in_sft, offset, huff_clip;
     uint32_t scope_w, scope_x;
     /* results */
@@ -437,6 +443,8 @@ static int chain_busy(void)
 static unsigned g_scope_h = RCM_HEIGHT;
 static uint8_t  g_scope_profile = 2U;
 static bool     g_scope_regs_loaded;
+static unsigned g_scope_retries;
+unsigned kern_rcm_scope_retries(void) { return g_scope_retries; }
 static unsigned g_scope_first_x = 0xFFFFU;
 static uint32_t g_scope_ema_us[2];
 #define SCOPE_ROWS RCM_ROWS_FOR(g_scope_h)
@@ -960,6 +968,76 @@ static int configure_wnr_input(void)
 
 extern void kern_raw_keepalive_tick(void);
 
+static void gm_pack_regs(const s5rv_gm_curve_t *gm, uint8_t gm_mode,
+                         uint32_t knots[5], uint32_t slopes[6], uint32_t *clip_out)
+{
+    if (gm_mode == 4U) {
+        for (unsigned k = 0; k < 5U; ++k)
+            knots[k] = (uint32_t)gm->x[k] | ((uint32_t)gm->y[k] << 16);
+        for (unsigned k = 0; k < 6U; ++k)
+            slopes[k] = (uint32_t)gm->slope[k] & 0x1FU;
+        *clip_out = gm->clip;
+        return;
+    }
+    const bool post_sft4 = (gm_mode == 1U || gm_mode == 2U);
+    for (unsigned k = 0; k < 5U; ++k) {
+        uint32_t xk = (uint32_t)gm->x[k] << 4;
+        uint32_t yk = post_sft4 ? ((uint32_t)gm->y[k] << 4) : (uint32_t)gm->y[k];
+        knots[k] = xk | (yk << 16);
+    }
+    for (unsigned k = 0; k < 6U; ++k) {
+        if (gm_mode == 0U)      slopes[k] = (uint32_t)(gm->slope[k] + 4U) & 0xFU;
+        else if (gm_mode == 1U) slopes[k] = (uint32_t)gm->slope[k] & 0xFU;
+        else if (gm_mode == 2U) slopes[k] = ((uint32_t)gm->slope[k] & 0xFU) | S5RV_RCM_SLOPE_RSHIFT;
+        else                    slopes[k] = ((16U - (uint32_t)(gm->slope[k] + 4U)) & 0xFU) | S5RV_RCM_SLOPE_RSHIFT;
+    }
+    *clip_out = post_sft4 ? (((uint32_t)gm->clip << 4) | 0xFU) : (uint32_t)gm->clip;
+}
+
+static unsigned rcm_decode_first8(const uint8_t *out, uint32_t total_bits,
+                                  const code_t *tbl, int vals[8])
+{
+    uint32_t pos = 0;
+    int prev[4] = {0, 0, 0, 0};
+    unsigned n = 0;
+    for (unsigned idx = 0; idx < 8U; ++idx) {
+        int matched = -1;
+        for (unsigned cat = 0; cat < 17U; ++cat) {
+            unsigned len = tbl[cat].len;
+            if (!len || pos + len > total_bits) continue;
+            uint32_t acc = 0;
+            for (unsigned b = 0; b < len; ++b) {
+                uint32_t bi = pos + b;
+                uint32_t bit = (out[bi >> 3] >> (bi & 7U)) & 1U;
+                acc = (acc << 1) | bit;
+            }
+            if (acc == tbl[cat].word) {
+                pos += len;
+                int delta = 0;
+                if (cat > 0U) {
+                    if (pos + cat > total_bits) return n;
+                    uint32_t v = 0;
+                    for (unsigned b = 0; b < cat; ++b) {
+                        uint32_t bi = pos + b;
+                        uint32_t bit = (out[bi >> 3] >> (bi & 7U)) & 1U;
+                        v = (v << 1) | bit;
+                    }
+                    pos += cat;
+                    delta = (v >= (1U << (cat - 1U))) ? (int)v : -(int)(((1U << cat) - 1U) - v);
+                }
+                unsigned k = ((idx >> 1) & 1U) * 2U + (idx & 1U);
+                prev[k] += delta;
+                vals[idx] = prev[k];
+                matched = (int)cat;
+                n++;
+                break;
+            }
+        }
+        if (matched < 0) break;
+    }
+    return n;
+}
+
 static int encode(run_t *r, uint64_t src_pa, uint64_t dst_pa, volatile uint32_t *dst,
                   bool direct)
 {
@@ -979,16 +1057,51 @@ static int encode(run_t *r, uint64_t src_pa, uint64_t dst_pa, volatile uint32_t 
          * +F4 0 (RCMR1=); +100 keeps one bit, so 3 reads 1. The test had
          * +FC 1. */
         put(RCM + 0xF8, 0); put(RCM + 0xFC, 3); put(RCM + 0x100, 1); put(RCM + 0xF4, 0);
-        /* Parameters as 11dadae60 writes them: linear curve, zero predictors. */
+        /* Parameters as 11dadae60 writes them: linear or PWL GM curve, zero predictors. */
         put(RCM + 0x1C, r->offset);
-        for (unsigned k = 0; k < 5; ++k) put(RCM + 0x20 + 4*k, 0);
-        for (unsigned k = 0; k < 6; ++k) put(RCM + 0x34 + 4*k, 0);
-        put(RCM + 0x4C, 0xFFFF);
+        if (r->gm) {
+            uint32_t knots[5], slopes[6], gm_clip = 0;
+            gm_pack_regs(r->gm, r->gm_mode, knots, slopes, &gm_clip);
+            for (unsigned k = 0; k < 5; ++k) put(RCM + 0x20 + 4*k, knots[k]);
+            for (unsigned k = 0; k < 6; ++k) put(RCM + 0x34 + 4*k, slopes[k]);
+            put(RCM + 0x4C, gm_clip);
+        } else {
+            for (unsigned k = 0; k < 5; ++k) put(RCM + 0x20 + 4*k, 0);
+            for (unsigned k = 0; k < 6; ++k) put(RCM + 0x34 + 4*k, 0);
+            put(RCM + 0x4C, 0xFFFF);
+        }
         for (unsigned k = 0; k < 4; ++k) put(RCM + 0x50 + 4*k, 0);
         for (unsigned k = 0; k < 17; ++k)
             put(RCM + 0x60 + 4*k, r->table[k].word | ((uint32_t)r->table[k].len << 16));
         put(RCM + 0xA4, r->huff_clip);
         put(RCM + 0x18, r->in_sft);
+        if (r->gm) {
+            uint32_t knots[5], slopes[6], gm_clip = 0;
+            gm_pack_regs(r->gm, r->gm_mode, knots, slopes, &gm_clip);
+            DSB();
+            uint32_t rb_clip = lantern_mmio_read32(RCM + 0x4C);
+            if (rb_clip != gm_clip) {
+                lantern_log_printf("RCMSCOPE: GM reg +4C got=%x exp=%x (mode=%u)\n",
+                    rb_clip, gm_clip, (unsigned)r->gm_mode);
+                return 36;
+            }
+            for (unsigned k = 0; k < 5; ++k) {
+                uint32_t rb = lantern_mmio_read32(RCM + 0x20 + k*4);
+                if (rb != knots[k]) {
+                    lantern_log_printf("RCMSCOPE: GM reg +%x got=%x exp=%x (mode=%u)\n",
+                        0x20U + k*4U, rb, knots[k], (unsigned)r->gm_mode);
+                    return 36;
+                }
+            }
+            for (unsigned k = 0; k < 6; ++k) {
+                uint32_t rb = lantern_mmio_read32(RCM + 0x34 + k*4);
+                if (rb != slopes[k]) {
+                    lantern_log_printf("RCMSCOPE: GM reg +%x got=%x exp=%x (mode=%u)\n",
+                        0x34U + k*4U, rb, slopes[k], (unsigned)r->gm_mode);
+                    return 36;
+                }
+            }
+        }
         if (scope) g_scope_regs_loaded = true;
     }
     /* Encode window and destination as 11dadaba0 writes them. */
@@ -1049,7 +1162,7 @@ static int encode(run_t *r, uint64_t src_pa, uint64_t dst_pa, volatile uint32_t 
     }
     if (scope && (lantern_mmio_read32(RCM + 0xA8) != r->scope_x ||
                   lantern_mmio_read32(RCM + 0xAC) != w || lantern_mmio_read32(RCM + 0xB4) != h ||
-                  lantern_mmio_read32(RCM + 0x18) != 4U || lantern_mmio_read32(RCM + 0x1C))) return 35;
+                  lantern_mmio_read32(RCM + 0x18) != r->in_sft || lantern_mmio_read32(RCM + 0x1C))) return 35;
     if (lantern_mmio_read32(RCM + 0xBC) != (uint32_t)dst_pa ||
         lantern_mmio_read32(RCM + 0xC0) != (uint32_t)(dst_pa >> 32)) return 23;
     /* Encode mode as 11dada9d0(1), then the soft reset pulse of 11dada990. */
@@ -1278,9 +1391,18 @@ static int encode(run_t *r, uint64_t src_pa, uint64_t dst_pa, volatile uint32_t 
     /* A status transition alone is insufficient to try a second DMA. */
     if (r->status || r->reader_error || !(r->e4 & 1U) || r->pg_stop != 2U ||
         !r->kick_sent || r->ak_stop != 2 || r->bus[0] || r->bus[1] ||
-        !r->bits || (scope ? r->bits < 2U*w*h || r->bits > 16U*w*h : used > DST_BYTES || !r->changed) || r->guard_bad ||
+        (!scope && (!r->bits || used > DST_BYTES || !r->changed)) || r->guard_bad ||
         r->axi_dc || r->axi_e0 || (r->prch_flg[0] & 0x110) || (r->prch_flg[1] & 0x110))
         r->done = 0;
+    if (scope && r->done) {
+        unsigned min_bpp = r->table == k_bounded_hi ? 5U : r->table[0].len;
+        if (r->bits < min_bpp*w*h || r->bits > 16U*w*h) {
+            r->done = 0;
+            /* Only retry an impossible length after *clean* completion and
+             * teardown. Never retry a timeout, AXI error, or guard violation. */
+            if (r->prch_flg[0] == 1 && r->prch_flg[1] == 1) return -11;
+        }
+    }
     if (!scope) lantern_log_printf("RCMTEST: %s done=%u bits=%u status=%08x e4=%08x us=%u\n", r->name, r->done,
                        r->bits, r->status, r->e4, r->us);
     return 0;
@@ -1288,17 +1410,29 @@ static int encode(run_t *r, uint64_t src_pa, uint64_t dst_pa, volatile uint32_t 
 
 /* The offset is added at sensor precision and saturated before the shift.
  * Padding rows go through the same transform. */
-static inline int rcm_sample(const run_t *r, unsigned v)
+static inline int rcm_sample_ex(const run_t *r, unsigned v, bool gm_round)
 {
     v += r->offset;
-    return (int)((v > 65535U ? 65535U : v) >> r->in_sft);
+    unsigned sat = v > 65535U ? 65535U : v;
+    if (r->gm) {
+        if (r->gm_mode == 1U || r->gm_mode == 2U) {
+            unsigned k = 0;
+            while (k < 5U && sat >= ((uint32_t)r->gm->x[k] << 4)) ++k;
+            unsigned s = r->gm->slope[k];
+            uint32_t dx = sat - (k ? ((uint32_t)r->gm->x[k - 1U] << 4) : 0U);
+            uint32_t y16 = (k ? ((uint32_t)r->gm->y[k - 1U] << 4) : 0U)
+                         + ((dx + (s && gm_round ? (1U << (s - 1U)) : 0U)) >> s);
+            uint32_t c16 = ((uint32_t)r->gm->clip << 4) | 0xFU;
+            if (y16 > c16) y16 = c16;
+            return (int)(y16 >> 4);
+        }
+        return (int)s5rv_gm_eval16(sat, r->gm, gm_round);
+    }
+    return (int)(sat >> r->in_sft);
 }
 
-/* Independent reference for the tile and first full sensor frame only.
- * V8 sends codewords MSB first, filling each output byte from bit zero. */
-static void check_tile(run_t *r, const uint16_t *src, const uint8_t *out)
+static bool check_tile_pass(run_t *r, const uint16_t *src, const uint8_t *out, bool gm_round, bool log_mismatch)
 {
-    if (!r->done || !r->bits) return;
     unsigned width = r->scope_w ? r->scope_w : TW;
     unsigned stride = r->scope_w ? RCM_STRIDE : TW;
     unsigned rows = r->scope_w ? g_scope_h : TH;
@@ -1316,12 +1450,12 @@ static void check_tile(run_t *r, const uint16_t *src, const uint8_t *out)
         int prev[4] = {0};
         if (y)
             for (unsigned k = 0; k < 4; ++k)
-                prev[k] = rcm_sample(r, y <= rows ? src[(y-2+k%2)*stride + k/2] : 0);
+                prev[k] = rcm_sample_ex(r, y <= rows ? src[(y-2+k%2)*stride + k/2] : 0, gm_round);
         for (unsigned x = 0; x < width; ++x) {
             for (unsigned j = 0; j < 2; ++j) {
                 unsigned k = (x & 1)*2+j;
-                int v = rcm_sample(r, y < rows ? src[(y+j)*stride+x] : 0);
-                if (r->scope_w && v > 4095) return;
+                int v = rcm_sample_ex(r, y < rows ? src[(y+j)*stride+x] : 0, gm_round);
+                if (r->scope_w && v > (int)r->huff_clip) return false;
                 int delta = v - prev[k];
                 prev[k] = v;
                 unsigned mag = (unsigned)(delta < 0 ? -delta : delta);
@@ -1335,8 +1469,10 @@ static void check_tile(run_t *r, const uint16_t *src, const uint8_t *out)
                     pending -= 8;
                     if (bit + 8 > r->bits || rev[out[bit/8]] != (uint8_t)(acc >> pending)) {
                         if (r->scope_w) {
-                            lantern_log_printf("RCMSCOPE: mismatch x=%u y=%u bit=%u v=%d\n",x,y+j,bit,v);
-                            return;
+                            if (log_mismatch)
+                                lantern_log_printf("RCMSCOPE: mismatch x=%u y=%u bit=%u v=%d gm_round=%u\n",
+                                                   x, y+j, bit, v, (unsigned)gm_round);
+                            return false;
                         }
                         same = false;
                     }
@@ -1346,8 +1482,24 @@ static void check_tile(run_t *r, const uint16_t *src, const uint8_t *out)
         }
     }
     r->reference_bits = bit + pending;
-    r->exact = same && r->bits == bit + pending &&
+    return same && r->bits == bit + pending &&
         (!pending || (rev[out[bit/8]] >> (8-pending)) == (int)(acc & ((1U<<pending)-1)));
+}
+
+/* Independent reference for the tile and first full sensor frame only.
+ * V8 sends codewords MSB first, filling each output byte from bit zero. */
+static void check_tile(run_t *r, const uint16_t *src, const uint8_t *out)
+{
+    if (!r->done || !r->bits) return;
+    r->exact = check_tile_pass(r, src, out, true, r->gm == NULL);
+    if (!r->exact && r->gm) {
+        if (check_tile_pass(r, src, out, false, true)) {
+            lantern_log_printf("RCMSCOPE: GM hardware matched truncating shift (bits=%u)\n", r->bits);
+            /* Scope files carry the rounded transfer function. Do not
+             * publish a different curve under the same profile ID. */
+            if (!r->scope_w) r->exact = 1;
+        }
+    }
 }
 
 static void fill_source(volatile uint16_t *s)
@@ -1777,6 +1929,7 @@ static int replay_end(int busy, size_t *len)
 }
 
 static bool scope_active;
+static uint8_t g_scope_gm_mode; /* locked GM HW layout (0..3) after frame-0 preflight */
 
 int kern_rcm_scope_open(unsigned height)
 {
@@ -1784,8 +1937,10 @@ int kern_rcm_scope_open(unsigned height)
     if (height < 1080U || height > RCM_OG_HEIGHT || (height & 3U)) return -22;
     if (scope_active || test_ready(detail, sizeof(detail))) return -16;
     g_scope_h = height;
+    g_scope_retries = 0;
     g_scope_profile = 2U;
     g_scope_regs_loaded = false;
+    g_scope_gm_mode = 0U;
     g_scope_first_x = 0xFFFFU;
     g_scope_ema_us[0] = 0;
     g_scope_ema_us[1] = 0;
@@ -1808,7 +1963,9 @@ int kern_rcm_scope_close(void)
 
 void kern_rcm_scope_set_profile(uint8_t profile)
 {
-    uint8_t p = (profile == 3U) ? 3U : 2U;
+    uint8_t p = (profile == 3U || (profile >= 12U && profile <= 15U) ||
+                 (profile >= 20U && profile <= 23U) ||
+                 (profile >= 28U && profile <= 31U)) ? profile : 2U;
     if (g_scope_profile != p) {
         g_scope_profile = p;
         g_scope_regs_loaded = false;
@@ -1832,64 +1989,160 @@ int kern_rcm_scope_stripe(const uint16_t *src, unsigned x, unsigned width,
      * Even an uncropped feed at the 16-bit Bounded12 maximum fits. */
     unsigned guard = RCM_STRIDE * SCOPE_ROWS / 2U;
     int rc = 0;
-    const unsigned max_attempts = verify ? 4U : 1U;
-    for (unsigned attempt = 0; attempt < max_attempts; ++attempt) {
-        memset(&r, 0, sizeof(r));
-        r.name = "scope";
-        r.table = (g_scope_profile == 3U) ? k_bounded_hi : k_bounded;
-        r.in_sft = 4;
-        r.huff_clip = 4095;
-        r.scope_w = width;
-        r.scope_x = x;
-        for (unsigned i = 0; i < 8; ++i) dma[guard+i] = FILL;
-        DSB();
-        rc = encode(&r, dma_pa((uintptr_t)src), dma_pa((uintptr_t)dst), dma, false);
-        DSB();
-        for (unsigned i = 0; i < 8; ++i) if (dma[guard+i] != FILL) rc = -5;
-        if (rc || !r.done) {
+    const bool is_gm = (g_scope_profile >= 12U);
+    uint8_t gm_try = g_scope_gm_mode;
+    const unsigned gm_probes = (verify && is_gm) ? 4U : 1U;
+    for (unsigned probe = 0; probe < gm_probes; ++probe) {
+        if (probe > 0U) {
+            gm_try = (uint8_t)((g_scope_gm_mode + probe) & 3U);
             g_scope_regs_loaded = false;
-            if (verify && !rc && r.reader_error && attempt + 1U < max_attempts) {
-                lantern_log_printf("RCMSCOPE: retry %u/%u after reader fault err=%x "
-                    "prch0(a=%x:%x,b=%x:%x,bnk=%x,br=%x) prch1(a=%x:%x,b=%x:%x,bnk=%x,br=%x) clk=%x\n",
-                    attempt + 1U, max_attempts, r.reader_error,
-                    lantern_mmio_read32(SRO1_PRCH + 0x44), lantern_mmio_read32(SRO1_PRCH + 0x40),
-                    lantern_mmio_read32(SRO1_PRCH + 0x64), lantern_mmio_read32(SRO1_PRCH + 0x60),
-                    r.bank[0], r.bus[0],
-                    lantern_mmio_read32(SRO1_PRCH + 0x144), lantern_mmio_read32(SRO1_PRCH + 0x140),
-                    lantern_mmio_read32(SRO1_PRCH + 0x164), lantern_mmio_read32(SRO1_PRCH + 0x160),
-                    r.bank[1], r.bus[1], lantern_mmio_read32(SRO_CLOCK));
-                /* A cold-start PRCH1 br=3 fault latches inside SRO1 until PD5/SRO1+B2B1
-                 * is power-cycled through Isp_PowerOff/Isp_PowerOn; bare encode() retries
-                 * fail identically on the same lease. */
-                size_t rlen = 0;
-                int end_rc = replay_end(0, &rlen);
-                if (end_rc) {
-                    scope_active = false;
-                    rc = -5;
-                    break;
-                }
-#ifndef LANTERN_HOST_TEST
-                kern_sleep_ms(15);
-#endif
-                rlen = 0;
-                int busy = replay_begin(false, true, &rlen);
-                if (busy) {
-                    (void)replay_end(busy, &rlen);
-                    scope_active = false;
-                    rc = -5;
-                    break;
-                }
-                continue;
-            }
         }
-        break;
-    }
-    if (!rc && r.done && verify) {
+        const unsigned max_attempts = verify ? 4U : 2U;
+        for (unsigned attempt = 0; attempt < max_attempts; ++attempt) {
+            memset(&r, 0, sizeof(r));
+            r.name = "scope";
+            if (is_gm) {
+                if (g_scope_profile >= 28U && g_scope_profile <= 31U) {
+                    unsigned q = g_scope_profile - 28U;
+                    r.table = (q == 3U) ? k_gm_tight : k_gm9;
+                    r.gm = &s5rv_gm_curves_hi[q];
+                } else if (g_scope_profile >= 20U && g_scope_profile <= 23U) {
+                    unsigned q = g_scope_profile - 20U;
+                    r.table = (q == 3U) ? k_gm_tight : k_gm9;
+                    r.gm = &s5rv_gm_curves_v2[q];
+                } else {
+                    r.table = g_scope_profile >= 14U ? k_sparse : k_bounded;
+                    r.gm = &s5rv_gm_curves[g_scope_profile-12U];
+                }
+                r.gm_mode = gm_try;
+                r.huff_clip = r.gm->clip;
+                r.in_sft = (gm_try == 1U || gm_try == 2U) ? 4U : 0U;
+            } else {
+                r.table = (g_scope_profile == 3U) ? k_bounded_hi : k_bounded;
+                r.gm = NULL;
+                r.gm_mode = 0U;
+                r.huff_clip = 4095;
+                r.in_sft = 4;
+            }
+            r.scope_w = width;
+            r.scope_x = x;
+            for (unsigned i = 0; i < 8; ++i) dma[guard+i] = FILL;
+            DSB();
+            rc = encode(&r, dma_pa((uintptr_t)src), dma_pa((uintptr_t)dst), dma, false);
+            DSB();
+            for (unsigned i = 0; i < 8; ++i) if (dma[guard+i] != FILL) rc = -5;
+            if (rc || !r.done) {
+                g_scope_regs_loaded = false;
+                /* The next capture is armed into the other bank. This
+                 * stripe still owns its source and has not reached the SSD.
+                 * RAW429 reported 601 bits with both readers complete. */
+                if (!verify && !attempt && rc == -11 && !chain_busy() && !b2b_busy() &&
+                    lantern_mmio_read32(AK_TRG) == 2U) {
+                    ++g_scope_retries;
+                    lantern_log_printf("RCMSCOPE: retry short/invalid stripe x=%u w=%u bits=%u\n",
+                                       x, width, r.bits);
+                    continue;
+                }
+                if (verify && !rc && r.reader_error && attempt + 1U < max_attempts) {
+                    lantern_log_printf("RCMSCOPE: retry %u/%u after reader fault err=%x "
+                        "prch0(a=%x:%x,b=%x:%x,bnk=%x,br=%x) prch1(a=%x:%x,b=%x:%x,bnk=%x,br=%x) clk=%x\n",
+                        attempt + 1U, max_attempts, r.reader_error,
+                        lantern_mmio_read32(SRO1_PRCH + 0x44), lantern_mmio_read32(SRO1_PRCH + 0x40),
+                        lantern_mmio_read32(SRO1_PRCH + 0x64), lantern_mmio_read32(SRO1_PRCH + 0x60),
+                        r.bank[0], r.bus[0],
+                        lantern_mmio_read32(SRO1_PRCH + 0x144), lantern_mmio_read32(SRO1_PRCH + 0x140),
+                        lantern_mmio_read32(SRO1_PRCH + 0x164), lantern_mmio_read32(SRO1_PRCH + 0x160),
+                        r.bank[1], r.bus[1], lantern_mmio_read32(SRO_CLOCK));
+                    /* A cold-start PRCH1 br=3 fault latches inside SRO1 until PD5/SRO1+B2B1
+                     * is power-cycled through Isp_PowerOff/Isp_PowerOn; bare encode() retries
+                     * fail identically on the same lease. */
+                    size_t rlen = 0;
+                    int end_rc = replay_end(0, &rlen);
+                    if (end_rc) {
+                        scope_active = false;
+                        rc = -5;
+                        break;
+                    }
+#ifndef LANTERN_HOST_TEST
+                    kern_sleep_ms(15);
+#endif
+                    rlen = 0;
+                    int busy = replay_begin(false, true, &rlen);
+                    if (busy) {
+                        (void)replay_end(busy, &rlen);
+                        scope_active = false;
+                        rc = -5;
+                        break;
+                    }
+                    continue;
+                }
+            }
+            break;
+        }
+        if (rc == 36 && verify && is_gm && probe + 1U < gm_probes) continue;
+        if (rc || !r.done || !verify) break;
         lantern_dc_ivac_range((uintptr_t)dst, ((r.bits+511U)/512U)*64U);
         DSB();
         check_tile(&r, src+x, dst);
-        if (!r.exact) rc = -5;
+        /* Modes 1 and 2 shift after companding and truncate to 12 bits.
+         * They remain diagnostic only until they have their own format ID. */
+        if (is_gm && (gm_try == 1U || gm_try == 2U)) r.exact = 0;
+        if (r.exact) {
+            if (is_gm) {
+                g_scope_gm_mode = gm_try;
+                lantern_log_printf("RCMSCOPE: GM mode=%u exact=1 bits=%u\n", (unsigned)gm_try, r.bits);
+            }
+            break;
+        }
+        if (is_gm) {
+            int dv[8] = {-1,-1,-1,-1,-1,-1,-1,-1};
+            unsigned dn = rcm_decode_first8(dst, r.bits, r.table, dv);
+            lantern_log_printf("RCMSCOPE: GM probe mode=%u mismatch bits=%u in=%u,%u,%u,%u dec(%u)=%d,%d,%d,%d\n",
+                (unsigned)gm_try, r.bits,
+                (unsigned)(src+x)[0], (unsigned)(src+x+RCM_STRIDE)[0],
+                (unsigned)(src+x)[1], (unsigned)(src+x+RCM_STRIDE)[1],
+                dn, dv[0], dv[1], dv[2], dv[3]);
+        }
     }
+    /* If none of the 4 GM layouts matched bit-for-bit, run 3 fast unclipped
+     * probes to record the exact hardware input->output transfer function. */
+    if (!rc && r.done && verify && is_gm && !r.exact) {
+        static const s5rv_gm_curve_t k_diags[3] = {
+            {{0,0,0,0,0}, {0,0,0,0,0}, {0x01,0x01,0x01,0x01,0x01,0x01}, 0xFFFF},
+            {{0,0,0,0,0}, {0,0,0,0,0}, {0x11,0x11,0x11,0x11,0x11,0x11}, 0xFFFF},
+            {{512,1024,2048,4096,8192}, {100,200,300,400,500}, {0x02,0x02,0x02,0x02,0x02,0x02}, 0xFFFF},
+        };
+        for (unsigned d = 0; d < 3U; ++d) {
+            run_t dr;
+            memset(&dr, 0, sizeof(dr));
+            dr.name = "scope";
+            dr.table = k_bounded;
+            dr.gm = &k_diags[d];
+            dr.gm_mode = 4U;
+            dr.huff_clip = 0xFFFF;
+            dr.in_sft = 0U;
+            dr.scope_w = width;
+            dr.scope_x = x;
+            g_scope_regs_loaded = false;
+            int drc = encode(&dr, dma_pa((uintptr_t)src), dma_pa((uintptr_t)dst), dma, false);
+            DSB();
+            if (!drc && dr.bits >= 64U) {
+                lantern_dc_ivac_range((uintptr_t)dst, 256U);
+                DSB();
+                int dv[8] = {-1,-1,-1,-1,-1,-1,-1,-1};
+                unsigned dn = rcm_decode_first8(dst, dr.bits, dr.table, dv);
+                lantern_log_printf("RCMSCOPE: GM diag=%u done=%u bits=%u in=%u,%u,%u,%u dec(%u)=%d,%d,%d,%d,%d,%d\n",
+                    d, dr.done, dr.bits,
+                    (unsigned)(src+x)[0], (unsigned)(src+x+RCM_STRIDE)[0],
+                    (unsigned)(src+x)[1], (unsigned)(src+x+RCM_STRIDE)[1],
+                    dn, dv[0], dv[1], dv[2], dv[3], dv[4], dv[5]);
+            } else {
+                lantern_log_printf("RCMSCOPE: GM diag=%u drc=%d done=%u bits=%u\n", d, drc, dr.done, dr.bits);
+            }
+        }
+        g_scope_regs_loaded = false;
+    }
+    if (!rc && r.done && verify && !r.exact) rc = -5;
     if (verify || rc || !r.done)
         lantern_log_printf("RCMSCOPE: x=%u w=%u rc=%d done=%u bits=%u us=%u irq=%x readers=%x,%x exact=%u\n",
             x,width,rc,r.done,r.bits,r.us,r.e4,r.prch_flg[0],r.prch_flg[1],r.exact);

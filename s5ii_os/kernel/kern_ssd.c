@@ -240,6 +240,7 @@ void kern_ssd_init(void *base, size_t bytes)
 int kern_ssd_rtos_unmount(void)
 {
     if (!g_rtos_mounted && !kern_xhci_is_up()) return 0;
+    if (kern_movie_direct_recording()) return -16;
     kern_movie_cancel();
     ssd_writer_stop();
     lantern_log_printf("USBSSD: unmount open=%u pending=%u\n",

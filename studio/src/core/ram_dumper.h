@@ -84,8 +84,9 @@ struct RamDumpOptions {
   int timeout_sec = 900;
   int trigger_timeout_ms = 30000;
   int poll_interval_ms = 250;
-  int write_pace_us = 1500;
-  int read_pace_us = 800;
+  // Negative selects the model default. Zero disables pacing for simulated devices.
+  int write_pace_us = -1;
+  int read_pace_us = -1;
   std::function<void(std::chrono::milliseconds)> sleep;  // injectable for unit tests
 };
 
