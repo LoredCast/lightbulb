@@ -45,6 +45,13 @@ make -C s5ii_os dump-test       # runs C core tests, rtdump_assemble check, and 
 
 ## Usage — DC-S5 IIX (Firmware 2.7)
 
+Studio 2.6.0.32 could stop at the first SD write with `0xa407` and zero
+completed bytes. The affected build called the file reader on the empty
+output. Increasing USB delays cannot resolve this error. Update Studio or
+rebuild the command-line tool’s binary before retrying. Move old dump files
+off the card, run Smoke and verify the 4 MiB output and manifest before
+starting RTOS. Keep the card connected until the camera finishes writing.
+
 1. Insert a formatted SD card in Slot 1 with at least 512 MiB free (or more for
    `full` / `full-4g`).
 2. Boot the S5 IIX into Temporary Service Mode (`04DA:2370`) and connect USB.

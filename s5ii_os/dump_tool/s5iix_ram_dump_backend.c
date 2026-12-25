@@ -15,7 +15,9 @@
 
 /* Verified DC-S5 IIX FW 2.7 DFS symbols */
 #define S5IIX_DFS_OPEN_VA     0x11CF35F90ULL
-#define S5IIX_DFS_WRITE_VA    0x11CF36240ULL
+/* The earlier function at 0x11CF36240 is DFS_Read (command 0x0A).
+ * Both start with the same stack allocation. DFS_Write dispatches 0x0C. */
+#define S5IIX_DFS_WRITE_VA    0x11CF36400ULL
 #define S5IIX_DFS_CLOSE_VA    0x11CF36110ULL
 #define S5IIX_DFS_GETVOL_VA   0x11CF38C70ULL
 #define S5IIX_VOL_A_TBL_VA    0x115D48B78ULL

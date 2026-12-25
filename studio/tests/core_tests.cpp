@@ -4252,7 +4252,10 @@ static void test_ram_dumper() {
         s->handler_va = 0x11FCEFD50ull;
         s->handler_branch = 0x17FC99ACu;
         s->set32(0x11CF35F90ull, 0xD10943FFu);
-        s->set32(0x11CF36240ull, 0xD10983FFu);
+        s->set32(0x11CF36240ull, 0xD10983FFu);  // read and write share a prologue
+        s->set32(0x11CF3638Cull, 0x52800140u);
+        s->set32(0x11CF36400ull, 0xD10983FFu);
+        s->set32(0x11CF3654Cull, 0x52800180u);
         s->set32(0x11CF36110ull, 0xD108C3FFu);
         s->set64(0x115D48B78ull, 0x115D90000ull);
       }
@@ -4403,6 +4406,29 @@ static void test_ram_dumper() {
     st->set16(0x11FC16400ull, 0x1234u);
     auto r = run_service_ram_dump(std::make_unique<MockServicePipe>(st), DumpCamera::S5IIX, DumpProfile::Smoke, {}, fast_opt);
     CHECK(!r.ok() && st->writes == 0);
+  }
+  // FW 2.7 file read and write have the same first instruction.
+  {
+    auto st = MockServiceState::make(DumpCamera::S5IIX);
+    st->set32(0x11CF3654Cull, 0x52800140u);
+    auto r = run_service_ram_dump(std::make_unique<MockServicePipe>(st), DumpCamera::S5IIX,
+                                  DumpProfile::Smoke, {}, fast_opt);
+    CHECK(!r.ok() && r.error().find("write command mismatch") != std::string::npos);
+    CHECK(st->writes == 0 && st->triggers == 0);
+  }
+  // An EOF reported during a write must never count as a successful dump.
+  {
+    auto st = MockServiceState::make(DumpCamera::S5IIX);
+    st->sim_status = (2u << 16) | 0xA407u;
+    std::string last;
+    auto r = run_service_ram_dump(std::make_unique<MockServicePipe>(st), DumpCamera::S5IIX,
+                                  DumpProfile::Smoke, [&](const std::string& msg, float) {
+                                    last = msg;
+                                    return true;
+                                  }, fast_opt);
+    CHECK(!r.ok() && r.error().find("step write") != std::string::npos &&
+          r.error().find("0xa407") != std::string::npos && r.error().find("cleanup completed") != std::string::npos);
+    CHECK(last.find("step write") != std::string::npos && st->triggers == 1 && st->get32(0x11FC16400ull) == 0);
   }
   // S5 IIX SD open error -> returns error and still cleans up cave & handler
   {

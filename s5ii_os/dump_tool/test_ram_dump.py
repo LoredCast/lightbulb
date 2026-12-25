@@ -59,6 +59,8 @@ class FakeS5IIX:
             self.put(va, struct.pack("<I", w))
         if kw.get("bad_anchor"):
             self.put(0x11CF35F90, b"\0\0\0\0")
+        if kw.get("read_instead_of_write"):
+            self.put(0x11CF3654C, struct.pack("<I", 0x52800140))
         if kw.get("dirty_cave"):
             self.put(rd.S5IIX_CAVE + 0x100, b"\x55")
 
@@ -340,7 +342,7 @@ ok("S5 IIX dead payload: times out once and cleans up", e is not None and "timeo
 f, r, e, logs = run_iix_case(stuck=True)
 ok("S5 IIX stuck handler: reports battery-pull recovery", e is not None and "pull battery" in e and any("CLEANUP FAILED" in x for x in logs))
 
-for guard in ("bad_fw", "bad_model", "bad_anchor", "dirty_cave"):
+for guard in ("bad_fw", "bad_model", "bad_anchor", "read_instead_of_write", "dirty_cave"):
     f, r, e, _ = run_iix_case(**{guard: True})
     ok(f"S5 IIX {guard}: refused with zero writes", e is not None and not f.writes and f.triggers == 0)
 

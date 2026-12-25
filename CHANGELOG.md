@@ -6,6 +6,10 @@
 
 **Known camera shutdowns** have been reported at 95.90p in 3K modes and at 50p in 3K Open Gate with the combined 50/60p patch. Avoid those combinations. Use 48p for Open Gate testing. Back up your card and use expendable footage.
 
+### Changes since nightly 1.9.0.32
+
+- **S5 IIX firmware 2.7** — Fixed Studio’s standalone RAM dumper calling the SD file reader instead of the writer. This caused error `0xa407` with zero completed bytes on both USB pacing settings. Studio now checks the file operation before starting and reports SD errors separately from cleanup. Verification on a physical camera is pending.
+
 ### Changes since nightly 1.9.0.30
 
 #### Compressed RAW

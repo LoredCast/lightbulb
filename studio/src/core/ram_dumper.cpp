@@ -166,7 +166,7 @@ const ServiceSpec& service_spec(DumpCamera cam) {
       0x11FC16F80ull, 0x11FC16FC0ull,
       0x11FCEFD50ull, 0xAA0003E4u, 0x39401001u, 0x17FC99ACu,
       0x11CF35F90ull, 0xD10943FFu,
-      0x11CF36240ull, 0xD10983FFu,
+      0x11CF36400ull, 0xD10983FFu,
       0x11CF36110ull, 0xD108C3FFu,
       0x115D48B78ull,
       lb::dump_payloads::kS5IIXPayload,
@@ -1038,6 +1038,15 @@ Result<RamDumpResult> run_service_ram_dump(std::unique_ptr<UsbPipe> pipe, DumpCa
     return err("DFS anchor opcode mismatch — refusing to stage payload. Zero bytes written.");
   }
 
+  if (iix) {
+    // FW 2.7 read and write wrappers have identical prologues. Check the
+    // command inside the selected wrapper as well, before touching RAM.
+    auto command = proto_read32(proto, sp.dfs_write_va + 0x14C);
+    if (!command) return err(command.error());
+    if (*command != 0x52800180u)  // mov w0, #12 (DFS_Write)
+      return err("S5 IIX SD write command mismatch. No changes were made to camera RAM.");
+  }
+
   auto vol = proto_read64(proto, sp.vol_tbl_va);
   if (!vol) return err(vol.error());
   if (*vol == 0ull) {
@@ -1195,17 +1204,27 @@ Result<RamDumpResult> run_service_ram_dump(std::unique_ptr<UsbPipe> pipe, DumpCa
     return err("RAM dump timed out waiting for completion (last done=" + hex_u64(last_st.done, 8) + ", VA=" +
                hex_u64(last_st.current_va) + "). Wait for card activity to stop, then power-cycle before retrying.");
   }
-  if (!report_progress(progress, "Cleaning up RAM cave and verifying stock handler...", 0.96f)) {
-    // Still let RAII guard clean up.
-    return err("Cancelled");
+  // Report the camera result separately. Cleanup is the last operation the
+  // host performs even when a prior file operation failed.
+  std::string failure;
+  if (!last_st.ok()) {
+    failure = std::string("Camera SD dump failed at step ") + dump_step_name(last_st.step()) +
+              " (rc=" + hex_u64(last_st.rc(), 4) + ", completed=" + fmt_mib(last_st.bytes_written) +
+              ", chunks=" + std::to_string(last_st.chunks_written) +
+              ", files=" + std::to_string(last_st.files_created) + ").";
+    log_warn(failure);
   }
+  const bool proceed = report_progress(progress, failure.empty() ? "Cleaning up RAM cave and verifying stock handler..."
+                                                               : "Camera dump failed. Restoring camera state...", 0.96f);
   cleanup();
   guard.fn = {};
-
-  if (!last_st.ok()) {
-    return err(std::string("Camera dumper failed at step ") + dump_step_name(last_st.step()) + " (rc=" +
-               hex_u64(last_st.rc(), 4) + ", bytes=" + fmt_mib(last_st.bytes_written) + ").");
+  if (!failure.empty()) {
+    const std::string step = std::string("Camera SD dump failed at step ") + dump_step_name(last_st.step());
+    (void)report_progress(progress, step, 0.99f);
+    return err(failure + (cleanup_ok ? " Camera cleanup completed." :
+                                        " Cleanup incomplete. Power-cycle before retrying."));
   }
+  if (!proceed) return err(cleanup_ok ? "Cancelled" : "Cancelled. Cleanup incomplete. Power-cycle before retrying.");
 
   RamDumpResult res;
   res.camera = cam;

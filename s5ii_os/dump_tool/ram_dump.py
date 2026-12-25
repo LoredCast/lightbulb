@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import random
@@ -197,7 +198,8 @@ S5IIX_ANCHORS = {
     S5IIX_HANDLER: S5IIX_STOCK,       # op 0x66 handler: mov x4, x0
     S5IIX_HANDLER + 4: 0x39401001,    # ldrb w1, [x0, #4]
     0x11CF35F90: 0xD10943FF,          # DFS_Open: sub sp, sp, #0x250
-    0x11CF36240: 0xD10983FF,          # DFS_Write: sub sp, sp, #0x260
+    0x11CF36400: 0xD10983FF,          # DFS_Write entry (identical to DFS_Read)
+    0x11CF3654C: 0x52800180,          # DFS_Write command 0x0C, not DFS_Read command 0x0A
     0x11CF36110: 0xD108C3FF,          # DFS_Close: sub sp, sp, #0x230
 }
 
@@ -333,6 +335,10 @@ def run_s5iix(
     seg_max_bytes: int = RDMP_DEFAULT_SEG_MAX,
     wait: float = 300.0,
 ) -> dict:
+    # A previous build may still exist in the ignored build directory or
+    # be selected explicitly. Its SD writer was bound to DFS_Read.
+    if hashlib.sha256(payload).hexdigest() == "8c7f39128ecb799c82a1680453de4be3ac1b2716dcc02e1823cce0c62ce18e50":
+        raise Stop("Obsolete S5 IIX SD writer. Rebuild with make -C s5ii_os dump-payloads.")
     if len(payload) == 0 or len(payload) > S5IIX_CODE_MAX:
         raise Stop(f"S5 IIX payload size {len(payload)} exceeds cave budget {S5IIX_CODE_MAX}")
     params = pack_params(
