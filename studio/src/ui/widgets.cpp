@@ -6,17 +6,21 @@
 #include <cstdio>
 
 #include "imgui_internal.h"
+#include "ui/i18n.h"
 #include "ui/theme.h"
 
 namespace lb::ui {
 
 static void vtext(ImU32 color, float size, ImFont* font, bool wrap, const char* fmt, va_list ap) {
   char buf[2048];
-  std::vsnprintf(buf, sizeof buf, fmt, ap);
+  std::vsnprintf(buf, sizeof buf, Tr(fmt), ap);
+  // Text reaching here through %s is looked up again as a whole sentence, so a
+  // caller can pass an English literal and still get it translated.
+  const char* text = Tr(buf);
   ImGui::PushFont(font ? font : fonts().body, size);
   ImGui::PushStyleColor(ImGuiCol_Text, color);
-  if (wrap) ImGui::TextWrapped("%s", buf);
-  else ImGui::TextUnformatted(buf);
+  if (wrap) ImGui::TextWrapped("%s", text);
+  else ImGui::TextUnformatted(text);
   ImGui::PopStyleColor();
   ImGui::PopFont();
 }
@@ -26,20 +30,20 @@ void Tooltip(const char* fmt, ...) {
   if (io.MouseSource == ImGuiMouseSource_TouchScreen && (!io.MouseDown[0] || io.MouseDownDuration[0] < 0.5f)) return;
   va_list ap;
   va_start(ap, fmt);
-  ImGui::SetTooltipV(fmt, ap);
+  ImGui::SetTooltipV(Tr(fmt), ap);
   va_end(ap);
 }
 
 void Title(const char* t) {
   ImGui::PushFont(fonts().bold, size::Title);
-  ImGui::TextWrapped("%s", t);
+  ImGui::TextWrapped("%s", Tr(t));
   ImGui::PopFont();
 }
 
 void Hero(const char* t, ImU32 color) {
   ImGui::PushFont(fonts().bold, size::Hero);
   ImGui::PushStyleColor(ImGuiCol_Text, color ? color : col::Text);
-  ImGui::TextWrapped("%s", t);
+  ImGui::TextWrapped("%s", Tr(t));
   ImGui::PopStyleColor();
   ImGui::PopFont();
 }
@@ -53,7 +57,7 @@ void TextColored(ImU32 c, const char* fmt, ...) { va_list ap; va_start(ap, fmt);
 void SectionLabel(const char* t) {
   ImGui::PushFont(fonts().bold, size::Small);
   ImGui::PushStyleColor(ImGuiCol_Text, col::TextDim);
-  ImGui::TextUnformatted(t);
+  ImGui::TextUnformatted(Tr(t));
   ImGui::PopStyleColor();
   ImGui::PopFont();
 }
@@ -76,14 +80,14 @@ static bool styled_button(const char* label, ImVec2 size, bool enabled, const ch
   ImGui::PushStyleColor(ImGuiCol_Border, border);
   ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, border ? 1.f : 0.f);
   ImGui::PushFont(fonts().bold, 0.f);
-  bool r = ImGui::Button(label, size);
+  bool r = ImGui::Button(Tr(label), size);
   ImGui::PopFont();
   ImGui::PopStyleVar();
   ImGui::PopStyleColor(5);
   if (!enabled) {
     ImGui::PopStyleVar();
     ImGui::EndDisabled();
-    if (why && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) Tooltip("%s", why);
+    if (why && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) Tooltip("%s", Tr(why));
   }
   return r && enabled;
 }
@@ -143,7 +147,7 @@ bool KelvinSlider(const char* id, float* kelvin) {
   return changed;
 }
 
-float CheckWidth(const char* label) { return 28 * ImGui::GetStyle().FontScaleDpi + ImGui::CalcTextSize(label).x; }
+float CheckWidth(const char* label) { return 28 * ImGui::GetStyle().FontScaleDpi + ImGui::CalcTextSize(Tr(label)).x; }
 
 bool Check(const char* label, bool* on) {
   float sc = ImGui::GetStyle().FontScaleDpi, h = ImGui::GetFrameHeight(), b = 18 * sc;
@@ -159,7 +163,7 @@ bool Check(const char* label, bool* on) {
     ImVec2 pts[3] = {{a.x + b * .24f, a.y + b * .52f}, {a.x + b * .43f, a.y + b * .70f}, {a.x + b * .77f, a.y + b * .32f}};
     dl->AddPolyline(pts, 3, col::Black, 0, 2.2f * sc);
   }
-  dl->AddText({p.x + 28 * sc, p.y + (h - ImGui::GetTextLineHeight()) * 0.5f}, col::Text, label);
+  dl->AddText({p.x + 28 * sc, p.y + (h - ImGui::GetTextLineHeight()) * 0.5f}, col::Text, Tr(label));
   return hit;
 }
 
@@ -168,7 +172,7 @@ bool SwitchRow(const char* label, bool* on) {
   ImGui::PushFont(fonts().bold, 0);
   float sw = 36 * sc, sh = 20 * sc;
   float tw = w - sw - 16 * sc;
-  float th = ImGui::CalcTextSize(label, nullptr, false, tw).y;
+  float th = ImGui::CalcTextSize(Tr(label), nullptr, false, tw).y;
   float h = std::max(th, TouchUi() ? 44 * sc : 26 * sc);
   ImVec2 p = ImGui::GetCursorScreenPos();
   ImGui::PushID(label);
@@ -177,7 +181,7 @@ bool SwitchRow(const char* label, bool* on) {
   if (hit) *on = !*on;
   bool hov = ImGui::IsItemHovered() || ImGui::IsItemFocused();
   auto* dl = ImGui::GetWindowDrawList();
-  dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {p.x, p.y + (h - th) * 0.5f}, col::Text, label, nullptr, tw);
+  dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {p.x, p.y + (h - th) * 0.5f}, col::Text, Tr(label), nullptr, tw);
   ImGui::PopFont();
   ImVec2 a{p.x + w - sw, p.y + (h - sh) * 0.5f};
   dl->AddRectFilled(a, {a.x + sw, a.y + sh}, *on ? (hov ? col::AccentHover : col::Accent) : (hov ? IM_COL32(66, 66, 66, 255) : IM_COL32(48, 48, 48, 255)), sh * 0.5f);
@@ -201,13 +205,13 @@ void Dot(ImU32 color, float r, bool frame) {
 
 void Badge(const char* text, ImU32 color) {
   ImGui::PushFont(fonts().bold, size::Small);
-  ImVec2 ts = ImGui::CalcTextSize(text);
+  ImVec2 ts = ImGui::CalcTextSize(Tr(text));
   float sc = ImGui::GetStyle().FontScaleDpi;
   ImVec2 pad{8 * sc, 3 * sc};
   ImVec2 p = ImGui::GetCursorScreenPos();
   float line = ImGui::GetFrameHeight();
   float y = p.y + (line - (ts.y + pad.y * 2)) * 0.5f;
-  ImGui::GetWindowDrawList()->AddText({p.x, y + pad.y}, color, text);  // colored text, no chip
+  ImGui::GetWindowDrawList()->AddText({p.x, y + pad.y}, color, Tr(text));  // colored text, no chip
   ImGui::Dummy({ts.x, line});
   ImGui::PopFont();
 }
@@ -249,7 +253,7 @@ void Progress(float f, ImVec2 size, const char* overlay) {
     dl->AddRectFilled(p, {p.x + std::max(r * 2, w * std::min(f, 1.f)), p.y + h}, col::Accent, r);
   }
   ImGui::Dummy({w, h});
-  if (overlay) TextSmallDim("%s", overlay);
+  if (overlay) TextSmallDim("%s", Tr(overlay));
 }
 
 bool BeginCard(const char* id, ImVec2 size, bool highlight) {
@@ -274,7 +278,7 @@ bool SegmentedTabs(const char* id, const std::vector<const char*>& labels, int* 
   ImGui::PushFont(fonts().bold, size::Body + 1);
   for (int i = 0; i < int(labels.size()); ++i) {
     if (i) ImGui::SameLine(0, gap > 0 ? gap : 28 * sc);
-    ImVec2 ts = ImGui::CalcTextSize(labels[i]);
+    ImVec2 ts = ImGui::CalcTextSize(Tr(labels[i]));
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::PushID(i);
     // Switch on press for mouse, on release for touch (so horizontal tab swipes don't accidentally switch tabs).
@@ -286,7 +290,7 @@ bool SegmentedTabs(const char* id, const std::vector<const char*>& labels, int* 
     ImGui::PopID();
     bool sel = *current == i;
     ImU32 c = sel ? col::Text : (hov ? IM_COL32(190, 190, 190, 255) : col::TextDim);
-    dl->AddText({p.x, p.y + (height - ts.y) * 0.5f - 2 * sc}, c, labels[i]);
+    dl->AddText({p.x, p.y + (height - ts.y) * 0.5f - 2 * sc}, c, Tr(labels[i]));
     if (sel) dl->AddRectFilled({p.x, p.y + height - 3 * sc}, {p.x + ts.x, p.y + height}, col::Accent, 2 * sc);
   }
   ImGui::PopFont();
@@ -303,7 +307,7 @@ bool Segmented(const char* id, const std::vector<const char*>& labels, int* curr
   float h = ImGui::GetFrameHeight();
   std::vector<float> widths;
   float total = pad;
-  for (auto* l : labels) { widths.push_back(ImGui::CalcTextSize(l).x + 28 * sc); total += widths.back() + pad; }
+  for (auto* l : labels) { widths.push_back(ImGui::CalcTextSize(Tr(l)).x + 28 * sc); total += widths.back() + pad; }
   if (width < 0) width = ImGui::GetContentRegionAvail().x;
   if (width > total && !labels.empty()) {  // stretch: equal segments across the given width
     float each = (width - pad * float(labels.size() + 1)) / float(labels.size());
@@ -327,9 +331,9 @@ bool Segmented(const char* id, const std::vector<const char*>& labels, int* curr
     ImGui::PopID();
     bool sel = *current == i;
     if (sel) dl->AddRectFilled({x, start.y + pad}, {x + widths[i], start.y + pad + h}, IM_COL32(44, 44, 44, 255), 8 * sc);
-    ImVec2 ts = ImGui::CalcTextSize(labels[i]);
+    ImVec2 ts = ImGui::CalcTextSize(Tr(labels[i]));
     dl->AddText({x + (widths[i] - ts.x) * 0.5f, start.y + pad + (h - ts.y) * 0.5f},
-                sel ? col::Text : (hov ? IM_COL32(200, 200, 200, 255) : col::TextDim), labels[i]);
+                sel ? col::Text : (hov ? IM_COL32(200, 200, 200, 255) : col::TextDim), Tr(labels[i]));
     x += widths[i] + pad;
   }
   ImGui::SetCursorScreenPos(start);
@@ -346,8 +350,9 @@ float RightAlign(float width) {
 
 float ButtonWidth(const char* label, float min_w) {
   ImGui::PushFont(fonts().bold, 0.f);
-  const char* end = ImGui::FindRenderedTextEnd(label);
-  float w = ImGui::CalcTextSize(label, end).x + ImGui::GetStyle().FramePadding.x * 2;
+  const char* t = Tr(label);
+  const char* end = ImGui::FindRenderedTextEnd(t);
+  float w = ImGui::CalcTextSize(t, end).x + ImGui::GetStyle().FramePadding.x * 2;
   ImGui::PopFont();
   return std::max(w, min_w);
 }
@@ -362,7 +367,7 @@ void Flow(float next_w) {
 
 float TextWidth(const char* text, float size) {
   ImGui::PushFont(fonts().bold, size);
-  float w = ImGui::CalcTextSize(text).x;
+  float w = ImGui::CalcTextSize(Tr(text)).x;
   ImGui::PopFont();
   return w;
 }
@@ -556,7 +561,7 @@ bool IconButton(const char* id, Icon icon, const char* tooltip, float side, bool
   if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
   ImU32 ic = off ? IM_COL32(80, 80, 84, 255) : hov || active ? col::Text : IM_COL32(200, 200, 204, 255);
   DrawIcon(dl, icon, {p.x + d * 0.5f, p.y + d * 0.5f}, std::min(d * 0.5f, 20 * sc), ic);
-  if (tooltip && hov) Tooltip("%s", tooltip);
+  if (tooltip && hov) Tooltip("%s", Tr(tooltip));
   return hit;
 }
 
@@ -564,9 +569,10 @@ bool IconTextButton(const char* label, Icon icon, float height, bool enabled) {
   float sc = ImGui::GetStyle().FontScaleDpi;
   float h = height > 0 ? height : ImGui::GetFrameHeight();
   float is = ImGui::GetTextLineHeight() * 0.85f, gap = 8 * sc, padx = 12 * sc;
-  const char* end = ImGui::FindRenderedTextEnd(label);
+  const char* t = Tr(label);
+  const char* end = ImGui::FindRenderedTextEnd(t);
   ImGui::PushFont(fonts().bold, 0.f);
-  ImVec2 ts = ImGui::CalcTextSize(label, end);
+  ImVec2 ts = ImGui::CalcTextSize(t, end);
   ImGui::PopFont();
   float w = padx + is + (ts.x > 0 ? gap + ts.x : 0) + padx;
   ImVec2 p = ImGui::GetCursorScreenPos();
@@ -581,7 +587,7 @@ bool IconTextButton(const char* label, Icon icon, float height, bool enabled) {
   ImU32 c = enabled ? col::Text : IM_COL32(96, 96, 96, 255);
   DrawIcon(dl, icon, {p.x + padx + is * 0.5f, p.y + h * 0.5f}, is, c);
   ImGui::PushFont(fonts().bold, 0.f);
-  dl->AddText({p.x + padx + is + gap, p.y + (h - ts.y) * 0.5f}, c, label, end);
+  dl->AddText({p.x + padx + is + gap, p.y + (h - ts.y) * 0.5f}, c, t, end);
   ImGui::PopFont();
   if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
   return hit && enabled;
@@ -590,7 +596,8 @@ bool IconTextButton(const char* label, Icon icon, float height, bool enabled) {
 float IconTextButtonWidth(const char* label) {
   float sc = ImGui::GetStyle().FontScaleDpi;
   ImGui::PushFont(fonts().bold, 0.f);
-  float tw = ImGui::CalcTextSize(label, ImGui::FindRenderedTextEnd(label)).x;
+  const char* t = Tr(label);
+  float tw = ImGui::CalcTextSize(t, ImGui::FindRenderedTextEnd(t)).x;
   ImGui::PopFont();
   return 24 * sc + ImGui::GetTextLineHeight() * 0.85f + (tw > 0 ? 8 * sc + tw : 0);
 }
@@ -599,16 +606,17 @@ bool LinkButton(const char* label, Icon icon) {
   float sc = ImGui::GetStyle().FontScaleDpi;
   float is = ImGui::GetTextLineHeight() * 0.9f;
   float gap = 6 * sc;
-  ImVec2 ts = ImGui::CalcTextSize(label, ImGui::FindRenderedTextEnd(label));
+  const char* t = Tr(label);
+  ImVec2 ts = ImGui::CalcTextSize(t, ImGui::FindRenderedTextEnd(t));
   float h = std::max(ImGui::GetFrameHeight(), TouchUi() ? 40 * sc : 0.f);
   ImVec2 p = ImGui::GetCursorScreenPos();
-  bool hit = ImGui::InvisibleButton(label, {is + gap + ts.x + 4 * sc, h});
+  bool hit = ImGui::InvisibleButton(t, {is + gap + ts.x + 4 * sc, h});
   bool hov = ImGui::IsItemHovered();
   auto* dl = ImGui::GetWindowDrawList();
   ImU32 c = hov ? col::AccentHover : col::Accent;
   DrawIcon(dl, icon, {p.x + is * 0.5f, p.y + h * 0.5f}, is, c);
   ImGui::PushFont(fonts().bold, 0.f);
-  dl->AddText({p.x + is + gap, p.y + (h - ts.y) * 0.5f}, c, label, ImGui::FindRenderedTextEnd(label));
+  dl->AddText({p.x + is + gap, p.y + (h - ts.y) * 0.5f}, c, t, ImGui::FindRenderedTextEnd(t));
   ImGui::PopFont();
   if (hov) {
     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -620,7 +628,7 @@ bool LinkButton(const char* label, Icon icon) {
 
 float PillWidth(const char* text) {
   ImGui::PushFont(fonts().bold, size::Small);
-  float w = ImGui::CalcTextSize(text).x;
+  float w = ImGui::CalcTextSize(Tr(text)).x;
   ImGui::PopFont();
   return w;
 }
@@ -628,13 +636,13 @@ float PillWidth(const char* text) {
 void Pill(const char* text, ImU32 color) {
   ImGui::PushFont(fonts().bold, size::Small);
   float sc = ImGui::GetStyle().FontScaleDpi;
-  ImVec2 ts = ImGui::CalcTextSize(text);
+  ImVec2 ts = ImGui::CalcTextSize(Tr(text));
   float ph = ts.y + 6 * sc, pw = ts.x + 16 * sc;
   float line = std::max(ImGui::GetTextLineHeight(), ph);
   ImVec2 p = ImGui::GetCursorScreenPos();
   float y = p.y + (line - ph) * 0.5f;
   // Status in colored text only: a tinted chip behind it adds noise, not meaning.
-  ImGui::GetWindowDrawList()->AddText({p.x, y + 3 * sc}, color, text);
+  ImGui::GetWindowDrawList()->AddText({p.x, y + 3 * sc}, color, Tr(text));
   pw = ts.x;
   ImGui::Dummy({pw, line});
   ImGui::PopFont();
@@ -653,7 +661,7 @@ bool DisclosureRow(const char* label, bool* open) {
   if (hov) dl->AddRectFilled(p, {p.x + w, p.y + h}, IM_COL32(255, 255, 255, 10), 8 * sc);
   ImGui::PushFont(fonts().bold, 0.f);
   float th = ImGui::GetTextLineHeight();
-  dl->AddText({p.x, p.y + (h - th) * 0.5f}, col::Text, label);
+  dl->AddText({p.x, p.y + (h - th) * 0.5f}, col::Text, Tr(label));
   ImGui::PopFont();
   DrawIcon(dl, *open ? Icon::ChevronDown : Icon::ChevronRight, {p.x + w - 12 * sc, p.y + h * 0.5f}, 14 * sc, col::TextDim);
   if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);

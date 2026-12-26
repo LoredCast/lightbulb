@@ -2,7 +2,12 @@
 
 #include <algorithm>
 
+#include <cstdio>
+#include <vector>
+
 #include "lb_assets.h"
+#include "ui/i18n.h"
+#include "ui/zh_glyphs.h"
 
 namespace lb::ui {
 
@@ -18,11 +23,69 @@ static ImFont* add(std::span<const unsigned char> data, float px) {
   return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(data.data()), int(data.size()), px, &cfg);
 }
 
+
+// The embedded UI fonts have no CJK glyphs, so merge one system font at run time.
+static std::vector<unsigned char>& cjk_file() {
+  static std::vector<unsigned char> data;
+  return data;
+}
+
+static bool load_cjk_font() {
+  auto& data = cjk_file();
+  if (!data.empty()) return true;
+  static const char* candidates[] = {
+#if defined(_WIN32)
+      "C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\msyh.ttf",
+      "C:\\Windows\\Fonts\\simhei.ttf", "C:\\Windows\\Fonts\\simsun.ttc",
+#elif defined(__APPLE__)
+      "/System/Library/Fonts/PingFang.ttc",
+#else
+      "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+      "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+      "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+#endif
+  };
+  for (const char* path : candidates) {
+    std::FILE* f = std::fopen(path, "rb");
+    if (!f) continue;
+    std::fseek(f, 0, SEEK_END);
+    long n = std::ftell(f);
+    std::fseek(f, 0, SEEK_SET);
+    if (n > 0) {
+      data.resize(size_t(n));
+      if (std::fread(data.data(), 1, data.size(), f) != data.size()) data.clear();
+    }
+    std::fclose(f);
+    if (!data.empty()) return true;
+  }
+  return false;
+}
+
+static void merge_cjk(ImFont* into, float px) {
+  if (!into || !zh_hans() || !load_cjk_font()) return;
+  static ImVector<ImWchar> ranges;
+  if (ranges.empty()) {
+    ImFontGlyphRangesBuilder b;
+    b.AddText(kZhGlyphs);
+    b.BuildRanges(&ranges);
+  }
+  ImFontConfig cfg;
+  cfg.MergeMode = true;
+  cfg.FontDataOwnedByAtlas = false;
+  cfg.OversampleH = 2;
+  cfg.GlyphRanges = ranges.Data;
+  ImGui::GetIO().Fonts->AddFontFromMemoryTTF(cjk_file().data(), int(cjk_file().size()), px, &cfg);
+}
+
 void load_fonts() {
   auto& f = fonts();
+  // Merge right after each add: MergeMode attaches glyphs to the font added last.
   f.body = add(lb::assets::font_ui(), size::Body);
+  merge_cjk(f.body, size::Body);
   f.bold = add(lb::assets::font_ui_bold(), size::Body);
+  merge_cjk(f.bold, size::Body);
   f.mono = add(lb::assets::font_mono(), size::Small);
+  merge_cjk(f.mono, size::Small);
   ImGui::GetIO().FontDefault = f.body;
 }
 

@@ -173,7 +173,9 @@ if(LB_NIGHTLY)
   target_compile_definitions(lb_core PRIVATE LB_NIGHTLY)
 endif()
 if(MSVC)
-  target_compile_options(lb_core PRIVATE /W4)
+  # /utf-8: the translation table (src/ui/zh_hans_table.h) holds UTF-8 text, and MSVC would
+  # otherwise read it in the local code page and mangle it.
+  target_compile_options(lb_core PRIVATE /W4 /utf-8)
 else()
   target_compile_options(lb_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
@@ -205,6 +207,7 @@ endif()
 set(LB_APP_SOURCES
   src/main.cpp
   src/ui/app.cpp
+  src/ui/i18n.cpp
   src/ui/theme.cpp
   src/ui/widgets.cpp
   src/ui/updates_ui.cpp
@@ -223,6 +226,12 @@ if(ANDROID)
 else()
   add_executable(lightbulb-studio WIN32 ${LB_APP_SOURCES})
   target_sources(lightbulb-studio PRIVATE src/platform/ffmpeg.cpp)
+  if(MSVC)
+    # UTF-8 source: src/ui/zh_hans_table.h carries the Chinese UI text.
+    target_compile_options(lightbulb-studio PRIVATE /utf-8)
+    # windows.h would otherwise define min/max macros and break std::min/std::max in the UI.
+    target_compile_definitions(lightbulb-studio PRIVATE NOMINMAX)
+  endif()
   if(WIN32)
     target_sources(lightbulb-studio PRIVATE packaging/windows/lightbulb.rc)
   endif()

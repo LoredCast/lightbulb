@@ -29,6 +29,7 @@
 #include "ui/app.h"
 #include "ui/screenshot.h"
 #include "ui/widgets.h"
+#include "ui/i18n.h"
 #include "ui/theme.h"
 
 namespace {
@@ -39,6 +40,7 @@ struct Args {
   int width = 1180, height = 860;
   float scale = 0;
   int frames = 45;
+  std::string lang;
 };
 
 Args parse(int argc, char** argv) {
@@ -57,6 +59,7 @@ Args parse(int argc, char** argv) {
     else if (s == "--raw-zoom") a.app.raw_zoom = static_cast<float>(std::atof(next().c_str()));
     else if (s == "--raw-panel") a.app.raw_panel = std::atoi(next().c_str());
     else if (s == "--touch") lb::ui::ForceTouchUi(true);
+    else if (s == "--lang") a.lang = next();
     else if (s == "--tab") {
       std::string t = next();
       a.app.initial_tab = t == "start" || t == "camera" ? lb::ui::TabStart
@@ -73,7 +76,7 @@ Args parse(int argc, char** argv) {
       std::printf("Lightbulb Studio %s\n", LB_VERSION);
       std::exit(0);
     } else if (s == "--help" || s == "-h") {
-      std::printf("lightbulb-studio [--demo] [--tab sd|camera|patches|raw|diagnostics] [--screenshot out.png --size WxH --scale F]\n");
+      std::printf("lightbulb-studio [--demo] [--tab sd|camera|patches|raw|diagnostics] [--lang en|zh-Hans] [--screenshot out.png --size WxH --scale F]\n");
       std::exit(0);
     }
   }
@@ -254,6 +257,7 @@ void start_quit_deadline(int rc) {
 
 int main(int argc, char** argv) {
   Args args = parse(argc, argv);
+  lb::ui::set_language(args.lang.empty() ? nullptr : args.lang.c_str());
 
 #if defined(__linux__) && !defined(__ANDROID__)
   // Wayland first, X11 as a fallback. SDL_VIDEO_DRIVER in the environment still wins.
