@@ -87,7 +87,7 @@ struct S9SelectorResult {
 
 struct RamDumpOptions {
   int timeout_sec = 900;
-  int trigger_timeout_ms = 30000;
+  int trigger_timeout_ms = 120000;
   int poll_interval_ms = 250;
   // Negative selects the model default. Zero disables pacing for simulated devices.
   int write_pace_us = -1;

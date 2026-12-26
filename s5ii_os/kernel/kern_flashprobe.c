@@ -454,7 +454,7 @@ int kern_svc_latch_probe(char *detail, size_t cap)
     pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "BOOT_SRAM_DDR",   0x084006C0ULL,  8U);
     pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "BOOT_SRAM_C980",  0x0840C980ULL,  8U);
     pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "STAGE1_WARM_ST",  0x10F937BE0ULL, 8U);
-    pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "STAGE1_UMAIN",    0x10F938520ULL, 8U);
+    pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "STAGE1_UMAIN",    S5II_WARM_HOOK_VA & ~0x1FULL, 8U);
     pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "DFS_TRANSPORT",   S5II_FP_DFS_TRANSPORT_VA, 8U);
     pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "DFS_VOL_TBL",     S5II_DFS_VOL_TBL & ~15ULL, 8U);
     pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "EEP_SAVE_FLAGS",  S5II_FP_EEP_SAVE_FLAGS_VA, 12U);

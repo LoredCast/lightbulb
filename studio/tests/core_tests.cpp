@@ -4370,6 +4370,12 @@ static void test_ram_dumper() {
   CHECK(dump_profile_available(DumpCamera::S5II, DumpProfile::Full4G));
   CHECK(dump_profile_available(DumpCamera::S5IIX, DumpProfile::Rtos));
   CHECK(dump_profile_available(DumpCamera::S5IIX, DumpProfile::Smoke));
+  {
+    auto st = MockServiceState::make(DumpCamera::S5IIX);
+    auto r = run_service_ram_dump(std::make_unique<MockServicePipe>(st), DumpCamera::S5IIX, DumpProfile::Full4G, {},
+                                  fast_opt);
+    CHECK(!r.ok() && !st->writes && !st->triggers);
+  }
 
   // Only an exact match with explicit opt-in may progress beyond identity reads.
   for (int test = 0; test < 3; ++test) {

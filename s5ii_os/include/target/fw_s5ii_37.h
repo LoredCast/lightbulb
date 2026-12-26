@@ -242,6 +242,14 @@
 #define S5II_FP_SVC_STATE_AREA_VA    0x115D9A000UL
 
 /* Instruments / telemetry addresses */
+#define S5II_CAM_ISO_VA_A            0x115CA5EACULL
+#define S5II_CAM_ISO_VA_B            0x115CA5EB0ULL
+#define S5II_CAM_ISO_VA_C            0x115CAB704ULL
+#define S5II_CAM_ISO_VA_IDX          0x115CA5EC0ULL
+#define S5II_CAM_SS_VA_A             0x115CA5D00ULL
+#define S5II_CAM_SS_VA_B             0x115CA5D04ULL
+#define S5II_CAM_AV_VA               0x115CA5D30ULL
+#define S5II_CAM_TV_VA               0x115CA5D34ULL
 #define S5II_INST_MOVIE_FORMAT_VA    0x116091AD8UL
 #define S5II_INST_MOVIE_QUALITY_VA   0x116092590UL
 #define S5II_INST_MOVIE_AREA_VA      0x1160924D8UL

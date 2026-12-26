@@ -1990,10 +1990,10 @@ uint32_t kern_inst_copy_mapped(uint8_t *dst, uint64_t va, size_t len)
  * the ISO twice at 0x1_15CA_5EAC / 5EB0, once more at 0x1_15CA_B704, and at 0x1_15CA_5EC0 its
  * 1/6-stop index from ISO 40 (= 2 x the s5r2 model id). Returns 0 unless all four agree on a
  * 1/3-stop ISO (Auto ISO in between steps, another firmware or a moved structure: not trusted). */
-#define CAM_ISO_VA_A   0x115CA5EACULL
-#define CAM_ISO_VA_B   0x115CA5EB0ULL
-#define CAM_ISO_VA_C   0x115CAB704ULL
-#define CAM_ISO_VA_IDX 0x115CA5EC0ULL
+#define CAM_ISO_VA_A   S5II_CAM_ISO_VA_A
+#define CAM_ISO_VA_B   S5II_CAM_ISO_VA_B
+#define CAM_ISO_VA_C   S5II_CAM_ISO_VA_C
+#define CAM_ISO_VA_IDX S5II_CAM_ISO_VA_IDX
 
 static bool cam_read_u32(uint64_t va, uint32_t *out)
 {
@@ -2285,10 +2285,10 @@ uint32_t kern_inst_camera_iso(void)
  *   0x1_15CA_5D34           APEX Tv x 256 (1445 = 1/50, 1701 = 1/100)
  *   0x1_15CA_5D30 bits 16+  APEX Av x 256 (760 = f/2.8, 1280 = f/5.6)
  * The shutter is trusted only when both copies agree and Tv matches them to 1/8 stop. */
-#define CAM_SS_VA_A 0x115CA5D00ULL
-#define CAM_SS_VA_B 0x115CA5D04ULL
-#define CAM_AV_VA   0x115CA5D30ULL
-#define CAM_TV_VA   0x115CA5D34ULL
+#define CAM_SS_VA_A S5II_CAM_SS_VA_A
+#define CAM_SS_VA_B S5II_CAM_SS_VA_B
+#define CAM_AV_VA   S5II_CAM_AV_VA
+#define CAM_TV_VA   S5II_CAM_TV_VA
 
 static int log2_q8(uint32_t x) /* floor-ish log2 in 1/256 stops, x > 0 */
 {

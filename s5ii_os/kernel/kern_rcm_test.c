@@ -1771,7 +1771,7 @@ static int replay_begin(bool direct, bool scope, size_t *len)
      * (11da8fa40): +80c. Values from the stock replay (PS529389 DOWN1).
      * Only from the idle all-zero state; closed again before power off. */
     bool down_set = false, k5_held = false, k9_held = false, k9_rst = false;
-    const uint32_t k5_id = lantern_mmio_read32(0x1178AB544UL), k9_id = lantern_mmio_read32(0x1178AB5BCUL);
+    const uint32_t k5_id = lantern_mmio_read32(FW_B2B_IDS + 0x14UL), k9_id = lantern_mmio_read32(FW_B2B_IDS + 0x8CUL);
     if (!busy) {
         if (lantern_mmio_read32(K5U1 + 0xA40) || lantern_mmio_read32(K5U1 + 0x804) ||
             lantern_mmio_read32(K9U1 + 0x80C)) busy = 27;

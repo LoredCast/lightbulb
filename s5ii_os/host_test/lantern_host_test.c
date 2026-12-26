@@ -1736,18 +1736,18 @@ int main(int argc, char **argv)
             #define CAM_PUT(va, v) do { uint32_t t_ = (v); memcpy(cimg + ((va) - cva), &t_, 4); } while (0)
             kern_inst_memsnap_set_test(NULL, 0, cimg, cva, 0x7000U, 0);
             CHECK(kern_inst_camera_iso() == 0U, "CAMERA ISO: all zero is not an ISO");
-            CAM_PUT(0x115CA5EACULL, 4000U); CAM_PUT(0x115CA5EB0ULL, 4000U);
-            CAM_PUT(0x115CAB704ULL, 4000U); CAM_PUT(0x115CA5EC0ULL, 40U);
+            CAM_PUT(S5II_CAM_ISO_VA_A, 4000U); CAM_PUT(S5II_CAM_ISO_VA_B, 4000U);
+            CAM_PUT(S5II_CAM_ISO_VA_C, 4000U); CAM_PUT(S5II_CAM_ISO_VA_IDX, 40U);
             CHECK(kern_inst_camera_iso() == 4000U, "CAMERA ISO: 4000 read from the exposure state");
-            CAM_PUT(0x115CA5EACULL, 640U); CAM_PUT(0x115CA5EB0ULL, 640U);
-            CAM_PUT(0x115CAB704ULL, 640U); CAM_PUT(0x115CA5EC0ULL, 24U);
+            CAM_PUT(S5II_CAM_ISO_VA_A, 640U); CAM_PUT(S5II_CAM_ISO_VA_B, 640U);
+            CAM_PUT(S5II_CAM_ISO_VA_C, 640U); CAM_PUT(S5II_CAM_ISO_VA_IDX, 24U);
             CHECK(kern_inst_camera_iso() == 640U, "CAMERA ISO: 640 read from the exposure state");
-            CAM_PUT(0x115CAB704ULL, 800U);
+            CAM_PUT(S5II_CAM_ISO_VA_C, 800U);
             CHECK(kern_inst_camera_iso() == 0U, "CAMERA ISO: copies that disagree are not trusted");
-            CAM_PUT(0x115CAB704ULL, 640U); CAM_PUT(0x115CA5EC0ULL, 26U);
+            CAM_PUT(S5II_CAM_ISO_VA_C, 640U); CAM_PUT(S5II_CAM_ISO_VA_IDX, 26U);
             CHECK(kern_inst_camera_iso() == 0U, "CAMERA ISO: an index that disagrees is not trusted");
-            CAM_PUT(0x115CA5EACULL, 700U); CAM_PUT(0x115CA5EB0ULL, 700U);
-            CAM_PUT(0x115CAB704ULL, 700U); CAM_PUT(0x115CA5EC0ULL, 24U);
+            CAM_PUT(S5II_CAM_ISO_VA_A, 700U); CAM_PUT(S5II_CAM_ISO_VA_B, 700U);
+            CAM_PUT(S5II_CAM_ISO_VA_C, 700U); CAM_PUT(S5II_CAM_ISO_VA_IDX, 24U);
             CHECK(kern_inst_camera_iso() == 0U, "CAMERA ISO: a value off the 1/3-stop series is not trusted");
             /* Shutter and aperture, with the words of MEMSN05/06/07 (2026-12-17). */
             static const uint32_t snaps[3][4] = {      /* 5D00, 5D04, 5D30, 5D34 */
@@ -1758,16 +1758,16 @@ int main(int argc, char **argv)
             static const uint32_t want_ss[3] = { 500U, 1000U, 500U }, want_av[3] = { 760U, 760U, 1280U };
             bool expo_ok = true;
             for (unsigned k = 0; k < 3; ++k) {
-                CAM_PUT(0x115CA5D00ULL, snaps[k][0]); CAM_PUT(0x115CA5D04ULL, snaps[k][1]);
-                CAM_PUT(0x115CA5D30ULL, snaps[k][2]); CAM_PUT(0x115CA5D34ULL, snaps[k][3]);
+                CAM_PUT(S5II_CAM_SS_VA_A, snaps[k][0]); CAM_PUT(S5II_CAM_SS_VA_B, snaps[k][1]);
+                CAM_PUT(S5II_CAM_AV_VA,   snaps[k][2]); CAM_PUT(S5II_CAM_TV_VA,   snaps[k][3]);
                 uint32_t ss = 1, av = 1;
                 expo_ok &= kern_inst_camera_exposure(&ss, &av) && ss == want_ss[k] && av == want_av[k];
             }
             CHECK(expo_ok, "CAMERA EXPOSURE: 1/50 f/2.8, 1/100 f/2.8 and 1/50 f/5.6 from the snapshot words");
-            CAM_PUT(0x115CA5D34ULL, 1701U);
+            CAM_PUT(S5II_CAM_TV_VA, 1701U);
             uint32_t ss_bad = 1, av_keep = 0;
             (void)kern_inst_camera_exposure(&ss_bad, &av_keep);
-            CAM_PUT(0x115CA5D34ULL, 1445U); CAM_PUT(0x115CA5D04ULL, 480U);
+            CAM_PUT(S5II_CAM_TV_VA, 1445U); CAM_PUT(S5II_CAM_SS_VA_B, 480U);
             uint32_t ss_split = 1;
             (void)kern_inst_camera_exposure(&ss_split, NULL);
             CHECK(ss_bad == 0U && av_keep == 1280U && ss_split == 0U,

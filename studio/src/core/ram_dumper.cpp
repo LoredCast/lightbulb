@@ -984,6 +984,10 @@ Result<RamDumpResult> run_service_ram_dump(std::unique_ptr<UsbPipe> pipe, DumpCa
   if (cam != DumpCamera::S5II && cam != DumpCamera::S5IIX) {
     return err("Service Mode RAM dumper supports DC-S5 II and DC-S5 IIX; use the S9 console path for DC-S9.");
   }
+  if (!dump_profile_available(cam, profile)) {
+    return err("Full 4 GiB RAM capture is disabled on DC-S5 IIX: TTBR0_EL1 blanket-maps 512 MiB blocks so the scan "
+               "crosses unbacked/bus-firewalled regions above RTOS. Use Smoke (4 MiB) or RTOS (280 MiB) instead.");
+  }
   if (!pipe) return err("No USB connection.");
 
   const ServiceSpec& sp = service_spec(cam);

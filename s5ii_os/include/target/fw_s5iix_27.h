@@ -244,7 +244,15 @@
 #define S5II_FP_BOOTMODE_AREA_VA     0x116D30000UL
 #define S5II_FP_SVC_STATE_AREA_VA    0x115DA0000UL
 
-/* Instruments / telemetry addresses */
+/* Instruments / telemetry addresses (+0x10 verified in FW 2.7 RTOS dump: ISO=800, idx=26) */
+#define S5II_CAM_ISO_VA_A            0x115CA5EBCULL
+#define S5II_CAM_ISO_VA_B            0x115CA5EC0ULL
+#define S5II_CAM_ISO_VA_C            0x115CAB714ULL
+#define S5II_CAM_ISO_VA_IDX          0x115CA5ED0ULL
+#define S5II_CAM_SS_VA_A             0x115CA5D10ULL
+#define S5II_CAM_SS_VA_B             0x115CA5D14ULL
+#define S5II_CAM_AV_VA               0x115CA5D40ULL
+#define S5II_CAM_TV_VA               0x115CA5D44ULL
 #define S5II_INST_MOVIE_FORMAT_VA    0x116097818UL
 #define S5II_INST_MOVIE_QUALITY_VA   0x1160982D0UL
 #define S5II_INST_MOVIE_AREA_VA      0x116098218UL
