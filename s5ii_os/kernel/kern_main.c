@@ -392,30 +392,6 @@ const lantern_theme_t *kern_get_theme(void)
     return &g_active_theme;
 }
 
-static const char *imx410_mode_name(int16_t mi)
-{
-    switch (mi) {
-        case 0:  return "6K 6064x4040 14b";
-        case 1:  return "6K 6064x4040 1x1";
-        case 4:  return "6K 6064x1342 1x3";
-        case 5:  return "2K 2020x1342 3x3";
-        case 6:  return "2K 2020x952 3x3";
-        case 7:  return "2K 2020x1156 3x3";
-        case 9:  return "LV 2020x1342 3x3";
-        case 10: return "2K 2020x672 3x6";
-        case 11: return "3K 3032x1708 2x2";
-        case 12: return "3K 3032x2012 2x2";
-        case 13: return "3K 3032x952 2x2";
-        case 14: return "3K 3032x1152 2x2";
-        case 16: return "3K 3032x1176 2x2";
-        case 17: return "3K 3032x2012 HS";
-        case 20: return "6K 6064x2360 1x1";
-        case 21: return "4K 4160x2772 1x1";
-        case 22: return "4K 4160x2320 1x1";
-        default: return "UNKNOWN";
-    }
-}
-
 void kern_isp_patches_tick(void)
 {
     kern_patches_tick();
@@ -465,14 +441,8 @@ void kern_get_isp_status(lantern_isp_status_t *out)
     out->tdnr_nr0_word = *(volatile uint16_t *)S5II_TDNR_MOVIE_TBL_VA;
     out->tdnr0_wght0   = (uint16_t)(lantern_mmio_read32(S5II_TDNR0_WGHT0_MMIO) & 0xFFFFU);
     out->b2b_elf_en    = *(volatile uint32_t *)S5II_PQ_B2B_ELF_EN_VA;
-    uint64_t mptr      = *(volatile uint64_t *)S5II_IMX410_MODE_PTR_VA;
-    if (mptr >= S5II_IMX410_MODES_BASE_VA &&
-        mptr < S5II_IMX410_MODES_BASE_VA + S5II_IMX410_MODE_COUNT * S5II_IMX410_MODE_STRIDE) {
-        uint64_t rel = mptr - S5II_IMX410_MODES_BASE_VA;
-        if ((rel % S5II_IMX410_MODE_STRIDE) == 0UL) {
-            out->imx410_mode_idx = (int16_t)(rel / S5II_IMX410_MODE_STRIDE);
-        }
-    }
+    const lb_body_t *body = kern_body();
+    out->imx410_mode_idx = (int16_t)lb_sensor_index(body, *(volatile uint64_t *)body->active);
 #else
     out->tdnr_nr0_word   = kern_patches_host_read_tdnr0();
     uint32_t hi          = (uint32_t)(out->tdnr_nr0_word >> 8);
@@ -487,7 +457,7 @@ void kern_get_isp_status(lantern_isp_status_t *out)
     out->imx410_mode_idx = 1; /* 6K 6064x4040 1x1 mock */
 #endif
     snprintf(out->imx410_label, sizeof(out->imx410_label), "%s",
-             imx410_mode_name(out->imx410_mode_idx));
+             lb_sensor_label(out->imx410_mode_idx));
 }
 
 bool kern_os_is_visible(void) { return g_os_visible; }
@@ -2250,6 +2220,10 @@ static void lantern_shell_task_entry(int32_t stacd, void *exinf)
 
 uint32_t lantern_main(uint64_t loaded_bytes, uint64_t param0)
 {
+    const lb_body_t *target = kern_body();
+    if (!target || *(volatile uint16_t *)LB_MODEL_VA != target->model ||
+        *(volatile uint16_t *)LB_FIRMWARE_VA != target->firmware)
+        return 0xE004U;
     lantern_status_page_t *st = (lantern_status_page_t *)LANTERN_STATUS_UNCACHED;
     /* Final warm-only check, including an upgrade from an older retained
      * loader. Intentional Studio starts use the service cable normally. */

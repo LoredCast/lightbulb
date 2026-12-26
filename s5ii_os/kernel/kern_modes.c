@@ -10,7 +10,11 @@
 #include "lantern_internal.h"
 #include "lantern_patch.h"
 #include "lantern_modes.h"
+#ifdef LB_TARGET_S5IIX
+#include "kern_modes_data_s5iix.h"
+#else
 #include "kern_modes_data.h"
+#endif
 #include "kern_badge_data.h"
 
 #define N_CELLS  (sizeof(k_mode_cells) / sizeof(k_mode_cells[0]))
@@ -30,12 +34,22 @@ typedef struct {
 } menu_table_t;
 
 static const menu_table_t k_tables[KMODES_TABLES] = {
+#ifdef LB_TARGET_S5IIX
+    /* S5 IIX (MC8223X, FW 2.7): stock tables include All-Intra & ProRes rows */
+    { 0x0FA00610U, 0x028CF000U, 0x028CFA00U, 0x760U, { 0x1CB4AAC8U, 0U }, true,  true },
+    { 0x1E776B60U, 0x028CFA00U, 0x028D0000U, 488U,   { 0x1D00B6A0U, 0x1D00B8F0U }, false, true },
+    { 0x0FA00D80U, 0x028D0000U, 0x028D0A00U, 0x420U, { 0x1CB4AA90U, 0U }, true,  true },
+    { 0x1E776D50U, 0x028D0A00U, 0x028D0F00U, 308U,   { 0x1D00B690U, 0x1D00B8E0U }, false, true },
+    { 0x0FA00240U, 0x028D1000U, 0x028D1A00U, 0x3C0U, { 0x1CB4AA58U, 0U }, true,  false },
+    { 0x1E776A90U, 0x028D1A00U, 0x028D2000U, 196U,   { 0x1D00B698U, 0x1D00B8E8U }, false, false },
+#else
     { 0x0FA00338U, 0x028CF000U, 0x028CFA00U, 0x4C0U, { 0x1CB4AA68U, 0U }, true,  true },
     { 0x1E7570E0U, 0x028CFA00U, 0x028D0000U, 332U,   { 0x1D001B00U, 0x1D001D50U }, false, true },
     { 0x0FA00808U, 0x028D0000U, 0x028D0A00U, 0x2A0U, { 0x1CB4AA30U, 0U }, true,  true },
     { 0x1E757230U, 0x028D0A00U, 0x028D0F00U, 212U,   { 0x1D001AF0U, 0x1D001D40U }, false, true },
     { 0x0FA000C8U, 0x028D1000U, 0x028D1A00U, 0x260U, { 0x1CB4A9F8U, 0U }, true,  false },
     { 0x1E757060U, 0x028D1A00U, 0x028D2000U, 124U,   { 0x1D001AF8U, 0x1D001D48U }, false, false },
+#endif
 };
 
 static uint32_t g_mask;
@@ -311,8 +325,8 @@ static uint32_t modes_with_quality(uint32_t mask)
  * mode is on. They don't touch the sensor, the image pipeline or the encoder. */
 static bool menu_cell(const kmode_cell_t *c)
 {
-    return (c->addr_lo >= 0x1F200000U && c->addr_lo < 0x1F2C0000U) ||
-           (c->addr_lo >= 0x0FA4EC00U && c->addr_lo < 0x0FA53600U);
+    return (c->addr_lo >= 0x1F1FC000U && c->addr_lo < 0x1F2C0000U) ||
+           (c->addr_lo >= 0x0FA4EC00U && c->addr_lo < 0x0FA54000U);
 }
 
 /* Which op decides each cell. Modes in `mask` but not in `live` only keep their menu cells. */
@@ -364,7 +378,11 @@ static void write_cells(const uint16_t *next)
 static uint16_t g_next[N_CELLS];
 
 /* The camera's quality list: 40-byte rows, number at +0, picture size class at +8 (4 = Full HD). */
+#ifdef LB_TARGET_S5IIX
+#define QLIST_LO    0x0FA4F660U
+#else
 #define QLIST_LO    0x0FA4EEC0U
+#endif
 #define QLIST_ROWS  447U
 #define LEAVE_MS    2000U
 

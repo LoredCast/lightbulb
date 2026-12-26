@@ -9,9 +9,15 @@
 .global payload
 payload:
     /* Restore op 0x66 handler and flush I-cache */
+#ifdef LB_TARGET_S5IIX
+    movz x11, #0xFD50
+    movk x11, #0x1FCE, lsl #16
+    movk x11, #0x4, lsl #32
+#else
     movz x11, #0x02D0
     movk x11, #0x1FCF, lsl #16
     movk x11, #0x4, lsl #32
+#endif
     movz w12, #0x03E4
     movk w12, #0xAA00, lsl #16
     str  w12, [x11]
@@ -20,8 +26,14 @@ payload:
     dsb  sy
     isb
 
-    /* x9 = uncached cave (0x4_1FCF_0000); save regs with single 64-bit str (no stp) */
+    /* x9 = uncached cave; save regs with single 64-bit str (no stp) */
+#ifdef LB_TARGET_S5IIX
+    movz x9,  #0x6400
+    movk x9,  #0x1FC1, lsl #16
+    movk x9,  #0x4, lsl #32
+#else
     sub  x9, x11, #0x2D0
+#endif
     str  x0,  [x9, #0x2A0]
     str  x30, [x9, #0x2A8]
     str  x19, [x9, #0x290]
@@ -38,10 +50,14 @@ payload:
     str  xzr, [x20, #0x2B8]
     str  xzr, [x20, #0x2C0]
 
-    /* Write path "\\BULB.TXT\0" at cached 0x210..0x21B */
+    /* Write path "\\BULB.TXT\0" (S5 II) or "\\BULBX.TXT\0" (S5 IIX) at cached 0x210..0x21B */
     ldr  x10, .L_path_lo
     str  x10, [x19, #0x210]
+#ifdef LB_TARGET_S5IIX
+    mov  w10, #0x5458
+#else
     mov  w10, #0x54
+#endif
     str  w10, [x19, #0x218]
 
     str  xzr, [x19, #0x220]
@@ -141,6 +157,17 @@ done:
     br   x11
 
 .balign 8
+#ifdef LB_TARGET_S5IIX
+.L_cave_cached: .quad 0x11FC16400
+.L_path_lo:     .ascii "\\BULBX.T"
+.L_vol_tbl:     .quad 0x115D48B78
+.L_dfs_open:    .quad 0x11CF35F90
+.L_dfs_read:    .quad 0x11CF36240
+.L_dfs_close:   .quad 0x11CF36110
+.L_bin_base:    .quad 0x1F0000000
+.L_stack_top:   .quad 0x1F07FFFF0
+.L_resume_pc:   .quad 0x11FCEFD54
+#else
 .L_cave_cached: .quad 0x11FCF0000
 .L_path_lo:     .ascii "\\BULB.TX"
 .L_vol_tbl:     .quad 0x115D48A38
@@ -150,3 +177,4 @@ done:
 .L_bin_base:    .quad 0x1F0000000
 .L_stack_top:   .quad 0x1F07FFFF0
 .L_resume_pc:   .quad 0x11FCF02D4
+#endif

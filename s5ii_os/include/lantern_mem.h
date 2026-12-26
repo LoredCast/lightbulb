@@ -1,5 +1,6 @@
 #ifndef LANTERN_MEM_H
 #define LANTERN_MEM_H
+#include "lb_body.h"
 
 #include <stdint.h>
 #include <stddef.h>
@@ -19,15 +20,22 @@
  * to 0x1FCF0400+ or 0x1FCF2230, zero op 0x48 reads in high ring.
  * ============================================================================ */
 
-#define LANTERN_FW_ID_STR            "MC8223-FW3.7"
+#ifdef LB_TARGET_S5IIX
+#include "target/fw_s5iix_27.h"
+#else
+#include "target/fw_s5ii_37.h"
+#endif
+
 #define LANTERN_VERSION_STR          "Lightbulb OS v1.9"
 #ifndef LANTERN_BUILD_SHA
+#ifdef LB_TARGET_S5IIX
+#define LANTERN_BUILD_SHA            "mc8223x-fw27-v19"
+#else
 #define LANTERN_BUILD_SHA            "mc8223-fw37-v13p0"
 #endif
-#define LANTERN_SD_BIN_NAME          "\\BULB.TXT"
+#endif
 #define LANTERN_CFG_SD_PATH          "\\DATA\\BULBCFG.TXT"
 #define LANTERN_CFG_ROOT_PATH        "\\BULBCFG.TXT" /* only on cards without a DATA folder */
-#define LANTERN_LOADER_MAGIC_U32     0xD2805A0BU /* first word of lantern_loader_payload.bin */
 
 /* Proven idle video ring outer bounds */
 #define LANTERN_RING_START           0x1C27E0000UL
@@ -203,101 +211,42 @@ _Static_assert((LANTERN_DISP_PLANE_BASE & 0xFFFUL) == 0UL, "plane buffers must b
 #define S5II_PORT2_WIN_H             480
 #define S5II_PORT2_TRANSPARENT       0xFA
 
-/* OSAL DISP Pipe-0/1 GR1+GR2 hide/restore API (OSAL tasks only!) */
-#define S5II_DISP_SET_MASK_VA        0x11DA3ED30UL
-#define S5II_DISP_REQ_MASKS_VA       0x117CE18C0UL
-#define S5II_DISP_EFF_MASKS_VA       0x117CE18E0UL
+/* OSAL DISP Pipe-0/1 GR1+GR2 masks (addresses in target/fw_*.h) */
 #define S5II_DISP_MASK_GR1           0x00000010U
 #define S5II_DISP_MASK_GR2           0x00000020U
 #define S5II_DISP_MASK_HUD_OVERLAY   (S5II_DISP_MASK_GR1 | S5II_DISP_MASK_GR2)
 
-/* Panasonic's per-display layer vote table (FW 3.7, research 2026-12-07).
- * set_mask (above) has a single caller, 0x11CE2F270, and that is reached only
- * through the vote setter 0x11CE2F6C0(disp, slot, vote, cb) (167 call sites):
- * it stores votes[disp*20 + slot] = vote, ANDs the 20 slots and calls set_mask
- * when the result changes. A layer is shown only if every slot allows it.
- * Vote bit 3 -> mask 0x10 (GR1), bit 2 -> 0x20 (GR2), bit 0 -> 0x04 (GR0, the
- * Port-2 OSD Lightbulb draws in). Slot 19 is never named by FW 3.7 code, so a
- * vote there keeps GR1/GR2 off through every later Panasonic layer change
- * instead of re-hiding after each one. Display index == DISP pipe (0..3). */
-#define S5II_DISP_LAYER_VOTE_VA      0x11CE2F6C0UL
+/* Per-display layer vote table & Display plane 0x15 (GR2) shared constants/signatures */
 #define S5II_DISP_LAYER_VOTE_SIG0    0xA9BD53F3U   /* stp x19, x20, [sp, #-0x30]! */
 #define S5II_DISP_LAYER_VOTE_SIG3    0x12001C55U   /* and w21, w2, #0xff */
-#define S5II_DISP_LAYER_VOTE_TBL_LIT 0x11CE2F688UL /* literal holding the table address */
-#define S5II_DISP_LAYER_VOTES_VA     0x115CF2870UL /* 4 displays x 20 slots, u8 */
 #define S5II_DISP_LAYER_DISPLAYS     4U
 #define S5II_DISP_LAYER_SLOTS        20U
 #define S5II_DISP_LAYER_VOTE_SLOT    19U
 #define S5II_DISP_VOTE_ALLOW_ALL     0xFFU
 #define S5II_DISP_VOTE_HIDE_GR1_GR2  0xF3U
 
-/* Display plane 0x15 (GR2), the firmware's full-screen image layer (FW 3.7, research 2026-12-12,
- * research/notes/display/s5ii_plane15_stable_display.md). The stock routine 0x11F053C90 shows an image on
- * it: descriptor {disp, 0x15, buffer (VA + 12 GiB), pitch, x 0, y 0, 960, 640, 0} for the LCD
- * (disp 0), votes slot 9 |= 4 and calls the high-level set-descriptor 0x11CE30720(desc, 0). The
- * plane is ARGB8888 (the stock screenshot reads it as B,G,R,A bytes) and is scanned out at its
- * descriptor size (no scaling on disp 0). Vote bits -> layer mask: 0 -> GR0 0x04, 1 -> 0x08,
- * 2 -> GR2 0x20, 3 -> GR1 0x10, 4/5 -> video 0x01/0x02. Slots 16 and 18 start at 0xFB (GR2 off);
- * the output switch 0x11CE30C80 sets slot 16 and set-descriptor raises slot 18 to 0xFF. */
-#define S5II_DISP_LAYER_GET_VA       0x11CE2F710UL /* (disp, slot, u8 *out): slot 0x15 = AND of all */
 #define S5II_DISP_LAYER_GET_SIG0     0xA9BE53F3U   /* stp x19, x20, [sp, #-0x20]! */
 #define S5II_DISP_LAYER_GET_SIG1     0x2A0103F4U   /* mov w20, w1 */
 #define S5II_DISP_LAYER_AND_SLOT     0x15U
-#define S5II_DISP_HL_SET_DESC_VA     0x11CE30720UL /* (desc*, cb): synchronous when cb is 0 */
 #define S5II_DISP_HL_SET_DESC_SIG0   0xD10103FFU   /* sub sp, sp, #0x40 */
 #define S5II_DISP_HL_SET_DESC_SIG2   0xAA0003F3U   /* mov x19, x0 */
-#define S5II_DISP_HL_SET_ADDR_VA     0x11CE309D0UL /* (disp, plane, addr, pitch, cb): synchronous when cb is 0 */
 #define S5II_DISP_HL_SET_ADDR_SIG0   0xA9B953F3U   /* stp x19, x20, [sp, #-0x70]! */
 #define S5II_DISP_HL_SET_ADDR_SIG1   0xA9015BF5U   /* stp x21, x22, [sp, #0x10] */
-#define S5II_DISP_HL_DESC_TBL_LIT    0x11CE309B8UL /* literal holding the descriptor table address */
-#define S5II_DISP_HL_DESC_TBL_VA     0x115CF28E0UL /* [disp][2] x 0x28 B: [0] plane 6, [1] any other plane */
-#define S5II_DISP_OUTPUT_IS1_VA      0x11F053C70UL /* () -> 1 when the stock image goes to disp 1 (1280x960) */
 #define S5II_DISP_OUTPUT_IS1_SIG0    0xF81B0FFEU   /* str x30, [sp, #-0x50]! */
 #define S5II_DISP_PLANE_GR2          0x15U
 #define S5II_DISP_PLANE_VOTE_BIT     0x04U         /* vote bit for plane 0x15 */
 #define S5II_DISP_PLANE_SLOT_STOCK   9U            /* the stock GR2 owner's slot */
-/* Stock "hide plane 0x15": gets slot 9, clears bit 2, sets it. While Lightbulb owns the plane the
- * register move that carries the cleared value becomes `orr w2, w19, #4`, so the call keeps it on. */
-#define S5II_DISP_PLANE_HIDE_FN_VA   0x11F051140UL
 #define S5II_DISP_PLANE_HIDE_FN_W0   0xA9BE7BF3U   /* stp x19, x30, [sp, #-0x20]! */
-#define S5II_DISP_PLANE_HIDE_SITE_VA 0x11F051174UL
 #define S5II_DISP_PLANE_HIDE_STOCK   0x2A1303E2U   /* mov w2, w19 */
 #define S5II_DISP_PLANE_HIDE_PATCH   0x321E0262U   /* orr w2, w19, #4 */
 #define S5II_DISP_PLANE_SITE_NEXT    0x52800121U   /* mov w1, #9: the word after both patch sites */
-/* Stock display-state routine (around 0x11EF38680, several runs a second while Lightbulb is up):
- * it works out the slot 9 value it wants (0xFB at 0x11EF387EC / 0x11EF38A14, 0xCB at 0x11EF387B8,
- * both with the plane 0x15 bit clear) and writes it at 0x11EF386F8 whenever slot 9 differs. The
- * register move before that call gets the same patch as the hide routine. Seen on the camera
- * 2026-12-12: slot 9 back to 0xFB every 50-200 ms. */
-#define S5II_DISP_PLANE_STATE_SITE_VA 0x11EF386ECUL /* mov w2, w19 */
-/* Each pipe has one graphics layer in hardware, and a per-pipe mode picks what feeds it: mode 0
- * = GR0 (layer 0x04, CLUT8), mode 1 = plane 0x15 (layer 0x20, ARGB8888). The mask apply step
- * (0x11DA3F10C) only enables layer 0x20 in mode 1; the LCD runs in mode 0. 0x11CE30C80(disp, mode)
- * is the stock switch (called with (0, 1) at 0x11F052710 and (0, 0) at 0x11F051B80): it votes
- * slots 16/17/18 to 0xBA/0xBE/0xBB, has the display task change the mode, waits on an event flag
- * (3 s timeout), then sets slot 16 to 0xBE (mode 1) or 0xBB (mode 0). Returns 0 when done. */
-#define S5II_DISP_GR_MODE_SET_VA     0x11CE30C80UL
 #define S5II_DISP_GR_MODE_SET_SIG0   0xA9B953F3U   /* stp x19, x20, [sp, #-0x70]! */
 #define S5II_DISP_GR_MODE_SET_SIG2   0x2A0103F4U   /* mov w20, w1 */
-#define S5II_DISP_GR_MODE_TBL_LIT    0x11DA3BF10UL /* literal of the mode getter 0x11DA3BEF0 */
-#define S5II_DISP_GR_MODE_TBL_VA     0x117CE0CB8UL /* u32 mode per pipe */
-#define S5II_DISP_CLUT_VA            0x11E8A0640UL /* live Port-2 CLUT8 palette, 256 x 0xAARRGGBB */
 
-/* Proven MC8223 FW 3.7 body/FW identity & live ISP/IMX410 anchors (B18-B22) */
-#define S5II_MODEL_VA                0x10F93601CUL
-#define S5II_FW_VA                   0x10F936008UL
-#define S5II_MODEL_EXPECTED          0x0157U
-#define S5II_FW_LOW16_EXPECTED       0x0374U
-
-/* Live-proven volatile pq_3dnr movie NR scale table (21 x u16, idx 0..20 = NR 0..10) */
-#define S5II_TDNR_MOVIE_TBL_VA       0x10F883E7EUL
+/* Volatile pq_3dnr / BLDOF shared stock constants (addresses in target/fw_*.h) */
 #define S5II_TDNR_MOVIE_FLOOR_SLOTS  15U         /* idx 0..14 (NR 0..7) stock 0x8080 */
-#define S5II_TDNR_MOVIE_NR10_VA      0x10F883EA6UL
 #define S5II_TDNR_MOVIE_NR10_STOCK   0xA680U
-/* Live-proven volatile TDNR BLDOF temporal blend floor table (8 x u16, stock [0,0,0,0,0x30,0x80,0xC0,0xF0]) */
-#define S5II_TDNR_BLDOF_TBL_VA       0x10F881BD8UL
 #define S5II_TDNR_BLDOF_SLOTS        8U
-#define S5II_PQ_B2B_ELF_EN_VA        0x110C85C9CUL
 
 /* Silicon-verified 6-stage ISP processing/NR/sharpening MMIO registers (rtdump.bin) */
 #define S5II_B2R_HPF_CTL_MMIO        0x16220970UL /* IM_B2R_Fb2r_Ctrl_HighPassFilter */
@@ -318,98 +267,31 @@ _Static_assert((LANTERN_DISP_PLANE_BASE & 0xFFFUL) == 0UL, "plane buffers must b
 #define S5II_CNR_OTF_C_EN_MMIO       0x16405000UL /* IM_CNR_OTF_Ctrl_C master en (bit 0) */
 #define S5II_CNR_OTF_Y_EN_MMIO       0x16405D00UL /* IM_CNR_OTF_Ctrl_Y master en (bit 0) */
 
-/* Proven MC8223 FW 3.7 ARM64 ISP driver software-bypass sites (rtdump.bin)
- * Zero async MMIO banging — forces disables cleanly inside Panasonic's own PCLK-locked drivers!
- * v1.3: Replaced broken FMDEN=0 (which locked max temporal blur!) with TRUE 0% 3DNR inside
- * IM_3DNR_Set_Alpha: ALPHASEL=1, ALPHAVAL=0x00FFFFFF (100% incoming frame, 0% temporal lag!). */
-#define S5II_SW_TDNR_ALPHA_SEL_VA    0x11DA61544UL /* IM_3DNR_Set_Alpha: ldrb w3,[x1] -> mov w3,#1 */
+/* ARM64 ISP driver software-bypass stock opcodes (addresses in target/fw_*.h) */
 #define S5II_SW_TDNR_ALPHA_SEL_STOCK 0x39400023U
-#define S5II_SW_TDNR_ALPHA_LO_VA     0x11DA61570UL /* IM_3DNR_Set_Alpha: ldrb w1,[x1,#3] -> mov w2,#0xFFFF */
 #define S5II_SW_TDNR_ALPHA_LO_STOCK  0x39400C21U
-#define S5II_SW_TDNR_ALPHA_HI_VA     0x11DA61574UL /* IM_3DNR_Set_Alpha: bfi w2,w1,#16,#8 -> movk w2,#0xFF,lsl #16 */
 #define S5II_SW_TDNR_ALPHA_HI_STOCK  0x33101C22U
-#define S5II_SW_R2Y_YNR_VA           0x11DABEEC8UL /* IM_R2Y_Ctrl_Ynr: bfxil w3,w2,#0,#2 -> nop */
 #define S5II_SW_R2Y_YNR_STOCK        0x33000443U
-#define S5II_SW_R2Y_EDGENR_VA        0x11DABF048UL /* IM_R2Y_Ctrl_Edge_NoiseReduction: bfxil w2,w3,#0,#1 -> and w2,w2,#~1 */
 #define S5II_SW_R2Y_EDGENR_STOCK     0x33000062U
-#define S5II_SW_R2Y_HIGHEDGE_VA      0x11DABF618UL /* IM_R2Y_Fr2y_IQ_Ctrl_HighEdge (pq): bfxil w2,w6,#0,#1 -> and w2,w2,#~1 */
 #define S5II_SW_R2Y_HIGHEDGE_STOCK   0x330000C2U
-#define S5II_SW_R2Y_MEDEDGE_VA       0x11DABFE28UL /* IM_R2Y_Fr2y_IQ_Ctrl_MediumEdge (pq): bfxil w2,w6,#0,#1 -> and w2,w2,#~1 */
 #define S5II_SW_R2Y_MEDEDGE_STOCK    0x330000C2U
-#define S5II_SW_R2Y_LOWEDGE_VA       0x11DAC0654UL /* IM_R2Y_Fr2y_IQ_Ctrl_LowEdge (pq): bfxil w2,w5,#0,#1 -> and w2,w2,#~1 */
 #define S5II_SW_R2Y_LOWEDGE_STOCK    0x330000A2U
-/* B25: the setup path (ce_imgpipe_r2y_set_config -> IM_R2Y_Ctrl_*Edge, IM_R2Y_Ctrl_Chroma_Suppress)
- * sets the same enable bits from its own settings. These four sites clear them there too. */
-#define S5II_SW_R2Y_HIGHEDGE_CFG_VA     0x11DABF28CUL /* IM_R2Y_Ctrl_HighEdge: bfxil w2,w17,#0,#1 -> and w2,w2,#~1 */
 #define S5II_SW_R2Y_HIGHEDGE_CFG_STOCK  0x33000222U
-#define S5II_SW_R2Y_MEDEDGE_CFG_VA      0x11DABFA9CUL /* IM_R2Y_Ctrl_MediumEdge: bfxil w2,w17,#0,#1 -> and w2,w2,#~1 */
 #define S5II_SW_R2Y_MEDEDGE_CFG_STOCK   0x33000222U
-#define S5II_SW_R2Y_LOWEDGE_CFG_VA      0x11DAC02B8UL /* IM_R2Y_Ctrl_LowEdge: bfxil w2,w9,#0,#1 -> and w2,w2,#~1 */
 #define S5II_SW_R2Y_LOWEDGE_CFG_STOCK   0x33000122U
-#define S5II_SW_R2Y_CSY_VA              0x11DAC1698UL /* IM_R2Y_Fr2y_IQ_Ctrl_Chroma_Suppress: bfxil -> nop */
 #define S5II_SW_R2Y_CSY_STOCK           0x33000062U
-#define S5II_SW_R2Y_CSY_CFG_VA          0x11DAC148CUL /* IM_R2Y_Ctrl_Chroma_Suppress: bfxil w7,w2,#0,#1 -> and w7,w7,#~1 */
 #define S5II_SW_R2Y_CSY_CFG_STOCK       0x33000047U
-/* B25: pq_3dnr.c reads every movie-mode 3DNR weight through one `and w0,w0,#0xff`.
- * `mov w0,#0` takes the branch that clamps all weights to 0x7FF, at every NR setting.
- * Code only: replaces the removed eep_fix table patch (tdnr_wght, B24). */
-#define S5II_SW_TDNR_WGHT_VA            0x11D217654UL
 #define S5II_SW_TDNR_WGHT_STOCK         0x12001C00U
-#define S5II_R2Y_HIGHEDGE_SHDW_VA    0x117D1A518UL /* IM_R2Y HighEdge shadow word (.bss) */
-#define S5II_R2Y_LOWEDGE_SHDW_VA     0x117D1A520UL /* IM_R2Y LowEdge shadow word (.bss) */
-#define S5II_R2Y_MEDEDGE_SHDW_VA     0x117D1A528UL /* IM_R2Y MedEdge shadow word (.bss) */
-#define S5II_SW_CNR_OTFC_0_VA        0x11DA69C78UL /* IM_CNR_OTF_Ctrl_C +0x5000 en: bfxil -> nop */
 #define S5II_SW_CNR_OTFC_0_STOCK     0x33000002U
-#define S5II_SW_CNR_OTFC_1_VA        0x11DA69C94UL /* IM_CNR_OTF_Ctrl_C +0x5008 en: bfxil -> nop */
 #define S5II_SW_CNR_OTFC_1_STOCK     0x33000062U
-#define S5II_SW_CNR_OTFC_2_VA        0x11DA69CA4UL /* IM_CNR_OTF_Ctrl_C +0x5020 en: bfxil -> nop */
 #define S5II_SW_CNR_OTFC_2_STOCK     0x33000062U
-#define S5II_SW_CNR_OTFC_P0_VA       0x11DA698E4UL /* IM_CNR_OFL_Ctrl_C (offline) main: bfxil -> nop */
 #define S5II_SW_CNR_OTFC_P0_STOCK    0x33000003U
-#define S5II_SW_CNR_OTFC_P1_VA       0x11DA69908UL /* IM_CNR_OFL_Ctrl_C (offline) +8: bfxil -> nop */
 #define S5II_SW_CNR_OTFC_P1_STOCK    0x33000062U
-#define S5II_SW_CNR_OTFC_P2_VA       0x11DA69918UL /* IM_CNR_OFL_Ctrl_C (offline) +20: bfxil -> nop */
 #define S5II_SW_CNR_OTFC_P2_STOCK    0x33000062U
 
-/* Proven MC8223 FW 3.7 HEVC Bitrate Structs (low 32 bits of 0x1_1DC2_xxxx ptrs) */
-#define S5II_HEVC_BR_50M_LO32        0x1DC227F8U
-#define S5II_HEVC_BR_100M_LO32       0x1DC226A8U
-#define S5II_HEVC_BR_150M_LO32       0x1DC22718U
-#define S5II_HEVC_BR_200M_LO32       0x1DC22768U
-#define S5II_HEVC_BR_300M_LO32       0x1DC227C8U
-#define S5II_HEVC_BR_300M_VAL0_VA    0x11DC227D0UL /* stock 300,000,000 bps */
-#define S5II_HEVC_BR_300M_VAL1_VA    0x11DC227D4UL /* stock 300,000,000 bps */
-
-/* Cave base & volatile button-boot guard + live telemetry breadcrumbs (outside 180 MiB video ring!) */
-#define S5II_CAVE_BASE_VA            0x11FCF0000UL
-#define S5II_CAVE_BTN_BUSY_VA        0x11FCF0280UL
-#define S5II_CAVE_BTN_MAGIC_VA       0x11FCF0284UL /* 0x424F4F54 ('BOOT') when armed */
-#define S5II_CAVE_BTN_K19_VA         0x11FCF0288UL /* total k19 key packets observed by stub */
-#define S5II_CAVE_BTN_TRIG_VA        0x11FCF028CUL /* times AF-ON+DISP chord triggered */
-#define S5II_CAVE_BTN_OPEN_RC_VA     0x11FCF0290UL /* last DFS_Open rc */
-#define S5II_CAVE_BTN_READ_B_VA      0x11FCF0294UL /* last BULB.TXT bytes read */
-#define S5II_CAVE_BTN_MAIN_RC_VA     0x11FCF0298UL /* last lantern_main rc */
 #define S5II_CAVE_BTN_MAGIC_VAL      0x424F4F54U
 
-/* USB host task literals at 0x11CF643C8, read-only diagnostics. */
-#define S5II_USB_HOST_EVENT_VA       0x115D710F8UL
-#define S5II_USB_HOST_STATE_VA       0x115D710FCUL
-#define S5II_USB_HOST_ROLE_VA        0x10FA4B840UL
-#define S5II_USB_HOST_PREV_VA        0x10FA4B844UL
-#define S5II_UI_CONFIG_VA            0x11608CBE0UL
-#define S5II_USB_CONFIG_VA           S5II_UI_CONFIG_VA
-#define S5II_USB_SETTING_VA          (S5II_USB_CONFIG_VA + 0x6BF5UL)
-#define S5II_USB_SAVED_SETTING_VA    0x10F820DC1UL  /* settings shadow, read only */
-#define S5II_USB_REQUEST_VA          0x1160B8890UL
-#define S5II_USB_LINK_A_VA           0x1160B8850UL
-#define S5II_USB_LINK_B_VA           0x1160B884CUL
-#define S5II_USB_LINK_MASK_VA        0x1160B8846UL
-#define S5II_USB_INHIBIT_VA          0x115E66ACEUL
-#define S5II_USB_GATE_VA             0x115D70D84UL
-
-/* Live-proven .bss IMX410 active mode_ptr (0x1_1EAD_94B0 + mode_idx * 0xC0) */
-#define S5II_IMX410_MODE_PTR_VA      0x1172B1220UL
-#define S5II_IMX410_MODES_BASE_VA    0x11EAD94B0UL
+/* IMX410 sensor table dimensions (addresses in target/fw_*.h & lb_body.h) */
 #define S5II_IMX410_MODE_STRIDE      0xC0UL
 #define S5II_IMX410_MODE_COUNT       24U
 
@@ -418,122 +300,24 @@ _Static_assert((LANTERN_DISP_PLANE_BASE & 0xFFFUL) == 0UL, "plane buffers must b
 #define S5II_DISP_PIPE1_GR0_ADDR     0x16486440UL
 #define S5II_DISP_PIPE1_GR1_ADDR     0x16487440UL
 
-/* TSK4302 native input hook & cave anchors */
-#define S5II_OP66_HANDLER_VA         0x11FCF02D0UL
-#define S5II_OP66_HANDLER_STOCK      0xAA0003E4U
-#define S5II_TSK4302_IN_VA           0x11D0ABA10UL
-#define S5II_TSK4302_IN_STOCK        0x97FFFCACU
-#define S5II_TSK4302_ORIG_IN_VA      0x11D0AACC0UL
-#define S5II_TSK4302_SITE_B_VA       0x11D0ABB80UL
-#define S5II_TSK4302_SITE_B_STOCK    0x97F09EBCU
-#define S5II_CAVE_TRAMP_IN_VA        0x11FCF0270UL
-#define S5II_CAVE_TRAMP_DISP_VA      0x11FCF0230UL /* 16 B the Stage-1 loader never touches; must be zero */
-
-/* Display commit path (FW 3.7, from the runtime dump). Both functions return early for
- * pipe > 3 or a plane other than 4 (GR0) / 8 (GR1), copy the request into the per-pipe shadow
- * (0x30 B: +0 plane, +8 buffer address, ...) and, when the pipe is idle, commit it. Only these
- * four call sites reach them; the hook sends the calls through one cave stub. */
-#define S5II_ERR_REPORT_VA           0x11D3B3A20UL /* (level, source file, line): `ret` + 12 zero bytes in retail firmware */
+/* Shared opcode signatures for display commit & error report (addresses in target/fw_*.h) */
 #define S5II_ERR_REPORT_W0           0xD65F03C0U   /* ret */
-#define S5II_DISP_SET_DESC_VA        0x11DA40A70UL /* (pipe, plane, desc*): desc+0 = buffer address */
 #define S5II_DISP_SET_DESC_W0        0xF100005FU   /* cmp x2, #0 */
-#define S5II_DISP_SET_ADDR_VA        0x11DA40BC0UL /* (pipe, plane, address) */
 #define S5II_DISP_SET_ADDR_W0        0x71000C1FU   /* cmp w0, #3 */
-#define S5II_DISP_SITE_DESC_A_VA     0x11DA3B7D0UL /* deferred-request apply */
-#define S5II_DISP_SITE_DESC_A_STOCK  0x940014A8U
-#define S5II_DISP_SITE_DESC_B_VA     0x11DA4E950UL /* display task command dispatch */
-#define S5II_DISP_SITE_DESC_B_STOCK  0x97FFC848U
-#define S5II_DISP_SITE_ADDR_A_VA     0x11DA3B7B4UL
-#define S5II_DISP_SITE_ADDR_A_STOCK  0x94001503U
-#define S5II_DISP_SITE_ADDR_B_VA     0x11DA4E964UL
-#define S5II_DISP_SITE_ADDR_B_STOCK  0x97FFC897U
-#define S5II_DISP_SHADOW_VA          0x117CE1F30UL /* 0x30 B per pipe */
-#define S5II_DISP_COMMITTED_VA       0x117CE1D30UL /* 0x28 B per pipe */
 #define S5II_DISP_GR0_ADDR_REG(p)    (0x16482440UL + (uintptr_t)(p) * 0x4000UL)
 
-/* RTOS DFS API (OSAL tasks only! x3 is uint32_t *actual_bytes_out) */
-#define S5II_DFS_VOL_TBL             0x115D48A38UL
-#define S5II_DFS_OPEN_VA             0x11CF325D0UL
-#define S5II_DFS_CLOSE_VA            0x11CF32750UL
-#define S5II_DFS_READ_VA             0x11CF32880UL
-#define S5II_DFS_WRITE_VA            0x11CF32A40UL
-#define S5II_DFS_SEEK_VA             0x11CF32C10UL
-#define S5II_DFS_GETPOS_VA           0x11CF32D60UL
-#define S5II_DFS_RENAME_VA           0x11CF32E80UL
-#define S5II_DFS_DELETE_VA           0x11CF32FE0UL  /* DFS cmd 0x11: delete file */
-#define S5II_DFS_TRUNC_VA            0x11CF33220UL  /* DFS cmd 0x13: truncate file */
-#define S5II_DFS_COMBINE_VA          0x11CF334B0UL  /* DFS cmd 0x15: join .mvd + .mdt */
-#define S5II_DFS_GETATTR_VA          0x11CF33880UL  /* DFS cmd 0x18: get file attr */
-#define S5II_DFS_SETATTR_VA          0x11CF339B0UL  /* DFS cmd 0x19: set file attr */
-#define S5II_DFS_FINDFIRST_VA        0x11CF33AE0UL  /* DFS directory enumeration */
-#define S5II_DFS_FINDCLOSE_VA        0x11CF33E10UL  /* DFS close find handle */
-#define S5II_DFS_GETFILESIZE_VA      0x11CF33E90UL
-#define S5II_DFS_AVWRITE_ASYNC7_VA   0x11CF343A0UL  /* CFS_WriteStream 7-arg async AV write */
-#define S5II_DFS_AVWRITE_ASYNC_VA    0x11CF34510UL  /* CFS_WriteStream tail 8-arg async AV write */
-#define S5II_DFS_AVSEEK_VA           0x11CF34E60UL  /* CFS_WriteStream AV seek */
-#define S5II_DFS_AVOPEN_VA           0x11CF34F90UL
-#define S5II_DFS_AVSTART_VA          0x11CF35130UL
-#define S5II_DFS_AVCLOSE_VA          0x11CF35250UL
-#define S5II_DFS_AVINFO_VA           0x11CF35D40UL
-/* Proven 4,080 B zeroed .app .text alignment cave (0x11CB2A310..0x11CB2B2FF),
- * 0 refs in rtdump, ~4 MiB from DFS_API.c (single B instruction range). */
-#define S5II_DMOV_CAVE_VA            0x11CB2A400UL
+/* DMOV DFS hook restore table & legacy vote probe cave layout */
 #define S5II_DMOV_HOOK_COUNT         20U
 #define S5II_DMOV_DESC_VA            (S5II_DMOV_CAVE_VA + S5II_DMOV_HOOK_COUNT * 16UL)
 #define S5II_DMOV_DESC_MAGIC         0x564F4D44U   /* "DMOV": warm-stub DFS hook restore table */
 #define S5II_DMOV_WIPE_BYTES         512U
-/* 16 B at the end of the same cave: where the Dec 18 test build put the layer-vote probe's
- * jump. No longer used; boot clears a jump that a warm resume kept (kern_vote_probe_heal). */
-#define S5II_VOTE_PROBE_CAVE_VA      0x11CB2B200UL
 _Static_assert(S5II_DMOV_CAVE_VA + S5II_DMOV_WIPE_BYTES <= S5II_VOTE_PROBE_CAVE_VA &&
                S5II_DMOV_DESC_VA + 8UL + S5II_DMOV_HOOK_COUNT * 8UL <= S5II_DMOV_CAVE_VA + S5II_DMOV_WIPE_BYTES &&
                S5II_VOTE_PROBE_CAVE_VA + 16UL <= 0x11CB2B300UL, "dmov/vote cave overlaps");
 
-/* T-Kernel 2.0 SMP & OSAL task APIs */
-#define S5II_TK_CRE_TSK_VA           0x10F9595A0UL
-#define S5II_TK_STA_TSK_VA           0x10F959D80UL
-#define S5II_TK_EXD_TSK_VA           0x10F959840UL
-#define S5II_TK_SLP_TSK_VA           0x10F959CE0UL
-#define S5II_OSAL_DLY_TSK_VA         0x11CA37064UL
-
-/* FW 3.7 RTC wall-clock getter (verified from app_dense.dis):
- * void get_datetime(uint8_t out[>=8]): u16 year, u8 month, day, hour, min, sec */
-#define S5II_RTC_GET_DATETIME_VA     0x11CF2D1F0UL
+/* RTC & Fan entry opcode signatures (addresses in target/fw_*.h) */
 #define S5II_RTC_GET_DATETIME_W0     0xA9BE7BF3U  /* stp x19, x30, [sp, #-0x20]! */
-
-/* FW 3.7 thermal & cooling fan (ioif_utility_thermo.c / ioif_utility_fan.c) */
-#define S5II_THERMO_VALID_VA         0x116CFCB23UL /* uint8_t, non-zero when initialized */
-#define S5II_THERMO_BODY_DC_VA       0x116CFCB24UL /* uint16_t, tenths of deg C */
-#define S5II_THERMO_SOC_DC_VA        0x10FA553BEUL /* uint16_t, tenths of deg C */
-#define S5II_FAN_STATE_VA            0x116CFCAD8UL /* uint32_t, live fan state */
-#define S5II_FAN_SET_SPEED_VA        0x11D1679C0UL /* void set_fan(uint32_t level): 2=NORM, 4=FAST */
-#define S5II_FAN_SET_SPEED_W0        0xF81F0FFEU   /* str x30, [sp, #-0x10]! */
-
-/* Panasonic OSAL Audio Service API */
-#define S5II_AUD_ACQUIRE_VA          0x11CE18890UL
-#define S5II_AUD_RELEASE_VA          0x11CE188C0UL
-#define S5II_AUD_PLAY_INIT_VA        0x11CE183E0UL
-#define S5II_AUD_PLAY_START_SRV      0x11CE18530UL
-#define S5II_AUD_PLAY_STOP_SRV       0x11CE185C0UL
-#define S5II_AUD_PLAY_MUTE_VA        0x11CE18600UL
-#define S5II_AUD_SET_VOL_VA          0x11CE18930UL
-#define S5II_AUD_FSM_MODE_VA         0x115CE948CUL
-#define S5II_AUD_FSM_BUSY_VA         0x115CE9494UL
-#define S5II_AUD_SPK_VOL_VA          0x115CB858DUL
-#define S5II_AUD_MGR_CB0_VA          0x117D02E28UL
-#define S5II_AUD_CH0_STATE_VA        0x10FA6F808UL
-
-/* Panasonic OSAL Audio Recording API (verified FW 3.7 disassembly) */
-#define S5II_AUD_REC_INIT_VA         0x11CE18200UL  /* AVIO_AUDIO_Rec_Init(fs, bits, fil, fade) */
-#define S5II_AUD_REC_START_VA        0x11CE18300UL  /* AVIO_AUDIO_Rec_Start(base, buf, page, cb, fil) */
-#define S5II_AUD_REC_STOP_VA         0x11CE18390UL  /* AVIO_AUDIO_Rec_Stop(fil) */
-#define S5II_AUD_REC_CB_VA           0x117D02EB8UL  /* Manager Rec DMA cb slot (0 when idle) */
-#define S5II_AUD_AIF_FLAGS_VA        0x10FAABDD0UL  /* AIF state flags (0x40001 ready, 0x20000 active) */
-
-/* Cirrus CS47L35 RO register read API */
-#define S5II_CRUS_BUS_LOCK_VA        0x11D16A3B0UL
-#define S5II_CRUS_REG_READ_VA        0x11D16A600UL
-#define S5II_CRUS_BUS_UNLOCK_VA      0x11D16A420UL
+#define S5II_FAN_SET_SPEED_W0        0xF81F0FFEU  /* str x30, [sp, #-0x10]! */
 
 /* Milbeaut M20V GPIO & IM_PRO SEN/P2M/PWCH/SRO MMIO (read-only 32-bit ldr + dsb ld) */
 #define S5II_GPIO_MAIN_PDR           0x0D151000UL
@@ -555,8 +339,6 @@ _Static_assert(S5II_DMOV_CAVE_VA + S5II_DMOV_WIPE_BYTES <= S5II_VOTE_PROBE_CAVE_
 #define S5II_IMPRO_B2B0_PWCH0_BASE   0x16202A00UL  /* FW 3.7 B2B[u].PWCH[0..1], +u*0x8000 +ch*0x100 */
 #define S5II_B2R_PIPE0_MMIO          0x16220A90UL  /* 64-bit B2R Pipe-0 DDR input addr */
 #define S5II_B2R_PIPE1_MMIO          0x16221A90UL  /* 64-bit B2R Pipe-1 DDR input addr */
-#define S5II_B2R_PIPE0_BSS           0x117D18BC0UL /* B2R Pipe-0 .bss shadow */
-#define S5II_B2R_PIPE1_BSS           0x117D18C18UL /* B2R Pipe-1 .bss shadow */
 
 /* ============================================================================
  * param0 Boot Control Bits (passed via cave 0x4_1FCF_0200)
@@ -573,20 +355,11 @@ _Static_assert(S5II_DMOV_CAVE_VA + S5II_DMOV_WIPE_BYTES <= S5II_VOTE_PROBE_CAVE_
 #define LANTERN_PARAM_AUTORECIPE     (1UL << 26)   /* run \DATA\RECIPE.TXT on boot */
 #define LANTERN_PARAM_START_HIDDEN   (1UL << 27)   /* warm auto-start: boot straight to ready-dot */
 
-/* Verified S5 II (MC8223-FW3.7) warm-resume stage-1 retention & power-switch constants:
- * loader1 (0x0820_21E8) skips reloading 0x4_0F92_6000..0x4_0F9E_1BFF on warm resume. */
-#define S5II_WARM_STUB_VA            0x10F937600UL /* 2,880 B zero cave 0x1_0F93_7450..0x7F8F */
+/* Warm-resume stage-1 retention constants (addresses in target/fw_*.h) */
 #define S5II_WARM_STUB_CAP           1536U
 #define S5II_WARM_STATUS_VA          (S5II_WARM_STUB_VA + 0x5F0UL)
 #define S5II_WARM_HEALTHY            1U
 #define S5II_WARM_WAIT_SHELL         7U
-#define S5II_WARM_ANCHOR0_VA         0x10F938530UL
-#define S5II_WARM_ANCHOR0_WORD       0x94002C8CU   /* bl 0x10f943760 (start main app task) */
-#define S5II_WARM_ANCHOR1_VA         0x10F938534UL
-#define S5II_WARM_ANCHOR1_WORD       0x12800000U   /* mov w0, #-1 */
-#define S5II_WARM_HOOK_VA            0x10F938538UL
-#define S5II_WARM_HOOK_STOCK         0x9400122EU   /* bl 0x10f93cdf0 (osal_slp_tsk(-1)) */
-#define S5II_WARM_HOOK_ARMED         0x97FFFC32U   /* bl 0x10f937600 (warm_boot_entry) */
 
 /* ============================================================================
  * USB RIG! Status Page (0x4_C8C0_F000) & Command Page (0x4_C8C0_F100)

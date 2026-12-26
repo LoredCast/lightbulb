@@ -119,7 +119,7 @@ typedef int32_t (*ssd_sta_tsk_fn)(int32_t tskid, int32_t stacd);
 typedef void    (*ssd_exd_tsk_fn)(void);
 typedef int32_t (*ssd_slp_tsk_fn)(int32_t tmout);
 typedef int32_t (*ssd_wup_tsk_fn)(int32_t tskid);
-#define SSD_TK_WUP_TSK_VA  0x10F959E60UL  /* svc 0x801C0100: tk_wup_tsk(tskid) */
+#define SSD_TK_WUP_TSK_VA  S5II_TK_WUP_TSK_VA
 
 static void ssd_writer_entry(int32_t stacd, void *exinf)
 {

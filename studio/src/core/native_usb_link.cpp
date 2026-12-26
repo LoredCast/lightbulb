@@ -17,10 +17,11 @@ Result<std::unique_ptr<NativeUsbLink>> NativeUsbLink::open(LiveConfig cfg, PipeO
   return link;
 }
 
-std::string NativeUsbLink::describe() const { return "Lumix S5 II over USB (native, " + last_pipe_ + ")"; }
+std::string NativeUsbLink::describe() const { return "Lumix USB (native, " + last_pipe_ + ")"; }
 
 Result<S5Protocol*> NativeUsbLink::proto() {
-  if (proto_ && proto_->pipe().gone()) proto_.reset();  // replugged: reopen
+  // Never continue a checked operation on a replacement USB device.
+  if (gone()) return err("Camera disconnected. Reconnect to check its identity.");
   if (!proto_) {
     auto pipe = opener_();
     if (!pipe) return err(pipe.error());
@@ -38,6 +39,16 @@ Result<uint16_t> NativeUsbLink::read16(uint64_t va) {
   auto p = proto();
   if (!p) return err(p.error());
   auto r = (*p)->read16_index(*idx);
+  // Allow the slower body time between the two shared identity reads, even
+  // before opting into its extra status queries.
+  if (r && va == LB_MODEL_VA) {
+    for (const auto& body : lb_bodies) {
+      if (*r == body.model && int(body.monitor_us) > (*p)->options().read_pace_us) {
+        (*p)->pause(std::chrono::milliseconds((body.monitor_us + 999) / 1000));
+        return r;
+      }
+    }
+  }
   if (r) (*p)->pace_read();
   return r;
 }
@@ -65,6 +76,7 @@ Result<uint32_t> NativeUsbLink::read32(uint64_t va) {
   }
   auto b = (*p)->read_bytes75(va, 4);
   if (!b) return err(b.error());
+  if ((*p)->monitoring()) (*p)->pace_read();
   auto& v = *b;
   return uint32_t(v[0]) | uint32_t(v[1]) << 8 | uint32_t(v[2]) << 16 | uint32_t(v[3]) << 24;
 }
@@ -74,7 +86,9 @@ Result<std::vector<uint8_t>> NativeUsbLink::read_bytes(uint64_t va, size_t len) 
   if (!p) return err(p.error());
   if (auto u = s5::uncached48(va, len); u && (len & 3) == 0 && (*p)->options().dram_reads_48)
     return (*p)->read_bytes48(*u, len);
-  return (*p)->read_bytes75(va, len);
+  auto bytes = (*p)->read_bytes75(va, len);
+  if (bytes && (*p)->monitoring()) (*p)->pace_read();
+  return bytes;
 }
 
 Status NativeUsbLink::write32(uint64_t va, uint32_t val) {
@@ -115,10 +129,10 @@ Result<ToolOutput> NativeUsbLink::boot(bool dry_run, bool warm, const StepProgre
   if (!dry_run) new_epoch();  // the loader goes into the same cave as the commit program
   // Always use built-in native USB boot when NativeUsbLink is active: faster, zero USB
   // release/reopen churn, and real byte-by-byte progress (HelperLink still uses rig.py).
-  if (dry_run) return native::boot_plan();
+  if (dry_run) return native::boot_plan(target_);
   auto p = proto();
   if (!p) return err(p.error());
-  return native::boot(**p, warm, progress);
+  return native::boot(**p, warm, progress, target_);
 }
 
 Result<ToolOutput> NativeUsbLink::rig(RigAction a) {

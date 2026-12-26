@@ -10,6 +10,7 @@ struct MovieSpec {
   int fps_num, fps_den, profile;
   double audio_offset, audio_speed;
   int64_t audio_samples;
+  std::string product;
 };
 struct MovieWriter {
   virtual ~MovieWriter() = default;

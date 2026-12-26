@@ -21,12 +21,18 @@ fs::path os_dir(const fs::path& repo) {
 
 fs::path Settings::lantern_dir() const { return repo_root.empty() ? fs::path{} : os_dir(repo_root); }
 
-fs::path Settings::bulb_path() const {
-  if (!bulb_override.empty()) return bulb_override;
+fs::path Settings::bulb_path(fw::TargetKind target) const {
+  const auto& file = preferences(target).bulb_override;
+  if (!file.empty()) return file;
   std::error_code ec;
-  fs::path built = repo_root.empty() ? fs::path{} : lantern_dir() / "build" / "BULB.TXT";
+  fs::path built;
+  if (!repo_root.empty()) {
+    built = target == fw::TargetKind::S5IIX ? (lantern_dir() / "build_s5iix" / "BULBX.TXT")
+                                            : (lantern_dir() / "build" / "BULB.TXT");
+  }
   if (!built.empty() && fs::exists(built, ec)) return built;
-  return fs::exists(downloaded_os_file(), ec) ? downloaded_os_file() : built;
+  fs::path dl = downloaded_os_file(target);
+  return fs::exists(dl, ec) ? dl : built;
 }
 
 fs::path Settings::file() { return platform::config_dir() / "settings.json"; }
@@ -39,15 +45,15 @@ Settings Settings::load() {
   try {
     json j = json::parse(f);
     s.repo_root = j.value("repo_root", "");
-    s.bulb_override = j.value("bulb_override", "");
+    s.s5ii.bulb_override = j.value("bulb_override", "");
     s.python = j.value("python", s.python);
     s.demo_mode = j.value("demo", false);  // "demo_mode" was saved as true by default before 2.3
-    s.modes = j.value("modes", std::vector<std::string>{});
+    s.s5ii.modes = j.value("modes", std::vector<std::string>{});
     s.warm_boot = j.value("warm_boot", false);
     s.python_usb = j.value("python_usb", false);
     s.manual_sd_paths = j.value("manual_sd_paths", std::vector<std::string>{});
     s.last_sd = j.value("last_sd", "");
-    s.patch_selection = j.value("patch_selection", std::map<std::string, int>{});
+    s.s5ii.patch_selection = j.value("patch_selection", std::map<std::string, int>{});
     s.auto_update = j.value("auto_update", true);
     s.ui_scale = j.value("ui_scale", 0.f);
     s.accent_kelvin = j.value("accent_kelvin", 6500.f);
@@ -63,23 +69,31 @@ Settings Settings::load() {
     s.raw_export_folder = j.value("raw_export_folder", std::string("{clip}_CinemaDNG"));
     s.raw_deband = j.value("raw_deband", true);
     s.developer_mode = j.value("developer_mode", false);
+    s.experimental_cameras = j.value("experimental_cameras", false);
     s.show_stability_testing = j.value("show_stability_testing", false);
+    s.s5iix.bulb_override = j.value("bulb_override_s5iix", "");
+    s.s5iix.modes = j.value("modes_s5iix", std::vector<std::string>{});
+    s.s5iix.patch_selection = j.value("patch_selection_s5iix", std::map<std::string, int>{});
+    s.camera_target = s.experimental_cameras && j.value("camera_target", 0) == 1 ? 1 : 0;
   } catch (const std::exception& e) {
+    s.experimental_cameras = false;
     log_warn(std::string("Settings file was unreadable and has been reset: ") + e.what());
   }
   return s;
 }
 
 Status Settings::save() const {
-  json j{{"repo_root", repo_root},       {"bulb_override", bulb_override}, {"python", python},
-         {"demo", demo_mode}, {"modes", modes},       {"warm_boot", warm_boot}, {"python_usb", python_usb},         {"manual_sd_paths", manual_sd_paths},
-         {"last_sd", last_sd},           {"patch_selection", patch_selection}, {"ui_scale", ui_scale}, {"auto_update", auto_update}, {"accent_kelvin", accent_kelvin},
+  json j{{"repo_root", repo_root},       {"bulb_override", s5ii.bulb_override}, {"python", python},
+         {"demo", demo_mode}, {"modes", s5ii.modes},       {"warm_boot", warm_boot}, {"python_usb", python_usb},         {"manual_sd_paths", manual_sd_paths},
+         {"last_sd", last_sd},           {"patch_selection", s5ii.patch_selection}, {"ui_scale", ui_scale}, {"auto_update", auto_update}, {"accent_kelvin", accent_kelvin},
          {"raw_export_audio", raw_export_audio}, {"raw_export_fill_gaps", raw_export_fill_gaps},
          {"raw_export_dng_bits", raw_export_dng_bits}, {"raw_export_dng_lj92", raw_export_dng_lj92}, {"raw_export_iso", raw_export_iso},
          {"raw_export_antialias", raw_export_antialias}, {"raw_export_folder", raw_export_folder},
          {"raw_deband", raw_deband},
-         {"developer_mode", developer_mode},
-         {"show_stability_testing", show_stability_testing}};
+         {"bulb_override_s5iix", s5iix.bulb_override}, {"modes_s5iix", s5iix.modes},
+         {"patch_selection_s5iix", s5iix.patch_selection},
+         {"developer_mode", developer_mode}, {"experimental_cameras", experimental_cameras},
+         {"show_stability_testing", show_stability_testing}, {"camera_target", camera_target}};
   std::error_code ec;
   fs::create_directories(file().parent_path(), ec);
   fs::path tmp = file();

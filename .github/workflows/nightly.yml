@@ -58,7 +58,13 @@ jobs:
         with:
           path: files
           merge-multiple: true
-      - run: cd files && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Check both camera images and hash release files
+        run: |
+          cd files
+          test -s BULB.TXT && test -s BULBX.TXT || exit 1
+          sha256sum -- * > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - name: Publish prerelease
         env:
           GH_TOKEN: ${{ github.token }}
@@ -69,8 +75,8 @@ jobs:
           notes=$(cat <<EOF
           Nightly prerelease from \`nightly\` (\`${GITHUB_SHA::7}\`). **Not for recordings that matter.**
 
-          - **Lightbulb OS:** \`v${OS_VER}\` (\`BULB.TXT\`)
-          - **Lightbulb Studio:** \`${STUDIO_VER}\` (Linux, Windows, Android, and macOS once its build finishes — downloads nightly \`BULB.TXT\` builds automatically, and still offers newer stable Studio releases)
+          - **Lightbulb OS:** \`v${OS_VER}\` (\`BULB.TXT\` for S5 II FW 3.7, \`BULBX.TXT\` for experimental S5 IIX FW 2.7, enabled in Studio under Settings → Developer → Experimental cameras)
+          - **Lightbulb Studio:** \`${STUDIO_VER}\` (Linux, Windows, Android, and macOS once its build finishes — downloads nightly \`BULB.TXT\` / \`BULBX.TXT\` builds automatically, and still offers newer stable Studio releases)
           EOF
           )
           # The changes since the last release, from CHANGELOG.md.

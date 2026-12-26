@@ -486,6 +486,23 @@ static void test_rt_dump() {
   CHECK(archive && rep && archive->sha256==rep->sha256);
   write_file(src/"rtdump.bin","abc");
   CHECK(!import_rt_dump(src,t.p,{},true));
+  if (const char* folder = std::getenv("LB_IIX_RT_FIXTURE")) {
+    CHECK(!import_rt_dump(folder, t.p));
+    auto replay = import_rt_dump(folder, t.p, {}, true, true);
+    CHECK(replay && replay->bytes == 293601280 && replay->mismatches == 11 &&
+          replay->sha256 == "1e8d3de8dc70b1a0fd2298ba0cd2645b55a81e1fd32cc9a1ed5b5167a4e31c75");
+    if (replay) {
+      auto profile = nlohmann::json::parse(read_file(replay->folder / "rtdump_ranges.json")).at("camera");
+      CHECK(profile.at("product") == "DC-S5M2X" && !profile.at("identity_verified").get<bool>());
+      auto& live = profile.at("live");
+      CHECK(live.at("row") == 9 && live.at("crop_width") == 2000 && live.at("crop_height") == 1336);
+      CHECK(!live.at("verified").get<bool>() && profile.at("palette_fnv") == "0xbe7fd944");
+      CHECK(profile.at("sensor_rows").size() == 24 && profile.at("drive_slots").size() == 60);
+      CHECK(profile.at("sensor_rows").at(1).at("width") == 6064);
+      CHECK(profile.at("sensor_rows").at(12).at("height") == 2012);
+      std::printf("  %s\n", replay->camera_summary.c_str());
+    }
+  }
   if (const char* folder=std::getenv("LB_RT_FIXTURE")) {
     auto replay=import_rt_dump(folder,t.p,{},true);
     if (!replay) std::printf("  Snapshot import failed: %s\n",replay.error().c_str());
@@ -1955,6 +1972,7 @@ static void test_raw_dng() {
   // Verify CinemaDNG 1.4 TIFF structure (36 strictly ascending tags incl. FrameRate 51044)
   std::string dng = read_file(exp->out_dir / "RAW007_000000.dng");
   CHECK(dng.size() > N * 2 + 400);
+  CHECK(dng.find(std::string("Panasonic DC-S5M2") + char(0)) != std::string::npos);
   CHECK(dng[0] == 'I' && dng[1] == 'I' && static_cast<uint8_t>(dng[2]) == 42);
   auto u16at = [&](size_t o) -> uint16_t {
     return static_cast<uint16_t>(static_cast<uint8_t>(dng[o]) | (static_cast<uint8_t>(dng[o + 1]) << 8));
@@ -2195,6 +2213,7 @@ static void test_raw_dng() {
     std::vector<uint32_t> log, film;
     movie.movie_writer = [&](const MovieSpec& spec) -> Result<std::unique_ptr<MovieWriter>> {
       CHECK(spec.timecode == "00:00:00:01" && spec.reel == "RAW050");
+      CHECK(spec.product == "DC-S5M2");
       CHECK(spec.fps_num == 24 && spec.fps_den == 1 && spec.audio_samples == 6000);
       CHECK(spec.path.filename() == "RAW050.mov" && spec.width == W && spec.height == H);
       CHECK(spec.profile == 5 || spec.profile == 1);
@@ -2230,6 +2249,7 @@ static void test_raw_dng() {
   {
     std::vector<uint8_t> aclip(clip.begin(), clip.begin() + 64);
     auto put32 = [&](size_t o, uint32_t v) { for (int b = 0; b < 4; ++b) aclip[o + b] = static_cast<uint8_t>(v >> (8 * b)); };
+    put32(36, lb_raw_flags(lb_body(LB_MODEL_S5IIX, LB_FW_S5IIX_27)) | 4U);
     put32(48, 24);
     put32(52, 1);
     put32(60, test_crc32(aclip.data(), 60));
@@ -2331,6 +2351,12 @@ static void test_raw_dng() {
       VirtualDngFs virtual_fs;
       CHECK(virtual_fs.open(master->path.parent_path()) && virtual_fs.clip_count() == 1);
       CHECK(export_s5rv_to_cinemadng(master->path, sd.p / "from_master"));
+      CHECK(archived && std::string(archived->info.product()) == "DC-S5M2X");
+      for (const char* path : {"/RAW060/RAW060_000000.dng", "/RAW060/manifest.json", "/RAW060/RAW060.wav"}) {
+        std::vector<uint8_t> header(8192);
+        int n = virtual_fs.read(path, 0, header.data(), header.size());
+        CHECK(n > 0 && std::string(header.begin(), header.begin() + n).find("DC-S5M2X") != std::string::npos);
+      }
       auto bytes = read_file(master->path);
       bytes.at(16) ^= 1;
       auto bad = sd.p / "damaged.LBR";
@@ -2347,6 +2373,9 @@ static void test_raw_dng() {
     if (aexp.ok()) {
       CHECK(aexp->frames_exported == 3 && aexp->audio_copied && aexp->audio_samples == 6000);
       std::string w = read_file(aexp->out_dir / "RAW060.wav");
+      CHECK(w.find("DC-S5M2X") != std::string::npos);
+      CHECK(read_file(aexp->out_dir / "manifest.json").find("Panasonic DC-S5M2X") != std::string::npos);
+      CHECK(read_file(aexp->out_dir / "RAW060_000000.dng").find("Panasonic DC-S5M2X") != std::string::npos);
       size_t data_pos = w.find("data");
       CHECK(w.substr(0, 4) == "RIFF" && w.find("bext") == 12 && data_pos != std::string::npos);
       size_t pcm_off = (data_pos != std::string::npos) ? data_pos + 8 : 44;
@@ -4337,6 +4366,65 @@ static void test_ram_dumper() {
   fast_opt.read_pace_us = 0;
   fast_opt.sleep = no_sleep;
 
+  CHECK(!dump_profile_available(DumpCamera::S5IIX, DumpProfile::Full4G));
+  CHECK(dump_profile_available(DumpCamera::S5II, DumpProfile::Full4G));
+  CHECK(dump_profile_available(DumpCamera::S5IIX, DumpProfile::Rtos));
+  CHECK(dump_profile_available(DumpCamera::S5IIX, DumpProfile::Smoke));
+
+  // Only an exact match with explicit opt-in may progress beyond identity reads.
+  for (int test = 0; test < 3; ++test) {
+    auto st = MockServiceState::make(DumpCamera::S5IIX);
+    auto* body = lb_body(LB_MODEL_S5IIX, LB_FW_S5IIX_27);
+    CHECK(body && body->experimental && !Settings{}.experimental_cameras);
+    st->set16(fw::kS5IIX.tdnr_nr10_va, fw::kS5IIX.tdnr_nr10_stock);
+    st->set32(fw::kS5IIX.op66_va, fw::kS5IIX.op66_stock);
+    st->set32(fw::kS5IIX.sitea_va, fw::kS5IIX.sitea_stock);
+    st->set32(fw::kS5IIX.siteb_va, fw::kS5IIX.siteb_stock);
+    st->set64(body->active, body->table + 9 * LB_SENSOR_STRIDE);
+    st->set32(body->crop, 2000);
+    st->set32(body->crop + 4, 1336);
+    if (test == 1) st->set16(LB_FIRMWARE_VA, LB_FW_S5II_37);
+    S5Protocol::Options opt;
+    opt.sleep = [st](std::chrono::milliseconds ms) { st->clock_ms += ms.count(); };
+    auto link = NativeUsbLink::open(LiveConfig{}, [st]() -> Result<std::unique_ptr<UsbPipe>> {
+      return std::unique_ptr<UsbPipe>(new MockServicePipe(st));
+    }, opt);
+    CHECK(link);
+    if (!link) continue;
+    auto* usb = link->get();
+    TempDir tmp;
+    auto stable_backup = tmp.p / "backup.json";
+    std::ofstream(stable_backup) << R"({"cells":{"stable":12}})";
+    Camera cam(std::move(*link), stable_backup, test != 2);
+    auto status = cam.status();
+    CHECK(!cam.has_backup_cells());
+    CHECK(status.ok());
+    if (!status) continue;
+    if (test != 0) {
+      CHECK(!status->pre.layout());
+      CHECK(!status->pre.ok && !status->pre.has_os_layout() && !status->pre.body() && usb->protocol()->transfers() == 2);
+      CHECK(!cam.apply({{"rec_cs6k", 1}}, false));
+      CHECK(!cam.set_modes({}, {}, false) && !cam.check_modes_possible());
+      CHECK(!cam.restore_all(false) && !cam.read_logs() && !cam.rig_command(1));
+      CHECK(!capture_rt_dump(cam, {}) && !st->writes && !st->triggers);
+    } else {
+      // Full S5 IIX FW 2.7 parity: preconditions pass, 8 ms USB pacing holds on every read,
+      // and stock All-I/ProRes are blocked!
+      CHECK(status->pre.ok && status->pre.has_os_layout() && status->pre.body());
+      CHECK(status->link_name.find("S5 IIX FW 2.7") != std::string::npos);
+      CHECK(status->imx_idx == 9 && status->crop_w == 2000 && status->crop_h == 1336);
+      CHECK(status->patch_states.size() == 28 && usb->protocol()->options().read_pace_us >= 8000);
+      st->required_gap_ms = 8;
+      st->pacing_violation = false;
+      st->last_ms = -1000;
+      auto status2 = cam.status();
+      CHECK(status2.ok() && !st->pacing_violation && status2->patch_states.size() == 28);
+      CHECK(!cam.set_modes({"prores_c4k"}, {}, true).ok());
+      CHECK(!cam.set_modes({"alli_4k_400"}, {}, true).ok());
+      CHECK(!st->writes && !st->triggers);
+    }
+  }
+
   // S5 II clean dump
   {
     auto st = MockServiceState::make(DumpCamera::S5II);
@@ -5125,6 +5213,137 @@ static void test_comp_photo_and_tc_blacklevel() {
   }
 }
 
+static void test_s5iix_port_parity() {
+  using namespace lb;
+  // 1. S5 IIX catalog: 28 patches, every op passes S5 IIX guardrails & avoids EEPROM/cave/op66
+  const auto& cat = builtin_catalog_for(fw::TargetKind::S5IIX);
+  CHECK(cat.fw_target == "MC8223X FW 2.7");
+  CHECK(cat.patches.size() == 28);
+  for (const auto& p : cat.patches) {
+    for (size_t ci = 1; ci < p.choices.size(); ++ci) {
+      for (const auto& op : p.choices[ci].ops) {
+        for (int k = 0; k < op.count; ++k) {
+          uint64_t a = op.addr + uint64_t(k) * op.effective_stride();
+          CHECK(addr_allowed(fw::TargetKind::S5IIX, op.kind, a));
+          CHECK(a < 0x10F810000ull || a >= 0x10F916400ull);
+        }
+      }
+    }
+  }
+
+  // 2. S5 IIX modes: strictly 17 custom modes, ZERO ALL-INTRA / PRORES, verified S5 IIX stub & catalog_id
+  const auto& mc = builtin_modes_for(fw::TargetKind::S5IIX);
+  CHECK(mc.modes.size() == 17);
+  CHECK(mc.cells.size() == 1089);
+  CHECK(mc.stub.size() == 496);
+  // Check S5 IIX resume PC at stub+0x1e0: movz x11, #0xFD54 (0xD29FAA8B); movk x11, #0x1FCE, lsl #16 (0xF2A3F9CB)
+  auto rd32s = [&](size_t o) {
+    return uint32_t(mc.stub[o]) | (uint32_t(mc.stub[o + 1]) << 8) |
+           (uint32_t(mc.stub[o + 2]) << 16) | (uint32_t(mc.stub[o + 3]) << 24);
+  };
+  CHECK(rd32s(0x1e0) == 0xD29FAA8Bu && rd32s(0x1e4) == 0xF2A3F9CBu && rd32s(0x1e8) == 0xF2C0002Bu);
+  for (const auto& m : mc.modes) {
+    CHECK(m.group == "RECORDING MODES");
+    CHECK(m.id.rfind("alli_", 0) != 0);
+    CHECK(m.id.rfind("prores_", 0) != 0);
+  }
+  CHECK(mc.find("prores_c4k") == nullptr && mc.find("alli_4k_400") == nullptr);
+  for (const auto& c : mc.cells) {
+    CHECK(addr_allowed(fw::TargetKind::S5IIX, c.kind, c.addr));
+    CHECK(c.addr < 0x10F810000ull || c.addr >= 0x10F916400ull);
+  }
+  // Verify catalog_id matches KMODES_CATALOG_ID in s5ii_os/kernel/kern_modes_data_s5iix.h (0xE57E7A5F)
+  uint32_t h = 2166136261u;
+  auto mix = [&](uint32_t v) { h = (h ^ v) * 16777619u; };
+  for (const auto& m : mc.modes) {
+    for (char ch : m.id) mix(uint8_t(ch));
+    for (auto& [i, v] : m.ops) { mix(uint32_t(mc.cells[i].addr)); mix(v); }
+    for (int t = 0; t < kMenuTables; ++t)
+      for (auto q : m.rows[t]) mix(uint32_t(t) << 16 | q);
+    for (const auto& sw : m.swaps) { mix(uint32_t(sw.table) << 16 | sw.offset); mix(sw.word); }
+  }
+  CHECK(h == 0xE57E7A5Fu);
+
+  // 3. S5 IIX guardrails strictly block ProRes/All-Intra gates, Rec File Format slot, cave, handler & S5 II sites
+  CHECK(!addr_allowed(fw::TargetKind::S5IIX, OpKind::Code32, 0x11D070EF8ull));  // S5 IIX ProRes size gate
+  CHECK(!addr_allowed(fw::TargetKind::S5IIX, OpKind::Code32, 0x11D070F38ull));  // S5 IIX All-Intra rate gate
+  CHECK(!addr_allowed(fw::TargetKind::S5IIX, OpKind::Dram16, 0x10F9FEF48ull));  // ProRes Rec File Format slot
+  CHECK(!addr_allowed(fw::TargetKind::S5IIX, OpKind::Code32, 0x11FC16400ull));  // S5 IIX cave
+  CHECK(!addr_allowed(fw::TargetKind::S5IIX, OpKind::Code32, 0x11FCEFD50ull));  // S5 IIX op66 handler
+  CHECK(!addr_allowed(fw::TargetKind::S5IIX, OpKind::Code32, 0x11D064EC8ull));  // S5 II ProRes gate
+  CHECK(!addr_allowed(fw::TargetKind::S5IIX, OpKind::Code32, 0x11DA61544ull));  // S5 II 3DNR Alpha
+
+  // 4. Separate BULB.TXT & BULBX.TXT coexist safely on a shared SD card
+  {
+    TempDir t;
+    fs::path sd = t.p / "sd";
+    fs::create_directories(sd / "DCIM");
+    fs::path s2_src = t.p / "BULB.TXT", sx_src = t.p / "BULBX.TXT";
+    { std::ofstream(s2_src, std::ios::binary) << "S5II-BUILD-V1"; }
+    { std::ofstream(sx_src, std::ios::binary) << "S5IIX-BUILD-V1"; }
+    Settings cfg;
+    BulbConfig shared;
+    for (const auto& m : builtin_modes().modes) shared.values["patch." + m.id] = 1;
+    auto stable = CardPatchChoices::from(shared);
+    auto experimental = CardPatchChoices::from(shared, fw::TargetKind::S5IIX);
+    CHECK(stable.modes.size() == builtin_modes().modes.size());
+    CHECK(experimental.modes.size() == 17);
+    auto changes = experimental.values();
+    for (const auto& m : builtin_modes().modes)
+      CHECK(changes.contains("patch." + m.id) == bool(mc.find(m.id)));
+    cfg.camera_target = 1;
+    CHECK(cfg.selected_target() == fw::TargetKind::S5II);
+    cfg.preferences(cfg.selected_target()).bulb_override = s2_src.string();
+    cfg.preferences(cfg.selected_target()).modes = {"prores_test"};
+    cfg.experimental_cameras = true;
+    CHECK(cfg.selected_target() == fw::TargetKind::S5IIX);
+    CHECK(cfg.preferences(cfg.selected_target()).modes.empty());
+    cfg.preferences(cfg.selected_target()).bulb_override = sx_src.string();
+    CHECK(cfg.bulb_path(cfg.selected_target()) == sx_src);
+    cfg.experimental_cameras = false;
+    CHECK(cfg.bulb_path(cfg.selected_target()) == s2_src && cfg.s5ii.modes.size() == 1);
+    CHECK(!deploy_bulb(sx_src, sd, nullptr, "BULB.TXT"));
+    CHECK(!deploy_bulb(s2_src, sd, nullptr, "BULBX.TXT"));
+    CHECK(!deploy_bulb(s2_src, sd, nullptr, "../out.txt"));
+    CHECK(!fs::exists(sd / "BULB.TXT") && !fs::exists(sd / "BULBX.TXT"));
+    auto r2 = deploy_bulb(s2_src, sd, nullptr, "BULB.TXT");
+    auto rx = deploy_bulb(sx_src, sd, nullptr, "BULBX.TXT");
+    CHECK(r2.ok() && rx.ok());
+    CHECK(r2->dst.filename() == "BULB.TXT" && rx->dst.filename() == "BULBX.TXT");
+    platform::Volume vol;
+    vol.mount = sd;
+    vol.label = "LUMIX";
+    vol.fs_type = "exfat";
+    vol.removable = true;
+    SdCard card = inspect_card(vol, false);
+    CHECK(card.has_bulb && card.has_bulbx && card.bulb_sha256 != card.bulbx_sha256);
+    { std::ofstream(sx_src, std::ios::binary) << "S5IIX-BUILD-V2"; }
+    auto rx2 = deploy_bulb(sx_src, sd, nullptr, "BULBX.TXT");
+    CHECK(rx2.ok() && rx2->replaced_existing && rx2->backup.filename() == "BULBX.BAK");
+    CHECK(fs::exists(sd / "BULB.TXT") && fs::exists(sd / "BULBX.TXT") && fs::exists(sd / "BULBX.BAK"));
+  }
+
+  // 5. Updates parser finds both BULB.TXT and BULBX.TXT
+  {
+    const std::string base = "https://github.com/LoredCast/lightbulb/releases/download/";
+    const std::string sha1(64, 'a'), sha2(64, 'b');
+    nlohmann::json j = nlohmann::json::array({
+        {{"tag_name", "nightly-1.10.9"}, {"draft", false}, {"prerelease", true},
+         {"assets", nlohmann::json::array({
+             {{"name", "BULB.TXT"}, {"browser_download_url", base + "nightly-1.10.9/BULB.TXT"}, {"digest", "sha256:" + sha1}, {"size", 1200000}},
+             {{"name", "BULBX.TXT"}, {"browser_download_url", base + "nightly-1.10.9/BULBX.TXT"}, {"digest", "sha256:" + sha2}, {"size", 1250000}},
+         })}},
+    });
+    auto rel = parse_releases(j.dump(), "", true);
+    CHECK(rel.ok() && rel->os && rel->os_s5iix);
+    CHECK(rel->os->sha256 == sha1 && rel->os_s5iix->sha256 == sha2);
+  }
+
+  // 6. Native boot plan for S5 IIX
+  auto plan = native::boot_plan(fw::TargetKind::S5IIX);
+  CHECK(plan.ok && plan.out.find("BULBX.TXT") != std::string::npos && plan.out.find("504 B") != std::string::npos);
+}
+
 int main() {
   struct { const char* name; void (*fn)(); } tests[] = {
       {"activity log file and job details", test_log_and_jobs},
@@ -5175,6 +5394,7 @@ int main() {
       {"HW RCM legacy and current GM curves, single and dual-stripe decode", test_hw_rcm_gm_companding},
       {"SMPTE 12M audio LTC decode, DF rollover, CinemaDNG/BWF sync & mute", test_audio_ltc_and_export},
       {"Computational photo (Focus Stack, HDR Merge, TIFF16) + TC/ISO black level", test_comp_photo_and_tc_blacklevel},
+      {"S5 IIX (FW 2.7) catalogs, stock exclusions, shared SD & guardrails", test_s5iix_port_parity},
   };
   for (auto& t : tests) {
     int before = g_fail;

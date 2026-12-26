@@ -96,4 +96,15 @@ const Catalog& builtin_catalog() {
   return cat;
 }
 
+const Catalog& builtin_catalog_for(fw::TargetKind target) {
+  if (target != fw::TargetKind::S5IIX) return builtin_catalog();
+  static const Catalog cat = [] {
+    auto bytes = lb::assets::catalog_s5iix_json();
+    auto r = parse_catalog(std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+    if (!r) throw std::runtime_error(r.error());
+    return std::move(r.value());
+  }();
+  return cat;
+}
+
 }  // namespace lb

@@ -112,6 +112,7 @@ Status VirtualDngFs::open(const fs::path& source, VirtualDngOptions opt) {
       vf.filename = fname;
       if (!opt_.dng_lj92) {
         DngFrameParams fp;
+        fp.body_id = lb_raw_id(info.file_flags);
         fp.width = info.width; fp.height = info.height;
         fp.black_level = info.black_level; fp.cfa_phase = info.cfa_phase;
         fp.codec_id = s5rv_frame_codec(info, frames[src_idx].flags);
@@ -161,7 +162,7 @@ Status VirtualDngFs::open(const fs::path& source, VirtualDngOptions opt) {
           ? static_cast<uint64_t>(std::llround(static_cast<double>(vc.tc_base_frame) * info.fps_den / info.fps_num * kRawAudioRate))
           : 0ULL;
       vc.wav_header       = build_bwf_wav_header(vc.wav_num_samples, kRawAudioRate, tc_samples,
-                                                 vc.stem + " (" + info.codec_name + ")");
+                                                 vc.stem + " (" + info.codec_name + ")", lb_raw_id(info.file_flags));
       vc.wav_size         = vc.wav_header.size() + vc.wav_num_samples * 4ULL;
     } else if (!info.audio_wav_path.empty() && fs::is_regular_file(info.audio_wav_path, ec)) {
       vc.wav_name    = vc.stem + ".wav";
@@ -172,7 +173,7 @@ Status VirtualDngFs::open(const fs::path& source, VirtualDngOptions opt) {
     nlohmann::json man = {
         {"virtual", true},
         {"source", bp.filename().string()},
-        {"camera", "Panasonic DC-S5M2"},
+        {"camera", std::string("Panasonic ") + info.product()},
         {"width", info.width},
         {"height", info.height},
         {"cfa", info.cfa_name},
@@ -262,6 +263,7 @@ std::shared_ptr<std::vector<uint8_t>> VirtualDngFs::materialize_dng(size_t clip_
   const bool debanded = deband || aa;  // no longer the recorded codes
 
   DngFrameParams fp;
+  fp.body_id = lb_raw_id(info.file_flags);
   fp.width = info.width; fp.height = info.height;
   fp.black_level = info.black_level; fp.cfa_phase = info.cfa_phase;
   fp.codec_id = fcurve;

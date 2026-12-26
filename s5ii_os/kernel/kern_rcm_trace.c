@@ -7,19 +7,31 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef LB_TARGET_S5IIX
+#define CTX0 0x117CDA6F8UL
+#define STAT 0x16020000UL
+#define MAILBOX 0x117B7F500UL
+#define MAX_CHANGES 48U
+#define WINDOW_MS 15000U
+
+static const uintptr_t slots[] = {
+    CTX0, CTX0+0xa18, 0x117CD4EE8UL, 0x117CD5918UL,
+    0x117CD6350UL, 0x117CD6D68UL, 0x117CD7798UL, 0x117CD81B0UL
+};
+#define PLAN_BASE 0x117875938UL
+#else
 #define CTX0 0x117CD48F8UL
 #define STAT 0x16020000UL
 #define MAILBOX 0x117B79700UL
 #define MAX_CHANGES 48U
 #define WINDOW_MS 15000U
 
-/* FW uses the two live slots only on the zero-kind branch of 11d7822a8.
- * Other completions carry a context pointer at descriptor+8. Observe every
- * known bank even before an interrupt posts the completion descriptor. */
 static const uintptr_t slots[] = {
     CTX0, CTX0+0xa18, 0x117CCF0E8UL, 0x117CCFB18UL,
     0x117CD0550UL, 0x117CD0F68UL, 0x117CD1998UL, 0x117CD23B0UL
 };
+#define PLAN_BASE 0x11786FB38UL
+#endif
 #define SLOT_COUNT (sizeof(slots)/sizeof(slots[0]))
 
 typedef struct {
@@ -34,7 +46,6 @@ typedef struct {
  * record, even when the first 16 triggers all report STOP (value 2). */
 #define MAX_READERS (19U+2U+30U+9U + 18U+2U+24U+3U)
 #define PLAN_GROUP 20U
-#define PLAN_BASE 0x11786FB38UL
 #define PLAN_STEP 0x2d0U
 #define PLAN_LAST 0x140U
 typedef struct {
@@ -139,8 +150,35 @@ static uint64_t pair(uintptr_t a)
 
 static bool anchors(void)
 {
-    /* Context getter, stripe destination store, completion store, and
-     * STATTOP getter literal + LDR. Refuse mismatched firmware. */
+#ifdef LB_TARGET_S5IIX
+    return lantern_mmio_read32(0x11D7FEB60UL) == 0xD2814302U &&
+           pair(0x11D7FEB80UL) == CTX0 &&
+           pair(0x11D7B9CF0UL) == slots[2] && pair(0x11D7BEA10UL) == slots[3] &&
+           pair(0x11D7D41E8UL) == slots[4] && pair(0x11D7F0BB0UL) == slots[6] &&
+           pair(0x11D78F280UL)+8 == MAILBOX &&
+           lantern_mmio_read32(0x11D78E33CUL) == 0xF940041CU &&
+           lantern_mmio_read32(0x11D6FEBB4UL) == 0xB9406801U &&
+           pair(0x11D6FEDC0UL) == 0x16000000UL &&
+           pair(0x11D4EC798UL) == 0x1178AE008UL &&
+           lantern_mmio_read32(0x11D421844UL) == 0x7980A442U &&
+           lantern_mmio_read32(0x11D42567CUL) == 0x7100081FU &&
+           pair(0x11D4EC7C8UL) == PLAN_BASE && pair(0x11D4221C8UL) == PLAN_BASE &&
+           lantern_mmio_read32(0x11D4EC7ACUL) == 0x52805A02U &&
+           lantern_mmio_read32(0x11D7A90C8UL) == 0xF9049274U &&
+           pair(0x11D6FEDB8UL) == 0x1178B95DCUL &&
+           lantern_mmio_read32(0x11D6FE9E8UL) == 0xF9449014U &&
+           lantern_mmio_read32(0x11D6FEA54UL) == 0x3944E682U &&
+           lantern_mmio_read32(0x11D6FEB44UL) == 0x79415421U &&
+           lantern_mmio_read32(0x11DACD0F0UL) == 0xD29EA002U &&
+           lantern_mmio_read32(0x11DAD0DA4UL) == 0xD2820903U &&
+           lantern_mmio_read32(0x11DAB7DF0UL) == 0xD28406C3U &&
+           lantern_mmio_read32(0x11DA09A08UL) == 0xB9730003U &&
+           lantern_mmio_read32(0x11DAC4CC8UL) == 0xB9008004U &&
+           lantern_mmio_read32(0x11D6FEB60UL) == 0xF904DC40U &&
+           lantern_mmio_read32(0x11D78E960UL) == 0xB9011822U &&
+           pair(0x11DAD1FA0UL) == 0x16000000UL &&
+           lantern_mmio_read32(0x11DAD1D84UL) == 0xB9405851U;
+#else
     return lantern_mmio_read32(0x11D7F2140UL) == 0xD2814302U &&
            pair(0x11D7F2160UL) == CTX0 &&
            pair(0x11D7AC2D0UL) == slots[2] && pair(0x11D7B0FF0UL) == slots[3] &&
@@ -168,6 +206,7 @@ static bool anchors(void)
            lantern_mmio_read32(0x11D782F40UL) == 0xB9011822U &&
            pair(0x11DAB2580UL) == 0x16000000UL &&
            lantern_mmio_read32(0x11DAB2364UL) == 0xB9405851U;
+#endif
 }
 
 /* Pointers owned by the camera can be null or change during a transition.

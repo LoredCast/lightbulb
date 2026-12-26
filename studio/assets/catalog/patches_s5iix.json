@@ -1,0 +1,5773 @@
+{
+  "os_version": "Lightbulb OS v1.9",
+  "fw_target": "MC8223X FW 2.7",
+  "patches": [
+    {
+      "id": "tdnr_alpha",
+      "name": "3DNR Alpha 100% Live (SW)",
+      "group": "NR OFF",
+      "desc": "IM_3DNR_Set_Alpha -> ALPHASEL=1, VAL=0xFFFFFF (TRUE 0% lag!)",
+      "probe": {
+        "kind": "code32",
+        "addr": 4792516452
+      },
+      "choices": [
+        {
+          "label": "STOCK (AUTO)",
+          "probe_val": 960495651,
+          "ops": []
+        },
+        {
+          "label": "TRUE 0% NR (0xFFFFFF)",
+          "probe_val": 1384120355,
+          "ops": [
+            {
+              "kind": "code32",
+              "addr": 4792516452,
+              "stock": 960495651,
+              "val": 1384120355
+            },
+            {
+              "kind": "code32",
+              "addr": 4792516496,
+              "stock": 960498721,
+              "val": 1386217442
+            },
+            {
+              "kind": "code32",
+              "addr": 4792516500,
+              "stock": 856693794,
+              "val": 1923096546
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "r2y_ynr",
+      "name": "R2Y Luma NR (SW Bypass)",
+      "group": "NR OFF",
+      "desc": "SW bypass: IM_R2Y_Ctrl_Ynr -> YNREN=0 (PCLK-safe, 0 MMIO)",
+      "probe": {
+        "kind": "code32",
+        "addr": 4792903912
+      },
+      "choices": [
+        {
+          "label": "STOCK (ACTIVE)",
+          "probe_val": 855639107,
+          "ops": []
+        },
+        {
+          "label": "DISABLED (SW OFF)",
+          "probe_val": 3573751839,
+          "ops": [
+            {
+              "kind": "code32",
+              "addr": 4792903912,
+              "stock": 855639107,
+              "val": 3573751839
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "r2y_edgenr_cnr",
+      "name": "R2Y EdgeNR (SW Bypass)",
+      "group": "NR OFF",
+      "desc": "SW bypass: IM_R2Y_Ctrl_EdgeNR -> EDGENREN=0 (PCLK-safe)",
+      "probe": {
+        "kind": "code32",
+        "addr": 4792904296
+      },
+      "choices": [
+        {
+          "label": "STOCK (ACTIVE)",
+          "probe_val": 855638114,
+          "ops": []
+        },
+        {
+          "label": "DISABLED (SW OFF)",
+          "probe_val": 304052290,
+          "ops": [
+            {
+              "kind": "code32",
+              "addr": 4792904296,
+              "stock": 855638114,
+              "val": 304052290
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cnr_otf_c",
+      "name": "Chroma NR (live + offline)",
+      "group": "NR OFF",
+      "desc": "IM_CNR_OTF_Ctrl_C and IM_CNR_OFL_Ctrl_C: chroma NR off",
+      "probe": {
+        "kind": "code32",
+        "addr": 4792551064
+      },
+      "choices": [
+        {
+          "label": "STOCK (ACTIVE)",
+          "probe_val": 855638018,
+          "ops": []
+        },
+        {
+          "label": "DISABLED (SW OFF)",
+          "probe_val": 3573751839,
+          "ops": [
+            {
+              "kind": "code32",
+              "addr": 4792551064,
+              "stock": 855638018,
+              "val": 3573751839
+            },
+            {
+              "kind": "code32",
+              "addr": 4792551092,
+              "stock": 855638114,
+              "val": 3573751839
+            },
+            {
+              "kind": "code32",
+              "addr": 4792551108,
+              "stock": 855638114,
+              "val": 3573751839
+            },
+            {
+              "kind": "code32",
+              "addr": 4792550148,
+              "stock": 855638019,
+              "val": 3573751839
+            },
+            {
+              "kind": "code32",
+              "addr": 4792550184,
+              "stock": 855638114,
+              "val": 3573751839
+            },
+            {
+              "kind": "code32",
+              "addr": 4792550200,
+              "stock": 855638114,
+              "val": 3573751839
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tdnr_spnr",
+      "name": "Spatial NR",
+      "group": "NR OFF",
+      "desc": "Second noise filter inside the 3DNR block (both units off)",
+      "probe": {
+        "kind": "code32",
+        "addr": 4792515700
+      },
+      "choices": [
+        {
+          "label": "STOCK (ACTIVE)",
+          "probe_val": 960495650,
+          "ops": []
+        },
+        {
+          "label": "DISABLED (SW OFF)",
+          "probe_val": 1384120322,
+          "ops": [
+            {
+              "kind": "code32",
+              "addr": 4792515700,
+              "stock": 960495650,
+              "val": 1384120322
+            },
+            {
+              "kind": "code32",
+              "addr": 4792515724,
+              "stock": 960496674,
+              "val": 1384120322
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "r2y_csy",
+      "name": "Color Suppression",
+      "group": "NR OFF",
+      "desc": "Fades color in shadows and highlights. Off = color kept",
+      "probe": {
+        "kind": "code32",
+        "addr": 4792918200
+      },
+      "choices": [
+        {
+          "label": "STOCK (ACTIVE)",
+          "probe_val": 855638114,
+          "ops": []
+        },
+        {
+          "label": "DISABLED (SW OFF)",
+          "probe_val": 3573751839,
+          "ops": [
+            {
+              "kind": "code32",
+              "addr": 4792918200,
+              "stock": 855638114,
+              "val": 3573751839
+            },
+            {
+              "kind": "code32",
+              "addr": 4792913580,
+              "stock": 855638087,
+              "val": 304052455
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "r2y_lpf",
+      "name": "Skin Smoothing + Color NR",
+      "group": "NR OFF",
+      "desc": "Skin smoothing filter and R2Y color NR off in every setting",
+      "probe": {
+        "kind": "code32",
+        "addr": 4792932708
+      },
+      "choices": [
+        {
+          "label": "STOCK (AUTO)",
+          "probe_val": 3107127298,
+          "ops": []
+        },
+        {
+          "label": "DISABLED (SW OFF)",
+          "probe_val": 3107127327,
+          "ops": [
+            {
+              "kind": "code32",
+              "addr": 4792932708,
+              "stock": 3107127298,
+              "val": 3107127327
+            },
+            {
+              "kind": "code32",
+              "addr": 4792912884,
+              "stock": 3107192834,
+              "val": 3107192863
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tdnr_wght_max",
+      "name": "3DNR Weight Max (code)",
+      "group": "NR OFF",
+      "desc": "Least temporal blending at any NR setting (code, not eep_fix)",
+      "probe": {
+        "kind": "code32",
+        "addr": 4783790436
+      },
+      "choices": [
+        {
+          "label": "STOCK (BY NR)",
+          "probe_val": 301997056,
+          "ops": []
+        },
+        {
+          "label": "MAX WEIGHT (0x7FF)",
+          "probe_val": 1384120320,
+          "ops": [
+            {
+              "kind": "code32",
+              "addr": 4783790436,
+              "stock": 301997056,
+              "val": 1384120320
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "r2y_edge",
+      "name": "R2Y Sharpening H/M/L (SW)",
+      "group": "SHARP OFF",
+      "desc": "SW bypass: High/Med/Low Edge en=0 inside IM_R2Y (0 MMIO)",
+      "probe": {
+        "kind": "code32",
+        "addr": 4792905784
+      },
+      "choices": [
+        {
+          "label": "STOCK (ACTIVE)",
+          "probe_val": 855638210,
+          "ops": []
+        },
+        {
+          "label": "ALL 3 OFF (SW)",
+          "probe_val": 304052290,
+          "ops": [
+            {
+              "kind": "code32",
+              "addr": 4792905784,
+              "stock": 855638210,
+              "val": 304052290
+            },
+            {
+              "kind": "code32",
+              "addr": 4792907848,
+              "stock": 855638210,
+              "val": 304052290
+            },
+            {
+              "kind": "code32",
+              "addr": 4792909940,
+              "stock": 855638178,
+              "val": 304052290
+            },
+            {
+              "kind": "code32",
+              "addr": 4792904876,
+              "stock": 855638562,
+              "val": 304052290
+            },
+            {
+              "kind": "code32",
+              "addr": 4792906940,
+              "stock": 855638562,
+              "val": 304052290
+            },
+            {
+              "kind": "code32",
+              "addr": 4792909016,
+              "stock": 855638306,
+              "val": 304052290
+            },
+            {
+              "kind": "dram32_rmw",
+              "addr": 4694606616,
+              "clear_mask": 1,
+              "val": 0,
+              "count": 2,
+              "stride": 4
+            },
+            {
+              "kind": "dram32_rmw",
+              "addr": 4694606624,
+              "clear_mask": 1,
+              "val": 0,
+              "count": 2,
+              "stride": 4
+            },
+            {
+              "kind": "dram32_rmw",
+              "addr": 4694606632,
+              "clear_mask": 1,
+              "val": 0,
+              "count": 2,
+              "stride": 4
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "r2y_edge_detail",
+      "name": "Edge Dot-Noise + CRef Adj",
+      "group": "SHARP OFF",
+      "desc": "Edge dot-noise filter and color-reference edge adjust off",
+      "probe": {
+        "kind": "code32",
+        "addr": 4792910808
+      },
+      "choices": [
+        {
+          "label": "STOCK (ACTIVE)",
+          "probe_val": 3106996227,
+          "ops": []
+        },
+        {
+          "label": "DISABLED (SW OFF)",
+          "probe_val": 3106996255,
+          "ops": [
+            {
+              "kind": "code32",
+              "addr": 4792910808,
+              "stock": 3106996227,
+              "val": 3106996255
+            },
+            {
+              "kind": "code32",
+              "addr": 4792912108,
+              "stock": 3107066882,
+              "val": 3107066911
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_cs6k",
+      "name": "6K CinemaScope (5.9K)",
+      "group": "REC MODES",
+      "desc": "Replaces 5.9K -> 5952x2512 2.37:1 CS6K (+optional 15ms 0x0B + GUI)",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4795302584
+      },
+      "choices": [
+        {
+          "label": "STOCK (5.9K 16:9)",
+          "probe_val": 499509224,
+          "ops": []
+        },
+        {
+          "label": "CS6K 5952x2512 (2.37)",
+          "probe_val": 499510376,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4795302584,
+              "val": 499510376,
+              "stock": 499509224
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302560,
+              "val": 499510568,
+              "stock": 499509416
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302536,
+              "val": 499510760,
+              "stock": 499509608
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302512,
+              "val": 499510952,
+              "stock": 499509800
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795320152,
+              "val": 500389728,
+              "stock": 500389408
+            },
+            {
+              "kind": "code32",
+              "addr": 4779813436,
+              "stock": 1384308736,
+              "val": 1384310784
+            },
+            {
+              "kind": "code32",
+              "addr": 4779813444,
+              "stock": 1384226304,
+              "val": 1384200704
+            },
+            {
+              "kind": "code32",
+              "addr": 4782976336,
+              "stock": 1384308736,
+              "val": 1384310784
+            },
+            {
+              "kind": "code32",
+              "addr": 4782976344,
+              "stock": 1384226304,
+              "val": 1384200704
+            },
+            {
+              "kind": "code32",
+              "addr": 4784395100,
+              "stock": 1384308736,
+              "val": 1384310784
+            },
+            {
+              "kind": "code32",
+              "addr": 4784395108,
+              "stock": 1384226304,
+              "val": 1384200704
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148274,
+              "stock": 56,
+              "val": 57
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148276,
+              "stock": 56,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148278,
+              "stock": 56,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148282,
+              "stock": 51,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148284,
+              "stock": 51,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148292,
+              "stock": 49,
+              "val": 67
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148294,
+              "stock": 54,
+              "val": 83
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148296,
+              "stock": 58,
+              "val": 54
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148298,
+              "stock": 57,
+              "val": 75
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149234,
+              "stock": 56,
+              "val": 57
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149236,
+              "stock": 56,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149238,
+              "stock": 56,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149242,
+              "stock": 51,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149244,
+              "stock": 51,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149252,
+              "stock": 49,
+              "val": 67
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149254,
+              "stock": 54,
+              "val": 83
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149256,
+              "stock": 58,
+              "val": 54
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149258,
+              "stock": 57,
+              "val": 75
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148898,
+              "stock": 56,
+              "val": 57
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148900,
+              "stock": 56,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148902,
+              "stock": 56,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148906,
+              "stock": 51,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148908,
+              "stock": 51,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148916,
+              "stock": 49,
+              "val": 67
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148918,
+              "stock": 54,
+              "val": 83
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148920,
+              "stock": 58,
+              "val": 54
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148922,
+              "stock": 57,
+              "val": 75
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148226,
+              "stock": 56,
+              "val": 57
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148228,
+              "stock": 56,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148230,
+              "stock": 56,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148234,
+              "stock": 51,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148236,
+              "stock": 51,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148244,
+              "stock": 49,
+              "val": 67
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148246,
+              "stock": 54,
+              "val": 83
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148248,
+              "stock": 58,
+              "val": 54
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148250,
+              "stock": 57,
+              "val": 75
+            }
+          ]
+        },
+        {
+          "label": "CS6K 15ms FAST (0x0B)",
+          "probe_val": 499510376,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4795302584,
+              "val": 499510376,
+              "stock": 499509224
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302560,
+              "val": 499510568,
+              "stock": 499509416
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302536,
+              "val": 499510760,
+              "stock": 499509608
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302512,
+              "val": 499510952,
+              "stock": 499509800
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795320152,
+              "val": 500389728,
+              "stock": 500389408
+            },
+            {
+              "kind": "code32",
+              "addr": 4779813436,
+              "stock": 1384308736,
+              "val": 1384310784
+            },
+            {
+              "kind": "code32",
+              "addr": 4779813444,
+              "stock": 1384226304,
+              "val": 1384200704
+            },
+            {
+              "kind": "code32",
+              "addr": 4782976336,
+              "stock": 1384308736,
+              "val": 1384310784
+            },
+            {
+              "kind": "code32",
+              "addr": 4782976344,
+              "stock": 1384226304,
+              "val": 1384200704
+            },
+            {
+              "kind": "code32",
+              "addr": 4784395100,
+              "stock": 1384308736,
+              "val": 1384310784
+            },
+            {
+              "kind": "code32",
+              "addr": 4784395108,
+              "stock": 1384226304,
+              "val": 1384200704
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148274,
+              "stock": 56,
+              "val": 57
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148276,
+              "stock": 56,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148278,
+              "stock": 56,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148282,
+              "stock": 51,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148284,
+              "stock": 51,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148292,
+              "stock": 49,
+              "val": 67
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148294,
+              "stock": 54,
+              "val": 83
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148296,
+              "stock": 58,
+              "val": 54
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148298,
+              "stock": 57,
+              "val": 75
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149234,
+              "stock": 56,
+              "val": 57
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149236,
+              "stock": 56,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149238,
+              "stock": 56,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149242,
+              "stock": 51,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149244,
+              "stock": 51,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149252,
+              "stock": 49,
+              "val": 67
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149254,
+              "stock": 54,
+              "val": 83
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149256,
+              "stock": 58,
+              "val": 54
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149258,
+              "stock": 57,
+              "val": 75
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148898,
+              "stock": 56,
+              "val": 57
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148900,
+              "stock": 56,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148902,
+              "stock": 56,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148906,
+              "stock": 51,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148908,
+              "stock": 51,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148916,
+              "stock": 49,
+              "val": 67
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148918,
+              "stock": 54,
+              "val": 83
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148920,
+              "stock": 58,
+              "val": 54
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148922,
+              "stock": 57,
+              "val": 75
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148226,
+              "stock": 56,
+              "val": 57
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148228,
+              "stock": 56,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148230,
+              "stock": 56,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148234,
+              "stock": 51,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148236,
+              "stock": 51,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148244,
+              "stock": 49,
+              "val": 67
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148246,
+              "stock": 54,
+              "val": 83
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148248,
+              "stock": 58,
+              "val": 54
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148250,
+              "stock": 57,
+              "val": 75
+            },
+            {
+              "kind": "dram32",
+              "addr": 4809794360,
+              "val": 514826272,
+              "stock": 514822624
+            },
+            {
+              "kind": "dram32",
+              "addr": 4809794504,
+              "val": 514826272,
+              "stock": 514826080
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_cs4k_60p",
+      "name": "CinemaScope 4K 48/60p",
+      "group": "REC MODES",
+      "desc": "Full-width 6064x2360 (0x0B) 48/60p: CS4K 4096x1728 or 3840x1600",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4809794552
+      },
+      "choices": [
+        {
+          "label": "STOCK (APS-C 4K60)",
+          "probe_val": 514826656,
+          "ops": []
+        },
+        {
+          "label": "CS4K 4096x1728 (FF)",
+          "probe_val": 514826272,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4809794552,
+              "val": 514826272,
+              "stock": 514826656
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794458096,
+              "val": 1728,
+              "stock": 2160
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794458152,
+              "val": 54,
+              "stock": 67
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794458160,
+              "val": 54,
+              "stock": 68
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794458164,
+              "val": 13824,
+              "stock": 17152
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794457520,
+              "val": 1728,
+              "stock": 2160
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794457576,
+              "val": 54,
+              "stock": 67
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794457584,
+              "val": 54,
+              "stock": 68
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794457588,
+              "val": 13824,
+              "stock": 17152
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795353368,
+              "val": 2048,
+              "stock": 2048
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795353372,
+              "val": 1728,
+              "stock": 2160
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795353376,
+              "val": 4096,
+              "stock": 4096
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795353380,
+              "val": 1728,
+              "stock": 2160
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795353400,
+              "val": 2048,
+              "stock": 2048
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795353408,
+              "val": 2048,
+              "stock": 2048
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795353412,
+              "val": 1728,
+              "stock": 2160
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795353416,
+              "val": 4096,
+              "stock": 4096
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795353420,
+              "val": 1728,
+              "stock": 2160
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148522,
+              "stock": 50,
+              "val": 49
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148524,
+              "stock": 49,
+              "val": 55
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148526,
+              "stock": 54,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148528,
+              "stock": 48,
+              "val": 56
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148532,
+              "stock": 49,
+              "val": 67
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148534,
+              "stock": 55,
+              "val": 83
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148536,
+              "stock": 58,
+              "val": 52
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148538,
+              "stock": 57,
+              "val": 75
+            }
+          ]
+        },
+        {
+          "label": "UHD 3840x1600 (FF)",
+          "probe_val": 514826272,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4809794552,
+              "val": 514826272,
+              "stock": 514826656
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794439952,
+              "val": 1600,
+              "stock": 2160
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794440008,
+              "val": 50,
+              "stock": 67
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794440016,
+              "val": 50,
+              "stock": 68
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794440020,
+              "val": 12000,
+              "stock": 16080
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794439376,
+              "val": 1600,
+              "stock": 2160
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794439432,
+              "val": 50,
+              "stock": 67
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794439440,
+              "val": 50,
+              "stock": 68
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794439444,
+              "val": 12000,
+              "stock": 16080
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794445328,
+              "val": 1600,
+              "stock": 2160
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794445384,
+              "val": 50,
+              "stock": 67
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794445392,
+              "val": 50,
+              "stock": 68
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794445396,
+              "val": 12000,
+              "stock": 16080
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795352408,
+              "val": 1920,
+              "stock": 1920
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795352412,
+              "val": 1600,
+              "stock": 2160
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795352416,
+              "val": 3840,
+              "stock": 3840
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795352420,
+              "val": 1600,
+              "stock": 2160
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795352440,
+              "val": 1920,
+              "stock": 1920
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795352448,
+              "val": 1920,
+              "stock": 1920
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795352452,
+              "val": 1600,
+              "stock": 2160
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795352456,
+              "val": 3840,
+              "stock": 3840
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795352460,
+              "val": 1600,
+              "stock": 2160
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817147802,
+              "stock": 50,
+              "val": 49
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817147804,
+              "stock": 49,
+              "val": 54
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817147806,
+              "stock": 54,
+              "val": 48
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817147812,
+              "stock": 49,
+              "val": 67
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817147814,
+              "stock": 54,
+              "val": 83
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817147816,
+              "stock": 58,
+              "val": 52
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817147818,
+              "stock": 57,
+              "val": 75
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_og_size",
+      "name": "Open Gate Size (3:2)",
+      "group": "REC MODES",
+      "desc": "Oversampled 3:2 Open Gate (DESC + TILE + MOVZ + GUI labels)",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4794479212
+      },
+      "choices": [
+        {
+          "label": "STOCK (6K 5952x3968)",
+          "probe_val": 5952,
+          "ops": []
+        },
+        {
+          "label": "5.4K (5376x3584)",
+          "probe_val": 5376,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4794479212,
+              "val": 5376,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479216,
+              "val": 3584,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479272,
+              "val": 112,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479280,
+              "val": 112,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479284,
+              "val": 37632,
+              "stock": 46128
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479308,
+              "val": 5376,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479312,
+              "val": 3584,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479368,
+              "val": 112,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479376,
+              "val": 112,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479380,
+              "val": 37632,
+              "stock": 46128
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479404,
+              "val": 5376,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479408,
+              "val": 3584,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479464,
+              "val": 112,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479472,
+              "val": 112,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479476,
+              "val": 37632,
+              "stock": 46128
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479500,
+              "val": 5376,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479504,
+              "val": 3584,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479560,
+              "val": 112,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479568,
+              "val": 112,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479572,
+              "val": 37632,
+              "stock": 46128
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357688,
+              "val": 2688,
+              "stock": 3072
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357692,
+              "val": 3584,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357696,
+              "val": 5376,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357700,
+              "val": 3584,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357720,
+              "val": 2688,
+              "stock": 3072
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357728,
+              "val": 2688,
+              "stock": 2880
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357732,
+              "val": 3584,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357736,
+              "val": 5376,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357740,
+              "val": 3584,
+              "stock": 3968
+            },
+            {
+              "kind": "code32",
+              "addr": 4779813476,
+              "stock": 1384310784,
+              "val": 1384292352
+            },
+            {
+              "kind": "code32",
+              "addr": 4779813484,
+              "stock": 1384247296,
+              "val": 1384235008
+            },
+            {
+              "kind": "code32",
+              "addr": 4782976396,
+              "stock": 1384310784,
+              "val": 1384292352
+            },
+            {
+              "kind": "code32",
+              "addr": 4782976404,
+              "stock": 1384247296,
+              "val": 1384235008
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148130,
+              "stock": 57,
+              "val": 51
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148132,
+              "stock": 53,
+              "val": 55
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148134,
+              "stock": 50,
+              "val": 54
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148140,
+              "stock": 57,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148142,
+              "stock": 54,
+              "val": 56
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148144,
+              "stock": 56,
+              "val": 52
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149186,
+              "stock": 57,
+              "val": 51
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149188,
+              "stock": 53,
+              "val": 55
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149190,
+              "stock": 50,
+              "val": 54
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149196,
+              "stock": 57,
+              "val": 53
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149198,
+              "stock": 54,
+              "val": 56
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149200,
+              "stock": 56,
+              "val": 52
+            }
+          ]
+        },
+        {
+          "label": "4.6K (4608x3072)",
+          "probe_val": 4608,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4794479212,
+              "val": 4608,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479216,
+              "val": 3072,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479272,
+              "val": 96,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479280,
+              "val": 96,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479284,
+              "val": 27648,
+              "stock": 46128
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479308,
+              "val": 4608,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479312,
+              "val": 3072,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479368,
+              "val": 96,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479376,
+              "val": 96,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479380,
+              "val": 27648,
+              "stock": 46128
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479404,
+              "val": 4608,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479408,
+              "val": 3072,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479464,
+              "val": 96,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479472,
+              "val": 96,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479476,
+              "val": 27648,
+              "stock": 46128
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479500,
+              "val": 4608,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479504,
+              "val": 3072,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479560,
+              "val": 96,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479568,
+              "val": 96,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479572,
+              "val": 27648,
+              "stock": 46128
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357688,
+              "val": 2304,
+              "stock": 3072
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357692,
+              "val": 3072,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357696,
+              "val": 4608,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357700,
+              "val": 3072,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357720,
+              "val": 2304,
+              "stock": 3072
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357728,
+              "val": 2304,
+              "stock": 2880
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357732,
+              "val": 3072,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357736,
+              "val": 4608,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357740,
+              "val": 3072,
+              "stock": 3968
+            },
+            {
+              "kind": "code32",
+              "addr": 4779813476,
+              "stock": 1384310784,
+              "val": 1384267776
+            },
+            {
+              "kind": "code32",
+              "addr": 4779813484,
+              "stock": 1384247296,
+              "val": 1384218624
+            },
+            {
+              "kind": "code32",
+              "addr": 4782976396,
+              "stock": 1384310784,
+              "val": 1384267776
+            },
+            {
+              "kind": "code32",
+              "addr": 4782976404,
+              "stock": 1384247296,
+              "val": 1384218624
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148128,
+              "stock": 53,
+              "val": 52
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148130,
+              "stock": 57,
+              "val": 54
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148132,
+              "stock": 53,
+              "val": 48
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148134,
+              "stock": 50,
+              "val": 56
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148140,
+              "stock": 57,
+              "val": 48
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148142,
+              "stock": 54,
+              "val": 55
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148144,
+              "stock": 56,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149184,
+              "stock": 53,
+              "val": 52
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149186,
+              "stock": 57,
+              "val": 54
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149188,
+              "stock": 53,
+              "val": 48
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149190,
+              "stock": 50,
+              "val": 56
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149196,
+              "stock": 57,
+              "val": 48
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149198,
+              "stock": 54,
+              "val": 55
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149200,
+              "stock": 56,
+              "val": 50
+            }
+          ]
+        },
+        {
+          "label": "4.2K (4224x2816)",
+          "probe_val": 4224,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4794479212,
+              "val": 4224,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479216,
+              "val": 2816,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479272,
+              "val": 88,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479280,
+              "val": 88,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479284,
+              "val": 23232,
+              "stock": 46128
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479308,
+              "val": 4224,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479312,
+              "val": 2816,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479368,
+              "val": 88,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479376,
+              "val": 88,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479380,
+              "val": 23232,
+              "stock": 46128
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479404,
+              "val": 4224,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479408,
+              "val": 2816,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479464,
+              "val": 88,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479472,
+              "val": 88,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479476,
+              "val": 23232,
+              "stock": 46128
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479500,
+              "val": 4224,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479504,
+              "val": 2816,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479560,
+              "val": 88,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479568,
+              "val": 88,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479572,
+              "val": 23232,
+              "stock": 46128
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357688,
+              "val": 2176,
+              "stock": 3072
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357692,
+              "val": 2816,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357696,
+              "val": 4224,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357700,
+              "val": 2816,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357720,
+              "val": 2176,
+              "stock": 3072
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357728,
+              "val": 2048,
+              "stock": 2880
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357732,
+              "val": 2816,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357736,
+              "val": 4224,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357740,
+              "val": 2816,
+              "stock": 3968
+            },
+            {
+              "kind": "code32",
+              "addr": 4779813476,
+              "stock": 1384310784,
+              "val": 1384255488
+            },
+            {
+              "kind": "code32",
+              "addr": 4779813484,
+              "stock": 1384247296,
+              "val": 1384210432
+            },
+            {
+              "kind": "code32",
+              "addr": 4782976396,
+              "stock": 1384310784,
+              "val": 1384255488
+            },
+            {
+              "kind": "code32",
+              "addr": 4782976404,
+              "stock": 1384247296,
+              "val": 1384210432
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148128,
+              "stock": 53,
+              "val": 52
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148130,
+              "stock": 57,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148132,
+              "stock": 53,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148134,
+              "stock": 50,
+              "val": 52
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148138,
+              "stock": 51,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148140,
+              "stock": 57,
+              "val": 56
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148142,
+              "stock": 54,
+              "val": 49
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148144,
+              "stock": 56,
+              "val": 54
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149184,
+              "stock": 53,
+              "val": 52
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149186,
+              "stock": 57,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149188,
+              "stock": 53,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149190,
+              "stock": 50,
+              "val": 52
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149194,
+              "stock": 51,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149196,
+              "stock": 57,
+              "val": 56
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149198,
+              "stock": 54,
+              "val": 49
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149200,
+              "stock": 56,
+              "val": 54
+            }
+          ]
+        },
+        {
+          "label": "2.88K (2880x1920)",
+          "probe_val": 2880,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4794479212,
+              "val": 2880,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479216,
+              "val": 1920,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479272,
+              "val": 60,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479280,
+              "val": 60,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479284,
+              "val": 10800,
+              "stock": 46128
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479308,
+              "val": 2880,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479312,
+              "val": 1920,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479368,
+              "val": 60,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479376,
+              "val": 60,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479380,
+              "val": 10800,
+              "stock": 46128
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479404,
+              "val": 2880,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479408,
+              "val": 1920,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479464,
+              "val": 60,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479472,
+              "val": 60,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479476,
+              "val": 10800,
+              "stock": 46128
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479500,
+              "val": 2880,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479504,
+              "val": 1920,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479560,
+              "val": 60,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479568,
+              "val": 60,
+              "stock": 124
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479572,
+              "val": 10800,
+              "stock": 46128
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357688,
+              "val": 1536,
+              "stock": 3072
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357692,
+              "val": 1920,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357696,
+              "val": 2880,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357700,
+              "val": 1920,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357720,
+              "val": 1536,
+              "stock": 3072
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357728,
+              "val": 1344,
+              "stock": 2880
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357732,
+              "val": 1920,
+              "stock": 3968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357736,
+              "val": 2880,
+              "stock": 5952
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357740,
+              "val": 1920,
+              "stock": 3968
+            },
+            {
+              "kind": "code32",
+              "addr": 4779813476,
+              "stock": 1384310784,
+              "val": 1384212480
+            },
+            {
+              "kind": "code32",
+              "addr": 4779813484,
+              "stock": 1384247296,
+              "val": 1384181760
+            },
+            {
+              "kind": "code32",
+              "addr": 4782976396,
+              "stock": 1384310784,
+              "val": 1384212480
+            },
+            {
+              "kind": "code32",
+              "addr": 4782976404,
+              "stock": 1384247296,
+              "val": 1384181760
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148128,
+              "stock": 53,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148130,
+              "stock": 57,
+              "val": 56
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148132,
+              "stock": 53,
+              "val": 56
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148134,
+              "stock": 50,
+              "val": 48
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148138,
+              "stock": 51,
+              "val": 49
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148142,
+              "stock": 54,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817148144,
+              "stock": 56,
+              "val": 48
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149184,
+              "stock": 53,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149186,
+              "stock": 57,
+              "val": 56
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149188,
+              "stock": 53,
+              "val": 56
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149190,
+              "stock": 50,
+              "val": 48
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149194,
+              "stock": 51,
+              "val": 49
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149198,
+              "stock": 54,
+              "val": 50
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817149200,
+              "stock": 56,
+              "val": 48
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_extra_menu",
+      "name": "Extra MOV Menu Modes",
+      "group": "REC MODES",
+      "desc": "Adds True 24p/48p/3.3K60/FHD120 or 4K120[EXP] into NTSC MOV!",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4557114416
+      },
+      "choices": [
+        {
+          "label": "STOCK (NTSC MOV)",
+          "probe_val": 16843005,
+          "ops": []
+        },
+        {
+          "label": "+24p/48p/3.3K60/120p",
+          "probe_val": 16843067,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4557114416,
+              "val": 16843067,
+              "stock": 16843005
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114432,
+              "val": 16875835,
+              "stock": 16875773
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110412,
+              "val": 315,
+              "stock": 253
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110414,
+              "val": 33083,
+              "stock": 33021
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114480,
+              "val": 16843071,
+              "stock": 16843028
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114496,
+              "val": 16875839,
+              "stock": 16875796
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110424,
+              "val": 319,
+              "stock": 276
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110426,
+              "val": 33087,
+              "stock": 33044
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114512,
+              "val": 16843092,
+              "stock": 16843007
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114528,
+              "val": 16875860,
+              "stock": 16875775
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110428,
+              "val": 340,
+              "stock": 255
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110430,
+              "val": 33108,
+              "stock": 33023
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114576,
+              "val": 16842983,
+              "stock": 16843031
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114592,
+              "val": 16875751,
+              "stock": 16875799
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110436,
+              "val": 231,
+              "stock": 279
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110438,
+              "val": 32999,
+              "stock": 33047
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114608,
+              "val": 16842968,
+              "stock": 16843009
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114624,
+              "val": 16875736,
+              "stock": 16875777
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110440,
+              "val": 216,
+              "stock": 257
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110442,
+              "val": 32984,
+              "stock": 33025
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114704,
+              "val": 16843026,
+              "stock": 16843012
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114720,
+              "val": 16875794,
+              "stock": 16875780
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110456,
+              "val": 274,
+              "stock": 260
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110458,
+              "val": 33042,
+              "stock": 33028
+            }
+          ]
+        },
+        {
+          "label": "+4K120/C4K120 [EXP]",
+          "probe_val": 16842932,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4557114416,
+              "val": 16842932,
+              "stock": 16843005
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114432,
+              "val": 16875700,
+              "stock": 16875773
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110412,
+              "val": 180,
+              "stock": 253
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110414,
+              "val": 32948,
+              "stock": 33021
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114480,
+              "val": 16842894,
+              "stock": 16843028
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114496,
+              "val": 16875662,
+              "stock": 16875796
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110424,
+              "val": 142,
+              "stock": 276
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110426,
+              "val": 32910,
+              "stock": 33044
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114512,
+              "val": 16842968,
+              "stock": 16843007
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114528,
+              "val": 16875736,
+              "stock": 16875775
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110428,
+              "val": 216,
+              "stock": 255
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110430,
+              "val": 32984,
+              "stock": 33023
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114576,
+              "val": 16843026,
+              "stock": 16843031
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114592,
+              "val": 16875794,
+              "stock": 16875799
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110436,
+              "val": 274,
+              "stock": 279
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110438,
+              "val": 33042,
+              "stock": 33047
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114608,
+              "val": 16843004,
+              "stock": 16843009
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114624,
+              "val": 16875772,
+              "stock": 16875777
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110440,
+              "val": 252,
+              "stock": 257
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110442,
+              "val": 33020,
+              "stock": 33025
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114704,
+              "val": 16842900,
+              "stock": 16843012
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557114720,
+              "val": 16875668,
+              "stock": 16875780
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110456,
+              "val": 148,
+              "stock": 260
+            },
+            {
+              "kind": "dram16",
+              "addr": 4806110458,
+              "val": 32916,
+              "stock": 33028
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_6k_og_br",
+      "name": "6K Open Gate Bitrate",
+      "group": "REC MODES",
+      "desc": "6K Open Gate at 23.98p reached about 200 Mbps with the 300M setting.",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4795302432
+      },
+      "choices": [
+        {
+          "label": "STOCK (200M)",
+          "probe_val": 499392968,
+          "ops": []
+        },
+        {
+          "label": "300M [GETS ~200M]",
+          "probe_val": 499393064,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4795302408,
+              "val": 499393064,
+              "count": 2,
+              "stride": 24
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795306872,
+              "val": 499393064,
+              "count": 2,
+              "stride": 24
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445172,
+              "val": 300,
+              "count": 4,
+              "stride": 40
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794359944,
+              "val": 121634816,
+              "stock": 95420416
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794359432,
+              "val": 121634816,
+              "stock": 87031808
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794359656,
+              "val": 121634816,
+              "stock": 93323264
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794352456,
+              "val": 83886080,
+              "stock": 63963136
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794352024,
+              "val": 83886080,
+              "stock": 59768832
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794352312,
+              "val": 83886080,
+              "stock": 62914560
+            },
+            {
+              "kind": "dram32",
+              "addr": 4805520072,
+              "val": 300000000,
+              "count": 2,
+              "stride": 60
+            },
+            {
+              "kind": "dram32",
+              "addr": 4805542932,
+              "val": 300000000,
+              "stock": 200000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4805544012,
+              "val": 300000000,
+              "count": 3,
+              "stride": 60
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795320248,
+              "val": 500376740,
+              "stock": 500376278
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795320264,
+              "val": 500394260,
+              "stock": 500394250
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795320280,
+              "val": 499214740,
+              "stock": 499214730
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357688,
+              "val": 1920,
+              "count": 2,
+              "stride": 32
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357704,
+              "val": 2,
+              "count": 2,
+              "stride": 44
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357728,
+              "val": 2016,
+              "stock": 2880
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357760,
+              "val": 3936,
+              "stock": 0
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357768,
+              "val": 2016,
+              "stock": 0
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357772,
+              "val": 3968,
+              "count": 2,
+              "stride": 8
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795357776,
+              "val": 5952,
+              "stock": 0
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795363184,
+              "val": 1920,
+              "stock": 3072
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795363192,
+              "val": 2016,
+              "count": 2,
+              "stride": 8
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795363204,
+              "val": 3968,
+              "stock": 0
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479208,
+              "val": 600,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479232,
+              "val": 61,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479252,
+              "val": 288000000,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479256,
+              "val": 300000,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479268,
+              "val": 3,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479272,
+              "val": 82,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479280,
+              "val": 82,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479284,
+              "val": 30504,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479288,
+              "val": 84,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479292,
+              "val": 61008,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479400,
+              "val": 600,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479424,
+              "val": 61,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479444,
+              "val": 288000000,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479448,
+              "val": 300000,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479460,
+              "val": 3,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479464,
+              "val": 82,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479472,
+              "val": 82,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479476,
+              "val": 30504,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479480,
+              "val": 84,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479484,
+              "val": 61008,
+              "count": 2,
+              "stride": 96
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794952020,
+              "val": 6750208,
+              "stock": 10027111
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794952216,
+              "val": 196608,
+              "stock": 131072
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794952224,
+              "val": 1920,
+              "stock": 3072
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794952232,
+              "val": 2016,
+              "count": 2,
+              "stride": 8
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794952228,
+              "val": 3968,
+              "count": 3,
+              "stride": 8
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794966964,
+              "val": 6750208,
+              "stock": 10027111
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794967160,
+              "val": 196608,
+              "stock": 131072
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794967168,
+              "val": 1920,
+              "stock": 3072
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794967176,
+              "val": 2016,
+              "count": 2,
+              "stride": 8
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794967172,
+              "val": 3968,
+              "count": 3,
+              "stride": 8
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795002456,
+              "val": 6750208,
+              "stock": 10027111
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795002652,
+              "val": 196608,
+              "stock": 131072
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795002660,
+              "val": 1920,
+              "stock": 3072
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795002668,
+              "val": 2016,
+              "count": 2,
+              "stride": 8
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795002664,
+              "val": 3968,
+              "count": 3,
+              "stride": 8
+            }
+          ]
+        },
+        {
+          "label": "150M BALANCED (-25%)",
+          "probe_val": 499392888,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4795302432,
+              "val": 499392888,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479252,
+              "val": 144000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479256,
+              "val": 150000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445252,
+              "val": 150,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302408,
+              "val": 499392888,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479348,
+              "val": 144000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479352,
+              "val": 150000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445292,
+              "val": 150,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795306896,
+              "val": 499392888,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479444,
+              "val": 144000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479448,
+              "val": 150000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445212,
+              "val": 150,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795306872,
+              "val": 499392888,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479540,
+              "val": 144000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479544,
+              "val": 150000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445172,
+              "val": 150,
+              "stock": 200
+            }
+          ]
+        },
+        {
+          "label": "100M LIGHT (-50%)",
+          "probe_val": 499392776,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4795302432,
+              "val": 499392776,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479252,
+              "val": 96000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479256,
+              "val": 100000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445252,
+              "val": 100,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302408,
+              "val": 499392776,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479348,
+              "val": 96000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479352,
+              "val": 100000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445292,
+              "val": 100,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795306896,
+              "val": 499392776,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479444,
+              "val": 96000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479448,
+              "val": 100000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445212,
+              "val": 100,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795306872,
+              "val": 499392776,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479540,
+              "val": 96000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479544,
+              "val": 100000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445172,
+              "val": 100,
+              "stock": 200
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_384k_og_br",
+      "name": "3.84K Open Gate 200M",
+      "group": "REC MODES",
+      "desc": "Raises MP4 Lite 3840x2560 3:2 from 50M to 200M HQ (4.0x!) + GUI",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4795308840
+      },
+      "choices": [
+        {
+          "label": "STOCK (50M LITE)",
+          "probe_val": 499393112,
+          "ops": []
+        },
+        {
+          "label": "200M [GETS ~96M]",
+          "probe_val": 499392968,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4795308840,
+              "val": 499392968,
+              "stock": 499393112
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446324,
+              "val": 192000000,
+              "stock": 48000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446328,
+              "val": 200000,
+              "stock": 50000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557451972,
+              "val": 200,
+              "stock": 50
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795308864,
+              "val": 499392968,
+              "stock": 499393112
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446420,
+              "val": 192000000,
+              "stock": 48000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446424,
+              "val": 200000,
+              "stock": 50000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557452012,
+              "val": 200,
+              "stock": 50
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795308816,
+              "val": 499392968,
+              "stock": 499393112
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446516,
+              "val": 192000000,
+              "stock": 48000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446520,
+              "val": 200000,
+              "stock": 50000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795308792,
+              "val": 499392968,
+              "stock": 499393112
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446612,
+              "val": 192000000,
+              "stock": 48000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446616,
+              "val": 200000,
+              "stock": 50000
+            }
+          ]
+        },
+        {
+          "label": "150M [GETS ~96M]",
+          "probe_val": 499392888,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4795308840,
+              "val": 499392888,
+              "stock": 499393112
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446324,
+              "val": 144000000,
+              "stock": 48000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446328,
+              "val": 150000,
+              "stock": 50000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557451972,
+              "val": 150,
+              "stock": 50
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795308864,
+              "val": 499392888,
+              "stock": 499393112
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446420,
+              "val": 144000000,
+              "stock": 48000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446424,
+              "val": 150000,
+              "stock": 50000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557452012,
+              "val": 150,
+              "stock": 50
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795308816,
+              "val": 499392888,
+              "stock": 499393112
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446516,
+              "val": 144000000,
+              "stock": 48000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446520,
+              "val": 150000,
+              "stock": 50000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795308792,
+              "val": 499392888,
+              "stock": 499393112
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446612,
+              "val": 144000000,
+              "stock": 48000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446616,
+              "val": 150000,
+              "stock": 50000
+            }
+          ]
+        },
+        {
+          "label": "100M ECO (2.0x)",
+          "probe_val": 499392776,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4795308840,
+              "val": 499392776,
+              "stock": 499393112
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446324,
+              "val": 96000000,
+              "stock": 48000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446328,
+              "val": 100000,
+              "stock": 50000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557451972,
+              "val": 100,
+              "stock": 50
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795308864,
+              "val": 499392776,
+              "stock": 499393112
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446420,
+              "val": 96000000,
+              "stock": 48000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446424,
+              "val": 100000,
+              "stock": 50000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557452012,
+              "val": 100,
+              "stock": 50
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795308816,
+              "val": 499392776,
+              "stock": 499393112
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446516,
+              "val": 96000000,
+              "stock": 48000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446520,
+              "val": 100000,
+              "stock": 50000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795308792,
+              "val": 499392776,
+              "stock": 499393112
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446612,
+              "val": 96000000,
+              "stock": 48000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794446616,
+              "val": 100000,
+              "stock": 50000
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_59k_br",
+      "name": "5.9K / CS6K Bitrate",
+      "group": "REC MODES",
+      "desc": "5.9K & CS6K (24-30p): 300M HQ (+50%) or 100M Light + GUI sync",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4795302576
+      },
+      "choices": [
+        {
+          "label": "STOCK (200M)",
+          "probe_val": 499392968,
+          "ops": []
+        },
+        {
+          "label": "300M [NOT WORKING]",
+          "probe_val": 499393064,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4795302576,
+              "val": 499393064,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794476564,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794476568,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794476520,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445412,
+              "val": 300,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302552,
+              "val": 499393064,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794476756,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794476760,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794476712,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445452,
+              "val": 300,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302528,
+              "val": 499393064,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794476948,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794476952,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794476904,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445532,
+              "val": 300,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302504,
+              "val": 499393064,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794477140,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794477144,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794477096,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445492,
+              "val": 300,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794477716,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794477720,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794477908,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794477912,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794478100,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794478104,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794478292,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794478296,
+              "val": 300000,
+              "stock": 200000
+            }
+          ]
+        },
+        {
+          "label": "100M LIGHT (-50%)",
+          "probe_val": 499392776,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4795302576,
+              "val": 499392776,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794476564,
+              "val": 96000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794476568,
+              "val": 100000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445412,
+              "val": 100,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302552,
+              "val": 499392776,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794476756,
+              "val": 96000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794476760,
+              "val": 100000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445452,
+              "val": 100,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302528,
+              "val": 499392776,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794476948,
+              "val": 96000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794476952,
+              "val": 100000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445532,
+              "val": 100,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302504,
+              "val": 499392776,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794477140,
+              "val": 96000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794477144,
+              "val": 100000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445492,
+              "val": 100,
+              "stock": 200
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_6k_dci_br",
+      "name": "6K 17:9 DCI Bitrate",
+      "group": "REC MODES",
+      "desc": "5952x3136 17:9 DCI (24-30p): 300M HQ (+50%) or 100M Light + GUI",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4795308096
+      },
+      "choices": [
+        {
+          "label": "STOCK (200M)",
+          "probe_val": 499392968,
+          "ops": []
+        },
+        {
+          "label": "300M [NOT WORKING]",
+          "probe_val": 499393064,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4795308096,
+              "val": 499393064,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794478868,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794478872,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794478824,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445692,
+              "val": 300,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795308120,
+              "val": 499393064,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794478964,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794478968,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794478920,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445652,
+              "val": 300,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795308144,
+              "val": 499393064,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479060,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479064,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479016,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445612,
+              "val": 300,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795308168,
+              "val": 499393064,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479156,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479160,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479112,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445572,
+              "val": 300,
+              "stock": 200
+            }
+          ]
+        },
+        {
+          "label": "100M LIGHT (-50%)",
+          "probe_val": 499392776,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4795308096,
+              "val": 499392776,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794478868,
+              "val": 96000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794478872,
+              "val": 100000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445692,
+              "val": 100,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795308120,
+              "val": 499392776,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794478964,
+              "val": 96000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794478968,
+              "val": 100000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445652,
+              "val": 100,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795308144,
+              "val": 499392776,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479060,
+              "val": 96000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479064,
+              "val": 100000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445612,
+              "val": 100,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795308168,
+              "val": 499392776,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479156,
+              "val": 96000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794479160,
+              "val": 100000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557445572,
+              "val": 100,
+              "stock": 200
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_4k24_br",
+      "name": "4K/C4K 24-30p Bitrate",
+      "group": "REC MODES",
+      "desc": "Boosts 4K & C4K 10-bit 4:2:2 24-30p from 150M to 200M/300M + GUI",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4795301400
+      },
+      "choices": [
+        {
+          "label": "STOCK (150M)",
+          "probe_val": 499392888,
+          "ops": []
+        },
+        {
+          "label": "200M HIGH (+33%)",
+          "probe_val": 499392968,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4795301400,
+              "val": 499392968,
+              "stock": 499392888
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794427412,
+              "val": 192000000,
+              "stock": 144000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794427416,
+              "val": 200000,
+              "stock": 150000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557447412,
+              "val": 200,
+              "stock": 150
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795304064,
+              "val": 499392968,
+              "stock": 499392888
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794430196,
+              "val": 192000000,
+              "stock": 144000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794430200,
+              "val": 200000,
+              "stock": 150000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557447452,
+              "val": 200,
+              "stock": 150
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795301376,
+              "val": 499392968,
+              "stock": 499392888
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794433460,
+              "val": 192000000,
+              "stock": 144000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794433464,
+              "val": 200000,
+              "stock": 150000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557447532,
+              "val": 200,
+              "stock": 150
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795301352,
+              "val": 499392968,
+              "stock": 499392888
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794437780,
+              "val": 192000000,
+              "stock": 144000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794437784,
+              "val": 200000,
+              "stock": 150000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557441492,
+              "val": 200,
+              "stock": 150
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302312,
+              "val": 499392968,
+              "stock": 499392888
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794454100,
+              "val": 192000000,
+              "stock": 144000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794454104,
+              "val": 200000,
+              "stock": 150000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557446532,
+              "val": 200,
+              "stock": 150
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302288,
+              "val": 499392968,
+              "stock": 499392888
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794455060,
+              "val": 192000000,
+              "stock": 144000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794455064,
+              "val": 200000,
+              "stock": 150000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557446572,
+              "val": 200,
+              "stock": 150
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302264,
+              "val": 499392968,
+              "stock": 499392888
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794455924,
+              "val": 192000000,
+              "stock": 144000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794455928,
+              "val": 200000,
+              "stock": 150000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557446652,
+              "val": 200,
+              "stock": 150
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302240,
+              "val": 499392968,
+              "stock": 499392888
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794456788,
+              "val": 192000000,
+              "stock": 144000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794456792,
+              "val": 200000,
+              "stock": 150000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557447212,
+              "val": 200,
+              "stock": 150
+            }
+          ]
+        },
+        {
+          "label": "300M [NOT WORKING]",
+          "probe_val": 499393064,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4795301400,
+              "val": 499393064,
+              "stock": 499392888
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794427412,
+              "val": 288000000,
+              "stock": 144000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794427416,
+              "val": 300000,
+              "stock": 150000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794427368,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557447412,
+              "val": 300,
+              "stock": 150
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795304064,
+              "val": 499393064,
+              "stock": 499392888
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794430196,
+              "val": 288000000,
+              "stock": 144000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794430200,
+              "val": 300000,
+              "stock": 150000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794430152,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557447452,
+              "val": 300,
+              "stock": 150
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795301376,
+              "val": 499393064,
+              "stock": 499392888
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794433460,
+              "val": 288000000,
+              "stock": 144000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794433464,
+              "val": 300000,
+              "stock": 150000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794433416,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557447532,
+              "val": 300,
+              "stock": 150
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795301352,
+              "val": 499393064,
+              "stock": 499392888
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794437780,
+              "val": 288000000,
+              "stock": 144000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794437784,
+              "val": 300000,
+              "stock": 150000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794437736,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557441492,
+              "val": 300,
+              "stock": 150
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302312,
+              "val": 499393064,
+              "stock": 499392888
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794454100,
+              "val": 288000000,
+              "stock": 144000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794454104,
+              "val": 300000,
+              "stock": 150000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794454056,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557446532,
+              "val": 300,
+              "stock": 150
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302288,
+              "val": 499393064,
+              "stock": 499392888
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794455060,
+              "val": 288000000,
+              "stock": 144000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794455064,
+              "val": 300000,
+              "stock": 150000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794455016,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557446572,
+              "val": 300,
+              "stock": 150
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302264,
+              "val": 499393064,
+              "stock": 499392888
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794455924,
+              "val": 288000000,
+              "stock": 144000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794455928,
+              "val": 300000,
+              "stock": 150000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794455880,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557446652,
+              "val": 300,
+              "stock": 150
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302240,
+              "val": 499393064,
+              "stock": 499392888
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794456788,
+              "val": 288000000,
+              "stock": 144000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794456792,
+              "val": 300000,
+              "stock": 150000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794456744,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557447212,
+              "val": 300,
+              "stock": 150
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_4k60_br",
+      "name": "4K/C4K 48-60p Bitrate",
+      "group": "REC MODES",
+      "desc": "Boosts 4K & C4K 48/50/60p LongGOP from 200M to 300M (+50%) + GUI",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4795301304
+      },
+      "choices": [
+        {
+          "label": "STOCK (200M)",
+          "probe_val": 499392968,
+          "ops": []
+        },
+        {
+          "label": "300M [NOT WORKING]",
+          "probe_val": 499393064,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4795301304,
+              "val": 499393064,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794445364,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794445368,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794445320,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557440852,
+              "val": 300,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795301328,
+              "val": 499393064,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794442580,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794442584,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794442536,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557440892,
+              "val": 300,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302696,
+              "val": 499393064,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794458132,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794458136,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794458088,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557440172,
+              "val": 300,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302720,
+              "val": 499393064,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794457556,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794457560,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794457512,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557440252,
+              "val": 300,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302744,
+              "val": 499393064,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794439988,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794439992,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794439944,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557447932,
+              "val": 300,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4795302768,
+              "val": 499393064,
+              "stock": 499392968
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794439412,
+              "val": 288000000,
+              "stock": 192000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794439416,
+              "val": 300000,
+              "stock": 200000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794439368,
+              "val": 600,
+              "stock": 400
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557448052,
+              "val": 300,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557447052,
+              "val": 300,
+              "stock": 200
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557447172,
+              "val": 300,
+              "stock": 200
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_300m_turbo",
+      "name": "300M -> 400M Turbo Cap",
+      "group": "REC MODES",
+      "desc": "Upgrades ALL 300M modes to 400 Mbps (V90 SD or USB-SSD) + GUI",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4794360368
+      },
+      "choices": [
+        {
+          "label": "STOCK (300M CAP)",
+          "probe_val": 300000000,
+          "ops": []
+        },
+        {
+          "label": "400M TURBO (V90/SSD)",
+          "probe_val": 400000000,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4794360368,
+              "val": 400000000,
+              "stock": 300000000
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794360372,
+              "val": 400000000,
+              "stock": 300000000
+            },
+            {
+              "kind": "dram16",
+              "addr": 4817185472,
+              "stock": 51,
+              "val": 52
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_time_limit",
+      "name": "5.9K/6K Time Limit",
+      "group": "REC MODES",
+      "desc": "Stock: 5.9K and 6K at 25/30p stop after 30 min. Can get hot",
+      "probe": {
+        "kind": "code32",
+        "addr": 4781012340
+      },
+      "choices": [
+        {
+          "label": "STOCK (30 MIN)",
+          "probe_val": 444600980,
+          "ops": []
+        },
+        {
+          "label": "NO LIMIT (LIKE 4K)",
+          "probe_val": 3573751839,
+          "ops": [
+            {
+              "kind": "code32",
+              "addr": 4781012340,
+              "stock": 444600980,
+              "val": 3573751839
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_hfr_search",
+      "name": "3K 120p Test: Search",
+      "group": "REC MODES",
+      "desc": "Smear test: 4K motion search range in FHD/3K 100/120p",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4794901860
+      },
+      "choices": [
+        {
+          "label": "STOCK (FHD)",
+          "probe_val": 20,
+          "ops": []
+        },
+        {
+          "label": "4K RANGE [TEST]",
+          "probe_val": 40,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4794901860,
+              "val": 40,
+              "count": 2,
+              "stride": 4
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794901868,
+              "val": 60,
+              "count": 2,
+              "stride": 4
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794911200,
+              "val": 40,
+              "count": 2,
+              "stride": 4
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794911208,
+              "val": 60,
+              "count": 2,
+              "stride": 4
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794914936,
+              "val": 40,
+              "count": 2,
+              "stride": 4
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794914944,
+              "val": 60,
+              "count": 2,
+              "stride": 4
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794905596,
+              "val": 40,
+              "count": 2,
+              "stride": 4
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794905604,
+              "val": 60,
+              "count": 2,
+              "stride": 4
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_hfr_refs",
+      "name": "3K 120p Test: Refs",
+      "group": "REC MODES",
+      "desc": "Smear test: 4K reference-frame setting in FHD/3K 100/120p",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4794902456
+      },
+      "choices": [
+        {
+          "label": "STOCK (FHD)",
+          "probe_val": 131076,
+          "ops": []
+        },
+        {
+          "label": "4K REFS [TEST]",
+          "probe_val": 65540,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4794902340,
+              "val": 6,
+              "stock": 14
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794902456,
+              "val": 65540,
+              "stock": 131076
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794911680,
+              "val": 6,
+              "stock": 14
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794911796,
+              "val": 65540,
+              "stock": 131076
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794915416,
+              "val": 6,
+              "stock": 14
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794915532,
+              "val": 65540,
+              "stock": 131076
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794906076,
+              "val": 6,
+              "stock": 14
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794906192,
+              "val": 65540,
+              "stock": 131076
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_hfr_weights",
+      "name": "3K 120p Test: Bits",
+      "group": "REC MODES",
+      "desc": "Smear test: 4K bit weights and QP offsets in FHD/3K 100/120p",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4794902064
+      },
+      "choices": [
+        {
+          "label": "STOCK (FHD)",
+          "probe_val": 105,
+          "ops": []
+        },
+        {
+          "label": "4K WEIGHTS [TEST]",
+          "probe_val": 121,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4794901952,
+              "val": 4294967281,
+              "stock": 4294967290
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794901960,
+              "val": 20,
+              "stock": 16
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794902064,
+              "val": 121,
+              "stock": 105
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794902068,
+              "val": 73,
+              "stock": 81
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794902076,
+              "val": 80,
+              "stock": 144
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794902080,
+              "val": 89,
+              "stock": 73
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794902084,
+              "val": 45,
+              "stock": 53
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794902092,
+              "val": 48,
+              "stock": 80
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794903280,
+              "val": 4294967287,
+              "count": 4,
+              "stride": 4
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794911292,
+              "val": 4294967281,
+              "stock": 4294967290
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794911300,
+              "val": 20,
+              "stock": 16
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794911404,
+              "val": 121,
+              "stock": 105
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794911408,
+              "val": 73,
+              "stock": 81
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794911416,
+              "val": 80,
+              "stock": 144
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794911420,
+              "val": 89,
+              "stock": 73
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794911424,
+              "val": 45,
+              "stock": 53
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794911432,
+              "val": 48,
+              "stock": 80
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794912620,
+              "val": 4294967287,
+              "count": 4,
+              "stride": 4
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794915028,
+              "val": 4294967281,
+              "stock": 4294967290
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794915036,
+              "val": 20,
+              "stock": 16
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794915140,
+              "val": 121,
+              "stock": 105
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794915144,
+              "val": 73,
+              "stock": 81
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794915152,
+              "val": 80,
+              "stock": 144
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794915156,
+              "val": 89,
+              "stock": 73
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794915160,
+              "val": 45,
+              "stock": 53
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794915168,
+              "val": 48,
+              "stock": 80
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794916356,
+              "val": 4294967287,
+              "count": 4,
+              "stride": 4
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794905688,
+              "val": 4294967281,
+              "stock": 4294967290
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794905696,
+              "val": 20,
+              "stock": 16
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794905800,
+              "val": 121,
+              "stock": 105
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794905804,
+              "val": 73,
+              "stock": 81
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794905812,
+              "val": 80,
+              "stock": 144
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794905816,
+              "val": 89,
+              "stock": 73
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794905820,
+              "val": 45,
+              "stock": 53
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794905828,
+              "val": 48,
+              "stock": 80
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794907016,
+              "val": 4294967287,
+              "count": 4,
+              "stride": 4
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_hfr_gop",
+      "name": "3K 120p Test: GOP",
+      "group": "REC MODES",
+      "desc": "Smear test: keyframe every 24 frames in FHD/3K 100/120p",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4794902956
+      },
+      "choices": [
+        {
+          "label": "STOCK (48/60)",
+          "probe_val": 3145728,
+          "ops": []
+        },
+        {
+          "label": "24 FRAMES [TEST]",
+          "probe_val": 1572864,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4794902956,
+              "val": 1572864,
+              "stock": 3145728
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794912296,
+              "val": 1572864,
+              "stock": 3932160
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794916032,
+              "val": 1572864,
+              "stock": 3932160
+            },
+            {
+              "kind": "dram32",
+              "addr": 4794906692,
+              "val": 1572864,
+              "stock": 3145728
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rec_sensor_lab",
+      "name": "IMX410 Sensor Lab [EXP]",
+      "group": "SENSOR LAB",
+      "desc": "Swaps FF 6K readout (0x01/0A) to fast/ultra-wide IMX410 modes!",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4809794360
+      },
+      "choices": [
+        {
+          "label": "STOCK (6064x4040)",
+          "probe_val": 514822624,
+          "ops": []
+        },
+        {
+          "label": "2.57:1 6K Scope 15ms",
+          "probe_val": 514826272,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4809794360,
+              "val": 514826272,
+              "stock": 514822624
+            },
+            {
+              "kind": "dram32",
+              "addr": 4809794504,
+              "val": 514826272,
+              "stock": 514826080
+            }
+          ]
+        },
+        {
+          "label": "4.52:1 6K Pano 8ms",
+          "probe_val": 514823200,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4809794360,
+              "val": 514823200,
+              "stock": 514822624
+            },
+            {
+              "kind": "dram32",
+              "addr": 4809794504,
+              "val": 514823200,
+              "stock": 514826080
+            }
+          ]
+        },
+        {
+          "label": "3:2 Fast 3K OG 10ms",
+          "probe_val": 514824736,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4809794360,
+              "val": 514824736,
+              "stock": 514822624
+            },
+            {
+              "kind": "dram32",
+              "addr": 4809794504,
+              "val": 514824736,
+              "stock": 514826080
+            }
+          ]
+        },
+        {
+          "label": "2.63:1 120p Scp 5ms",
+          "probe_val": 514825120,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4809794360,
+              "val": 514825120,
+              "stock": 514822624
+            },
+            {
+              "kind": "dram32",
+              "addr": 4809794504,
+              "val": 514825120,
+              "stock": 514826080
+            }
+          ]
+        },
+        {
+          "label": "3.18:1 Ultra 3K 4ms",
+          "probe_val": 514824928,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4809794360,
+              "val": 514824928,
+              "stock": 514822624
+            },
+            {
+              "kind": "dram32",
+              "addr": 4809794504,
+              "val": 514824928,
+              "stock": 514826080
+            }
+          ]
+        },
+        {
+          "label": "3:2 APS-C 4.1K OG",
+          "probe_val": 514826464,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4809794360,
+              "val": 514826464,
+              "stock": 514822624
+            },
+            {
+              "kind": "dram32",
+              "addr": 4809794504,
+              "val": 514826464,
+              "stock": 514826080
+            }
+          ]
+        },
+        {
+          "label": "3:1 Strip 2020x672",
+          "probe_val": 514824352,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4809794360,
+              "val": 514824352,
+              "stock": 514822624
+            },
+            {
+              "kind": "dram32",
+              "addr": 4809794504,
+              "val": 514824352,
+              "stock": 514826080
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "anamo_desqueeze",
+      "name": "Anamorphic De-Squeeze",
+      "group": "EXPERIMENTAL",
+      "desc": "Adds 1.6x (or hidden 1.65x/1.25x) to Anamorphic Desqueeze menu",
+      "probe": {
+        "kind": "dram32",
+        "addr": 4557121008
+      },
+      "choices": [
+        {
+          "label": "Stock (1.30x..2.0x)",
+          "probe_val": 16842917,
+          "ops": []
+        },
+        {
+          "label": "1.6x (Native Menu)",
+          "probe_val": 17039520,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4557121008,
+              "stock": 16842917,
+              "val": 17039520
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557121168,
+              "stock": 16842917,
+              "val": 17039520
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557123184,
+              "stock": 16842917,
+              "val": 17039520
+            },
+            {
+              "kind": "dram16",
+              "addr": 4818193588,
+              "stock": 165,
+              "val": 160
+            },
+            {
+              "kind": "dram16",
+              "addr": 4818208200,
+              "stock": 165,
+              "val": 160
+            },
+            {
+              "kind": "dram16",
+              "addr": 4818211508,
+              "stock": 165,
+              "val": 160
+            },
+            {
+              "kind": "dram16",
+              "addr": 4818211548,
+              "stock": 165,
+              "val": 160
+            },
+            {
+              "kind": "dram16",
+              "addr": 4818238728,
+              "stock": 165,
+              "val": 160
+            },
+            {
+              "kind": "dram16",
+              "addr": 4818241864,
+              "stock": 165,
+              "val": 160
+            },
+            {
+              "kind": "dram32",
+              "addr": 4817151876,
+              "stock": 3473462,
+              "val": 7864374
+            },
+            {
+              "kind": "dram32",
+              "addr": 4817151880,
+              "stock": 120,
+              "val": 0
+            }
+          ]
+        },
+        {
+          "label": "1.65x + 1.25x",
+          "probe_val": 17039525,
+          "ops": [
+            {
+              "kind": "dram32",
+              "addr": 4557121008,
+              "stock": 16842917,
+              "val": 17039525
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557121168,
+              "stock": 16842917,
+              "val": 17039525
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557123184,
+              "stock": 16842917,
+              "val": 17039525
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557121072,
+              "stock": 16842877,
+              "val": 17039485
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557121232,
+              "stock": 16842877,
+              "val": 17039485
+            },
+            {
+              "kind": "dram32",
+              "addr": 4557123248,
+              "stock": 16842877,
+              "val": 17039485
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

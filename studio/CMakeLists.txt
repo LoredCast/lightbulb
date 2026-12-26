@@ -63,13 +63,16 @@ endif()
 lb_embed_files(lb_assets
   NAMESPACE lb::assets
   FILES
-    catalog_json    ${CMAKE_CURRENT_SOURCE_DIR}/assets/catalog/patches.json
-    modes_json      ${CMAKE_CURRENT_SOURCE_DIR}/assets/catalog/modes.json
-    test_plan_json  ${CMAKE_CURRENT_SOURCE_DIR}/../docs/testing/plan.json
-    loader          ${CMAKE_CURRENT_SOURCE_DIR}/assets/loader/lantern_loader_payload.bin
-    font_ui         ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Inter-Medium.otf
-    font_ui_bold    ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Inter-SemiBold.otf
-    font_mono       ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/JetBrainsMono-Regular.ttf)
+    catalog_json        ${CMAKE_CURRENT_SOURCE_DIR}/assets/catalog/patches.json
+    catalog_s5iix_json  ${CMAKE_CURRENT_SOURCE_DIR}/assets/catalog/patches_s5iix.json
+    modes_json          ${CMAKE_CURRENT_SOURCE_DIR}/assets/catalog/modes.json
+    modes_s5iix_json    ${CMAKE_CURRENT_SOURCE_DIR}/assets/catalog/modes_s5iix.json
+    test_plan_json      ${CMAKE_CURRENT_SOURCE_DIR}/../docs/testing/plan.json
+    loader              ${CMAKE_CURRENT_SOURCE_DIR}/assets/loader/lantern_loader_payload.bin
+    loader_s5iix        ${CMAKE_CURRENT_SOURCE_DIR}/assets/loader/lantern_loader_payload_s5iix.bin
+    font_ui             ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Inter-Medium.otf
+    font_ui_bold        ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Inter-SemiBold.otf
+    font_mono           ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/JetBrainsMono-Regular.ttf)
 
 # ---------------------------------------------------------------------------
 # Platform layer: the ONLY place with OS-specific code.

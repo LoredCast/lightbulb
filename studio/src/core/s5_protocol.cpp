@@ -178,6 +178,13 @@ bool S5Protocol::check_anchors_once() {
     uint16_t got = uint16_t(r->frame[4] | r->frame[5] << 8);
     return got == expected;
   };
+  if (monitor_model_) {
+    if (!read_anchor(LB_MODEL_VA, monitor_model_)) return false;
+    pace_read();
+    bool ok = read_anchor(LB_FIRMWARE_VA, monitor_fw_);
+    pace_read();
+    return ok;
+  }
   return read_anchor(fw::MODEL_VA, fw::MODEL_EXPECTED) && read_anchor(fw::FW_VA, fw::FW_LOW16_EXPECTED);
 }
 

@@ -6,7 +6,8 @@ bad=0; fail() { echo "FOUND: $1"; bad=1; }
 while IFS= read -r -d '' f; do
   [ -e "$f" ] || continue
   case "$f" in
-    studio/assets/loader/lantern_loader_payload.bin) ;;
+    # These two project-built assets are compared with the source builds in CI.
+    studio/assets/loader/lantern_loader_payload.bin|studio/assets/loader/lantern_loader_payload_s5iix.bin) ;;
     *.bin|*.upd|*.UPD|*.wad|*.WAD|*.keystore|*.jks|*.MOV|*.mov|*.MP4|*.mp4|*.RW2|*.JPG|*.dis|*exiv2*|.env|*/.env) fail "$f (firmware, dump, recording or key)";;
   esac
   [ "$(stat -c %s "$f")" -gt 5000000 ] && fail "$f (over 5 MB)"

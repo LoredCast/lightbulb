@@ -247,7 +247,7 @@ class App {
   int dev_dump_cam_ = 0;         // 0=S5 II (3.7), 1=S5 IIX (2.7), 2=S9 (2.1)
   int dev_dump_profile_ = 1;     // 0=Smoke, 1=RTOS, 2=Full 1G, 3=Full 4G
   int dev_dump_pace_ = 0;
-  bool dev_dump_open_ = true;
+  bool dev_dump_open_ = true, dev_dump_recover_ = false;
   bool dev_dump_ok_ = true;
   std::string dev_dump_result_;
   std::vector<SerialPortInfo> dev_s9_ports_;
@@ -271,7 +271,8 @@ class App {
   enum class AppUpdate { None, Available, Installing, Ready };
   AppUpdate app_update_ = AppUpdate::None;
   Releases releases_;
-  std::string os_version_;      // downloaded Lightbulb OS
+  std::string os_version_;        // downloaded Lightbulb OS (S5 II)
+  std::string os_version_s5iix_;  // downloaded Lightbulb OS (S5 IIX)
   bool os_busy_ = false, checking_updates_ = false, update_hidden_ = false;
   bool updates_checked_ = false;
   std::string update_error_;
@@ -349,6 +350,7 @@ class App {
   void tab_raw();
   void tab_diagnostics();
   void tab_dev();
+  void draw_dev_dump();
   bool show_dev_tab() const { return settings_.show_stability_testing || settings_.developer_mode; }
   void refresh_dev_serial_ports();
   void start_dev_ram_dump();
@@ -426,6 +428,13 @@ class App {
   // ---- helpers
   void save_settings();
   void prepare_demo_assets();
+  fw::TargetKind active_target() const { return settings_.selected_target(); }
+  void select_target(fw::TargetKind target);
+  void load_camera_preferences();
+  bool current_build() const { return build_.exists && build_.path == bulb_path(); }
+  const fw::TargetLayout& active_layout() const { return fw::target_layout(active_target()); }
+  const Catalog& active_catalog() const { return builtin_catalog_for(active_target()); }
+  const ModeCatalog& active_modes() const { return builtin_modes_for(active_target()); }
   std::filesystem::path bulb_path() const;
   const SdCard* selected_card() const;
   Selections pending_changes() const;

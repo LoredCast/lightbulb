@@ -49,6 +49,7 @@ struct ModeCatalog {
 
 Result<ModeCatalog> parse_modes(const std::string& json_text);
 const ModeCatalog& builtin_modes();
+const ModeCatalog& builtin_modes_for(fw::TargetKind target);
 
 // `winner` keeps its value. hard: both need the same sensor, scaler, size code or menu entry with
 // different values. Such modes can't be on together: the loser still writes its other cells and

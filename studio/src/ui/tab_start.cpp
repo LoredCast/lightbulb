@@ -54,7 +54,7 @@ void App::tab_start() {
     }
   } else if (!cam_connected_) {
     Hero("Connect your camera");
-    TextWrappedDim("Plug in the Lumix S5 II with a USB cable and switch it on.");
+    TextWrappedDim("Connect your Lumix with a USB cable and switch it on.");
     if (!cam_error_.empty()) {
       VSpace(2);
       TextSmallWrappedDim("%s", cam_error_.c_str());  // a sentence for people, not a log line
@@ -69,6 +69,15 @@ void App::tab_start() {
     } else if (PrimaryButton("Try again", {0, 0}, !b, "Busy")) {
       reset_camera();
     }
+  } else if (cam_.pre.body() && !cam_.pre.has_os_layout()) {
+    Hero((std::string(cam_.pre.body()->name) + " sensor monitor").c_str(), col::Ok);
+    TextWrappedDim("%s", cam_.pre.explain().c_str());
+    VSpace(6);
+    if (SecondaryButton("Diagnostics")) go_to_tab(TabDiag);
+    Flow(180 * sc);
+    if (settings_.developer_mode) {
+      if (SecondaryButton("Developer tools")) go_to_tab(TabDev);
+    } else if (SecondaryButton("Settings")) open_settings();
   } else if (!cam_.pre.ok) {
     Hero("This camera can't run Lightbulb", col::Bad);
     TextWrappedDim("%s", cam_.pre.explain().c_str());
@@ -81,7 +90,8 @@ void App::tab_start() {
         Hero("Recording modes are active", col::Warn);
         TextWrappedDim("Turn the camera off, remove the battery for 5 seconds, then reconnect and start Lightbulb before applying patches over USB. Your SD settings stay saved.");
       } else Hero("Ready to start");
-      TextWrappedDim("Lumix S5 II, firmware 3.7. Lightbulb OS v1.9 boots from the SD card.");
+      TextWrappedDim("%s, firmware %s. Lightbulb OS starts from %s on the SD card.",
+                     active_layout().name, active_layout().version, active_layout().sd_bin_name);
       if (cam_.os_state == CameraStatus::OsState::Error)
         TextColored(col::Bad, "The last Lightbulb session stopped with an error (%u errors logged). See Diagnostics, Camera log.",
                     cam_.err_count);
@@ -159,11 +169,16 @@ void App::tab_start() {
         ImGui::TextUnformatted(v.c_str());
         ImGui::PopStyleColor();
       };
-      cell("CAMERA", cam_.pre.model == fw::MODEL_EXPECTED ? "Lumix S5 II" : hex(cam_.pre.model, 4));
-      cell("FIRMWARE", cam_.pre.fw16 == fw::FW_LOW16_EXPECTED ? "3.7" : hex(cam_.pre.fw16, 4),
-           cam_.pre.fw16 == fw::FW_LOW16_EXPECTED ? col::Text : col::Bad);
+      auto* body = cam_.pre.body();
+      cell("CAMERA", body ? body->name : hex(cam_.pre.model, 4));
+      cell("FIRMWARE", body ? body->version : hex(cam_.pre.fw16, 4), body ? col::Text : col::Bad);
       cell("SENSOR MODE", cam_.imx_label);
-      cell(compact_ ? "BOOT HOOK" : "AF-ON + DISP BOOT", cam_.boot_hook_armed ? "Armed" : "Not armed", cam_.boot_hook_armed ? col::Ok : col::TextDim);
+      if (cam_.pre.has_os_layout())
+        cell(compact_ ? "BOOT HOOK" : "AF-ON + DISP BOOT", cam_.boot_hook_armed ? "Armed" : "Not armed",
+             cam_.boot_hook_armed ? col::Ok : col::TextDim);
+      else
+        cell("ACTIVE CROP", cam_.crop_w && cam_.crop_h ?
+             std::to_string(cam_.crop_w) + " x " + std::to_string(cam_.crop_h) : "Unavailable");
       ImGui::EndTable();
     }
     EndCard();
@@ -182,7 +197,7 @@ void App::tab_diagnostics() {
     if (DisclosureRow("Firmware dump", &dump_open_)) {
       VSpace(6);
       const bool live = cam_connected_ && cam_.os_running && !settings_.demo_mode &&
-                        cam_.pre.model == fw::MODEL_EXPECTED && cam_.pre.fw16 == fw::FW_LOW16_EXPECTED;
+                        cam_.pre.has_os_layout();
       if (dump_mode_ < 0) dump_mode_ = live ? 0 : 2;
       if (Segmented("##rt_dest", {"Camera SD", "USB file", "Import"}, &dump_mode_, -1)) { dump_result_.clear(); dump_recover_ = false; }
       VSpace(6);
@@ -200,9 +215,9 @@ void App::tab_diagnostics() {
           });
         VSpace(4);
         SwitchRow("Recover unverified blocks", &dump_recover_);
-        if (dump_recover_) TextSmallWrappedDim("For older dumps only. Flags checksum mismatches and still rejects missing or truncated files.");
+        if (dump_recover_) TextSmallWrappedDim("Live memory can change during capture. Recovered blocks remain unverified. Missing or truncated files still fail.");
       } else {
-        TextWrappedDim("Live capture requires Lightbulb OS on an S5 II with firmware 3.7. Leave the camera idle at Home.");
+        TextWrappedDim("Live capture requires Lightbulb OS on a supported camera. Leave the camera idle at Home.");
         if (dump_mode_ == 0)
           TextSmallWrappedDim("Fastest. Saves the RTOS snapshot in DATA on the camera card. Allow 300 MB free.");
         else
@@ -220,7 +235,10 @@ void App::tab_diagnostics() {
         else folder_picked([mode = dump_mode_](App& a, std::string p) { a.start_dump(mode, p); });
       }
       if (!dump_result_.empty()) TextSmallWrappedDim("%s", dump_result_.c_str());
-      if (!live) {
+      if (cam_connected_ && cam_.pre.body() && !cam_.pre.has_os_layout()) {
+        VSpace(6);
+        if (LinkButton("Open standalone dumper")) go_to_tab(TabDev);
+      } else if (!live) {
         VSpace(6);
         TextSmallWrappedDim("Stock cameras have no verified live export here. Panasonic provides firmware update files by model.");
         if (LinkButton("Panasonic firmware downloads"))
@@ -264,12 +282,20 @@ void App::tab_diagnostics() {
   VSpace(4);
 
   bool b = busy();
+  if (cam_connected_ && !cam_.pre.has_os_layout() && diag_tab_ != 1) {
+    TextWrappedDim("%s", cam_.pre.explain().c_str());
+    if (auto* body = cam_.pre.body()) {
+      TextDim("%s   FW %s   %s", body->product, body->version, cam_.imx_label.c_str());
+      if (cam_.crop_w && cam_.crop_h) TextDim("Active crop %u x %u", cam_.crop_w, cam_.crop_h);
+    }
+    return;
+  }
   switch (diag_tab_) {
     case 0: {
       if (!cam_connected_) {
         BeginCard("##diag_off");
         Title("Camera not connected");
-        TextWrappedDim("Connect your S5 II in Service Mode over USB to inspect live RAM logs and ISP pipeline registers.");
+        TextWrappedDim("Connect your camera in Service Mode over USB to inspect live RAM logs and ISP pipeline registers.");
         TextSmallWrappedDim("Card logs and Export support bundle both work offline — switch to Card logs above or click Export support bundle anytime.");
         EndCard();
         break;

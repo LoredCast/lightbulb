@@ -16,8 +16,8 @@ namespace {
 
 // Menu tables & Studio marker live in verified static unused slram1 padding (0x1028CF000+,
 // completely outside the 180 MiB video ring 0x1C27E0000..0x1CDBE0000).
-constexpr uint64_t CAVE = 0x11FCF0000, STAGE = 0x1C8C04000, MARKER = 0x1028D0F00;
-constexpr uint32_t STUB_WORD0 = 0xD28AC710, HANDLER_BRANCH = 0x17FFFF4C;
+constexpr uint64_t STAGE = 0x1C8C04000, MARKER = 0x1028D0F00;
+constexpr uint32_t STUB_WORD0 = 0xD28AC710;
 constexpr uint32_t STAGE_MAGIC = 0x50415436, STAGE_DONE = 0x50414F36, STAGE_DONE_ERR = 0x50414536;
 constexpr uint32_t MARK_MAGIC = 0x314D424C;  // "LBM1"
 constexpr size_t MAX_OPS = 1800;
@@ -29,8 +29,8 @@ struct MenuTable {  // order: kRowsListNtsc ... kRowsWhite24
   bool ui;
   bool always;  // moved even without new entries, so the first pointer tells that modes are on
 };
-const std::vector<MenuTable>& tables() {
-  static const std::vector<MenuTable> t = {
+const std::vector<MenuTable>& tables_for(fw::TargetKind target) {
+  static const std::vector<MenuTable> t_s5ii = {
       {0x10FA00338, 0x1028CF000, 0x1028CFA00, 0x4C0, {0x11CB4AA68}, true, true},
       {0x11E7570E0, 0x1028CFA00, 0x1028D0000, 332, {0x11D001B00, 0x11D001D50}, false, true},
       {0x10FA00808, 0x1028D0000, 0x1028D0A00, 0x2A0, {0x11CB4AA30}, true, true},
@@ -38,7 +38,15 @@ const std::vector<MenuTable>& tables() {
       {0x10FA000C8, 0x1028D1000, 0x1028D1A00, 0x260, {0x11CB4A9F8}, true, false},
       {0x11E757060, 0x1028D1A00, 0x1028D2000, 124, {0x11D001AF8, 0x11D001D48}, false, false},
   };
-  return t;
+  static const std::vector<MenuTable> t_s5iix = {
+      {0x10FA00610, 0x1028CF000, 0x1028CFA00, 0x760, {0x11CB4AAC8}, true, true},
+      {0x11E776B60, 0x1028CFA00, 0x1028D0000, 488, {0x11D00B6A0, 0x11D00B8F0}, false, true},
+      {0x10FA00D80, 0x1028D0000, 0x1028D0A00, 0x420, {0x11CB4AA90}, true, true},
+      {0x11E776D50, 0x1028D0A00, MARKER, 308, {0x11D00B690, 0x11D00B8E0}, false, true},
+      {0x10FA00240, 0x1028D1000, 0x1028D1A00, 0x3C0, {0x11CB4AA58}, true, false},
+      {0x11E776A90, 0x1028D1A00, 0x1028D2000, 196, {0x11D00B698, 0x11D00B8E8}, false, false},
+  };
+  return target == fw::TargetKind::S5IIX ? t_s5iix : t_s5ii;
 }
 
 struct W { uint64_t addr; uint32_t val; bool half; };
@@ -116,8 +124,8 @@ uint32_t catalog_id(const ModeCatalog& cat) {
 }  // namespace
 
 Status Camera::read_modes(CameraStatus& s) {
-  auto& cat = builtin_modes();
-  auto& t = tables()[0];
+  auto& cat = active_modes();
+  auto& t = tables_for(active_layout().kind)[0];
   auto lo = link_->read32(t.ptrs[0]);
   if (!lo) return err(lo.error());
   s.modes_active = *lo == uint32_t(t.ring);
@@ -146,6 +154,8 @@ Status Camera::read_modes(CameraStatus& s) {
 }
 
 Status Camera::check_modes_possible(uint32_t* word0_out, uint32_t* handler_out) {
+  LB_TRY(require_os_layout());
+  const auto& lay = active_layout();
   auto rd = [&](uint64_t va, uint32_t& out) -> Status {
     auto r = link_->read32(va);
     if (!r) return err(r.error());
@@ -153,16 +163,16 @@ Status Camera::check_modes_possible(uint32_t* word0_out, uint32_t* handler_out) 
     return {};
   };
   uint32_t site_a = 0, word0 = 0, handler = 0;
-  LB_TRY(rd(SITEA_VA, site_a));
-  LB_TRY(rd(CAVE, word0));
-  LB_TRY(rd(OP66_VA, handler));
-  if (site_a != SITEA_STOCK)
+  LB_TRY(rd(lay.sitea_va, site_a));
+  LB_TRY(rd(lay.cave_va, word0));
+  LB_TRY(rd(lay.op66_va, handler));
+  if (site_a != lay.sitea_stock)
     return err("Lightbulb OS is running or armed. Recording modes need a freshly started camera: take the battery out for 5 seconds, "
                "then connect in Service Mode without starting Lightbulb.");
-  if (handler != OP66_STOCK && handler != HANDLER_BRANCH) return err("The camera is in an unknown state. Take the battery out for 5 seconds.");
+  if (handler != lay.op66_stock && handler != lay.op66_branch) return err("The camera is in an unknown state. Take the battery out for 5 seconds.");
   if (word0 != 0 && word0 != STUB_WORD0)
     return err("Another program is in the camera's memory (Lightbulb was started before). Take the battery out for 5 seconds, then set the modes first.");
-  if (word0 == 0 && handler != OP66_STOCK) return err("The camera is in an unknown state. Take the battery out for 5 seconds.");
+  if (word0 == 0 && handler != lay.op66_stock) return err("The camera is in an unknown state. Take the battery out for 5 seconds.");
   if (word0_out) *word0_out = word0;
   if (handler_out) *handler_out = handler;
   return {};
@@ -171,12 +181,25 @@ Status Camera::check_modes_possible(uint32_t* word0_out, uint32_t* handler_out) 
 Result<int> Camera::set_modes(const ModeSet& ids, const Selections& patches, bool dry_run,
                               bool unarm_when_empty, const StepProgress& progress) {
   auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
-  auto& cat = builtin_modes();
-  if (auto e = selection_conflict_error(cat_, cat, patches, ids); !e.empty()) return err(e);
   prog("Checking camera state", 0.02f);
   auto pre = check_preconditions();
   if (!pre) return err(pre.error());
   if (!pre->ok) return err("Camera check failed. " + pre->explain());
+  const auto& lay = active_layout();
+  const auto& pcat = active_catalog();
+  const auto& cat = active_modes();
+  const auto& tbls = tables_for(lay.kind);
+  // Defense-in-depth: never apply stock-native All-Intra or ProRes patches on S5 IIX.
+  for (const auto& id : ids) {
+    if ((lay.stock_has_alli && id.rfind("alli_", 0) == 0) ||
+        (lay.stock_has_prores && id.rfind("prores_", 0) == 0))
+      return err("Mode \"" + id + "\" is already built into stock " + std::string(lay.name) + " firmware and cannot be patched.");
+    const auto* m = cat.find(id);
+    if (!m) return err("Recording mode \"" + id + "\" is not available for " + std::string(lay.name) + ".");
+    if ((lay.stock_has_alli && m->group == "ALL-INTRA") || (lay.stock_has_prores && m->group == "PRORES"))
+      return err("Mode \"" + m->name + "\" is already stock on " + std::string(lay.name) + ".");
+  }
+  if (auto e = selection_conflict_error(pcat, cat, patches, ids); !e.empty()) return err(e);
   CameraStatus now;
   LB_TRY(read_modes(now));
   if (!now.modes_active && ids.empty()) return 0;
@@ -192,7 +215,7 @@ Result<int> Camera::set_modes(const ModeSet& ids, const Selections& patches, boo
 
   std::map<std::pair<bool, uint64_t>, uint32_t> patched;  // what the ordinary patches want
   std::map<uint64_t, std::set<uint32_t>> known;           // values a code cell may hold
-  for (auto& p : cat_.patches) {
+  for (auto& p : pcat.patches) {
     int on = 0;
     for (auto& [id, c] : patches)
       if (id == p.id) on = c;
@@ -212,7 +235,7 @@ Result<int> Camera::set_modes(const ModeSet& ids, const Selections& patches, boo
   std::map<int, uint32_t> target;  // touched cell -> the value it gets
   for (int i : touch) {
     auto& c = cat.cells[i];
-    if (!addr_allowed(c.kind, c.addr)) return err("Blocked address " + hex(c.addr, 9) + " in a recording mode");
+    if (!addr_allowed(lay.kind, c.kind, c.addr)) return err("Blocked address " + hex(c.addr, 9) + " in a recording mode");
     uint32_t v = c.stock;
     if (auto m = merged.cells.find(i); m != merged.cells.end()) v = m->second;
     else if (auto p = patched.find({is16(c.kind), c.addr}); p != patched.end()) v = p->second;
@@ -223,8 +246,8 @@ Result<int> Camera::set_modes(const ModeSet& ids, const Selections& patches, boo
   // Recording menu: copy the stock tables and add our entries, or point back at the stock tables.
   std::vector<uint8_t> copies;
   uint32_t n_copies = 0;
-  for (size_t ti = 0; ti < tables().size(); ++ti) {
-    auto& t = tables()[ti];
+  for (size_t ti = 0; ti < tbls.size(); ++ti) {
+    auto& t = tbls[ti];
     auto& rows = merged.rows[ti];
     bool moved = !ids.empty() && (t.always || !rows.empty());
     uint64_t target = moved ? t.ring : t.stock;
@@ -258,7 +281,7 @@ Result<int> Camera::set_modes(const ModeSet& ids, const Selections& patches, boo
   writes.push_back({MARKER + 12, catalog_id(cat), false});
   for (auto& w : writes)
     if (!w.half && (w.addr >= 0x1C8C00000 || (w.addr >= 0x1028CF000 && w.addr < 0x1028D2000)) &&
-        !addr_allowed(OpKind::Dram32, w.addr))
+        !addr_allowed(lay.kind, OpKind::Dram32, w.addr))
       return err("Blocked address " + hex(w.addr, 9));
   if (writes.size() > MAX_OPS) return err("Too many changes for one step (" + std::to_string(writes.size()) + ")");
   if (dry_run) return int(writes.size());
@@ -289,7 +312,7 @@ Result<int> Camera::set_modes(const ModeSet& ids, const Selections& patches, boo
   };
   // Menu pointers: checked to be stock before the menu is first moved; otherwise their hi word
   // never changes and the lo word usually doesn't.
-  for (auto& t : tables())
+  for (auto& t : tbls)
     for (auto p : t.ptrs) {
       LB_TRY(read_into(p, false));
       LB_TRY(read_into(p + 4, false));
@@ -387,12 +410,13 @@ Result<int> Camera::set_modes(const ModeSet& ids, const Selections& patches, boo
 Status Camera::ready_commit_program(uint32_t word0, uint32_t handler, float p0, float p1,
                                     const StepProgress& progress) {
   auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
-  auto& cat = builtin_modes();
+  const auto& lay = active_layout();
+  auto& cat = active_modes();
   const float mid = p0 + (p1 - p0) * 0.6f;
   bool uploaded = false;
   if (word0 == 0) {
     stub_ok_ = false;
-    LB_TRY(link_->write_block(CAVE, cat.stub, [&](size_t done, size_t total) {
+    LB_TRY(link_->write_block(lay.cave_va, cat.stub, [&](size_t done, size_t total) {
       if ((done & 15) == 0 || done == total)
         prog("Uploading commit stub (" + std::to_string(done) + " / " + std::to_string(total) + " B)",
              p0 + (mid - p0) * float(done) / float(std::max<size_t>(1, total)));
@@ -402,17 +426,17 @@ Status Camera::ready_commit_program(uint32_t word0, uint32_t handler, float p0, 
   if (!stub_ok_ || stub_epoch_ != link_->epoch()) {
     // Only a program that has never run is patched in place: one that ran may be in the I-cache.
     uint64_t ep = link_->epoch();
-    LB_TRY(verify_bytes(*link_, CAVE, cat.stub, "Verifying commit stub", uploaded ? mid : p0, p1, progress,
+    LB_TRY(verify_bytes(*link_, lay.cave_va, cat.stub, "Verifying commit stub", uploaded ? mid : p0, p1, progress,
                         /*repair=*/uploaded));
     stub_ok_ = true;
     stub_epoch_ = ep;
   }
-  if (handler != HANDLER_BRANCH) {
+  if (handler != lay.op66_branch) {
     prog("Arming commit handler", p1);
-    LB_TRY(link_->write32(OP66_VA, HANDLER_BRANCH));
-    auto h = link_->read32(OP66_VA);
+    LB_TRY(link_->write32(lay.op66_va, lay.op66_branch));
+    auto h = link_->read32(lay.op66_va);
     if (!h) return err(h.error());
-    if (*h != HANDLER_BRANCH) return err("Could not prepare the camera. Nothing was changed.");
+    if (*h != lay.op66_branch) return err("Could not prepare the camera. Nothing was changed.");
   }
   return {};
 }

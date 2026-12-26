@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "core/camera_consts.h"
 #include "core/result.h"
 
 namespace lb {
@@ -52,6 +53,7 @@ struct Catalog {
 };
 
 Result<Catalog> parse_catalog(const std::string& json_text);
-const Catalog& builtin_catalog();  // parsed once from the embedded asset
+const Catalog& builtin_catalog();  // parsed once from the embedded asset (S5 II FW 3.7)
+const Catalog& builtin_catalog_for(fw::TargetKind target);
 
 }  // namespace lb

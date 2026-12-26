@@ -46,8 +46,8 @@ bool           kern_modes_stock(uint8_t lpatch_kind, uintptr_t addr, uint32_t *o
 void           kern_modes_init(void);
 /* Session-only compact badge experiment, outside the persisted mode catalog. */
 #define BADGE_CACHED_ICON 0x1211FB8CCUL
-#define BADGE_ROW_A 0x11F169140UL
-#define BADGE_ROW_B 0x11F16A7D0UL
+#define BADGE_ROW_A S5II_BADGE_ROW_A_VA
+#define BADGE_ROW_B S5II_BADGE_ROW_B_VA
 #define BADGE_UPPER_VA 0x120C33458UL
 #define BADGE_LOWER_VA 0x120C33578UL
 bool           kern_badge_on(void);

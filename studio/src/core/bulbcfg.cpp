@@ -17,17 +17,18 @@ static std::string trim(const std::string& s) {
   return s.substr(a, b - a + 1);
 }
 
-CardPatchChoices CardPatchChoices::from(const BulbConfig& cfg) {
+CardPatchChoices CardPatchChoices::from(const BulbConfig& cfg, fw::TargetKind target) {
   CardPatchChoices out;
+  out.target = target;
   auto value = [&](const std::string& key) {
     auto it = cfg.values.find(key);
     return it == cfg.values.end() ? 0LL : it->second;
   };
-  for (const auto& p : builtin_catalog().patches) {
+  for (const auto& p : builtin_catalog_for(target).patches) {
     auto v = value("patch." + p.id);
     out.patches[p.id] = v >= 0 && size_t(v) < p.choices.size() ? int(v) : 0;
   }
-  for (const auto& m : builtin_modes().modes)
+  for (const auto& m : builtin_modes_for(target).modes)
     if (value("patch." + m.id)) out.modes.insert(m.id);
   out.keep_on_exit = value("tdnr_keep_on_exit") != 0;
   return out;
@@ -36,7 +37,7 @@ CardPatchChoices CardPatchChoices::from(const BulbConfig& cfg) {
 std::map<std::string, long long> CardPatchChoices::values() const {
   std::map<std::string, long long> out;
   for (const auto& [id, v] : patches) out["patch." + id] = v;
-  for (const auto& m : builtin_modes().modes) out["patch." + m.id] = modes.count(m.id);
+  for (const auto& m : builtin_modes_for(target).modes) out["patch." + m.id] = modes.count(m.id);
   out["tdnr_keep_on_exit"] = keep_on_exit;
   return out;
 }

@@ -78,9 +78,8 @@ bool is_all_stock(const CameraStatus& st) {
 }
 
 std::string format_camera_fw(const Preconditions& pre) {
-  char buf[32];
-  std::snprintf(buf, sizeof buf, "0x%04X (FW %u.%u)", pre.fw16, (pre.fw16 >> 8) & 0xFFU, pre.fw16 & 0xFFU);
-  return buf;
+  auto* body = pre.body();
+  return hex(pre.fw16, 4) + (body ? std::string(" (FW ") + body->version + ")" : "");
 }
 
 Result<TestPlan> parse_test_plan_text(const std::string& text) {
@@ -645,7 +644,7 @@ Status TestSession::verify_stock_baseline(Camera& cam, const TestCaseDef* active
   }
   const auto& cst = *st_res;
   tier = cst.mock ? EvidenceTier::Simulated : EvidenceTier::Physical;
-  conditions.camera_model = cst.pre.model == 0x0522 ? "DC-S5M2" : ("0x" + std::to_string(cst.pre.model));
+  conditions.camera_model = cst.pre.body() ? cst.pre.body()->product : hex(cst.pre.model, 4);
   conditions.camera_fw = format_camera_fw(cst.pre);
 
   if (!is_all_stock(cst)) {

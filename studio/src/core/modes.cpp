@@ -73,17 +73,37 @@ const ModeCatalog& builtin_modes() {
   return cat;
 }
 
-// Cells that only change framing (sensor crop) or the live view.
-// Cells that only change the live view. The sensor crop table starts at 0x1_1EAB_EFE0 and is not
-// soft: a mode that loses a crop records the other mode's sensor area at its own size.
+const ModeCatalog& builtin_modes_for(fw::TargetKind target) {
+  if (target != fw::TargetKind::S5IIX) return builtin_modes();
+  static const ModeCatalog cat = [] {
+    auto b = lb::assets::modes_s5iix_json();
+    auto r = parse_modes(std::string(reinterpret_cast<const char*>(b.data()), b.size()));
+    if (!r) throw std::runtime_error(r.error());
+    return std::move(r.value());
+  }();
+  return cat;
+}
+
+// Cells that only change the live view. The sensor crop table starts at 0x1_1EAB_EFE0 (S5 II) /
+// 0x1_1EAD_EC50 (S5 IIX) and is not soft: a mode that loses a crop records the other mode's
+// sensor area at its own size.
 static bool soft_cell(uint64_t a) {
+  // S5 II (FW 3.7)
   if (a >= 0x11EABEF00 && a < 0x11EABEFE0) return true;
   if (a >= 0x11EAC99E0 && a < 0x11EAC9A40) return true;
   if ((a >= 0x11D325440 && a < 0x11D325480) || (a >= 0x11D363B50 && a < 0x11D363BC4)) return true;
   for (uint64_t lo : {0x11D14E320ull, 0x11D14F818ull, 0x11D158438ull, 0x11D15BC30ull, 0x11D253020ull, 0x11D2F5770ull,
                       0x11D2F5760ull, 0x11D328800ull})
     if (a == lo || a == lo + 4) return true;
-  return a == 0x11D153D54 || a == 0x11D153DA4 || a == 0x11D153DAC || a == 0x11D153CB0;
+  if (a == 0x11D153D54 || a == 0x11D153DA4 || a == 0x11D153DAC || a == 0x11D153CB0) return true;
+  // S5 IIX (FW 2.7)
+  if (a >= 0x11EADEB70 && a < 0x11EADEC50) return true;
+  if (a >= 0x11EAE9650 && a < 0x11EAE96B0) return true;
+  if ((a >= 0x11D338E50 && a < 0x11D338E90) || (a >= 0x11D376560 && a < 0x11D3765D4)) return true;
+  for (uint64_t lo : {0x11D1603E0ull, 0x11D1618D8ull, 0x11D16B4E8ull, 0x11D16ECE0ull, 0x11D269330ull, 0x11D3090A0ull,
+                      0x11D309090ull, 0x11D33C210ull})
+    if (a == lo || a == lo + 4) return true;
+  return a == 0x11D166D68 || a == 0x11D166E0C || a == 0x11D166E5C || a == 0x11D166E64;
 }
 
 ModeMerge merge_modes(const ModeCatalog& cat, const ModeSet& ids) {

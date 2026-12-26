@@ -19,8 +19,8 @@
 typedef struct {
     uint16_t src_w;       /* original JPEG width (e.g. 1620, 1920, 160) */
     uint16_t src_h;       /* original JPEG height (e.g. 1080, 1280, 120) */
-    uint16_t out_w;       /* decoded RGB width (<= KERN_JPEG_MAX_W) */
-    uint16_t out_h;       /* decoded RGB height (<= KERN_JPEG_MAX_H) */
+    uint16_t out_w;       /* display width after rotation */
+    uint16_t out_h;       /* display height after rotation */
     uint8_t  scale_div;   /* 1, 2, 4 or 8 */
 } kern_jpeg_info_t;
 
@@ -32,6 +32,15 @@ const uint8_t *kern_jpeg_find_embedded(const uint8_t *buf, size_t len,
                                        bool prefer_thumb,
                                        size_t *out_len,
                                        uint16_t *out_w, uint16_t *out_h);
+
+/* The original JPEG APP1 or RW2 IFD0 owns the display orientation.
+ * Missing, invalid or incomplete metadata returns identity (1). */
+unsigned kern_jpeg_orientation(const uint8_t *head, size_t len);
+
+/* Apply EXIF transform during decode, without a second RGB buffer.
+ * For 5..8 the output dimensions are swapped. Source dimensions stay native. */
+int kern_jpeg_decode_oriented(const uint8_t *jpeg, size_t len, unsigned orientation,
+                               uint8_t *rgb_out, size_t rgb_cap, kern_jpeg_info_t *info_out);
 
 /* Decode a baseline (SOF0) JPEG into rgb_out (3 bytes/pixel RGB888, capacity
  * >= KERN_JPEG_MAX_W * KERN_JPEG_MAX_H * 3). Returns 0 on success, <0 on error. */

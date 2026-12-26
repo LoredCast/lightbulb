@@ -3168,6 +3168,11 @@ void App::tab_raw() {
         }
 
         ImGui::TableNextRow();
+        if (settings_.experimental_cameras) {
+          kv("Camera", info.product());
+          kv("Body ID", std::to_string(lb_raw_id(info.file_flags)).c_str());
+          ImGui::TableNextRow();
+        }
         kv("Geometry / CFA", b1);
         kv("Sensor Tap",     info.tap_name.empty() ? "3K Binned" : info.tap_name.c_str());
         ImGui::TableNextRow();

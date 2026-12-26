@@ -55,6 +55,10 @@ LBR is a seekable Studio format. All integers below are little-endian unsigned 3
 
 A zero format word stores bytes verbatim. Otherwise the low 16 bits give row width and the upper 16 bits give source bits per sample. Decode two-component lossless JPEG at precision `max(8, bits)`, interleave the components in raster order and repack the samples least-significant bit first. Each decoded block is at most 4 MiB. Concatenating the decoded blocks restores the original S5RV byte stream.
 
+### Experimental cameras
+
+**Settings → Developer → Experimental cameras** is off by default. It enables the experimental S5 IIX firmware 2.7 build (`BULBX.TXT`), its camera controls, additional developer choices and a sensor report on dump import. Hardware validation is pending. Enable **Developer mode** for the dump tools. The standard OS and patch set still target S5 II firmware 3.7. See [camera profiles](docs/camera-profiles.md) for limitations and testing.
+
 ### Firmware dump
 
 Enable **Settings → Developer → Developer mode**, then open **Diagnostics → Firmware dump**. On a narrow screen, open **Tools**. The switch is off by default.
@@ -67,9 +71,9 @@ Live capture currently requires the updated Lightbulb OS on an S5 II running fir
 
 * **Camera SD** is fastest. Allow 300 MB free. Wait for completion before switching off or removing the card. Keep `DATA/RTDMP.TXT` and the numbered `RTDMP*.BIN` files together. Move these files and `DATA/DUMP.STATE` off the card before starting a new capture, including after cancellation.
 * **USB file** writes to a new folder at your chosen destination. The existing diagnostic connection can take many hours. Keep the computer awake and the camera powered. Studio checks each block and reduces the request size on transfer errors.
-* **Import** works offline with compatible dumps from any model. Choose a source folder, then a destination. For an older dump that fails a checksum, **Recover unverified blocks** keeps the data and flags the affected blocks. Missing segments and incomplete manifests still stop the import.
+* **Import** works offline with compatible dumps from any model. Choose a source folder, then a destination. For a dump that fails a checksum, **Recover unverified blocks** keeps the data and flags the affected blocks. Missing segments and incomplete manifests still stop the import.
 
-**Without Lightbulb OS, on an S5 II (firmware 3.7), S5 IIX (firmware 2.7) or S9 (firmware 2.1)**, Developer mode also adds a **Dev** tab. Its dumper starts from Service Mode over USB (the S9 continues over its USB serial console, desktop only), writes `RTDMP.TXT` and the numbered files to the SD card, and puts the changed RAM back. Import the card afterwards from the same tab. So far this was only tested with simulated cameras.
+**Without Lightbulb OS, on an S5 II (firmware 3.7), S5 IIX (firmware 2.7) or S9 (firmware 2.1)**, Developer mode also adds a **Dev** tab. Its dumper starts from Service Mode over USB (the S9 continues over its USB serial console, desktop only), writes `RTDMP.TXT` and the numbered files to the SD card, and puts the changed RAM back. Import the card afterwards from the same tab. A 280 MiB S5 IIX capture has been imported with recovery. See the profile notes for checksum coverage.
 
 Desktop output contains `rtdump.bin` and `rtdump_ranges.json` with block checksums and a SHA-256 digest. Android document providers receive numbered segments and a manifest. Memory can contain private data. Studio excludes these files from support bundles.
 

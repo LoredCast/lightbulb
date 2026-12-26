@@ -755,13 +755,11 @@ static uint64_t read_mmio64_pair(uintptr_t addr)
 
 static int sensor_raster(uint32_t *width, uint32_t *height, uint32_t *binning)
 {
-    uint64_t ptr = read_mmio64_pair(S5II_IMX410_MODE_PTR_VA);
-    uint64_t rel = ptr - S5II_IMX410_MODES_BASE_VA;
-    int mode = -1;
+    const lb_body_t *body = kern_body();
+    uint64_t ptr = read_mmio64_pair(body->active);
+    int mode = lb_sensor_index(body, ptr);
     uint32_t active_w = 0, active_h = 0, bin = 0;
-    if (rel < S5II_IMX410_MODE_COUNT * S5II_IMX410_MODE_STRIDE &&
-        rel % S5II_IMX410_MODE_STRIDE == 0) {
-        mode = (int)(rel / S5II_IMX410_MODE_STRIDE);
+    if (mode >= 0) {
         active_w = lantern_mmio_read32(ptr + 0x3cU) >> 16;
         active_h = lantern_mmio_read32(ptr + 0x40U) & 0xffffU;
         bin = lantern_mmio_read32(ptr + 0x24U);
@@ -789,8 +787,8 @@ lb_sensor_t kern_sensor_live(void)
 {
     lb_sensor_t s;
     s.mode = sensor_raster(&s.width, &s.height, &s.bin);
-    s.crop_w = lantern_mmio_read32(0x1172C1FF8UL);
-    s.crop_h = lantern_mmio_read32(0x1172C1FFCUL);
+    s.crop_w = lantern_mmio_read32(kern_body()->crop);
+    s.crop_h = lantern_mmio_read32(kern_body()->crop + 4U);
     return s;
 }
 
@@ -802,15 +800,15 @@ bool kern_sensor_open_gate(lb_sensor_t s)
 
 /* FW 3.7 recording configuration. Read the MOV slot only as MOV.
  * +0x59ae is the AVCHD slot even with the dial set to Creative Video. */
-static uint32_t movie_format(void) { return (lantern_mmio_read32(0x116091AD8UL) >> 16) & 255U; }
-static uint32_t movie_quality(void) { return lantern_mmio_read32(0x116092590UL) >> 16; }
+static uint32_t movie_format(void) { return (lantern_mmio_read32(S5II_INST_MOVIE_FORMAT_VA) >> 16) & 255U; }
+static uint32_t movie_quality(void) { return lantern_mmio_read32(S5II_INST_MOVIE_QUALITY_VA) >> 16; }
 bool kern_movie_mov_quality(uint32_t *qid)
 {
     if (movie_format() != 6U) return false;
     *qid = movie_quality();
     return true;
 }
-static uint32_t movie_area(void) { return (lantern_mmio_read32(0x1160924D8UL) >> 16) & 255U; }
+static uint32_t movie_area(void) { return (lantern_mmio_read32(S5II_INST_MOVIE_AREA_VA) >> 16) & 255U; }
 
 static uint32_t mmio_byte(uintptr_t a)
 {
@@ -822,13 +820,13 @@ static uint32_t mmio_byte(uintptr_t a)
  * independent of the capture gate until we know which follows standby. */
 static uint32_t sensor_drive(unsigned i)
 {
-    return lantern_mmio_read32((i ? 0x1172B7DA8UL : 0x1172B7D58UL) + 0x1cU);
+    return lantern_mmio_read32(kern_body()->drive[i != 0]);
 }
 
 static uint32_t drive_rate(uint32_t slot)
 {
     if (slot >= 96U) return 0;
-    uint32_t pair = lantern_mmio_read32(0x11EAB8470UL + (slot & ~1U)*2U);
+    uint32_t pair = lantern_mmio_read32(kern_body()->rates + (slot & ~1U)*2U);
     uint32_t rate = (pair >> ((slot & 1U)*16U)) & 0xffffU;
     return rate == 0xffffU ? 0U : rate;
 }
@@ -843,12 +841,9 @@ typedef struct {
 static int dispatch_mode(unsigned id)
 {
     if (id >= 25U) return -1;
-    uintptr_t entry = 0x11EADA6B0UL + 16UL * id;
+    uintptr_t entry = kern_body()->dispatch + 16UL * id;
     if (read_mmio64_pair(entry) != id) return -1;
-    uint64_t delta = read_mmio64_pair(entry + 8U) - S5II_IMX410_MODES_BASE_VA;
-    if (delta >= S5II_IMX410_MODE_COUNT * S5II_IMX410_MODE_STRIDE ||
-        delta % S5II_IMX410_MODE_STRIDE) return -1;
-    return (int)(delta / S5II_IMX410_MODE_STRIDE);
+    return lb_sensor_index(kern_body(), read_mmio64_pair(entry + 8U));
 }
 
 static sensor_route_t sensor_route(unsigned i)
@@ -856,7 +851,7 @@ static sensor_route_t sensor_route(unsigned i)
     uint32_t slot = sensor_drive(i);
     sensor_route_t r = {slot, drive_rate(slot), -1, -1};
     if (slot < 96U) {
-        uint32_t d = lantern_mmio_read32(0x11EAB4C30UL + 4UL * slot);
+        uint32_t d = lantern_mmio_read32(kern_body()->slots + 4UL * slot);
         if (d < 25U) {
             r.dispatch = (int)d;
             r.mode = dispatch_mode(d);
@@ -870,12 +865,11 @@ static sensor_route_t sensor_route(unsigned i)
  * selection. 0x11d262440 checks +0x111 through 0x11d376530 for value 2.
  * Menu item 0x114e has separate saved, camera and sensor-task copies.
  * Observe them only. The camera must reconfigure the entire live pipeline. */
-#define MOV_AF_SAVED_VA  0x10F81FF3EUL
-#define MOV_AF_CAMERA_VA 0x116092952UL
-#define MOV_AF_SENSOR_VA 0x1172B9931UL
+#define MOV_AF_SAVED_VA  S5II_INST_MOV_AF_SAVED_VA
+#define MOV_AF_CAMERA_VA S5II_INST_MOV_AF_CAMERA_VA
+#define MOV_AF_SENSOR_VA S5II_INST_MOV_AF_SENSOR_VA
 
-/* The last check in 0x11d262440 calls 0x11cf2f270. */
-static uint32_t standby_inhibit(void) { return (mmio_byte(0x10F88882EUL) >> 1) & 1U; }
+static uint32_t standby_inhibit(void) { return (mmio_byte(S5II_INST_STANDBY_INHIBIT_VA) >> 1) & 1U; }
 
 static const char *standby_verdict(sensor_route_t a, sensor_route_t b)
 {
@@ -917,12 +911,12 @@ typedef struct {
 
 static standby_drive_t standby_drive(void)
 {
-    const uintptr_t set = 0x1172B9820UL;
+    const uintptr_t set = S5II_INST_SET000_VA;
     standby_drive_t s = {
-        mmio_byte(set + 0x110U), lantern_mmio_read32(0x10FA5D7E0UL + 4U*12U),
+        mmio_byte(set + 0x110U), lantern_mmio_read32(S5II_INST_RUNFLAGS_VA + 4U*12U),
         mmio_byte(set + 0x22U), mmio_byte(set + 0x4F4U),
         lantern_mmio_read32(set + 0x4FCU) & 0xffffU,
-        lantern_mmio_read32(0x115D5A1B0UL + 0x414U) & 0xffffU,
+        lantern_mmio_read32(S5II_INST_A400_BASE_VA + 0x414U) & 0xffffU,
         mmio_byte(MOV_AF_SAVED_VA), mmio_byte(MOV_AF_CAMERA_VA), mmio_byte(MOV_AF_SENSOR_VA),
         standby_inhibit(),
     };
@@ -956,12 +950,12 @@ size_t kern_sensor_report(char *buf, size_t cap)
  * 0x115D5A5C4. Settings and calibration values only: any run of 4 or more printable
  * bytes is masked as "..", so no names or text can leave the camera. */
 static const struct { const char *name; uintptr_t va; uint32_t len; } k_drv_win[] = {
-    { "SET000",   0x1172B9820UL, 0x30 }, { "SET100", 0x1172B9920UL, 0x20 },
-    { "SET1B0",   0x1172B99D0UL, 0x60 }, { "SET250", 0x1172B9A70UL, 0x18 },
-    { "SET4F0",   0x1172B9D10UL, 0x20 }, { "RUNFLAGS", 0x10FA5D7E0UL, 0x80 },
-    { "STATUS",   0x1172BE1A8UL, 0x04 }, { "CTX_A", 0x1172B7D58UL, 0x50 },
-    { "CTX_B",    0x1172B7DA8UL, 0x50 }, { "EE8820", 0x10F888820UL, 0x20 },
-    { "A400",     0x115D5A5B0UL, 0x20 },
+    { "SET000",   S5II_INST_SET000_VA,         0x30 }, { "SET100", S5II_INST_SET000_VA + 0x100UL, 0x20 },
+    { "SET1B0",   S5II_INST_SET000_VA + 0x1B0UL, 0x60 }, { "SET250", S5II_INST_SET000_VA + 0x250UL, 0x18 },
+    { "SET4F0",   S5II_INST_SET000_VA + 0x4F0UL, 0x20 }, { "RUNFLAGS", S5II_INST_RUNFLAGS_VA, 0x80 },
+    { "STATUS",   S5II_INST_STATUS_VA,         0x04 }, { "CTX_A", S5II_INST_CTX_A_VA, 0x50 },
+    { "CTX_B",    S5II_INST_CTX_B_VA,          0x50 }, { "EE8820", 0x10F888820UL, 0x20 },
+    { "A400",     S5II_INST_A400_BASE_VA + 0x400UL, 0x20 },
 };
 
 size_t kern_sensor_drive_state(char *buf, size_t cap)
@@ -1172,7 +1166,7 @@ int kern_inst_raw_probe_export(lantern_raw_probe_summary_t *out)
 
     uint64_t ticks      = lantern_cntvct();
     uint32_t uptime_ms  = kern_time_ms();
-    uint64_t sensor_ptr = read_mmio64_pair(S5II_IMX410_MODE_PTR_VA);
+    uint64_t sensor_ptr = read_mmio64_pair(kern_body()->active);
     uint64_t b2r0_mmio  = read_mmio64_pair(S5II_B2R_PIPE0_MMIO);
     uint64_t b2r1_mmio  = read_mmio64_pair(S5II_B2R_PIPE1_MMIO);
     uint64_t b2r0_bss   = read_mmio64_pair(S5II_B2R_PIPE0_BSS);

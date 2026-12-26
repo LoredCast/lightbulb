@@ -15,12 +15,12 @@ using std::chrono::milliseconds;
 
 namespace {
 
-constexpr uint64_t PAYLOAD_VA = 0x11FCF0000, HANDLER_VA = 0x11FCF02D0, PARAM0_VA = 0x11FCF0200;
-constexpr uint64_t SITE_A_VA = 0x11D0ABA10, SITE_B_VA = 0x11D0ABB80;
-constexpr uint32_t HANDLER_STOCK = 0xAA0003E4, SITE_A_OK = 0x97FFFCAC, SITE_A_HOOK = 0x94B11218, SITE_B_OK = 0x97F09EBC;
-constexpr uint32_t BRANCH_WORD = 0x17FFFF4C;
 // rig.py defaults: warp, background mode, hide GR1, audio
 constexpr uint32_t PARAM0 = (1u << 16) | (1u << 18) | (1u << 21) | (1u << 22);
+
+std::span<const unsigned char> loader_for(fw::TargetKind target) {
+  return target == fw::TargetKind::S5IIX ? assets::loader_s5iix() : assets::loader();
+}
 
 std::vector<uint8_t> le(uint64_t v, int n) {
   std::vector<uint8_t> b;
@@ -52,26 +52,47 @@ std::string hex_bytes(const std::vector<uint8_t>& v) {
 
 }  // namespace
 
-ToolOutput boot_plan() {
+ToolOutput boot_plan(fw::TargetKind target) {
+  const auto& lay = fw::target_layout(target);
   ToolOutput o;
   o.ok = true;
   o.exit_code = 0;
   o.command = "native boot (dry run)";
-  o.out = fmt("SD binary: \\BULB.TXT\nLoader: built in, %zu B\nparam0: 0x%08x (background mode, unlimited)\nDry run: nothing was written.",
-              assets::loader().size(), PARAM0);
+  o.out = fmt("Target: %s FW %s\nSD binary: \\%s\nLoader: built in, %zu B\nparam0: 0x%08x (background mode, unlimited)\nDry run: nothing was written.",
+              lay.name, lay.version, lay.sd_bin_name, loader_for(target).size(), PARAM0);
   return o;
 }
 
-Result<ToolOutput> boot(S5Protocol& cam, bool warm, const StepProgress& progress) {
+Result<ToolOutput> boot(S5Protocol& cam, bool warm, const StepProgress& progress, fw::TargetKind target) {
   ToolOutput o;
   o.command = "native boot";
   auto say = [&](const std::string& s) { o.out += s + "\n"; };
   auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
 
+  const auto& lay = fw::target_layout(target);
+  const uint64_t PAYLOAD_VA = lay.cave_va;
+  const uint64_t HANDLER_VA = lay.op66_va;
+  const uint64_t PARAM0_VA = lay.cave_va + 0x200;
+  const uint64_t SITE_A_VA = lay.sitea_va;
+  const uint64_t SITE_B_VA = lay.siteb_va;
+  const uint32_t HANDLER_STOCK = lay.op66_stock;
+  const uint32_t SITE_A_OK = lay.sitea_stock;
+  const uint32_t SITE_A_HOOK = lay.sitea_hook;
+  const uint32_t SITE_B_OK = lay.siteb_stock;
+  const uint32_t BRANCH_WORD = lay.op66_branch;
+  auto read_anchor32 = [&](uint64_t va) -> Result<uint32_t> {
+    if (target == fw::TargetKind::S5II) return cam.read32_48(va);
+    auto b = cam.read_bytes75(va, 4);
+    if (!b) return err(b.error());
+    cam.pace_read();
+    return u32(*b, 0);
+  };
+
   prog("Checking camera state", 0.05f);
-  NB_READ(w_h, cam.read32_48(HANDLER_VA));
-  NB_READ(w_a, cam.read32_48(SITE_A_VA));
-  NB_READ(w_b, cam.read32_48(SITE_B_VA));
+  NB_READ(w_h, read_anchor32(HANDLER_VA));
+  NB_READ(w_a, read_anchor32(SITE_A_VA));
+  NB_READ(w_b, read_anchor32(SITE_B_VA));
+  say(fmt("Target: %s FW %s (\\%s)", lay.name, lay.version, lay.sd_bin_name));
   say(fmt("Anchors: op66=0x%08x siteA=0x%08x siteB=0x%08x", w_h, w_a, w_b));
   // The live menu, warm loader and legacy shortcut all use the same branch.
   // Never remove it from the host, even if a stale BOOT marker is present.
@@ -83,10 +104,10 @@ Result<ToolOutput> boot(S5Protocol& cam, bool warm, const StepProgress& progress
   if (w_h != HANDLER_STOCK || w_a != SITE_A_OK || w_b != SITE_B_OK)
     return err("The camera is not in a clean state. Switch it off and on, start service mode again and retry. "
                "(" + fmt("op66 0x%08x, siteA 0x%08x, siteB 0x%08x", w_h, w_a, w_b) + ")");
-  // During a warm load the callback restores site A before opening BULB.TXT.
+  // During a warm load the callback restores site A before opening the SD binary.
   // Check its retained status too, before any write to the shared workspace.
   auto check_resume = [&]() -> Status {
-    NB_READ(resume, cam.read32_48(0x10F937BF0));
+    NB_READ(resume, read_anchor32(0x10F937BF0));
     if (resume == 3 || resume == 4 || resume == 6 || resume == 7)
       return err("Camera auto-start is busy. Wait for it to finish before starting Lightbulb.");
     return {};
@@ -94,13 +115,13 @@ Result<ToolOutput> boot(S5Protocol& cam, bool warm, const StepProgress& progress
   LB_TRY(check_resume());
   cam.pause(milliseconds(50));
 
-  auto blob = assets::loader();
+  auto blob = loader_for(lay.kind);
   std::vector<uint8_t> loader(blob.begin(), blob.end());
   bool skip = false;
   if (warm) {
     prog("Checking warm-boot loader", 0.15f);
-    NB_READ(first4, cam.read32_48(PAYLOAD_VA));
-    NB_READ(path4, cam.read32_48(PAYLOAD_VA + 0x210));
+    NB_READ(first4, read_anchor32(PAYLOAD_VA));
+    NB_READ(path4, read_anchor32(PAYLOAD_VA + 0x210));
     skip = first4 == u32(loader, 0) && path4 == 0x4C55425Cu;  // "\BUL"
     if (skip) say("Warm boot: the loader is already in the camera");
   }
@@ -113,11 +134,11 @@ Result<ToolOutput> boot(S5Protocol& cam, bool warm, const StepProgress& progress
   }
   // Upload can span a USB reconnect. Check ownership again before triggering.
   LB_TRY(check_resume());
-  NB_READ(input_now, cam.read32_48(SITE_A_VA));
+  NB_READ(input_now, read_anchor32(SITE_A_VA));
   if (input_now != SITE_A_OK) return err("Camera input changed during startup. Check camera status.");
   prog("Arming boot trigger", 0.85f);
   LB_TRY(cam.write_block(PARAM0_VA, le(PARAM0, 8)));
-  LB_TRY(cam.write_block(0x11FCF02C0, le(0, 4)));
+  LB_TRY(cam.write_block(PAYLOAD_VA + 0x2C0, le(0, 4)));
 
   NB_READ(hb, cam.read_bytes75(HANDLER_VA, 4));
   {
@@ -127,7 +148,7 @@ Result<ToolOutput> boot(S5Protocol& cam, bool warm, const StepProgress& progress
     if (u32(back, 0) != BRANCH_WORD) return err("Starting failed: the branch did not read back correctly");
   }
 
-  prog("Starting BULB.TXT on camera", 0.92f);
+  prog(std::string("Starting ") + lay.sd_bin_name + " on camera", 0.92f);
   auto reply = cam.trigger66(4000);
   o.ok = true;
   o.exit_code = 0;
@@ -136,7 +157,7 @@ Result<ToolOutput> boot(S5Protocol& cam, bool warm, const StepProgress& progress
     return o;
   }
   prog("Reading loader report", 0.96f);
-  auto d = cam.read_bytes75(0x11FCF02B0, 24);
+  auto d = cam.read_bytes75(PAYLOAD_VA + 0x2B0, 24);
   if (!d) {
     say("Start sent. Could not read the loader report: " + d.error());
     return o;
@@ -145,16 +166,17 @@ Result<ToolOutput> boot(S5Protocol& cam, bool warm, const StepProgress& progress
   uint32_t nbytes = u32(*d, 12), done = u32(*d, 16), rc = u32(*d, 20);
   say(fmt("Loader report: done=0x%08x dfs_open=0x%04x dfs_read=0x%04x dfs_close=0x%04x bytes=%u main_rc=0x%08x", done,
           open_rc, read_rc, close_rc, nbytes, rc));
-  auto fail = [&](const char* why) {
+  auto fail = [&](const std::string& why) {
     say(why);
     o.err = why;
     o.ok = false;
     o.exit_code = 1;
   };
   if (done != 0x44444444) fail("The loader did not finish.");
-  else if (open_rc != 0) fail("The camera could not open BULB.TXT. Install it on the card in slot 1.");
-  else if (nbytes == 0) fail("BULB.TXT on the card is empty or could not be read.");
+  else if (open_rc != 0) fail(fmt("The camera could not open %s. Install it on the card in slot 1.", lay.sd_bin_name));
+  else if (nbytes == 0) fail(fmt("%s on the card is empty or could not be read.", lay.sd_bin_name));
   else if ((rc > 0 && rc < 0xE000) || (rc >= 0x01000000 && rc < 0x02000000)) say(fmt("Started (%u bytes loaded).", nbytes));
+  else if (rc == 0xE004) fail(fmt("%s is built for a different camera model or firmware.", lay.sd_bin_name));
   else fail("Lightbulb was loaded but reported an error.");
   return o;
 }
@@ -254,7 +276,7 @@ Result<ToolOutput> isp_audit(S5Protocol& cam, std::string& raw_json_out) {
          {"identity",
           {{"model_u16", hex(u16(model, 0), 4)},
            {"fw_u32", hex(u32(fw, 0))},
-           {"identity_ok", u16(model, 0) == 0x0157 && (u32(fw, 0) & 0xFFFF) == 0x0374}}},
+           {"identity_ok", fw::target_layout(u16(model, 0), uint16_t(u32(fw, 0) & 0xFFFF)) != nullptr}}},
          {"dram", jd},
          {"mmio", jm},
          {"decoded", {{"stage_count", int(stages.size())}, {"active_count", active}, {"stages", stages}}}};

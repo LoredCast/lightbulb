@@ -39,22 +39,30 @@ static std::string clean_name(std::string n) {
 
 void App::tab_patches() {
   float sc = ImGui::GetStyle().FontScaleDpi;
-  const auto& cat = builtin_catalog();
+  const auto& lay = active_layout();
+  const auto& cat = active_catalog();
+  const auto& mc = active_modes();
   // Patch choices that can't be on together with a mode or with another patch's choice
-  // (the catalogs never change, so worked out once).
+  // (computed once per target catalog).
   using Pick = std::pair<std::string, int>;
-  static const auto pexcl = [&] {
-    std::map<Pick, std::pair<std::vector<std::string>, std::vector<Pick>>> e;
-    for (auto& p : cat.patches)
+  using PExclMap = std::map<Pick, std::pair<std::vector<std::string>, std::vector<Pick>>>;
+  auto build_pexcl = [](fw::TargetKind tk) {
+    const auto& c_cat = builtin_catalog_for(tk);
+    const auto& c_mc = builtin_modes_for(tk);
+    PExclMap e;
+    for (auto& p : c_cat.patches)
       for (int c = 1; c < int(p.choices.size()); ++c) {
         auto& x = e[{p.id, c}];
-        x.first = patch_mode_conflicts(builtin_modes(), p, c);
-        for (auto& q : cat.patches)
+        x.first = patch_mode_conflicts(c_mc, p, c);
+        for (auto& q : c_cat.patches)
           for (int d = 1; d < int(q.choices.size()); ++d)
             if (patches_clash(p, c, q, d)) x.second.push_back({q.id, d});
       }
     return e;
-  }();
+  };
+  static const PExclMap pexcl_s5ii = build_pexcl(fw::TargetKind::S5II);
+  static const PExclMap pexcl_s5iix = build_pexcl(fw::TargetKind::S5IIX);
+  const auto& pexcl = lay.kind == fw::TargetKind::S5IIX ? pexcl_s5iix : pexcl_s5ii;
   static const std::pair<std::vector<std::string>, std::vector<Pick>> no_excl;
   auto excl_of = [&](const std::string& id, int c) -> const auto& {
     auto it = pexcl.find({id, c});
@@ -65,6 +73,9 @@ void App::tab_patches() {
   const SdCard* card = selected_card();
 
   PageTitle("Patches");
+  if (lay.stock_has_prores || lay.stock_has_alli)
+    TextSmallWrappedDim("%s (FW %s): All-Intra and ProRes are already built into stock firmware and are omitted here.",
+                        lay.name, lay.version);
   TextWrappedDim("Choose a setting for each patch. Apply it to the camera right now (until it powers off), "
                  "or save it to the SD card so Lightbulb applies it on every boot.");
   VSpace(10);
@@ -87,7 +98,7 @@ void App::tab_patches() {
   }
   CardPatchChoices stored_sd;
   if (sd) {
-    stored_sd = CardPatchChoices::from(config->second);
+    stored_sd = CardPatchChoices::from(config->second, active_target());
     if (draft_card_ != sel_card_ || sd_choices_ == sd_base_ || sd_choices_ == stored_sd)
       sd_choices_ = sd_base_ = stored_sd;
     draft_card_ = sel_card_;
@@ -102,7 +113,8 @@ void App::tab_patches() {
   auto switched_off = [&](const Patch& p, int c) {
     std::vector<std::string> names;
     for (auto& id : excl_of(p.id, c).first)
-      if (modes.count(id)) names.push_back(builtin_modes().find(id)->name);
+      if (modes.count(id))
+        if (auto* mm = mc.find(id)) names.push_back(mm->name);
     for (auto& [q, d] : excl_of(p.id, c).second)
       if (picked(q) == d) names.push_back(clean_name(cat.find(q)->name));
     return names;
@@ -140,7 +152,7 @@ void App::tab_patches() {
     if (config != card_cfg_.end() && config->second.exists) {
       Flow(ButtonWidth("Copy from card"));
       if (SecondaryButton("Copy from card", {0, 48 * sc}, !b, "Busy")) {
-        auto saved = CardPatchChoices::from(config->second);
+        auto saved = CardPatchChoices::from(config->second, active_target());
         choices = std::move(saved.patches);
         modes = std::move(saved.modes);
         save_settings();
@@ -148,7 +160,7 @@ void App::tab_patches() {
     }
     if (live && cam_.modes_active) {
       std::string names;
-      for (const auto& m : builtin_modes().modes)
+      for (const auto& m : mc.modes)
         if (cam_.modes.count(m.id)) names += (names.empty() ? "" : ", ") + m.name;
       TextColored(col::Warn, "Active in camera memory: %s", names.empty() ? "Unidentified recording modes" : names.c_str());
     }
@@ -213,10 +225,10 @@ void App::tab_patches() {
     return choices[p.id] != (s >= 0 ? s : 0);
   };
   {
-    auto& mc = builtin_modes();
     int n[2] = {};
     for (auto& p : cat.patches) n[!tested(p)] += choices[p.id] != 0;
-    for (auto& id : modes) n[!mc.find(id)->tested]++;
+    for (auto& id : modes)
+      if (auto* mm = mc.find(id)) n[!mm->tested]++;
     std::string a = "Tested", e = "Experimental";
     if (n[0]) a += " (" + std::to_string(n[0]) + " on)";
     if (n[1]) e += " (" + std::to_string(n[1]) + " on)";
@@ -227,7 +239,7 @@ void App::tab_patches() {
   }
   // The count matches what the filter shows: choices that differ from the camera (or the card).
   int n_diff = int(std::count_if(cat.patches.begin(), cat.patches.end(), is_changed));
-  for (auto& m : builtin_modes().modes) n_diff += modes.count(m.id) != mode_on(m.id);
+  for (auto& m : mc.modes) n_diff += modes.count(m.id) != mode_on(m.id);
   char changed_buf[40];
   if (n_diff > 0) std::snprintf(changed_buf, sizeof changed_buf, "Only changed (%d)", n_diff);
   else std::snprintf(changed_buf, sizeof changed_buf, "Only changed");
@@ -255,7 +267,7 @@ void App::tab_patches() {
     return !changed_only_ || modes.count(m.id) != mode_on(m.id);
   };
   bool any_mode = false;
-  for (auto& m : builtin_modes().modes) any_mode |= mode_shown(m);
+  for (auto& m : mc.modes) any_mode |= mode_shown(m);
   if (!any_mode && std::none_of(cat.patches.begin(), cat.patches.end(), shown)) {
     TextWrappedDim(changed_only_ && !patch_filter_[0] ? "Nothing is changed." : "No patch matches.");
     if (LinkButton("Show all patches")) { patch_filter_[0] = 0; changed_only_ = false; }
@@ -264,7 +276,6 @@ void App::tab_patches() {
 
   // ---------------------------------------------------------------- recording modes
   for (const char* group : {"RECORDING MODES", "ALL-INTRA", "PRORES"}) {
-    auto& mc = builtin_modes();
     if (std::none_of(mc.modes.begin(), mc.modes.end(), [&](auto& m) { return m.group == group && mode_shown(m); })) continue;
     bool prores = !std::strcmp(group, "PRORES");
     SectionLabel(group);
@@ -275,12 +286,16 @@ void App::tab_patches() {
     if (!sd && live && cam_.modes_active && !cam_.modes_known)
       TextColored(col::Warn, "Another tool set recording modes on this camera. Applying replaces them.");
     auto merged = merge_modes(mc, modes);
-    // Modes that can't be on together (the catalog never changes, so worked out once).
-    static const auto excl = [&] {
+    // Modes that can't be on together (computed once per target catalog).
+    auto build_mexcl = [](fw::TargetKind tk) {
+      const auto& c_mc = builtin_modes_for(tk);
       std::map<std::string, std::vector<std::string>> e;
-      for (auto& m : mc.modes) e[m.id] = hard_conflicts(mc, m.id);
+      for (auto& m : c_mc.modes) e[m.id] = hard_conflicts(c_mc, m.id);
       return e;
-    }();
+    };
+    static const auto excl_s5ii = build_mexcl(fw::TargetKind::S5II);
+    static const auto excl_s5iix = build_mexcl(fw::TargetKind::S5IIX);
+    const auto& excl = lay.kind == fw::TargetKind::S5IIX ? excl_s5iix : excl_s5ii;
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, 4 * sc});
     auto small = [&](ImU32 c, const std::string& t) {
       ImGui::PushFont(fonts().body, size::Small);
@@ -451,7 +466,9 @@ void App::tab_patches() {
           if (ImGui::Selectable(item.c_str(), cur == i)) {
             if (i > 0) {
               for (auto& id : excl_of(p.id, i).first)
-                if (modes.erase(id)) log_info("Switched off " + builtin_modes().find(id)->name + ": it can't be on together with " + clean_name(p.name) + ".");
+                if (modes.erase(id))
+                  if (auto* mm = mc.find(id))
+                    log_info("Switched off " + mm->name + ": it can't be on together with " + clean_name(p.name) + ".");
               for (auto& [q, d] : excl_of(p.id, i).second)
                 if (picked(q) == d) {
                   choices[q] = 0;
@@ -489,7 +506,7 @@ void App::tab_patches() {
   if (SecondaryButton("Set all choices to stock", {0, 0}, !b, "Busy"))
     confirm_ = Confirm{"Set all choices to stock?", "Clears every choice on this page. Nothing is written until you apply or save.",
                        "Set to stock", [this] {
-                         if (patch_target_ == 1) sd_choices_ = CardPatchChoices::from({});
+                         if (patch_target_ == 1) sd_choices_ = CardPatchChoices::from({}, active_target());
                          else {
                            for (auto& [k, v] : sel_) v = 0;
                            sel_modes_.clear();

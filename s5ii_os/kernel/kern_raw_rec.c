@@ -1054,10 +1054,10 @@ typedef int32_t (*enc_slp_tsk_fn)(int32_t tmout);
 typedef int32_t (*enc_tid_fn)(int32_t tskid);
 typedef int32_t (*enc_get_tid_fn)(void);
 typedef int32_t (*enc_chg_pri_fn)(int32_t tskid, int32_t tskpri);
-#define ENC_TK_CHG_PRI_VA  0x10F959440UL  /* svc #6 fn=0x80090200: tk_chg_pri(tskid, tskpri) */
-#define ENC_TK_WUP_TSK_VA  0x10F959E60UL  /* svc 0x801C0100: tk_wup_tsk(tskid) */
-#define ENC_TK_CAN_WUP_VA  0x10F959420UL  /* svc 0x801D0100: tk_can_wup(tskid), 0 = self */
-#define ENC_TK_GET_TID_VA  0x10F959A40UL  /* svc 0x800D0000: tk_get_tid() */
+#define ENC_TK_CHG_PRI_VA  S5II_TK_CHG_PRI_VA
+#define ENC_TK_WUP_TSK_VA  S5II_TK_WUP_TSK_VA
+#define ENC_TK_CAN_WUP_VA  S5II_TK_CAN_WUP_VA
+#define ENC_TK_GET_TID_VA  S5II_TK_GET_TID_VA
 
 typedef struct {
     void     *exinf;
@@ -2016,8 +2016,8 @@ static bool read_live_sen_1x1_geom(sro_geom_t *g)
     if (mode < 0 || bin != 0x00010001U || sw < 64U || sw > 6144U || sh < 32U || sh > 4096U)
         return false;
 
-    uint32_t crop_w = lantern_mmio_read32(0x1172C1FF8UL);
-    uint32_t crop_h = lantern_mmio_read32(0x1172C1FFCUL);
+    uint32_t crop_w = lantern_mmio_read32((uintptr_t)kern_body()->crop);
+    uint32_t crop_h = lantern_mmio_read32((uintptr_t)kern_body()->crop + 4U);
     uint32_t w_px   = (crop_w >= 64U && crop_w <= sw && !(crop_w & 1U)) ? crop_w : (sw & ~3U);
     uint32_t h_px   = (crop_h >= 32U && crop_h <= sh && !(crop_h & 1U)) ? crop_h : (sh & ~3U);
     w_px &= ~3U;
@@ -5888,7 +5888,8 @@ static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_res
     const uint32_t tap_flags   = planes ? (S5RV_FLAG_TAP_SEN_1X1 | S5RV_FLAG_SEN_PLANES) :
                                  tap_sen3k ? S5RV_FLAG_TAP_SEN_3K :
                                  (tap_1x1  ? S5RV_FLAG_TAP_SEN_1X1 : S5RV_FLAG_TAP_SRO0_BIN);
-    fhdr.flags        = ((cfg->enable_payload_crc && !fast_direct) ? S5RV_FLAG_PAYLOAD_CRC : 0U) |
+    const lb_body_t *body = kern_body();
+    fhdr.flags        = lb_raw_flags(body) | ((cfg->enable_payload_crc && !fast_direct) ? S5RV_FLAG_PAYLOAD_CRC : 0U) |
                         (audio_started ? S5RV_FLAG_AUDIO_CHUNKS : 0U) | codec_flags | tap_flags;
     fhdr.start_ticks  = t_rec_start;
     fhdr.fps_num      = fps_num;
@@ -6292,8 +6293,7 @@ static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_res
                 seg_frames = 0U;
                 seg_first_ticks = 0ULL;
                 seg_first_bytes = 0ULL;
-                fhdr.flags = (cfg->enable_payload_crc ? S5RV_FLAG_PAYLOAD_CRC : 0U) | S5RV_FLAG_SPLIT_CONT |
-                             (audio_started ? S5RV_FLAG_AUDIO_CHUNKS : 0U) | S5RV_FLAG_TAP_SRO0_BIN;
+                fhdr.flags |= S5RV_FLAG_SPLIT_CONT;
                 fhdr.start_ticks = t_seg_start;
                 fhdr.sensor_meta = (sensor_hz_x100 & 0x00FFFFFFU) | ((uint32_t)seg_idx << 24);
                 fhdr.header_crc32 = s5rv_crc32(&fhdr, offsetof(s5rv_file_hdr_t, header_crc32));
@@ -6878,8 +6878,7 @@ static int raw_record_impl(const lantern_raw_rec_cfg_t *cfg, lantern_raw_rec_res
                 g_txt_ll_frames = 0U;
                 seg_first_ticks = 0ULL;
                 seg_first_bytes = 0ULL;
-                fhdr.flags        = ((cfg->enable_payload_crc && !fast_direct) ? S5RV_FLAG_PAYLOAD_CRC : 0U) | S5RV_FLAG_SPLIT_CONT |
-                                    (audio_started ? S5RV_FLAG_AUDIO_CHUNKS : 0U) | codec_flags | tap_flags;
+                fhdr.flags |= S5RV_FLAG_SPLIT_CONT;
                 fhdr.start_ticks  = t_seg_start;
                 fhdr.sensor_meta  = (sensor_hz_x100 & 0x00FFFFFFU) | ((uint32_t)seg_idx << 24);
                 fhdr.header_crc32 = s5rv_crc32(&fhdr, offsetof(s5rv_file_hdr_t, header_crc32));

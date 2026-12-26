@@ -10,6 +10,13 @@
 #include "lantern_mod.h"
 #include "lantern_patch.h"
 
+/* Current build target. The OS entry point checks this pair before using
+ * any model-specific services. Additional read-only profiles live in lb_body.h. */
+static inline const lb_body_t *kern_body(void)
+{
+    return lb_body(S5II_MODEL_EXPECTED, S5II_FW_LOW16_EXPECTED);
+}
+
 /* ---------- Assembly / low-level hardware helpers (runtime/crt0.S) ---------- */
 #ifndef LANTERN_HOST_TEST
 typedef uint64_t lantern_jmp_buf[14];

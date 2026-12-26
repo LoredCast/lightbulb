@@ -6,7 +6,21 @@ PYTHON   := python3
 
 DG_DIR   := ../doom/generic/doomgeneric
 DOOM_DIR := ../doom/s5ii_doom
-BUILD    := build
+
+TARGET   ?= s5ii
+ifeq ($(TARGET),s5iix)
+  BUILD        := build_s5iix
+  BIN_NAME     := BULBX.TXT
+  TARGET_FLAGS := -DLB_TARGET_S5IIX=1
+else ifeq ($(TARGET),s5ii)
+  BUILD        := build
+  BIN_NAME     := BULB.TXT
+  TARGET_FLAGS := -DLB_TARGET_S5II=1
+else
+  $(error Unknown TARGET '$(TARGET)'. Supported: s5ii, s5iix)
+endif
+
+TARGET_HDRS := $(wildcard include/target/fw_$(TARGET)_*.h)
 
 DOOM_SRCS := \
     dummy.c am_map.c doomdef.c doomstat.c dstrings.c d_event.c d_items.c \
@@ -28,6 +42,7 @@ A64_COMMON_FLAGS := \
     -mgeneral-regs-only -mstrict-align -mcmodel=small \
     -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables \
     -Os \
+    $(TARGET_FLAGS) \
     -DCMAP256 -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 \
     -DS5II_NO_FLOAT -DNORMALUNIX -DLINUX \
     -Iinclude -I$(DG_DIR) -I$(DOOM_DIR) -isystem $(DOOM_DIR)/s5ii_libc/include \
@@ -39,6 +54,7 @@ A64_DOOM_CFLAGS := $(A64_COMMON_FLAGS) -ffunction-sections
 
 HOST_COMMON_FLAGS := \
     -O2 -g -fno-common \
+    $(TARGET_FLAGS) \
     -DLANTERN_HOST_TEST -DS5II_HOST_TEST \
     -DCMAP256 -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 \
     -DS5II_NO_FLOAT -DNORMALUNIX -DLINUX -D_DEFAULT_SOURCE \
@@ -112,9 +128,17 @@ HOST_DOOM_ISOLATED_OBJS := \
     $(BUILD)/host_dg/s5ii_sound.o \
     $(patsubst %.c,$(BUILD)/host_dg/%.o,$(DOOM_SRCS))
 
-.PHONY: all clean audit test hil scan-test prores-patch verify-patch s5raw-test b15-test lxdump-test memsnap-test sdd1-test
+.PHONY: all clean audit test hil scan-test prores-patch verify-patch s5raw-test b15-test lxdump-test memsnap-test sdd1-test s5iix all-targets
 
-all: $(BUILD)/lantern_loader_payload.bin $(BUILD)/lantern_btn_boot_stub.bin $(BUILD)/lantern_warm_boot_stub.bin $(BUILD)/BULB.TXT $(BUILD)/lantern_host_test audit test hil
+all: $(BUILD)/lantern_loader_payload.bin $(BUILD)/lantern_btn_boot_stub.bin $(BUILD)/lantern_warm_boot_stub.bin $(BUILD)/$(BIN_NAME) $(BUILD)/lantern_host_test audit test $(if $(filter s5ii,$(TARGET)),hil,)
+
+s5iix:
+	$(MAKE) TARGET=s5iix all
+	mkdir -p build
+	cp build_s5iix/BULBX.TXT build/BULBX.TXT
+	cp build_s5iix/lantern_loader_payload.bin build/lantern_loader_payload_s5iix.bin
+
+all-targets: all s5iix
 
 $(BUILD) $(BUILD)/a64 $(BUILD)/a64_dg $(BUILD)/host $(BUILD)/host_dg:
 	mkdir -p $@
@@ -145,37 +169,37 @@ b15-test:
 
 # --- Stage-1 Cave Loader (<= 512 B) ---
 $(BUILD)/lantern_loader_payload.bin: loader/lantern_loader_payload.s | $(BUILD)
-	$(CLANG) --target=aarch64-none-elf -c $< -o $(BUILD)/loader.o
+	$(CLANG) --target=aarch64-none-elf -x assembler-with-cpp $(TARGET_FLAGS) -c $< -o $(BUILD)/loader.o
 	@! $(OBJDUMP) -r $(BUILD)/loader.o | grep -q R_AARCH64 || (echo "ERROR: unresolved relocations in loader.o"; exit 1)
 	$(OBJCOPY) -O binary $(BUILD)/loader.o $@
-	@sz=$$(wc -c < $@); echo "lightbulb_loader: $$sz B (limit 512 B)"; test $$sz -le 512
+	@sz=$$(wc -c < $@); echo "lightbulb_loader($(TARGET)): $$sz B (limit 512 B)"; test $$sz -le 512
 
-# --- Volatile On-Demand AF-ON+DISP SD Boot Stub (<= 512 B, cave 0x1_1FCF_0000) ---
+# --- Volatile On-Demand AF-ON+DISP SD Boot Stub (<= 512 B) ---
 $(BUILD)/lantern_btn_boot_stub.bin: loader/lantern_btn_boot_stub.s | $(BUILD)
-	$(CLANG) --target=aarch64-none-elf -c $< -o $(BUILD)/btn_boot_stub.o
+	$(CLANG) --target=aarch64-none-elf -x assembler-with-cpp $(TARGET_FLAGS) -c $< -o $(BUILD)/btn_boot_stub.o
 	@! $(OBJDUMP) -r $(BUILD)/btn_boot_stub.o | grep -q R_AARCH64 || (echo "ERROR: unresolved relocations in btn_boot_stub.o"; exit 1)
 	$(OBJCOPY) -O binary $(BUILD)/btn_boot_stub.o $@
-	@sz=$$(wc -c < $@); echo "lightbulb_btn_boot_stub: $$sz B (limit 512 B)"; test $$sz -le 512
+	@sz=$$(wc -c < $@); echo "lightbulb_btn_boot_stub($(TARGET)): $$sz B (limit 512 B)"; test $$sz -le 512
 
 $(BUILD)/lantern_btn_boot_stub.h: $(BUILD)/lantern_btn_boot_stub.bin
 	$(PYTHON) -c "import pathlib; b=pathlib.Path('$<').read_bytes(); pathlib.Path('$@').write_text('static const uint8_t g_lantern_btn_boot_stub[] = {'+','.join(str(x) for x in b)+'};\n')"
 
 # --- Volatile Warm-Resume Stage-1 Auto-Start Stub (<= 1488 B, cave 0x1_0F93_7600) ---
 $(BUILD)/lantern_warm_boot_stub.bin: loader/lantern_warm_boot_stub.s | $(BUILD)
-	$(CLANG) --target=aarch64-none-elf -c $< -o $(BUILD)/warm_boot_stub.o
+	$(CLANG) --target=aarch64-none-elf -x assembler-with-cpp $(TARGET_FLAGS) -c $< -o $(BUILD)/warm_boot_stub.o
 	@! $(OBJDUMP) -r $(BUILD)/warm_boot_stub.o | grep -q R_AARCH64 || (echo "ERROR: unresolved relocations in warm_boot_stub.o"; exit 1)
 	$(OBJCOPY) -O binary $(BUILD)/warm_boot_stub.o $@
-	@sz=$$(wc -c < $@); echo "lightbulb_warm_boot_stub: $$sz B (limit 1488 B)"; test $$sz -le 1488
+	@sz=$$(wc -c < $@); echo "lightbulb_warm_boot_stub($(TARGET)): $$sz B (limit 1488 B)"; test $$sz -le 1488
 
 $(BUILD)/lantern_warm_boot_stub.h: $(BUILD)/lantern_warm_boot_stub.bin
 	$(PYTHON) -c "import pathlib; b=pathlib.Path('$<').read_bytes(); pathlib.Path('$@').write_text('static const uint8_t g_lantern_warm_boot_stub[] = {'+','.join(str(x) for x in b)+'};\n')"
 
 # --- AArch64 Kernel + Shell + Modules ---
 $(BUILD)/a64/crt0.o: runtime/crt0.S | $(BUILD)/a64
-	$(CLANG) --target=aarch64-none-elf -c $< -o $@
+	$(CLANG) --target=aarch64-none-elf $(TARGET_FLAGS) -c $< -o $@
 
 $(BUILD)/a64/kern_movie_hooks.o: kernel/kern_movie_hooks.S | $(BUILD)/a64
-	$(CLANG) --target=aarch64-none-elf -c $< -o $@
+	$(CLANG) --target=aarch64-none-elf $(TARGET_FLAGS) -c $< -o $@
 
 $(BUILD)/a64/kern_down2x_asm.o: kernel/kern_down2x_asm.S | $(BUILD)/a64
 	$(CLANG) --target=aarch64-none-elf -c $< -o $@
@@ -240,10 +264,10 @@ $(BUILD)/a64/kern_recipe.o: kernel/kern_recipe.c include/*.h | $(BUILD)/a64
 $(BUILD)/a64/kern_scan.o: kernel/kern_scan.c include/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
 
-$(BUILD)/a64/kern_modes.o: kernel/kern_modes.c kernel/kern_modes_data.h kernel/kern_badge_data.h include/*.h | $(BUILD)/a64
+$(BUILD)/a64/kern_modes.o: kernel/kern_modes.c kernel/kern_modes_data.h kernel/kern_modes_data_s5iix.h kernel/kern_badge_data.h include/*.h include/target/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
 
-$(BUILD)/a64/kern_textmap.o: kernel/kern_textmap.c kernel/kern_textmap_data.h include/*.h | $(BUILD)/a64
+$(BUILD)/a64/kern_textmap.o: kernel/kern_textmap.c kernel/kern_textmap_data.h kernel/kern_textmap_data_s5iix.h include/*.h include/target/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
 
 $(BUILD)/a64/kern_fwerr.o: kernel/kern_fwerr.c include/*.h | $(BUILD)/a64
@@ -264,7 +288,7 @@ $(BUILD)/a64/kern_memsurvey.o: kernel/kern_memsurvey.c include/*.h | $(BUILD)/a6
 $(BUILD)/a64/kern_flashprobe.o: kernel/kern_flashprobe.c include/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
 
-$(BUILD)/a64/kern_patches.o: kernel/kern_patches.c include/*.h | $(BUILD)/a64
+$(BUILD)/a64/kern_patches.o: kernel/kern_patches.c kernel/kern_patches_data_s5iix.h include/*.h include/target/*.h | $(BUILD)/a64
 	$(CLANG) $(A64_KERN_CFLAGS) -c $< -o $@
 
 $(BUILD)/a64/lantern_scan.o: modules/lantern_scan.c include/*.h | $(BUILD)/a64
@@ -328,7 +352,7 @@ $(BUILD)/a64_dg/%.o: $(DG_DIR)/%.c | $(BUILD)/a64_dg
 $(BUILD)/BULB.elf: $(A64_KERN_OBJS) $(A64_DOOM_ISOLATED_OBJS) linker.ld
 	$(LLD) -T linker.ld --gc-sections -Map=$(BUILD)/BULB.map -o $@ $(A64_KERN_OBJS) $(A64_DOOM_ISOLATED_OBJS)
 
-$(BUILD)/BULB.TXT: $(BUILD)/BULB.elf
+$(BUILD)/$(BIN_NAME): $(BUILD)/BULB.elf
 	$(OBJCOPY) -O binary $< $@
 	@wc -c $@
 
@@ -396,10 +420,10 @@ $(BUILD)/host/kern_recipe.o: kernel/kern_recipe.c include/*.h | $(BUILD)/host
 $(BUILD)/host/kern_scan.o: kernel/kern_scan.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
-$(BUILD)/host/kern_modes.o: kernel/kern_modes.c kernel/kern_modes_data.h kernel/kern_badge_data.h include/*.h | $(BUILD)/host
+$(BUILD)/host/kern_modes.o: kernel/kern_modes.c kernel/kern_modes_data.h kernel/kern_modes_data_s5iix.h kernel/kern_badge_data.h include/*.h include/target/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
-$(BUILD)/host/kern_textmap.o: kernel/kern_textmap.c kernel/kern_textmap_data.h include/*.h | $(BUILD)/host
+$(BUILD)/host/kern_textmap.o: kernel/kern_textmap.c kernel/kern_textmap_data.h kernel/kern_textmap_data_s5iix.h include/*.h include/target/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
 $(BUILD)/host/kern_fwerr.o: kernel/kern_fwerr.c include/*.h | $(BUILD)/host
@@ -420,7 +444,7 @@ $(BUILD)/host/kern_memsurvey.o: kernel/kern_memsurvey.c include/*.h | $(BUILD)/h
 $(BUILD)/host/kern_flashprobe.o: kernel/kern_flashprobe.c include/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
-$(BUILD)/host/kern_patches.o: kernel/kern_patches.c include/*.h | $(BUILD)/host
+$(BUILD)/host/kern_patches.o: kernel/kern_patches.c kernel/kern_patches_data_s5iix.h include/*.h include/target/*.h | $(BUILD)/host
 	$(CLANG) $(HOST_COMMON_FLAGS) -c $< -o $@
 
 $(BUILD)/host/lantern_scan.o: modules/lantern_scan.c include/*.h | $(BUILD)/host
@@ -492,13 +516,16 @@ $(BUILD)/host/scan_host_test: modules/lantern_scan.c host_test/scan_host_test.c 
 scan-test: $(BUILD)/host/scan_host_test
 	./$(BUILD)/host/scan_host_test
 
-audit: $(BUILD)/BULB.TXT $(BUILD)/lantern_loader_payload.bin
-	$(PYTHON) tools/verify_layout.py
+audit: $(BUILD)/$(BIN_NAME) $(BUILD)/lantern_loader_payload.bin
+	$(PYTHON) tools/verify_layout.py --build-dir $(BUILD) --bin-name $(BIN_NAME)
+
+# Changes to a body profile also affect code that includes it indirectly.
+$(A64_KERN_OBJS) $(HOST_KERN_OBJS): $(TARGET_HDRS)
 
 test: $(BUILD)/lantern_host_test
 	./$(BUILD)/lantern_host_test ../doom/freedoom1.wad
 
-hil: $(BUILD)/BULB.TXT $(BUILD)/lantern_loader_payload.bin $(BUILD)/lantern_host_test
+hil: $(BUILD)/$(BIN_NAME) $(BUILD)/lantern_loader_payload.bin $(BUILD)/lantern_host_test
 	$(PYTHON) tools/hil_test.py
 
 clean:

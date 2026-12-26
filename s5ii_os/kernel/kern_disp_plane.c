@@ -132,7 +132,7 @@ static void pal_load(void)
 {
     bool ok = false;
 #ifndef LANTERN_HOST_TEST
-    const volatile uint32_t *clut = (const volatile uint32_t *)S5II_DISP_CLUT_VA;
+    const volatile uint32_t *clut = (const volatile uint32_t *)kern_body()->palette;
     for (int i = 0; i < 256; i++) g_pal[i] = clut[i];
     ok = g_pal[LCOL_BLACK] == 0xFF010101U && g_pal[LCOL_WHITE] == 0xFFFFFFFFU &&
          (g_pal[LCOL_TRANSP] >> 24) == 0U;

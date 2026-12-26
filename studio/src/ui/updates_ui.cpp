@@ -17,10 +17,12 @@ void App::check_updates() {
   last_update_check_ = Clock::now();
   net_.submit("Checking for updates", [this](JobContext& ctx) -> Status {
     auto r = check_releases(platform::http_download, platform::data_dir());
-    std::string have = downloaded_os_version();
-    ctx.post([this, r, have]() mutable {
+    std::string have = downloaded_os_version(fw::TargetKind::S5II);
+    std::string have_x = downloaded_os_version(fw::TargetKind::S5IIX);
+    ctx.post([this, r, have, have_x]() mutable {
       checking_updates_ = false;
       os_version_ = have;
+      os_version_s5iix_ = have_x;
       update_error_ = r ? "" : r.error();
       if (!r) return;
       releases_ = *r;
@@ -35,19 +37,27 @@ void App::check_updates() {
   }, true);
 }
 
-// Gets the newest Lightbulb OS when it is newer than the downloaded one.
+// Gets the newest Lightbulb OS for the active target when it is newer than the downloaded one.
 void App::fetch_os() {
-  if (os_busy_ || !releases_.os || (!os_version_.empty() && !version_newer(releases_.os->version, os_version_))) return;
+  const auto target = active_target();
+  const auto& rel_opt = releases_.os_for(target);
+  const std::string& cur_ver = target == fw::TargetKind::S5IIX ? os_version_s5iix_ : os_version_;
+  if (os_busy_ || !rel_opt || (!cur_ver.empty() && !version_newer(rel_opt->version, cur_ver))) return;
   os_busy_ = true;
-  net_.submit("Downloading Lightbulb OS", [this, rel = *releases_.os](JobContext& ctx) -> Status {
-    Status s = download_os(rel, platform::http_download);
-    if (s) log_ok("Lightbulb OS " + rel.version + " downloaded and checked");
+  net_.submit("Downloading Lightbulb OS", [this, rel = *rel_opt, target](JobContext& ctx) -> Status {
+    Status s = download_os(rel, platform::http_download, target);
+    const std::string label = std::string(fw::target_layout(target).name) + " (" + fw::target_layout(target).sd_bin_name + ")";
+    if (s) log_ok("Lightbulb OS " + rel.version + " for " + label + " downloaded and checked");
     else log_warn("Lightbulb OS download: " + s.error());
-    ctx.post([this, s, v = rel.version] {
+    ctx.post([this, s, v = rel.version, target] {
       os_busy_ = false;
       update_error_ = s ? "" : s.error();
-      if (s) os_version_ = v;
-      scan_cards(true);
+      if (s) {
+        if (target == fw::TargetKind::S5IIX) os_version_s5iix_ = v;
+        else os_version_ = v;
+      }
+      if (target == active_target()) scan_cards(true);
+      else if (settings_.auto_update && !settings_.demo_mode) fetch_os();
     });
     return {};
   }, false);
@@ -55,20 +65,21 @@ void App::fetch_os() {
 
 // The button: prefer the release over a hand-picked file, and get it if needed.
 void App::use_downloaded_os() {
-  if (!settings_.bulb_override.empty()) {
-    settings_.bulb_override.clear();
+  if (!settings_.preferences(active_target()).bulb_override.empty()) {
+    settings_.preferences(active_target()).bulb_override.clear();
     bulb_buf_[0] = 0;
     save_settings();
   }
   update_error_.clear();
-  if (releases_.os) fetch_os();
+  const auto target = active_target();
+  if (releases_.os_for(target)) fetch_os();
   else if (!checking_updates_) {
     checking_updates_ = true;
-    net_.submit("Checking for updates ", [this](JobContext& ctx) -> Status {
+    net_.submit("Checking for updates ", [this, target](JobContext& ctx) -> Status {
       auto r = check_releases(platform::http_download, platform::data_dir());
-      ctx.post([this, r]() mutable {
+      ctx.post([this, r, target]() mutable {
         checking_updates_ = false;
-        update_error_ = !r ? r.error() : r->os ? "" : "No release on GitHub yet.";
+        update_error_ = !r ? r.error() : r->os_for(target) ? "" : "No release on GitHub yet.";
         if (r) releases_ = *r;
         fetch_os();
       });
@@ -163,8 +174,9 @@ void App::draw_update_settings() {
     save_settings();
   }
   TextSmallWrappedDim("Downloads new Lightbulb OS versions by itself. App updates and SD cards wait for you.");
+  const auto& version = active_target() == fw::TargetKind::S5IIX ? os_version_s5iix_ : os_version_;
   TextSmallWrappedDim("Lightbulb Studio %s%s%s%s", LB_VERSION, nightly_build() ? " (nightly)" : "",
-                      os_version_.empty() ? "" : ", Lightbulb OS ", os_version_.c_str());
+                      version.empty() ? "" : ", Lightbulb OS ", version.c_str());
   if (nightly_build()) TextSmallWrappedDim("Nightly build: Lightbulb OS also comes from nightly builds. Not for recordings that matter.");
   if (checking_updates_) TextSmallDim("Checking");
   else if (!update_error_.empty()) TextSmallWrappedDim("%s", update_error_.c_str());

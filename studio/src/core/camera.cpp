@@ -54,32 +54,21 @@ static uint32_t cell_owned_bits(const Catalog& cat, OpKind kind, uint64_t addr, 
 }
 
 std::string Preconditions::explain() const {
-  if (ok) return "Lumix S5 II on firmware 3.7, stock noise tables: ready.";
-  std::string s;
-  if (model != MODEL_EXPECTED) s += "This is not a Lumix S5 II (model " + hex(model, 4) + "). ";
-  if (fw16 != FW_LOW16_EXPECTED) s += "Firmware is not 3.7 (" + hex(fw16, 4) + "). Lightbulb OS v1.9 only supports FW 3.7. ";
-  if (nr10 != TDNR_NR10_STOCK) s += "Noise tables are not stock (" + hex(nr10, 4) + "); power-cycle the camera. ";
-  return s;
+  auto* lay = layout();
+  if (ok && lay) return std::string(lay->name) + " on firmware " + lay->version + ", stock noise tables: ready.";
+  if (!body()) return "Firmware or camera model is unsupported (" + hex(model, 4) + " / " + hex(fw16, 4) + ").";
+  if (!has_os_layout())
+    return "Sensor monitoring, dump import and RAW processing are available. OS startup and patches require a matching camera build.";
+  return "Noise tables differ from stock (" + hex(nr10, 4) + "). Power-cycle the camera.";
+}
+
+std::pair<int, std::string> imx410_label(const lb_body_t* body, uint64_t mode_ptr) {
+  int idx = lb_sensor_index(body ? body : lb_body(LB_MODEL_S5II, LB_FW_S5II_37), mode_ptr);
+  return {idx, lb_sensor_label(idx)};
 }
 
 std::pair<int, std::string> imx410_label(uint64_t mode_ptr) {
-  static const std::map<int, std::string> names = {
-      {0, "6K 6064x4040 14b"},           {1, "6K 6064x4040 1x1"},
-      {4, "6K 6064x1342 (4.52:1 Pano)"}, {5, "2K 2020x1342 3x3"},
-      {10, "2K 2020x672 (3:1 Strip)"},   {11, "3K 3032x1708 2x2"},
-      {12, "3K 3032x2012 (3:2 Fast OG)"}, {13, "3K 3032x952 (3.18:1 Ultra)"},
-      {14, "3K 3032x1152 (120p Scope)"}, {20, "6K 6064x2360 (2.57:1 Scope 15ms)"},
-      {21, "4K 4160x2772 (APS-C 3:2)"},  {22, "4K 4160x2320 (APS-C 16:9)"},
-  };
-  if (mode_ptr >= IMX410_MODES_BASE_VA && mode_ptr < IMX410_MODES_BASE_VA + 24 * 0xC0) {
-    uint64_t rel = mode_ptr - IMX410_MODES_BASE_VA;
-    if (rel % 0xC0 == 0) {
-      int idx = int(rel / 0xC0);
-      auto it = names.find(idx);
-      return {idx, it != names.end() ? it->second : "Mode #" + std::to_string(idx)};
-    }
-  }
-  return {-1, "UNKNOWN"};
+  return imx410_label(lb_body(LB_MODEL_S5II, LB_FW_S5II_37), mode_ptr);
 }
 
 // ------------------------------------------------------------------ backup store
@@ -124,10 +113,9 @@ Status BackupStore::save() const {
 }
 
 // ------------------------------------------------------------------ camera
-Camera::Camera(std::unique_ptr<Link> link, fs::path backup_path)
-    : link_(std::move(link)), backup_(link_->is_mock() ? fs::path{} : std::move(backup_path)), cat_(builtin_catalog()) {
-  if (auto s = backup_.load(); !s) log_warn(s.error());
-}
+Camera::Camera(std::unique_ptr<Link> link, fs::path backup_path, bool experimental_cameras)
+    : link_(std::move(link)), experimental_cameras_(experimental_cameras),
+      backup_path_(link_->is_mock() ? fs::path{} : std::move(backup_path)) {}
 
 Result<uint32_t> Camera::read_cell(OpKind k, uint64_t addr) {
   if (is16(k)) {
@@ -150,15 +138,32 @@ Status Camera::write_cell_from(OpKind k, uint64_t addr, uint32_t cur, uint32_t v
 Result<Preconditions> Camera::check_preconditions() {
   // Model, firmware and noise tables do not change within a USB session: a passed check holds
   // until the link's epoch changes (replug, battery pull, boot).
-  if (pre_ok_ && pre_epoch_ == link_->epoch()) return *pre_ok_;
+  if (!link_->gone() && pre_ok_ && pre_epoch_ == link_->epoch()) return *pre_ok_;
   Preconditions p;
+  p.experimental_cameras = experimental_cameras_;
   LB_READ(model, link_->read16(MODEL_VA));
-  LB_READ(fw, link_->read32(FW_VA));
-  LB_READ(nr10, link_->read16(TDNR_NR10_VA));
+  LB_READ(fw, link_->read16(FW_VA));
   p.model = model;
-  p.fw16 = uint16_t(fw & 0xFFFF);
+  p.fw16 = fw;
+  if (auto* b = p.body(); b && b->monitor_us > 0) link_->configure_monitor(*b);
+  if (!p.has_os_layout()) {
+    return p;
+  }
+  layout_ = p.layout();
+  // Backups are keyed by address, which can overlap across camera models.
+  if (backup_target_ != layout_->kind) {
+    auto path = backup_path_;
+    if (!path.empty() && layout_->kind == fw::TargetKind::S5IIX)
+      path.replace_filename(path.stem().string() + "_s5iix" + path.extension().string());
+    BackupStore store(path);
+    if (auto s = store.load(); !s) return err(s.error());
+    backup_ = std::move(store);
+    backup_target_ = layout_->kind;
+  }
+  link_->set_target(layout_->kind);
+  LB_READ(nr10, link_->read16(layout_->tdnr_nr10_va));
   p.nr10 = nr10;
-  p.ok = p.model == MODEL_EXPECTED && p.fw16 == FW_LOW16_EXPECTED && p.nr10 == TDNR_NR10_STOCK;
+  p.ok = nr10 == layout_->tdnr_nr10_stock;
   if (p.ok) {
     pre_ok_ = p;
     pre_epoch_ = link_->epoch();
@@ -166,19 +171,46 @@ Result<Preconditions> Camera::check_preconditions() {
   return p;
 }
 
+Status Camera::require_os_layout() {
+  LB_READ(pre, check_preconditions());
+  if (!pre.has_os_layout()) return err(pre.explain());
+  return {};
+}
+
 Result<CameraStatus> Camera::status() {
   CameraStatus s;
   s.mock = link_->is_mock();
-  s.link_name = link_->describe();
   LB_READ(pre, check_preconditions());
   s.pre = pre;
-  LB_READ(op66, link_->read32(OP66_VA));
-  LB_READ(sitea, link_->read32(SITEA_VA));
-  LB_READ(siteb, link_->read32(SITEB_VA));
+  s.link_name = link_->describe();
+  const auto* body = pre.body();
+  if (body && !s.mock)
+    s.link_name = std::string(body->name) + " FW " + body->version + " · " + s.link_name;
+  if (!pre.has_os_layout()) {
+    s.modes_known = false;
+    s.imx_label = "Unavailable";
+    if (!body) return s;
+    // Read only the fixed slots. The pointer is an index, never a USB read address.
+    LB_READ(ptr, link_->read_bytes(body->active, 8));
+    LB_READ(crop, link_->read_bytes(body->crop, 8));
+    if (ptr.size() != 8 || crop.size() != 8) return err("Incomplete sensor status.");
+    s.imx_ptr = le32(ptr, 0) | (uint64_t(le32(ptr, 4)) << 32);
+    s.imx_idx = lb_sensor_index(body, s.imx_ptr);
+    s.imx_label = lb_sensor_label(s.imx_idx);
+    if (s.imx_idx >= 0 && le32(crop, 0) <= 6064 && le32(crop, 4) <= 4040) {
+      s.crop_w = le32(crop, 0);
+      s.crop_h = le32(crop, 4);
+    }
+    return s;
+  }
+  const auto& lay = active_layout();
+  LB_READ(op66, link_->read32(lay.op66_va));
+  LB_READ(sitea, link_->read32(lay.sitea_va));
+  LB_READ(siteb, link_->read32(lay.siteb_va));
   s.op66 = op66; s.sitea = sitea; s.siteb = siteb;
-  s.op66_stock = op66 == OP66_STOCK;
-  s.sitea_stock = sitea == SITEA_STOCK;
-  s.siteb_stock = siteb == SITEB_STOCK;
+  s.op66_stock = op66 == lay.op66_stock;
+  s.sitea_stock = sitea == lay.sitea_stock;
+  s.siteb_stock = siteb == lay.siteb_stock;
 
   // Fast status probe: read only the 4-byte status magic first. When the camera is in
   // clean stock Service Mode (siteA stock + magic == 0), skip reading 148 B of empty status
@@ -200,11 +232,11 @@ Result<CameraStatus> Camera::status() {
   bool any_os_info = known_rig || s.status_magic == STATUS_MAGIC;
 
   if (!s.sitea_stock || any_os_info) {
-    LB_READ(btn, link_->read_bytes(BTN_DIAG_BASE_UNCACHED, 28));
+    LB_READ(btn, link_->read_bytes(lay.btn_diag_uncached, 28));
     for (int i = 0; i < 7; ++i) s.btn[i] = le32(btn, 4 * i);
     s.boot_hook_armed = s.btn[1] == BOOT_MAGIC && !s.sitea_stock;
 
-    LB_READ(s1, link_->read_bytes(STAGE1_DIAG_BASE_UNCACHED, 24));
+    LB_READ(s1, link_->read_bytes(lay.stage1_diag_uncached, 24));
     for (int i = 0; i < 6; ++i) s.stage1[i] = le32(s1, 4 * i);
   }
 
@@ -242,14 +274,21 @@ Result<CameraStatus> Camera::status() {
     s.os_state = CameraStatus::OsState::NotLoaded;
   }
 
-  LB_READ(lo, link_->read32(IMX410_MODE_PTR_VA));
-  LB_READ(hi, link_->read32(IMX410_MODE_PTR_VA + 4));
+  LB_READ(lo, link_->read32(lay.imx410_mode_ptr_va));
+  LB_READ(hi, link_->read32(lay.imx410_mode_ptr_va + 4));
   s.imx_ptr = (uint64_t(hi) << 32) | lo;
-  auto [idx, lbl] = imx410_label(s.imx_ptr);
+  auto [idx, lbl] = imx410_label(body, s.imx_ptr);
   s.imx_idx = idx;
   s.imx_label = lbl;
+  if (body) {
+    auto crop = link_->read_bytes(body->crop, 8);
+    if (crop && crop->size() == 8 && s.imx_idx >= 0 && le32(*crop, 0) <= 6064 && le32(*crop, 4) <= 4040) {
+      s.crop_w = le32(*crop, 0);
+      s.crop_h = le32(*crop, 4);
+    }
+  }
 
-  for (auto& p : cat_.patches) {
+  for (auto& p : active_catalog().patches) {
     LB_READ(v, read_cell(p.probe_kind, p.probe_addr));
     int matched = 0;
     for (size_t i = 0; i < p.choices.size(); ++i)
@@ -266,14 +305,17 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
   LB_READ(pre, check_preconditions());
   if (!pre.ok) return err("Camera check failed. " + pre.explain());
 
+  const auto& lay = active_layout();
+  const auto& cat = active_catalog();
+  const auto& mcat = active_modes();
   ApplyReport rep;
   rep.dry_run = dry_run;
   // Use the one-step op 0x66 commit stub (dc cvac + ic ialluis across all cores) for CODE32
   // and cached R2Y .bss shadows whenever the camera is in clean Service Mode without Lightbulb OS.
   uint32_t commit_state[2] = {0, 0};  // {word0, handler}, handed to the commit below
   bool can_stub_flush = !dry_run && check_modes_possible(&commit_state[0], &commit_state[1]).ok();
-  auto is_bss_shadow = [](OpKind k, uint64_t a) {
-    return (k == OpKind::Dram32 || k == OpKind::Dram32Rmw) && a >= 0x117D1A510ull && a < 0x117D1A538ull;
+  auto is_bss_shadow = [&](OpKind k, uint64_t a) {
+    return (k == OpKind::Dram32 || k == OpKind::Dram32Rmw) && a >= lay.r2y_edge_shdw_lo && a < lay.r2y_edge_shdw_hi;
   };
 
   // Pre-count work items and snapshot any not-yet-backed-up cells once before writing anything.
@@ -288,7 +330,7 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
   std::vector<BackupCandidate> to_backup;
   std::map<std::string, size_t> backup_idx;
   for (auto& [pid, choice] : sel) {
-    const Patch* p = cat_.find(pid);
+    const Patch* p = cat.find(pid);
     if (!p || choice < 0 || choice >= int(p->choices.size())) continue;
     if (choice == 0) {
       std::set<std::pair<int, uint64_t>> cells;
@@ -302,7 +344,7 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
         if (!dry_run) {
           for (int k = 0; k < op.count; ++k) {
             uint64_t addr = op.addr + uint64_t(k) * op.effective_stride();
-            if (!addr_allowed(op.kind, addr)) continue;
+            if (!addr_allowed(lay.kind, op.kind, addr)) continue;
             auto key = BackupStore::key(op.kind, addr);
             if (backup_.has(key)) continue;
             auto [it, inserted] = backup_idx.emplace(key, to_backup.size());
@@ -313,7 +355,7 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
               cand.force_orig_bits |= 1u;
             // Collect every known non-stock value across all patches and modes so an already-patched
             // cell (from a prior session or a stacked mode) is never mistaken for "stock".
-            for (auto& ap : cat_.patches)
+            for (auto& ap : cat.patches)
               for (size_t c = 1; c < ap.choices.size(); ++c)
                 for (auto& cop : ap.choices[c].ops)
                   for (int ck = 0; ck < cop.count; ++ck)
@@ -321,7 +363,6 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
                       cand.known_patched.insert(cop.val);
                       if (!cand.known_stock && cop.stock) cand.known_stock = cop.stock;
                     }
-            auto& mcat = builtin_modes();
             if (auto* mc = mcat.cell(op.kind, addr)) {
               if (!cand.known_stock) cand.known_stock = mc->stock;
               for (auto& m : mcat.modes)
@@ -383,7 +424,7 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
   const float work_hi = 0.72f;
 
   for (auto& [pid, choice] : sel) {
-    const Patch* p = cat_.find(pid);
+    const Patch* p = cat.find(pid);
     if (!p) { rep.skipped.push_back("unknown patch " + pid); continue; }
     if (choice < 0 || choice >= int(p->choices.size())) {
       rep.skipped.push_back("invalid choice " + std::to_string(choice) + " for " + pid);
@@ -411,7 +452,7 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
         uint32_t orig = backup_.cells().at(key);
         if (kind == OpKind::Code32) rep.has_code_writes = true;
         // A read-modify-write cell gets back only the bits this patch owns; the camera's own bits stay.
-        const uint32_t mask = cell_owned_bits(cat_, kind, addr, p);
+        const uint32_t mask = cell_owned_bits(cat, kind, addr, p);
         uint32_t val = orig;
         if (!dry_run) {
           if (mask != 0xFFFFFFFFu) {
@@ -439,7 +480,7 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
           prog((dry_run ? "Checking " : "Applying ") + p->name + " (" + std::to_string(done_cells) + "/" + std::to_string(total_cells) + ")",
                work_lo + (work_hi - work_lo) * float(done_cells) / float(total_cells));
         uint64_t addr = op.addr + uint64_t(k) * op.effective_stride();
-        if (!addr_allowed(op.kind, addr)) {
+        if (!addr_allowed(lay.kind, op.kind, addr)) {
           rep.skipped.push_back(std::string("guardrail blocked ") + kind_name(op.kind) + " @" + hex(addr, 9));
           continue;
         }
@@ -510,6 +551,9 @@ Result<ApplyReport> Camera::apply(const Selections& sel, bool dry_run, const Ste
 }
 
 Result<int> Camera::restore_all(bool dry_run, const StepProgress& progress) {
+  LB_TRY(require_os_layout());
+  const auto& lay = active_layout();
+  const auto& cat = active_catalog();
   auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
   struct RestoreEntry {
     std::string key;
@@ -524,17 +568,17 @@ Result<int> Camera::restore_all(bool dry_run, const StepProgress& progress) {
     auto kind = parse_kind(key.substr(0, colon));
     if (!kind) continue;
     uint64_t addr = std::stoull(key.substr(colon + 1), nullptr, 16);
-    // Still allow restoring previously backed-up legacy cells (e.g. 0x10F88xxxx) even though new writes are blocked!
-    if (!restore_addr_allowed(*kind, addr)) continue;
-    entries.push_back({key, *kind, addr, orig, cell_owned_bits(cat_, *kind, addr)});
+    // Still allow restoring previously backed-up legacy cells (e.g. 0x10F88xxxx on S5 II) even though new writes are blocked!
+    if (!restore_addr_allowed(lay.kind, *kind, addr)) continue;
+    entries.push_back({key, *kind, addr, orig, cell_owned_bits(cat, *kind, addr)});
   }
   if (dry_run) return int(entries.size());
 
   std::vector<StubWrite> stub_writes;
   uint32_t commit_state[2] = {0, 0};  // {word0, handler}, handed to the commit below
   bool can_stub_flush = check_modes_possible(&commit_state[0], &commit_state[1]).ok();
-  auto is_bss_shadow = [](OpKind k, uint64_t a) {
-    return (k == OpKind::Dram32 || k == OpKind::Dram32Rmw) && a >= 0x117D1A510ull && a < 0x117D1A538ull;
+  auto is_bss_shadow = [&](OpKind k, uint64_t a) {
+    return (k == OpKind::Dram32 || k == OpKind::Dram32Rmw) && a >= lay.r2y_edge_shdw_lo && a < lay.r2y_edge_shdw_hi;
   };
 
   int written = 0;
@@ -600,6 +644,7 @@ Result<int> Camera::restore_all(bool dry_run, const StepProgress& progress) {
 }
 
 Result<LogsReport> Camera::read_logs(const StepProgress& progress) {
+  LB_TRY(require_os_layout());
   auto prog = [&](const std::string& s, float f) { if (progress) progress(s, f); };
   LogsReport r;
   prog("Reading status header", 0.05f);
@@ -626,9 +671,10 @@ Result<LogsReport> Camera::read_logs(const StepProgress& progress) {
   auto nul = std::find(raw.begin(), raw.end(), uint8_t(0));
   r.ram_log.assign(raw.begin(), nul);
   prog("Reading boot diagnostics", 0.94f);
-  LB_READ(btn, link_->read_bytes(BTN_DIAG_BASE_UNCACHED, 28));
+  const auto& lay = active_layout();
+  LB_READ(btn, link_->read_bytes(lay.btn_diag_uncached, 28));
   for (int i = 0; i < 7; ++i) r.btn[i] = le32(btn, 4 * i);
-  LB_READ(s1, link_->read_bytes(STAGE1_DIAG_BASE_UNCACHED, 24));
+  LB_READ(s1, link_->read_bytes(lay.stage1_diag_uncached, 24));
   for (int i = 0; i < 6; ++i) r.stage1[i] = le32(s1, 4 * i);
   prog("Done", 1.0f);
   return r;
@@ -636,6 +682,7 @@ Result<LogsReport> Camera::read_logs(const StepProgress& progress) {
 
 Result<Camera::RigReply> Camera::rig_command(uint32_t cid, uint32_t arg0, uint32_t arg1,
                                             const std::function<bool(uint32_t)>& sd_progress) {
+  LB_TRY(require_os_layout());
   LB_READ(hdr, link_->read_bytes(pages_.cmd, 16));
   if (hdr.size() != 16) return err("Incomplete camera command header.");
   if (cid == 14 && le32(hdr, 4) != le32(hdr, 8))
@@ -687,6 +734,7 @@ Result<Camera::RigReply> Camera::rig_command(uint32_t cid, uint32_t arg0, uint32
 }
 
 Result<ToolOutput> Camera::rig(RigAction a) {
+  LB_TRY(require_os_layout());
   if (link_->is_mock()) return link_->rig(a);
   uint32_t cid = 0, arg0 = 0;
   switch (a) {
@@ -710,6 +758,7 @@ Result<ToolOutput> Camera::rig(RigAction a) {
 }
 
 Result<uint32_t> Camera::unload_to_rec() {
+  LB_TRY(require_os_layout());
   if (link_->is_mock()) {
     (void)link_->rig(RigAction::Quit);
     return 1u;

@@ -13,6 +13,7 @@ Verifies:
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import re
 import subprocess
@@ -23,8 +24,9 @@ ROOT = Path(__file__).resolve().parent.parent
 REPO_ROOT = ROOT.parent
 MEM_H = ROOT / "include" / "lantern_mem.h"
 BUILD = ROOT / "build"
+BIN_NAME = "BULB.TXT"
 ELF_PATH = BUILD / "BULB.elf"
-BIN_PATH = BUILD / "BULB.TXT"
+BIN_PATH = BUILD / BIN_NAME
 LOADER_PATH = BUILD / "lantern_loader_payload.bin"
 BTN_STUB_PATH = BUILD / "lantern_btn_boot_stub.bin"
 BTN_STUB_OBJ = BUILD / "btn_boot_stub.o"
@@ -240,6 +242,20 @@ def check_elf_and_bins(d: dict[str, int]) -> list[str]:
 
 
 def main() -> int:
+    global BUILD, BIN_NAME, ELF_PATH, BIN_PATH, LOADER_PATH, BTN_STUB_PATH, BTN_STUB_OBJ, WARM_STUB_PATH, WARM_STUB_OBJ
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--build-dir", default="build")
+    ap.add_argument("--bin-name", default="BULB.TXT")
+    args = ap.parse_args()
+    BUILD = ROOT / args.build_dir
+    BIN_NAME = args.bin_name
+    ELF_PATH = BUILD / "BULB.elf"
+    BIN_PATH = BUILD / BIN_NAME
+    LOADER_PATH = BUILD / "lantern_loader_payload.bin"
+    BTN_STUB_PATH = BUILD / "lantern_btn_boot_stub.bin"
+    BTN_STUB_OBJ = BUILD / "btn_boot_stub.o"
+    WARM_STUB_PATH = BUILD / "lantern_warm_boot_stub.bin"
+    WARM_STUB_OBJ = BUILD / "warm_boot_stub.o"
     defs = parse_defines(MEM_H)
     errs = check_regions(defs)
     errs.extend(check_elf_and_bins(defs))
@@ -248,7 +264,7 @@ def main() -> int:
         for e in errs:
             print(f"  ERROR: {e}")
         return 1
-    print("\nALL LAYOUT & AARCH64 BINARY AUDITS PASSED.")
+    print(f"\nALL LAYOUT & AARCH64 BINARY AUDITS PASSED ({BIN_NAME}).")
     return 0
 
 

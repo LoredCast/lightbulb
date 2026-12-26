@@ -31,7 +31,8 @@ Result<fs::path> export_support_bundle(Camera* cam, const Settings& s, const std
   b["local_build"] = {{"path", lb.path.string()}, {"exists", lb.exists}, {"size", lb.size}, {"sha256", lb.sha256}, {"mtime", lb.mtime}};
 
   if (cam) {
-    if (auto st = cam->status()) {
+    auto st = cam->status();
+    if (st) {
       json ps = json::object();
       for (auto& [k, v] : st->patch_states) ps[k] = v;
       b["camera"] = {{"connected", true},
@@ -45,11 +46,24 @@ Result<fs::path> export_support_bundle(Camera* cam, const Settings& s, const std
                      {"stage1_diag", std::vector<uint32_t>(st->stage1, st->stage1 + 6)},
                      {"imx410", {{"idx", st->imx_idx}, {"label", st->imx_label}, {"ptr", hex(st->imx_ptr, 9)}}},
                      {"patch_states", ps}};
+      if (auto* body = st->pre.body()) {
+        b["camera"]["product"] = body->product;
+        b["camera"]["firmware"] = body->version;
+      }
+      if (!st->pre.has_os_layout()) {
+        auto& c = b["camera"];
+        for (auto k : {"anchors", "os_running", "uptime_ms", "boot_hook_armed", "btn_boot_diag", "stage1_diag", "patch_states"})
+          c.erase(k);
+        c["preconditions"].erase("nr10");
+        if (st->crop_w && st->crop_h) c["imx410"]["crop"] = {st->crop_w, st->crop_h};
+      }
     } else {
       b["camera"] = {{"connected", false}, {"error", st.error()}};
     }
-    if (auto lg = cam->read_logs()) b["ram_log"] = lg->ram_log;
-    else b["ram_log_error"] = lg.error();
+    if (st && st->pre.has_os_layout()) {
+      if (auto lg = cam->read_logs()) b["ram_log"] = lg->ram_log;
+      else b["ram_log_error"] = lg.error();
+    }
   } else {
     b["camera"] = {{"connected", false}};
   }

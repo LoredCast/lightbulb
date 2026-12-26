@@ -74,6 +74,15 @@ static void host_dram_seed(uintptr_t addr, uint32_t stock_val)
     }
 }
 
+static lantern_patch_t *reg_patch(const char *id, const char *name, const char *desc,
+                                  uint8_t group, uint8_t flags, const char *stock_label);
+static lantern_patch_choice_t *add_choice(lantern_patch_t *p, const char *label);
+static void add_op(lantern_patch_choice_t *c, uint8_t kind, uintptr_t addr,
+                   uint32_t clear_mask, uint32_t set_val, uint8_t count, uint16_t stride);
+#ifdef LB_TARGET_S5IIX
+#include "kern_patches_data_s5iix.h"
+#endif
+
 static void host_tdnr_ensure_init(void)
 {
     if (!g_host_tdnr_ready) {
@@ -92,6 +101,16 @@ static void host_tdnr_ensure_init(void)
     }
     if (!g_host_code_ready) {
         g_host_code32_n = 0;
+#ifdef LB_TARGET_S5IIX
+        host_seed_s5iix_patches();
+        /* Seed S5 IIX R2Y edge shadow words & badge rows for host tests */
+        host_dram_seed(S5II_R2Y_HIGHEDGE_SHDW_VA,     0x05110005U);
+        host_dram_seed(S5II_R2Y_HIGHEDGE_SHDW_VA + 4, 0x05110005U);
+        host_dram_seed(S5II_R2Y_LOWEDGE_SHDW_VA,      0x00110005U);
+        host_dram_seed(S5II_R2Y_LOWEDGE_SHDW_VA + 4,  0x00110005U);
+        host_dram_seed(S5II_R2Y_MEDEDGE_SHDW_VA,      0x08110005U);
+        host_dram_seed(S5II_R2Y_MEDEDGE_SHDW_VA + 4,  0x08110005U);
+#else
         /* True 0% 3DNR IM_3DNR_Set_Alpha */
         host_code_seed(S5II_SW_TDNR_ALPHA_SEL_VA, S5II_SW_TDNR_ALPHA_SEL_STOCK);
         host_code_seed(S5II_SW_TDNR_ALPHA_LO_VA,  S5II_SW_TDNR_ALPHA_LO_STOCK);
@@ -190,6 +209,7 @@ static void host_tdnr_ensure_init(void)
             }
         }
         /* Recording modes: stock cells and menu pointers */
+#endif
         kern_modes_host_seed(host_code_seed, host_dram_seed);
         g_host_code_ready = true;
     }
@@ -225,6 +245,17 @@ void kern_patches_host_write_dram32(uintptr_t addr, uint32_t val)
     host_tdnr_ensure_init();
     host_dram_seed(addr, val);
 }
+#endif
+
+#ifndef LANTERN_HOST_TEST
+#ifdef LB_TARGET_S5IIX
+static lantern_patch_t *reg_patch(const char *id, const char *name, const char *desc,
+                                  uint8_t group, uint8_t flags, const char *stock_label);
+static lantern_patch_choice_t *add_choice(lantern_patch_t *p, const char *label);
+static void add_op(lantern_patch_choice_t *c, uint8_t kind, uintptr_t addr,
+                   uint32_t clear_mask, uint32_t set_val, uint8_t count, uint16_t stride);
+#include "kern_patches_data_s5iix.h"
+#endif
 #endif
 
 /* ---------- Safety Guardrails & Preconditions ---------- */
@@ -270,6 +301,14 @@ bool kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes
 
     if (kind == LPATCH_OP_CODE32) {
         if ((addr & 3UL) != 0UL || span_bytes != 4U) return false;
+#ifdef LB_TARGET_S5IIX
+        /* Surgical whitelist for MC8223X FW 2.7: strictly excludes ProRes/All-Intra gates
+         * (stock on S5 IIX), cave (0x11FC16400), op66 handler, TSK4302, and flash. */
+        for (uint32_t i = 0; i < sizeof(k_s5iix_code_allow) / sizeof(k_s5iix_code_allow[0]); i++)
+            if (addr >= 0x100000000UL + k_s5iix_code_allow[i][0] &&
+                end <= 0x100000000UL + k_s5iix_code_allow[i][1]) return true;
+        return false;
+#else
         /* Surgical whitelist: ONLY proven MC8223 FW 3.7 ISP driver & MOVZ dim sites.
          * Cave (0x11FCFxxxx), TSK4302, flash, and all other code remain BLOCKED. */
         if (addr >= 0x11DA61530UL && end <= 0x11DA61590UL) return true; /* IM_3DNR_Set_Alpha */
@@ -297,11 +336,33 @@ bool kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes
         for (uint32_t i = 0; i < sizeof(k_code) / sizeof(k_code[0]); i++)
             if (addr >= 0x100000000UL + k_code[i][0] && end <= 0x100000000UL + k_code[i][1]) return true;
         return false;
+#endif
     }
 
     if (kind == LPATCH_OP_DRAM16 || kind == LPATCH_OP_DRAM32) {
         uintptr_t align = (kind == LPATCH_OP_DRAM16) ? 1UL : 3UL;
         if ((addr & align) != 0UL) return false;
+#ifdef LB_TARGET_S5IIX
+        /* S5 IIX (MC8223X, FW 2.7): verified volatile tables only. ProRes Rec File Format
+         * slot (0x10F9FEF40..80), EEPROM mirrors, cave/handler, and flash remain BLOCKED. */
+        for (uint32_t i = 0; i < sizeof(k_s5iix_dram_allow) / sizeof(k_s5iix_dram_allow[0]); i++)
+            if (addr >= 0x100000000UL + k_s5iix_dram_allow[i][0] &&
+                end <= 0x100000000UL + k_s5iix_dram_allow[i][1]) return true;
+        if (addr >= 0x1028CF000UL && end <= 0x1028D2000UL) return true; /* Copies of the recording menu tables */
+        if (addr >= 0x11CB4AA50UL && end <= 0x11CB4AAD8UL) return true; /* S5 IIX recording menu pointers */
+        if (addr >= 0x11D00B688UL && end <= 0x11D00B900UL) return true; /* S5 IIX whitelist pointers */
+        if (addr >= 0x110C83000UL && end <= 0x110CA0000UL) return true; /* Live pq_drv context */
+        if (addr >= 0x1172B0000UL && end <= 0x117880000UL) return true; /* Live sensor/pipe .bss */
+        if (kind == LPATCH_OP_DRAM32 && span_bytes == 4U &&
+            (addr == BADGE_ROW_A || addr == BADGE_ROW_B || addr == BADGE_CACHED_ICON ||
+             (addr >= 0x120C3CE80UL && addr < 0x120C3CF70UL) ||
+             (addr >= 0x120C3CF78UL && addr < 0x120C3DB50UL) ||
+             addr == 0x120C3DB80UL)) return true;
+        if (kind == LPATCH_OP_DRAM32 && span_bytes == 4U &&
+            (addr - BADGE_UPPER_VA < 96U || addr - BADGE_LOWER_VA < 96U)) return true;
+        if (addr >= LANTERN_RING_START && end <= LANTERN_RING_END) return true; /* Idle ring */
+        return false;
+#else
         /* Strictly block cave/handler/TSK4302/flash AND live EEPROM mirrors (0x10F810000..0x10F88FFFF);
          * permit ONLY proven volatile data tables. */
         if (addr >= 0x10FA00300UL && end <= 0x10FA00B00UL) return true; /* NTSC/PAL MOV UI tables */
@@ -350,6 +411,7 @@ bool kern_patches_addr_allowed(uint8_t kind, uintptr_t addr, uint32_t span_bytes
             (addr - BADGE_UPPER_VA < 96U || addr - BADGE_LOWER_VA < 96U)) return true;
         if (addr >= LANTERN_RING_START && end <= LANTERN_RING_END) return true; /* Idle ring */
         return false;
+#endif
     }
 
     return false;
@@ -730,6 +792,7 @@ static void add_op(lantern_patch_choice_t *c, uint8_t kind, uintptr_t addr,
     op->set_val    = set_val;
 }
 
+#ifndef LB_TARGET_S5IIX
 static void add_code32(lantern_patch_choice_t *c, uintptr_t addr, uint32_t stock_insn, uint32_t patch_insn)
 {
     add_op(c, LPATCH_OP_CODE32, addr, stock_insn, patch_insn, 1U, 4U);
@@ -1377,6 +1440,12 @@ static void register_builtin_patches(void)
     add_dram32(c, 0x10FA01FA8UL, 0x0104007DU);
     add_dram32(c, 0x10FA02788UL, 0x0104007DU);
 }
+#else
+static void register_builtin_patches(void)
+{
+    register_builtin_patches_s5iix();
+}
+#endif
 
 /* ---------- Public Patch Engine API ---------- */
 

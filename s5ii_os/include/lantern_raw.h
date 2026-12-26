@@ -115,7 +115,7 @@ typedef struct {
     uint32_t cntvct_hz;     /* +0x18: 24000000 */
     uint32_t p2m_ctl;       /* +0x1C: SRO0 P2MCTL */
     uint32_t p2m_ofs;       /* +0x20: SRO0 P2MOFS */
-    uint32_t flags;         /* +0x24: S5RV_FLAG_* */
+    uint32_t flags;         /* +0x24: S5RV_FLAG_* and body id in bits 8..15 (lb_body.h) */
     uint64_t start_ticks;   /* +0x28: CNTVCT at recording start */
     uint32_t fps_num;       /* +0x30: detected sensor rational FPS num (0=legacy) */
     uint32_t fps_den;       /* +0x34: detected sensor rational FPS den (0=legacy) */

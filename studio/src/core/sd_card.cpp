@@ -113,25 +113,29 @@ SdCard inspect_card(const platform::Volume& v, bool reuse_hashes) {
   if (auto* b = card_backend(v.mount)) {
     c.has_dcim = b->stat((v.mount / "DCIM").generic_string()).dir;
     c.has_data = b->stat((v.mount / "DATA").generic_string()).dir;
-    std::string file = (v.mount / "BULB.TXT").generic_string();
-    auto e = b->stat(file);
-    c.has_bulb = e.exists && !e.dir;
-    if (c.has_bulb) {
-      c.bulb_size = e.size;
-      std::pair<uint64_t, int64_t> stamp{e.size, e.mtime_ms};
-      {
-        std::lock_guard lk(g_hash_mu);
-        auto it = g_backend_hashes.find(file);
-        if (reuse_hashes && it != g_backend_hashes.end() && it->second.first == stamp) c.bulb_sha256 = it->second.second;
-      }
-      if (c.bulb_sha256.empty())
-        if (auto data = b->read(file, size_t(e.size) + 1)) {
-          c.bulb_sha256 = Sha256::hex_of(*data);
+    auto inspect_backend_bin = [&](const char* fname, bool& has_it, uint64_t& sz, std::string& sha) {
+      std::string file = (v.mount / fname).generic_string();
+      auto e = b->stat(file);
+      has_it = e.exists && !e.dir;
+      if (has_it) {
+        sz = e.size;
+        std::pair<uint64_t, int64_t> stamp{e.size, e.mtime_ms};
+        {
           std::lock_guard lk(g_hash_mu);
-          g_backend_hashes[file] = {stamp, c.bulb_sha256};
+          auto it = g_backend_hashes.find(file);
+          if (reuse_hashes && it != g_backend_hashes.end() && it->second.first == stamp) sha = it->second.second;
         }
-    }
-    c.looks_like_camera_card = c.has_dcim || c.has_bulb || c.has_data;
+        if (sha.empty())
+          if (auto data = b->read(file, size_t(e.size) + 1)) {
+            sha = Sha256::hex_of(*data);
+            std::lock_guard lk(g_hash_mu);
+            g_backend_hashes[file] = {stamp, sha};
+          }
+      }
+    };
+    inspect_backend_bin("BULB.TXT", c.has_bulb, c.bulb_size, c.bulb_sha256);
+    inspect_backend_bin("BULBX.TXT", c.has_bulbx, c.bulbx_size, c.bulbx_sha256);
+    c.looks_like_camera_card = c.has_dcim || c.has_bulb || c.has_bulbx || c.has_data;
     if (!c.looks_like_camera_card) {
       // If Android OEM blocked root selection and the user picked DATA directly, still recognize it.
       for (const auto& ent : b->list(v.mount.generic_string())) {
@@ -159,7 +163,15 @@ SdCard inspect_card(const platform::Volume& v, bool reuse_hashes) {
   } else {
     forget_hash(bulb);
   }
-  c.looks_like_camera_card = c.has_dcim || c.has_bulb || c.has_data;
+  fs::path bulbx = v.mount / "BULBX.TXT";
+  c.has_bulbx = fs::is_regular_file(bulbx, ec);
+  if (c.has_bulbx) {
+    c.bulbx_size = fs::file_size(bulbx, ec);
+    c.bulbx_sha256 = scan_hash(bulbx, c.bulbx_size, reuse_hashes);
+  } else {
+    forget_hash(bulbx);
+  }
+  c.looks_like_camera_card = c.has_dcim || c.has_bulb || c.has_bulbx || c.has_data;
   auto sp = fs::space(v.mount, ec);
   if (!ec) {
     c.free_bytes = sp.available;
@@ -261,7 +273,7 @@ std::vector<SdCard> scan_cards(const std::vector<fs::path>& manual_paths, bool r
     std::lock_guard lk(g_hash_mu);
     g_prev_mounts = seen;
     std::erase_if(g_hashes, [&](const auto& kv) {
-      if (kv.first.filename() != "BULB.TXT") return false;
+      if (kv.first.filename() != "BULB.TXT" && kv.first.filename() != "BULBX.TXT") return false;
       std::error_code ec;
       auto dir = kv.first.parent_path();
       auto canon = fs::weakly_canonical(dir, ec).string();
@@ -558,7 +570,8 @@ static std::string ensure_data_folder(const fs::path& sd_root) {
                      : "Created the DATA folder for settings and logs.";
 }
 
-Result<DeployReport> deploy_bulb(const fs::path& src, const fs::path& sd_root, const Progress& progress) {
+Result<DeployReport> deploy_bulb(const fs::path& src, const fs::path& sd_root, const Progress& progress,
+                                 const std::string& target_name) {
   std::error_code ec;
   auto* be = card_backend(sd_root);
   if (be ? !be->stat(sd_root.generic_string()).dir : !fs::is_directory(sd_root, ec)) return err("SD card not found at " + sd_root.string() + ". Was it removed?");
@@ -569,12 +582,19 @@ Result<DeployReport> deploy_bulb(const fs::path& src, const fs::path& sd_root, c
   if (!bytes) return err(bytes.error());
   if (bytes->empty()) return err("The Lightbulb build " + src.string() + " is empty.");
   std::string sha = Sha256::hex_of(*bytes);
+  std::string fname = target_name.empty() ? "BULB.TXT" : target_name;
+  if (fname != "BULB.TXT" && fname != "BULBX.TXT") return err("Unknown camera build name.");
+  auto source = src.filename().string();
+  for (auto& ch : source) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+  if ((source == "BULB.TXT" || source == "BULBX.TXT") && source != fname)
+    return err("The selected build belongs to a different camera. Choose " + fname + ".");
+  std::string bakname = fs::path(fname).stem().string() + ".BAK";
 
   DeployReport rep;
-  rep.dst = sd_root / "BULB.TXT";
+  rep.dst = sd_root / fname;
   rep.bytes = bytes->size();
   rep.sha256 = sha;
-  auto s = replace_with_verified(rep.dst, *bytes, sha, "BULB.BAK", progress, &rep.replaced_existing, &rep.backup);
+  auto s = replace_with_verified(rep.dst, *bytes, sha, bakname, progress, &rep.replaced_existing, &rep.backup);
   if (!s) return err(s.error());
   rep.data_note = ensure_data_folder(sd_root);
   if (!be) {

@@ -19,7 +19,11 @@ typedef struct {
     uint16_t pool;      /* index of the stock text; the tag follows it */
 } ktext_t;
 
+#ifdef LB_TARGET_S5IIX
+#include "kern_textmap_data_s5iix.h"
+#else
 #include "kern_textmap_data.h"
+#endif
 
 #define HI 0x100000000UL
 

@@ -70,11 +70,7 @@ App::App(SDL_Window* window, AppOptions opt) : window_(window), opt_(opt) {
   raw_deband_ = settings_.raw_deband;
   tab_ = opt_.initial_tab;
   if (tab_ == TabDiag || tab_ == TabDev) tools_tab_ = tab_;
-  sel_ = settings_.patch_selection;
-  for (auto& p : builtin_catalog().patches)
-    if (!sel_.count(p.id)) sel_[p.id] = 0;
-  sel_modes_ = {settings_.modes.begin(), settings_.modes.end()};
-  std::erase_if(sel_modes_, [](auto& id) { return !builtin_modes().find(id); });
+  load_camera_preferences();
   patch_page_ = opt_.patch_page;
   if (opt_.demo_patches) {
     sel_modes_ = {"full_height_48p", "6k_xpan240_48p"};
@@ -162,27 +158,30 @@ void App::show_dialog(bool folder, std::function<void(App&, std::string)> fn) {
 
 // Uses another BULB.TXT. Android hands out a temporary link, so keep a copy there.
 void App::pick_build() {
-  show_dialog(false, [](App& a, std::string picked) {
+  show_dialog(false, [target = active_target()](App& a, std::string picked) {
+    if (a.active_target() != target) return;
     if (picked.rfind("content://", 0) != 0) {
-      a.settings_.bulb_override = picked;
+      a.settings_.preferences(target).bulb_override = picked;
       copy_to(a.bulb_buf_, sizeof a.bulb_buf_, picked);
       a.save_settings();
       a.scan_cards(true);
       return;
     }
-    a.jobs_.submit("Copying BULB.TXT", [&a, picked](JobContext& ctx) -> Status {
+    const std::string name = a.active_layout().sd_bin_name;
+    a.jobs_.submit("Copying " + name, [&a, picked, target, name](JobContext& ctx) -> Status {
       size_t n = 0;
       void* data = SDL_LoadFile(picked.c_str(), &n);
       if (!data || n == 0 || n > 64u * 1024 * 1024) {
         SDL_free(data);
-        return err(data ? "That file does not look like a BULB.TXT." : std::string("Could not read the file: ") + SDL_GetError());
+        return err(data ? "Invalid camera build size." : std::string("Could not read the file: ") + SDL_GetError());
       }
-      fs::path dst = platform::data_dir() / "build" / "BULB.TXT";
-      Status s = write_file_safely(dst, {static_cast<unsigned char*>(data), n}, "BULB.OLD");
+      fs::path dst = platform::data_dir() / "build" / name;
+      Status s = write_file_safely(dst, {static_cast<unsigned char*>(data), n}, dst.stem().string() + ".OLD");
       SDL_free(data);
       if (!s) return s;
-      ctx.post([&a, dst] {
-        a.settings_.bulb_override = dst.string();
+      ctx.post([&a, dst, target] {
+        if (a.active_target() != target) return;
+        a.settings_.preferences(target).bulb_override = dst.string();
         copy_to(a.bulb_buf_, sizeof a.bulb_buf_, dst.string());
         a.save_settings();
         a.scan_cards(true);
@@ -211,10 +210,35 @@ fs::path App::helper_script() const {
   return exe / "lb_usb_helper.py";
 }
 
+void App::load_camera_preferences() {
+  const auto& prefs = settings_.preferences(active_target());
+  sel_ = prefs.patch_selection;
+  for (const auto& p : active_catalog().patches) sel_.try_emplace(p.id, 0);
+  sel_modes_ = {prefs.modes.begin(), prefs.modes.end()};
+  std::erase_if(sel_modes_, [this](const auto& id) { return !active_modes().find(id); });
+  copy_to(bulb_buf_, sizeof bulb_buf_, prefs.bulb_override);
+}
+
+void App::select_target(fw::TargetKind target) {
+  const int next = settings_.experimental_cameras && target == fw::TargetKind::S5IIX ? 1 : 0;
+  if (settings_.camera_target == next) return;
+  settings_.camera_target = next;
+  load_camera_preferences();
+  draft_card_.clear();
+  preview_.reset();
+  build_ = {};
+  last_deploy_.reset();
+  bulb_download_note_.clear();
+  save_settings();
+  scan_cards(true);
+  if (settings_.auto_update && !settings_.demo_mode) fetch_os();
+}
+
 fs::path App::bulb_path() const {
-  if (settings_.demo_mode && settings_.repo_root.empty() && settings_.bulb_override.empty())
-    return platform::data_dir() / "demo" / "build" / "BULB.TXT";
-  return settings_.bulb_path();
+  const auto target = active_target();
+  if (settings_.demo_mode && settings_.repo_root.empty() && settings_.preferences(active_target()).bulb_override.empty())
+    return platform::data_dir() / "demo" / "build" / fw::target_layout(target).sd_bin_name;
+  return settings_.bulb_path(target);
 }
 
 const SdCard* App::selected_card() const {
@@ -224,8 +248,9 @@ const SdCard* App::selected_card() const {
 }
 
 void App::save_settings() {
-  settings_.patch_selection = sel_;
-  settings_.modes = {sel_modes_.begin(), sel_modes_.end()};
+  auto& prefs = settings_.preferences(active_target());
+  prefs.patch_selection = sel_;
+  prefs.modes = {sel_modes_.begin(), sel_modes_.end()};
   if (opt_.force_demo) return;
   settings_writer_.save(settings_);
 }
@@ -275,7 +300,7 @@ void App::frame() {
     if (need_sd && !scanning_ && now - last_scan_ > 2s) scan_cards(true);
     auto period = !cam_connected_ ? 5s : (tab_ == TabPatches ? 4s : 2s);
     // Avoid sending S5 II op 0x75 probes while the user is working with S5 IIX or S9 in the Dev RAM dumper.
-    bool dump_other_cam = (tab_ == TabDev && dev_dump_cam_ != static_cast<int>(DumpCamera::S5II));
+    bool dump_other_cam = (settings_.developer_mode && tab_ == TabDev && dev_dump_cam_ != static_cast<int>(DumpCamera::S5II));
     bool may_poll = tab_ != TabSd && !dump_other_cam;
 #ifndef __ANDROID__
     may_poll = may_poll || (!cam_checked_ && !dump_other_cam);  // one first check, so the header never claims to be checking forever
@@ -575,6 +600,7 @@ App::StatusLine App::camera_status() const {
   if (!cam_checked_ && polling_) return {"Checking camera", col::TextDim, true};
   if (!cam_checked_) return {"Camera not checked", col::TextFaint, false};
   if (!cam_connected_) return {"No camera", col::TextFaint, false};
+  if (cam_.pre.body() && !cam_.pre.has_os_layout()) return {std::string(cam_.pre.body()->product) + " monitor", col::Ok, false};
   if (!cam_.pre.ok) return {"Unsupported", col::Bad, false};
   if (cam_.os_running) return {"Lightbulb running", col::Ok, false};
   return {"Camera ready", col::Ok, false};
@@ -741,7 +767,7 @@ std::string App::footer_quick_action() {
       if (n) quick = compact_ ? "Apply " + std::to_string(n) : "Apply " + std::to_string(n) + (n == 1 ? " change" : " changes");
     } else if (patch_target_ == 1 && selected_card() && !selected_card()->vol.read_only &&
                draft_card_ == sel_card_ && card_cfg_.count(sel_card_) &&
-               sd_base_ == CardPatchChoices::from(card_cfg_.at(sel_card_))) {
+               sd_base_ == CardPatchChoices::from(card_cfg_.at(sel_card_), active_target())) {
       quick = compact_ ? "Save" : "Save to SD card";
     }
   }
@@ -989,7 +1015,7 @@ void App::draw_settings() {
     VSpace(8);
 #ifndef __ANDROID__
     ImGui::TextUnformatted("Lightbulb folder");
-    TextSmallWrappedDim("Your checkout containing s5ii_os/. Optional: needed to build BULB.TXT or run your local rig.py script.");
+    TextSmallWrappedDim("Your checkout containing s5ii_os/. Used to build Lightbulb OS or run your local rig.py script.");
     float bw = 110 * sc;
     bool stack = ImGui::GetContentRegionAvail().x < 380 * sc;
     ImGui::SetNextItemWidth(stack ? -1 : -bw - ImGui::GetStyle().ItemSpacing.x);
@@ -1100,7 +1126,22 @@ void App::draw_settings() {
         if (!show_dev_tab() && tab_ == TabDev) go_to_tab(TabSd);
         save_settings();
       }
-      TextSmallWrappedDim("Adds Firmware dump to Diagnostics and enables the Dev tab (whole-RAM to SD dumper for S5 II, S5 IIX & S9).");
+      TextSmallWrappedDim("Adds Firmware dump to Diagnostics and enables the Dev tab.");
+      VSpace(8);
+      ImGui::BeginDisabled(jobs_.busy());
+      if (SwitchRow("Experimental cameras", &settings_.experimental_cameras)) {
+        if (!settings_.experimental_cameras) select_target(fw::TargetKind::S5II);
+        dev_dump_cam_ = int(DumpCamera::S5II);
+        dev_dump_result_.clear();
+        dev_dump_recover_ = false;
+        dump_result_.clear();
+        cam_ = {};
+        cam_connected_ = false;
+        save_settings();
+        reset_camera();
+      }
+      ImGui::EndDisabled();
+      TextSmallWrappedDim("Enable experimental camera builds and controls for matching firmware. These builds still need hardware testing.");
       VSpace(8);
       bool show_st = settings_.show_stability_testing;
       if (SwitchRow("Show Stability testing tab", &show_st)) {
@@ -1110,10 +1151,10 @@ void App::draw_settings() {
       }
       TextSmallWrappedDim("Shows the Dev tab for whole-RAM dumping, guided bench verification, and report export.");
       VSpace(8);
-      ImGui::TextUnformatted("BULB.TXT override");
-      TextSmallWrappedDim("Leave empty to use your own build in s5ii_os/build, or else the newest release from GitHub.");
+      ImGui::Text("%s override", active_layout().sd_bin_name);
+      TextSmallWrappedDim("Leave empty to use the local build for this camera or the newest downloaded release.");
       ImGui::SetNextItemWidth(-1);
-      ImGui::InputTextWithHint("##bulb", "path/to/BULB.TXT", bulb_buf_, sizeof bulb_buf_);
+      ImGui::InputTextWithHint("##bulb", active_layout().sd_bin_name, bulb_buf_, sizeof bulb_buf_);
       if (ImGui::IsItemDeactivatedAfterEdit()) commit_settings_fields();
 #ifndef __ANDROID__
       VSpace(6);
@@ -1155,7 +1196,7 @@ void App::draw_settings() {
 
 void App::open_settings() {
   copy_to(repo_buf_, sizeof repo_buf_, settings_.repo_root);
-  copy_to(bulb_buf_, sizeof bulb_buf_, settings_.bulb_override);
+  copy_to(bulb_buf_, sizeof bulb_buf_, settings_.preferences(active_target()).bulb_override);
   copy_to(python_buf_, sizeof python_buf_, settings_.python);
   show_settings_ = true;
 }
@@ -1172,10 +1213,10 @@ void App::set_demo_mode(bool on) {
 
 void App::commit_settings_fields() {
   bool link_changed = settings_.repo_root != repo_buf_ || settings_.python != python_buf_;
-  bool bulb_changed = settings_.bulb_override != bulb_buf_;
+  bool bulb_changed = settings_.preferences(active_target()).bulb_override != bulb_buf_;
   if (!link_changed && !bulb_changed) return;
   settings_.repo_root = repo_buf_;
-  settings_.bulb_override = bulb_buf_;
+  settings_.preferences(active_target()).bulb_override = bulb_buf_;
   settings_.python = python_buf_;
   save_settings();
   if (link_changed) reset_camera();
@@ -1351,11 +1392,14 @@ struct CameraEnv {
 Status ensure_camera(std::unique_ptr<Camera>& cam, const CameraEnv& env) {
   if (cam) return {};
   std::unique_ptr<Link> link;
+  bool allow_experimental = false;
   if (env.settings.demo_mode) {
     link = std::make_unique<MockLink>();
   } else {
     LiveConfig cfg{env.settings.repo_root, env.helper, env.settings.python};
     if (platform::native_usb_available() && !env.settings.python_usb) {
+      // Only the native link handles per-camera profiles. The legacy helper is S5 II only.
+      allow_experimental = env.settings.experimental_cameras;
       auto r = NativeUsbLink::open(cfg, [] { return platform::open_s5_usb(); });
       if (!r) return err(r.error());
       link = std::move(r.value());
@@ -1375,7 +1419,8 @@ Status ensure_camera(std::unique_ptr<Camera>& cam, const CameraEnv& env) {
       if (!ec) log_info("Imported the stock-value backup from the previous Lightbulb Studio");
     }
   }
-  cam = std::make_unique<Camera>(std::move(link), platform::data_dir() / "live_usb_patch_backup.json");
+  cam = std::make_unique<Camera>(std::move(link), platform::data_dir() / "live_usb_patch_backup.json",
+                                 allow_experimental);
   return {};
 }
 
@@ -1400,10 +1445,12 @@ void App::scan_cards(bool quiet) {
     manual.push_back(m);
   }
   fs::path bulb = bulb_path();
+  if (build_.path != bulb) build_ = {};
+  const auto target = active_target();
   bool demo = settings_.demo_mode;
   jobs_.submit(
       "Looking for SD cards",
-      [this, manual, bulb, demo, quiet](JobContext& ctx) -> Status {
+      [this, manual, bulb, target, demo, quiet](JobContext& ctx) -> Status {
         // Whatever happens below, the UI must hear that this scan ended: a lost reply would
         // leave scanning_ set and stop every later background scan (clips stuck until restart).
         struct Done {
@@ -1433,7 +1480,7 @@ void App::scan_cards(bool quiet) {
           if (auto b = read_sd_bench(c.vol.mount)) benches[key] = *b;
         }
         done.posted = true;
-        ctx.post([this, cards, build, cfgs, benches, quiet] {
+        ctx.post([this, cards, build, target, cfgs, benches, quiet] {
           std::set<std::string> prev_mounts;
           for (const auto& oc : cards_) prev_mounts.insert(oc.vol.mount.string());
 
@@ -1465,7 +1512,7 @@ void App::scan_cards(bool quiet) {
           }
           if (changed && !cards.empty()) ejected_label_.clear();
           cards_ = cards;
-          build_ = build;
+          if (target == active_target() && build.path == bulb_path()) build_ = build;
           card_cfg_ = cfgs;
           card_sdbench_ = benches;
           // Never show clips from a card that previously occupied the same slot.
@@ -1608,20 +1655,22 @@ void App::export_raw_batch(std::vector<RawClipInfo> clips, const RawExportOption
 
 void App::save_bulb_to_downloads() {
 #ifdef __ANDROID__
-  fs::path src = build_.path;
+  if (!current_build()) return;
+  const std::string name = active_layout().sd_bin_name;
   bulb_download_note_.clear();
-  jobs_.submit("Saving BULB.TXT to Downloads", [this, src](JobContext& ctx) -> Status {
+  jobs_.submit("Saving " + name + " to Downloads", [this, name, src = build_.path](JobContext& ctx) -> Status {
     std::ifstream f(src, std::ios::binary);
     std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(f)), {});
-    if (bytes.empty()) return err("No BULB.TXT to save yet.");
-    auto* b = card_backend("/downloads/Lightbulb/BULB.TXT");
+    if (bytes.empty() || f.bad()) return err("Could not read " + name + ".");
+    const std::string dst = "/downloads/Lightbulb/" + name;
+    auto* b = card_backend(dst);
     if (!b) return err("Not available on this system.");
-    if (auto s = b->write("/downloads/Lightbulb/BULB.TXT", bytes); !s) return s;
+    if (auto s = b->write(dst, bytes); !s) return s;
     std::string where = platform::android_last_download();
-    log_ok("BULB.TXT saved to " + where);
-    ctx.post([this, where] {
-      bulb_download_note_ = "Saved to " + where + ". Copy it to the top folder of the camera's card with "
-                            "a file manager (Files, or your phone's own), named exactly BULB.TXT.";
+    log_ok(name + " saved to " + where);
+    ctx.post([this, where, name] {
+      if (name != active_layout().sd_bin_name) return;
+      bulb_download_note_ = "Saved to " + where + ". Copy it to the top folder of the camera's card as " + name + ".";
     });
     return {};
   });
@@ -1629,8 +1678,11 @@ void App::save_bulb_to_downloads() {
 }
 
 void App::deploy() {
+  if (!current_build()) return;
   const SdCard* c = selected_card();
-  if (!c || c->vol.folder_only) return;  // BULB.TXT only works in the card's top folder
+  if (!c || c->vol.folder_only) return;  // BULB*.TXT only works in the card's top folder
+  const auto& lay = active_layout();
+  std::string bin_name = lay.sd_bin_name;
   fs::path src = build_.path, dst = c->vol.mount;
   std::string label = c->vol.label;
   ejected_label_.clear();
@@ -1638,15 +1690,15 @@ void App::deploy() {
   settings_.last_sd = dst.string();
   save_settings();
   jobs_.submit(
-      "Installing Lightbulb on " + label,
-      [this, src, dst](JobContext& ctx) -> Status {
-        log_info("Copying " + src.string() + " to " + dst.string());
-        auto r = deploy_bulb(src, dst, [&](const std::string& stage, float f) { return ctx.progress(stage, f); });
+      "Installing Lightbulb (" + bin_name + ") on " + label,
+      [this, src, dst, bin_name](JobContext& ctx) -> Status {
+        log_info("Copying " + src.string() + " to " + (dst / bin_name).string());
+        auto r = deploy_bulb(src, dst, [&](const std::string& stage, float f) { return ctx.progress(stage, f); }, bin_name);
         forget_hashes();
         if (!r) return err(r.error());
-        log_ok("BULB.TXT written and verified (sha256 " + r->sha256.substr(0, 12) + "...)");
+        log_ok(bin_name + " written and verified (sha256 " + r->sha256.substr(0, 12) + "...)");
         ctx.post([this, rep = *r] {
-          last_deploy_ = rep;
+          if (rep.dst.filename() == active_layout().sd_bin_name) last_deploy_ = rep;
           scan_cards(true);
         });
         return {};
@@ -1680,9 +1732,14 @@ void App::eject() {
 
 void App::rebuild() {
   fs::path lantern = settings_.lantern_dir();
-  jobs_.submit("Building BULB.TXT", [this, lantern](JobContext& ctx) -> Status {
-    ctx.progress("make all", -1);
-    auto r = platform::run_process({"make", "-C", lantern.string(), "all"}, {}, 180s);
+  const auto target = active_target();
+  const std::string bin_name = fw::target_layout(target).sd_bin_name;
+  std::vector<std::string> cmd = target == fw::TargetKind::S5IIX
+      ? std::vector<std::string>{"make", "-C", lantern.string(), "s5iix"}
+      : std::vector<std::string>{"make", "-C", lantern.string(), "all"};
+  jobs_.submit("Building " + bin_name, [this, cmd, target](JobContext& ctx) -> Status {
+    ctx.progress(target == fw::TargetKind::S5IIX ? "make s5iix" : "make all", -1);
+    auto r = platform::run_process(cmd, {}, 180s);
     if (!r) return err(r.error());
     forget_hashes();
     bool ok = !r->timed_out && r->exit_code == 0;
@@ -1715,6 +1772,11 @@ void App::poll_camera() {
           if (st) {
             ctx.post([this, st = *st] {
               bool was = cam_connected_;
+              if (st.pre.layout() && (!st.pre.body()->experimental || settings_.experimental_cameras)) {
+                if (!was || cam_.pre.model != st.pre.model)
+                  dev_dump_cam_ = int(st.pre.target_kind() == fw::TargetKind::S5IIX ? DumpCamera::S5IIX : DumpCamera::S5II);
+                select_target(st.pre.target_kind());
+              }
               cam_ = st;
               cam_connected_ = true;
               cam_checked_ = true;
@@ -1790,7 +1852,7 @@ void App::boot(bool dry) {
     if (!st->op66_stock)
       return err("USB patches are armed on this session. Switch the camera off and on (or pull battery for 5 s), "
                  "then start Lightbulb first.");
-    ctx.progress(dry ? "Checking boot plan" : "Starting BULB.TXT", 0.10f);
+    ctx.progress(dry ? "Checking boot plan" : (std::string("Starting ") + w->cam->active_layout().sd_bin_name), 0.10f);
     auto r = w->cam->link().boot(dry, warm, [&](const std::string& stage, float frac) {
       ctx.progress(stage, frac < 0.f ? -1.f : 0.10f + 0.88f * std::clamp(frac, 0.f, 1.f));
     });
@@ -1837,7 +1899,7 @@ void App::rig(RigAction a) {
 Selections App::pending_changes() const {
   Selections out;
   bool live = cam_connected_ && cam_.pre.ok;
-  for (auto& p : builtin_catalog().patches) {
+  for (auto& p : active_catalog().patches) {
     int want = sel_.count(p.id) ? sel_.at(p.id) : 0;
     if (live) {
       auto it = cam_.patch_states.find(p.id);
@@ -1851,7 +1913,7 @@ Selections App::pending_changes() const {
 int App::pending_modes() const {
   if (!cam_connected_ || !cam_.pre.ok) return int(sel_modes_.size());
   int n = 0;
-  for (auto& m : builtin_modes().modes) n += sel_modes_.count(m.id) != cam_.modes.count(m.id);
+  for (auto& m : active_modes().modes) n += sel_modes_.count(m.id) != cam_.modes.count(m.id);
   if (n == 0 && cam_.modes_active && !cam_.modes_known) n = 1;
   return n;
 }
@@ -1860,10 +1922,12 @@ int App::pending_modes() const {
 bool App::modes_to_write() const {
   if (pending_modes()) return true;
   if (sel_modes_.empty()) return false;
+  const auto& cat = active_catalog();
+  const auto& mc = active_modes();
   for (auto& [id, c] : pending_changes())
-    if (auto* p = builtin_catalog().find(id))
+    if (auto* p = cat.find(id))
       for (int i = 1; i < int(p->choices.size()); ++i)
-        if (patch_shares_cells(builtin_modes(), sel_modes_, *p, i)) return true;
+        if (patch_shares_cells(mc, sel_modes_, *p, i)) return true;
   return false;
 }
 
@@ -1871,7 +1935,7 @@ void App::apply_patches(bool dry) {
   auto changes = pending_changes();
   bool with_modes = modes_to_write();
   if (changes.empty() && !with_modes) return;
-  if (auto e = selection_conflict_error(builtin_catalog(), builtin_modes(), Selections(sel_.begin(), sel_.end()), sel_modes_); !e.empty()) {
+  if (auto e = selection_conflict_error(active_catalog(), active_modes(), Selections(sel_.begin(), sel_.end()), sel_modes_); !e.empty()) {
     tool_out_ = ToolView{"Nothing applied", e, false, TabPatches};  // before any patch is written
     return;
   }
@@ -1944,6 +2008,7 @@ void App::restore_stock() {
   jobs_.submit("Restoring stock values", [this, w, env = CAM_ENV](JobContext& ctx) -> Status {
     ctx.progress("Connecting to camera", 0.02f);
     LB_TRY(ensure_camera(w->cam, env));
+    LB_TRY(w->cam->require_os_layout());
     // Keep commit handler armed across set_modes if restore_all still has backed-up cells to restore
     // so OP66_VA isn't poisoned in the ARM64 I-cache before restore_all flushes its Code32 restores!
     bool unarm_after_modes = !w->cam->has_backup_cells();
@@ -1981,12 +2046,12 @@ void App::save_patches_to_sd() {
   const SdCard* c = selected_card();
   auto it = card_cfg_.find(sel_card_);
   if (!c || c->vol.read_only || it == card_cfg_.end() || draft_card_ != sel_card_) return;
-  if (sd_base_ != CardPatchChoices::from(it->second)) {
+  if (sd_choices_.target != active_target() || sd_base_ != CardPatchChoices::from(it->second, active_target())) {
     tool_out_ = ToolView{"Card changed", "Load from card before saving.", false, TabPatches};
     return;
   }
   auto& patches = sd_choices_.patches;
-  if (auto e = selection_conflict_error(builtin_catalog(), builtin_modes(), Selections(patches.begin(), patches.end()), sd_choices_.modes); !e.empty()) {
+  if (auto e = selection_conflict_error(active_catalog(), active_modes(), Selections(patches.begin(), patches.end()), sd_choices_.modes); !e.empty()) {
     tool_out_ = ToolView{"Not saved", e, false, TabPatches};
     return;
   }
@@ -2011,7 +2076,7 @@ void App::load_patches_from_sd() {
   auto it = card_cfg_.find(sel_card_);
   if (it == card_cfg_.end()) return;
   draft_card_ = sel_card_;
-  sd_choices_ = sd_base_ = CardPatchChoices::from(it->second);
+  sd_choices_ = sd_base_ = CardPatchChoices::from(it->second, active_target());
 }
 
 void App::start_dump(int mode, const fs::path& destination) {
@@ -2026,7 +2091,7 @@ void App::start_dump(int mode, const fs::path& destination) {
                [this, w = worker_, env = CAM_ENV, mode, source, destination, recover = recover_legacy](JobContext& ctx) -> Status {
     auto progress = [&](const std::string& stage, float f) { return ctx.progress(stage, f); };
     if (mode != 2) LB_TRY(ensure_camera(w->cam, env));
-    auto r = mode == 2 ? import_rt_dump(source, destination, progress, recover)
+    auto r = mode == 2 ? import_rt_dump(source, destination, progress, recover, env.settings.experimental_cameras)
                        : capture_rt_dump(*w->cam, destination, progress);
     if (!r) return err(r.error());
     auto msg = mode == 0 ? "Saved " + human_bytes(r->bytes) + " in DATA on the camera card. Choose Import to verify it."
@@ -2035,6 +2100,7 @@ void App::start_dump(int mode, const fs::path& destination) {
       msg = "Unverified dump saved in " + r->folder.string() + ". " + std::to_string(r->mismatches) + " blocks failed checksums.";
       log_warn(msg);
     }
+    if (!r->camera_summary.empty()) msg += " · " + r->camera_summary;
     ctx.post([this, msg] { dump_result_ = msg; dump_recover_ = false; });
     return {};
   }, false, true);
@@ -2078,6 +2144,7 @@ void App::isp_audit() {
   auto w = worker_;
   jobs_.submit("ISP audit", [this, w, env = CAM_ENV](JobContext& ctx) -> Status {
     LB_TRY(ensure_camera(w->cam, env));
+    LB_TRY(w->cam->require_os_layout());
     std::string raw;
     auto r = w->cam->link().isp_audit(raw);
     if (!r) { w->cam.reset(); return err(r.error()); }

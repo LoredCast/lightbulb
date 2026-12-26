@@ -39,6 +39,11 @@ enum class DumpProfile {
   Full4G = 3,
 };
 
+// Do not offer a profile with a reported hang and no confirmed cleanup.
+constexpr bool dump_profile_available(DumpCamera camera, DumpProfile profile) {
+  return !(camera == DumpCamera::S5IIX && profile == DumpProfile::Full4G);
+}
+
 struct DumpProfileInfo {
   const char* id;
   const char* label;

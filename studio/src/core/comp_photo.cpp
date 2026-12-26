@@ -465,6 +465,7 @@ Result<CompPhotoReport> run_comp_photo_clip(const RawClipDetail& clip,
 
   if (progress) progress(0.85f, "Writing 16-bit CinemaDNG...");
   DngFrameParams dp;
+  dp.body_id     = lb_raw_id(clip.info.file_flags);
   dp.width       = clip.info.width;
   dp.height      = clip.info.height;
   dp.black_level = clip.info.black_level;

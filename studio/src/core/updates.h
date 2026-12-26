@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "core/camera_consts.h"
 #include "core/result.h"
 
 namespace lb {
@@ -21,7 +22,10 @@ struct Release {
 };
 
 struct Releases {
-  std::optional<Release> os, studio;
+  std::optional<Release> os, os_s5iix, studio;
+  const std::optional<Release>& os_for(fw::TargetKind target) const {
+    return target == fw::TargetKind::S5IIX ? os_s5iix : os;
+  }
 };
 
 // Downloads `url` to a file, at most max_bytes.
@@ -38,9 +42,9 @@ Result<Releases> check_releases(const Fetch& fetch, const std::filesystem::path&
 Status download_release(const Release& r, const std::filesystem::path& dst, const Fetch& fetch);
 
 // The OS file kept in the app's data folder.
-std::filesystem::path downloaded_os_file();
-std::string downloaded_os_version();  // empty: none
-Status download_os(const Release& r, const Fetch& fetch);
+std::filesystem::path downloaded_os_file(fw::TargetKind target = fw::TargetKind::S5II);
+std::string downloaded_os_version(fw::TargetKind target = fw::TargetKind::S5II);  // empty: none
+Status download_os(const Release& r, const Fetch& fetch, fw::TargetKind target = fw::TargetKind::S5II);
 
 const char* studio_asset_name();  // release file for this system; empty: none
 }  // namespace lb

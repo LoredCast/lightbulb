@@ -75,10 +75,14 @@ btn_boot_stub:
     dsb  ish
     isb
 
-    /* Write "\\BULB.TXT\0" to cave 0x210..0x21B and zero fh @ 0x220 */
+    /* Write "\\BULB.TXT\0" (S5 II) or "\\BULBX.TXT\0" (S5 IIX) to cave 0x210..0x21B */
     ldr  x10, .L_path_lo
     str  x10, [x19, #0x210]
+#ifdef LB_TARGET_S5IIX
+    mov  x10, #0x5458
+#else
     mov  x10, #0x54
+#endif
     str  x10, [x19, #0x218]
     str  xzr, [x19, #0x220]
 
@@ -169,7 +173,14 @@ btn_boot_stub:
     br   x16
 
 .balign 8
+#ifdef LB_TARGET_S5IIX
+.L_tsk4302_orig:  .quad 0x11D0B9E00
+.L_path_lo:       .ascii "\\BULBX.T"
+.L_vol_tbl:       .quad 0x115D48B78
+.L_dfs_open:      .quad 0x11CF35F90
+#else
 .L_tsk4302_orig:  .quad 0x11D0AACC0
 .L_path_lo:       .ascii "\\BULB.TX"
 .L_vol_tbl:       .quad 0x115D48A38
 .L_dfs_open:      .quad 0x11CF325D0
+#endif

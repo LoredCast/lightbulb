@@ -16,9 +16,11 @@ namespace lb {
 
 struct SdCard {
   platform::Volume vol;
-  bool has_dcim = false, has_data = false, has_bulb = false, looks_like_camera_card = false;
+  bool has_dcim = false, has_data = false, has_bulb = false, has_bulbx = false, looks_like_camera_card = false;
   uint64_t bulb_size = 0;
-  std::string bulb_sha256;  // empty when absent
+  std::string bulb_sha256;   // empty when BULB.TXT absent
+  uint64_t bulbx_size = 0;
+  std::string bulbx_sha256;  // empty when BULBX.TXT absent
   uint64_t free_bytes = 0, total_bytes = 0;
   bool manual = false;      // added by the user rather than detected
 };
@@ -51,13 +53,13 @@ struct DeployReport {
   std::string data_note;  // what was done about the DATA folder, if anything
 };
 
-// Copies BULB.TXT onto the card:
-//   free-space + writability checks -> write BULB.TXT.NEW in chunks -> fsync ->
-//   read back and SHA-256 verify -> keep old file as BULB.BAK -> atomic rename ->
+// Copies BULB.TXT (or BULBX.TXT for S5 IIX) onto the card:
+//   free-space + writability checks -> write <STEM>.NEW in chunks -> fsync ->
+//   read back and SHA-256 verify -> keep old file as <STEM>.BAK -> atomic rename ->
 //   fsync directory -> verify the final file once more.
-// The card is never left without a working BULB.TXT if anything fails.
+// The card is never left without a working binary if anything fails.
 Result<DeployReport> deploy_bulb(const std::filesystem::path& src, const std::filesystem::path& sd_root,
-                                 const Progress& progress);
+                                 const Progress& progress, const std::string& target_name = "BULB.TXT");
 
 // Small-file version of the same procedure (used for BULBCFG.TXT).
 Status write_file_safely(const std::filesystem::path& dst, std::span<const unsigned char> bytes,

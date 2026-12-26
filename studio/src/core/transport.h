@@ -17,7 +17,9 @@
 #include <string>
 #include <vector>
 
+#include "core/camera_consts.h"
 #include "core/result.h"
+#include "lb_body.h"
 
 namespace lb {
 
@@ -41,6 +43,8 @@ class Link {
   virtual std::string describe() const = 0;
   virtual bool is_mock() const = 0;
   virtual bool gone() const { return false; }
+  virtual void configure_monitor(const lb_body_t&) {}
+  virtual void set_target(fw::TargetKind) {}
 
   // Raw memory primitives. Addresses are passed exactly as the original bridge did.
   virtual Result<uint32_t> read32(uint64_t va) = 0;

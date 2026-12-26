@@ -38,18 +38,11 @@
 #define M20V_GPIO8_EPCR         0x0D151220UL
 #define M20V_GPIO8A_BIT         (1U << 10)
 
-/* Stock S5 II FW 3.7 Sub-Micon USB-C Host/VBUS role switch (sub_micon_ctrl_util.c):
- *  - 0x11D3571C0(1) = stock `sethosttrue`: sends cmd 0x0E (stop USB sink/charge)
- *                     then cmd 0x4F(1) (Sub-Micon USB Host / 5V VBUS source ON)
- *  - 0x11D3571C0(0) = stock `sethostfalse`: sends cmd 0x4F(0) (restore Device/Sink)
+/* Stock Sub-Micon USB-C Host/VBUS role switch (addresses in target/fw_*.h).
  * Strictly guarded by 5-instruction anchor verification before ever calling. */
-#define S5II_SUBMICON_SETHOST_VA   0x11D3571C0UL
-#define S5II_SUBMICON_HOST_FLAG_VA 0x1172B4DEFUL
 #define S5II_SUBMICON_ANC0         0xA9BF7BF3U /* stp x19, x30, [sp, #-0x10]! */
 #define S5II_SUBMICON_ANC1         0x72001C13U /* ands w19, w0, #0xff */
 #define S5II_SUBMICON_ANC3         0x52800040U /* mov w0, #0x2 */
-#define S5II_SUBMICON_ANC4         0x97FFF678U /* bl 0x11d354bb0 */
-#define S5II_SUBMICON_ANC7         0x17FFFFD5U /* b 0x11d357130 */
 
 #define M20V_USB31_GLUE_BASE    0x1BA00000UL
 #define M20V_USB31_RST64        (M20V_USB31_GLUE_BASE + 0x0020UL)

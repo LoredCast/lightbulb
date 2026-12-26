@@ -54,6 +54,62 @@ struct Block {
   }
 };
 
+// Fixed slices only. Never follow a pointer from an archive. Recovery is
+// informational and never selects a profile for a connected camera.
+struct SnapshotField {
+  uint64_t address;
+  std::vector<uint8_t> bytes;
+  bool complete = false, verified = false;
+  SnapshotField(uint64_t a, size_t n) : address(a), bytes(n) {}
+  void observe(const Block& b, std::span<const uint8_t> data, bool matched) {
+    if (address < b.start || address + bytes.size() > b.start + b.len) return;
+    std::copy_n(data.begin() + (address - b.start), bytes.size(), bytes.begin());
+    complete = true;
+    verified = matched;
+  }
+  uint64_t value(size_t offset, size_t count) const {
+    uint64_t v = 0;
+    for (size_t i = 0; i < count; ++i) v |= uint64_t(bytes.at(offset + i)) << (8 * i);
+    return v;
+  }
+};
+
+struct BodySnapshot {
+  const lb_body_t& body;
+  SnapshotField active, crop, table, slots, rates, dispatch, palette;
+  explicit BodySnapshot(const lb_body_t& p)
+      : body(p), active(p.active, 8), crop(p.crop, 8), table(p.table, LB_SENSOR_ROWS * LB_SENSOR_STRIDE),
+        slots(p.slots, 96 * 4), rates(p.rates, 96 * 2), dispatch(p.dispatch, 25 * 16), palette(p.palette, 1024) {}
+
+  nlohmann::json report(bool identity_verified) const {
+    nlohmann::json j = {{"product", body.product}, {"firmware", body.version},
+                        {"identity_verified", identity_verified}};
+    if (active.complete && crop.complete) {
+      int row = lb_sensor_index(&body, active.value(0, 8));
+      j["live"] = {{"row", row}, {"label", lb_sensor_label(row)}, {"crop_width", crop.value(0, 4)},
+                   {"crop_height", crop.value(4, 4)}, {"verified", active.verified && crop.verified}};
+    }
+    if (palette.verified) j["palette_fnv"] = hash_text(fnv(palette.bytes));
+    if (!table.verified) return j;
+    for (unsigned i = 0; i < LB_SENSOR_ROWS; ++i) {
+      size_t off = i * LB_SENSOR_STRIDE;
+      j["sensor_rows"].push_back({{"index", i}, {"width", table.value(off + 62, 2)},
+                                  {"height", table.value(off + 64, 2)}, {"bin_x", table.value(off + 36, 2)},
+                                  {"bin_y", table.value(off + 38, 2)}});
+    }
+    if (!slots.verified || !rates.verified || !dispatch.verified) return j;
+    for (unsigned i = 0; i < 96; ++i) {
+      auto id = slots.value(i * 4, 4);
+      auto hz100 = rates.value(i * 2, 2);
+      if (id >= 25 || !hz100 || hz100 == 65535 || dispatch.value(id * 16, 8) != id) continue;
+      int row = lb_sensor_index(&body, dispatch.value(id * 16 + 8, 8));
+      if (row >= 0)
+        j["drive_slots"].push_back({{"slot", i}, {"dispatch", id}, {"row", row}, {"hz_x100", hz100}});
+    }
+    return j;
+  }
+};
+
 // A private output folder avoids replacing an earlier backup. Normal
 // filesystems get a flat image. Document providers get bounded segments
 // and the same manifest the card importer accepts.
@@ -68,6 +124,8 @@ class Output {
   unsigned part = 0, mismatches = 0;
   uint64_t bytes = 0;
   bool committed = false;
+  SnapshotField model{LB_MODEL_VA, 2}, firmware{LB_FIRMWARE_VA, 2};
+  std::vector<BodySnapshot> profiles;
   std::string filename() const {
     std::ostringstream s;
     s << "RTDMP" << std::setw(2) << std::setfill('0') << part << ".BIN";
@@ -85,7 +143,9 @@ class Output {
   }
 
  public:
-  Status open(const fs::path& root, uint64_t total) {
+  Status open(const fs::path& root, uint64_t total, bool inspect_profiles = false) {
+    if (inspect_profiles)
+      for (const auto& body : lb_bodies) profiles.emplace_back(body);
     if (root.empty()) return err("Choose a destination folder.");
     provider = card_backend(root);
     std::error_code ec;
@@ -121,6 +181,13 @@ class Output {
     if (!b.valid() || data.size() != b.len) return err("Incomplete snapshot block.");
     const auto actual = fnv(data);
     if (actual != b.hash) ++mismatches;
+    if (!profiles.empty()) {
+      model.observe(b, data, actual == b.hash);
+      firmware.observe(b, data, actual == b.hash);
+      for (auto& p : profiles)
+        for (auto* field : {&p.active, &p.crop, &p.table, &p.slots, &p.rates, &p.dispatch, &p.palette})
+          field->observe(b, data, actual == b.hash);
+    }
     if (actual != b.hash && !recover)
       return err("Checksum failed in " + b.range + " at block " + std::to_string(ranges.size() + 1) + ".");
     if (provider) {
@@ -152,8 +219,26 @@ class Output {
     auto hash = Sha256::to_hex(sha.finish());
     if (!expected_sha.empty() && hash != expected_sha)
       return err("The archived image does not match the SHA-256 in its range map.");
+    nlohmann::json camera;
+    std::string summary;
+    for (const auto& p : profiles) {
+      if (!model.complete || !firmware.complete || model.value(0, 2) != p.body.model ||
+          firmware.value(0, 2) != p.body.firmware) continue;
+      camera = p.report(model.verified && firmware.verified);
+      summary = std::string(p.body.name) + " FW " + p.body.version;
+      if (!model.verified || !firmware.verified) summary += " (unverified identity)";
+      if (camera.contains("sensor_rows"))
+        summary += " · " + std::to_string(camera["sensor_rows"].size()) + " sensor rows";
+      if (camera.contains("drive_slots"))
+        summary += " · " + std::to_string(camera["drive_slots"].size()) + " drive slots";
+      break;
+    }
     if (provider) {
       LB_TRY(flush_part());
+      if (!camera.is_null()) {
+        auto body = camera.dump(2);
+        LB_TRY(provider->write((dir / "camera.json").generic_string(), {reinterpret_cast<const uint8_t*>(body.data()), body.size()}));
+      }
       manifest << "summary files=" << part << " chunks=" << ranges.size() << " bytes=" << bytes << " errors=0\n";
       auto text = manifest.str();
       if (mismatches) {
@@ -170,6 +255,7 @@ class Output {
       if (!check || *check != hash) return err("The saved image failed verification.");
       nlohmann::json j = {{"image", "rtdump.bin"}, {"chunks", ranges.size()},      {"bytes", bytes},
                           {"sha256", hash},        {"fnv_mismatches", mismatches}, {"ranges", std::move(ranges)}};
+      if (!camera.is_null()) j["camera"] = camera;
       std::ofstream map(dir / "rtdump_ranges.json");
       map << j.dump(2) << '\n';
       map.close();
@@ -179,7 +265,7 @@ class Output {
       if (ec) return err("Could not finalize the verified dump.");
     }
     committed = true;
-    return DumpReport{dir, bytes, hash, mismatches};
+    return DumpReport{dir, bytes, hash, mismatches, summary};
   }
 };
 
@@ -215,7 +301,7 @@ bool parse_block(std::istream& s, Block& b, unsigned index) {
 }
 }  // namespace
 
-Result<DumpReport> import_rt_dump(const fs::path& source, const fs::path& dest, const DumpProgress& cb, bool recover) {
+Result<DumpReport> import_rt_dump(const fs::path& source, const fs::path& dest, const DumpProgress& cb, bool recover, bool inspect_profiles) {
   if (source.empty()) return err("Choose a card or an archive folder.");
   fs::path dir = source;
   auto exists = [](const fs::path& path) {
@@ -312,7 +398,7 @@ Result<DumpReport> import_rt_dump(const fs::path& source, const fs::path& dest, 
     }
   }
   Output output;
-  LB_TRY(output.open(dest, total));
+  LB_TRY(output.open(dest, total, inspect_profiles));
   std::unique_ptr<RawFileReader> segment;
   std::string name;
   std::vector<uint8_t> data;
@@ -338,6 +424,7 @@ Result<DumpReport> import_rt_dump(const fs::path& source, const fs::path& dest, 
 }
 
 Result<DumpReport> capture_rt_dump(Camera& cam, const fs::path& dest, const DumpProgress& cb) {
+  LB_TRY(cam.require_os_layout());
   Link& link = cam.link();
   if (link.is_mock()) return err("Connect a camera to capture a snapshot.");
   // The target advertises its own plan. Do not select ranges using a
@@ -366,7 +453,7 @@ Result<DumpReport> capture_rt_dump(Camera& cam, const fs::path& dest, const Dump
     LB_READ(errors, link.read32(cam.pages().status + 144));
     if (link.epoch() != epoch || done != total || errors || reply.body.find("stopped=0") == std::string::npos)
       return err("The camera stopped before finishing the dump. Keep the card files for inspection.");
-    return DumpReport{"DATA", total, {}};
+    return DumpReport{"DATA", total, {}, 0, {}};
   }
   Output output;
   LB_TRY(output.open(dest, total));

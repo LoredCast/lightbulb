@@ -2,13 +2,21 @@
 
 ## Unreleased
 
-**Update Studio and Lightbulb OS together.** Use this Studio build to open the new compressed RAW profiles. Lightbulb OS targets the S5 II on firmware 3.7. The S5 IIX update below applies only to Studio’s standalone RAM dumper.
+**Update Studio and Lightbulb OS together.** Use this Studio build to open the new compressed RAW profiles. The S5 II on firmware 3.7 remains the default. The S5 IIX on firmware 2.7 has an experimental build pending hardware validation.
 
 **Known camera shutdowns** have been reported at 95.90p in 3K modes and at 50p in 3K Open Gate with the combined 50/60p patch. Avoid those combinations. Use 48p for Open Gate testing. Back up your card and use expendable footage.
 
+### Changes since nightly 1.9.0.33
+
+- **SD to SSD Copy** shows a small embedded image while scrolling, then sharpens it after the cursor settles. Fullscreen navigation skips intermediate queued selections and reuses recent previews. JPEG and RW2 portraits follow their orientation tags. The fullscreen bars are opaque. Original files are copied unchanged.
+- **S5 IIX testing** is opt-in and still needs hardware validation. Start with a spare card and stock settings. Check startup, menu visibility, AF-ON toggling and Exit to Stock before trying a short recording. Include both build versions and the last action in any report.
+- **S5 IIX diagnostics** temporarily disables Full 4 GiB in Studio after a reported timeout with unconfirmed cleanup. The same tester completed Smoke and RTOS. If the camera is still busy after a timeout, wait for card activity to stop before power-cycling. Keep partial files separate.
+- **Experimental cameras** — Opt in under Settings → Developer for S5 IIX firmware 2.7. Studio keeps the two builds, USB choices and backups separate. Both builds can share a card. The card still uses one settings file. See [camera profiles](studio/docs/camera-profiles.md).
+- **RAW metadata** — New body identifiers travel with clips through compact masters, CinemaDNG, Virtual DNG, MOV and Broadcast WAV export. Existing clips keep their original S5 II identity.
+
 ### Changes since nightly 1.9.0.32
 
-- **S5 IIX firmware 2.7** — Fixed Studio’s standalone RAM dumper calling the SD file reader instead of the writer. This caused error `0xa407` with zero completed bytes on both USB pacing settings. Studio now checks the file operation before starting and reports SD errors separately from cleanup. Verification on a physical camera is pending.
+- **S5 IIX firmware 2.7** — Fixed Studio’s standalone RAM dumper calling the SD file reader instead of the writer. This caused error `0xa407` with zero completed bytes on both USB pacing settings. Studio now checks the file operation before starting and reports SD errors separately from cleanup. The supplied 280 MiB capture has 11 unverified chunks out of 70.
 
 ### Changes since nightly 1.9.0.30
 

@@ -699,7 +699,7 @@ typedef int32_t (*dmov_sta_tsk_fn)(int32_t tskid, int32_t stacd);
 typedef void    (*dmov_exd_tsk_fn)(void);
 typedef int32_t (*dmov_slp_tsk_fn)(int32_t tmout);
 typedef int32_t (*dmov_wup_tsk_fn)(int32_t tskid);
-#define DMOV_TK_WUP_TSK_VA 0x10F959E60UL
+#define DMOV_TK_WUP_TSK_VA S5II_TK_WUP_TSK_VA
 
 typedef struct {
     void     *exinf;

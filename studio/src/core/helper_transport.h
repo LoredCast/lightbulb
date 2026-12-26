@@ -23,7 +23,7 @@ class HelperLink final : public Link {
   static Result<std::unique_ptr<HelperLink>> open(const LiveConfig& cfg);
   ~HelperLink() override;
 
-  std::string describe() const override { return "Lumix S5 II over USB (" + backend_ + ")"; }
+  std::string describe() const override { return "Lumix USB (" + backend_ + ")"; }
   bool is_mock() const override { return false; }
 
   Result<uint32_t> read32(uint64_t va) override;

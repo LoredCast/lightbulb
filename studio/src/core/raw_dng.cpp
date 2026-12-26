@@ -1812,6 +1812,7 @@ void s5rv_deband(uint16_t* px, uint32_t curve, uint32_t width, uint32_t height, 
 // ---------------------------------------------------------------------------
 namespace {
 struct DngLayout {
+  unsigned body_id = 0;
   uint32_t width = 0, height = 0;
   uint16_t black = 512;
   uint8_t cfa_phase = 0;
@@ -1879,7 +1880,7 @@ std::vector<uint8_t> cinemadng_header(const DngLayout& L) {
   put_u16(259, L.lj92 ? 7 : 1);           // Compression: 7 = Lossless JPEG (LJ92), 1 = Uncompressed
   put_u16(262, 32803);                    // PhotometricInterpretation = CFA
   put_str(271, "Panasonic");              // Make
-  put_str(272, "DC-S5M2");                // Model
+  put_str(272, lb_raw_product(L.body_id));  // Model
   const size_t strip_idx = entries.size();
   put_u32(273, 0);                        // StripOffsets (patched below)
   put_u16(274, 1);                        // Orientation = TopLeft
@@ -1902,7 +1903,7 @@ std::vector<uint8_t> cinemadng_header(const DngLayout& L) {
   }
   entries.push_back({50706, 1, 4, pack4b(1, 4, 0, 0), false});  // DNGVersion = 1.4.0.0
   entries.push_back({50707, 1, 4, pack4b(1, 4, 0, 0), false});  // DNGBackwardVersion = 1.4.0.0
-  put_str(50708, "Panasonic DC-S5M2");    // UniqueCameraModel
+  put_str(50708, std::string("Panasonic ") + lb_raw_product(L.body_id));    // UniqueCameraModel
   entries.push_back({50710, 1, 3, pack4b(0, 1, 2, 0), false});  // CFAPlaneColor = RGB
   put_u16(50711, 1);                      // CFALayout = Rectangular
   if (L.lin && !L.lin->empty()) {
@@ -2116,6 +2117,7 @@ DngLayout layout_from_params(const DngFrameParams& p) {
   L.timecode_drop_frame = p.timecode_drop_frame;
   L.reel = p.reel;
   L.iso = p.iso;
+  L.body_id = p.body_id;
   return L;
 }
 
@@ -2149,7 +2151,7 @@ Result<std::vector<uint8_t>> build_cinemadng_frame(const DngFrameParams& p,
 std::vector<uint8_t> build_bwf_wav_header(uint64_t stereo_frames,
                                           uint32_t sample_rate,
                                           uint64_t time_reference_samples,
-                                          const std::string& description) {
+                                          const std::string& description, unsigned body_id) {
   // EBU Tech 3285 Broadcast WAV (RIFF WAVE + 602-byte bext + 16-byte fmt + data header)
   constexpr uint32_t kBextSize = 602;
   uint64_t max_data = 0xFFFFFFFFull - (4 + 8 + kBextSize + 8 + 16 + 8);
@@ -2171,7 +2173,7 @@ std::vector<uint8_t> build_bwf_wav_header(uint64_t stereo_frames,
   buf.insert(buf.end(), {'b', 'e', 'x', 't'}); wr_u32(buf, kBextSize);
   put_str(description.empty() ? "Lightbulb RAW Audio" : description, 256);
   put_str("Lumix Lightbulb Studio", 32);
-  put_str("DC-S5M2", 32);
+  put_str(lb_raw_product(body_id), 32);
   put_str("2026-01-01", 10);
   put_str("00:00:00", 8);
   wr_u32(buf, static_cast<uint32_t>(time_reference_samples & 0xFFFFFFFFULL));
@@ -2846,9 +2848,9 @@ namespace {
 class WavSink {
  public:
   explicit WavSink(fs::path p) : path_(std::move(p)), backend_(card_backend(path_)) {}
-  Status begin(uint64_t frames, uint64_t time_ref_samples = 0, const std::string& desc = "") {
+  Status begin(uint64_t frames, uint64_t time_ref_samples = 0, const std::string& desc = "", unsigned body_id = 0) {
     frames_ = frames;
-    auto hdr = build_bwf_wav_header(frames, kRawAudioRate, time_ref_samples, desc);
+    auto hdr = build_bwf_wav_header(frames, kRawAudioRate, time_ref_samples, desc, body_id);
     hdr_bytes_ = hdr.size();
     buf_.insert(buf_.end(), hdr.begin(), hdr.end());
     if (!backend_) {
@@ -3111,6 +3113,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
   std::string err_out;
   auto write_dng = [&](const fs::path& p, const uint16_t* px, uint32_t curve, uint32_t seq_no) -> uint64_t {
     DngLayout L;
+    L.body_id = lb_raw_id(info->file_flags);
     L.width = info->width; L.height = info->height; L.black = info->black_level; L.cfa_phase = info->cfa_phase;
     L.fps_num = use_fps_num; L.fps_den = use_fps_den;
     L.wb_gain_r = opt.wb_gain_r; L.wb_gain_b = opt.wb_gain_b;
@@ -3153,7 +3156,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
         ? static_cast<uint64_t>(std::llround(static_cast<double>(tc_base_frame) * use_fps_den / use_fps_num * kRawAudioRate))
         : 0ULL;
     WavSink sink(seq_dir / wav_out_name);
-    auto st = sink.begin(n, tc_samples, info->stem + " (" + info->codec_name + ")");
+    auto st = sink.begin(n, tc_samples, info->stem + " (" + info->codec_name + ")", lb_raw_id(info->file_flags));
     std::vector<int16_t> blk;
     const bool mute_ltc = opt.strip_ltc_audio && (ltc_channel == 0 || ltc_channel == 1);
     for (uint64_t done = 0; st && done < n;) {
@@ -3240,7 +3243,8 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
                    profile,
                    offset,
                    speed,
-                   std::llround(double(sequence_frames) * 48000 * use_fps_den / use_fps_num)};
+                   std::llround(double(sequence_frames) * 48000 * use_fps_den / use_fps_num),
+                   info->product()};
     auto writer = opt.movie_writer(spec);
     if (!writer) return err(writer.error());
     movies.push_back(std::move(*writer));
@@ -3332,7 +3336,7 @@ Result<RawExportReport> export_s5rv_to_cinemadng(const fs::path& clip_path,
       {"source", clip_path.filename().string()},
       {"cinema_dng", opt.cinema_dng},
       {"movies", mov_info},
-      {"camera", "Panasonic DC-S5M2"},
+      {"camera", std::string("Panasonic ") + info->product()},
       {"width", info->width},
       {"height", info->height},
       {"black_level", info->black_level},

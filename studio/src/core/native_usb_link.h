@@ -21,6 +21,10 @@ class NativeUsbLink final : public Link {
 
   std::string describe() const override;
   bool is_mock() const override { return false; }
+  void configure_monitor(const lb_body_t& body) override {
+    if (proto_) proto_->configure_monitor(body);
+  }
+  void set_target(fw::TargetKind t) override { target_ = t; }
   bool gone() const override { return proto_ && proto_->pipe().gone(); }
 
   Result<uint16_t> read16(uint64_t va) override;
@@ -37,7 +41,7 @@ class NativeUsbLink final : public Link {
   Result<ToolOutput> rig(RigAction a) override;
   Result<ToolOutput> isp_audit(std::string& raw_json_out) override;
 
-  void release() { proto_.reset(); }
+  void release() { proto_.reset(); new_epoch(); }
   const S5Protocol* protocol() const { return proto_.get(); }
 
  private:
@@ -49,6 +53,7 @@ class NativeUsbLink final : public Link {
   PipeOpener opener_;
   S5Protocol::Options opt_;
   std::unique_ptr<S5Protocol> proto_;
+  fw::TargetKind target_ = fw::TargetKind::S5II;
   std::string last_pipe_ = "not connected";
 };
 

@@ -20,12 +20,15 @@ void App::draw_card_row(const SdCard& c) {
   ImGui::PushID(c.vol.mount.string().c_str());
 
   // status badge text first: it decides whether it fits beside the name or goes below
+  const bool s5iix = active_target() == fw::TargetKind::S5IIX;
+  const bool has_bin = s5iix ? c.has_bulbx : c.has_bulb;
+  const std::string& bin_sha = s5iix ? c.bulbx_sha256 : c.bulb_sha256;
   const char* badge;
   ImU32 bc;
   if (c.vol.folder_only) { badge = "Clips only"; bc = col::TextDim; }
   else if (c.vol.read_only) { badge = "Read-only"; bc = col::Bad; }
-  else if (!c.has_bulb) { badge = c.looks_like_camera_card ? "Not installed" : "Not a camera card?"; bc = col::TextDim; }
-  else if (build_.exists && c.bulb_sha256 == build_.sha256) { badge = "Up to date"; bc = col::Ok; }
+  else if (!has_bin) { badge = c.looks_like_camera_card ? "Not installed" : "Not a camera card?"; bc = col::TextDim; }
+  else if (build_.exists && bin_sha == build_.sha256) { badge = "Up to date"; bc = col::Ok; }
   else if (build_.exists) { badge = "Update available"; bc = col::Accent; }
   else { badge = "Lightbulb installed"; bc = col::TextDim; }
   ImGui::PushFont(fonts().bold, size::Small);
@@ -90,7 +93,7 @@ void App::eject_button(float w) {
 
 #ifdef __ANDROID__
 void App::draw_save_to_downloads() {
-  if (LinkButton("Save BULB.TXT to Downloads", Icon::Download)) save_bulb_to_downloads();
+  if (LinkButton((std::string("Save ") + active_layout().sd_bin_name + " to Downloads").c_str(), Icon::Download)) save_bulb_to_downloads();
   if (ImGui::IsItemHovered()) Tooltip("Then copy it to the top folder of the card with a file manager");
   if (!bulb_download_note_.empty()) TextSmallWrappedDim("%s", bulb_download_note_.c_str());
 }
@@ -104,12 +107,23 @@ void App::tab_sd() {
   constexpr bool phone = false;
 #endif
   PageTitle("SD card");
-  if (phone || compact_) {
-    TextWrappedDim("Connect the camera's SD card, choose it, then install or update Lightbulb.");
+  if (settings_.experimental_cameras) {
+    const bool connected = cam_connected_ && cam_.pre.layout();
+    TextWrappedDim(connected ? "The connected camera determines which build to install."
+                             : "Choose the camera for this installation. Both builds can share a card.");
+    VSpace(6);
+    int selected = settings_.camera_target;
+    ImGui::BeginDisabled(connected || busy());
+    if (Segmented("sd_cam_target", {"Lumix S5 II (BULB.TXT)", "Lumix S5 IIX (BULBX.TXT)"}, &selected))
+      select_target(selected == 1 ? fw::TargetKind::S5IIX : fw::TargetKind::S5II);
+    ImGui::EndDisabled();
   } else {
-    TextWrappedDim("Insert the camera's SD card, choose it below, then install or update Lightbulb.");
+    TextWrappedDim("Connect the camera's SD card, then choose the card to install or update Lightbulb.");
   }
-  VSpace(10);
+  const auto& lay = active_layout();
+  const std::string choose_build = std::string(build_.exists ? "Choose another " : "Choose ") + lay.sd_bin_name;
+  const bool is_s5iix = lay.kind == fw::TargetKind::S5IIX;
+  VSpace(8);
 
   // ---------------------------------------------------------------- card list
   // Exactly one of three states: looking (first scan), nothing found, or the list of cards.
@@ -158,7 +172,7 @@ void App::tab_sd() {
       if (!blocked_vol.empty()) {
         TextWrappedDim("Android sees \"%s\" but keeps apps out of it. To watch clips, tap Choose card and press "
                        "\"Use this folder\" in DATA (Android will not hand out the card's top folder). To install "
-                       "Lightbulb, allow all files access, or save BULB.TXT to Downloads and copy it over.",
+                       "Lightbulb, allow all files access, or save the build to Downloads and copy it over.",
                        blocked_vol.c_str());
         if (PrimaryButton("Choose card")) add_folder_dialog();
         if (platform::android_needs_card_permission()) {
@@ -166,7 +180,7 @@ void App::tab_sd() {
           if (SecondaryButton("Allow all files access")) platform::android_ask_card_permission();
         }
       } else if (platform::android_needs_card_permission()) {
-        TextWrappedDim("Android blocks the card's top folder, where BULB.TXT must go. Turn on \"All files access\" or choose the card folder directly.");
+        TextWrappedDim("Android blocks the card's top folder, where the build must go. Turn on \"All files access\" or choose the card folder directly.");
         if (PrimaryButton("Allow card access")) platform::android_ask_card_permission();
         Flow(ButtonWidth("Choose card"));
         if (SecondaryButton("Choose card")) add_folder_dialog();
@@ -186,7 +200,7 @@ void App::tab_sd() {
     // Prioritize camera/SD cards; tuck non-camera OS partitions (fuseblk/ntfs3/system mounts) into a disclosure.
     std::vector<const SdCard*> cam_cards, other_cards;
     for (const auto& card : cards_) {
-      bool os_part = (!card.looks_like_camera_card && !card.has_bulb &&
+      bool os_part = (!card.looks_like_camera_card && !card.has_bulb && !card.has_bulbx &&
                       (card.vol.fs_type == "fuseblk" || card.vol.fs_type == "ntfs3" ||
                        card.vol.fs_type == "ext4" || card.vol.fs_type == "btrfs" ||
                        card.vol.fs_type == "xfs"));
@@ -215,7 +229,7 @@ void App::tab_sd() {
   const SdCard* c = selected_card();
   auto v = jobs_.view();
   bool deploying = v.busy && v.title.rfind("Installing Lightbulb", 0) == 0;
-  bool done_here = last_deploy_ && c && last_deploy_->dst.parent_path() == c->vol.mount;
+  bool done_here = last_deploy_ && c && last_deploy_->dst == c->vol.mount / lay.sd_bin_name;
 
   // No card list yet (or none found): the state above says it all, so no action card.
   bool show_action = !ejected_label_.empty() || deploying || have_list;
@@ -232,15 +246,15 @@ void App::tab_sd() {
     VSpace(4);
     Progress(v.fraction, {0, 8 * sc});
     VSpace(6);
-    TextSmallDim("Don't remove the card. If anything fails, the card keeps its previous BULB.TXT.");
+    TextSmallDim("Don't remove the card. If anything fails, the card keeps its previous %s.", lay.sd_bin_name);
     if (SecondaryButton("Cancel")) jobs_.cancel();
   } else if (done_here) {
     Hero("Installed and verified", col::Ok);
-    TextWrappedDim("%s written to %s and checked byte for byte.", human_bytes(last_deploy_->bytes).c_str(),
-                   c->vol.label.c_str());
+    TextWrappedDim("%s written to %s as %s and checked byte for byte.", human_bytes(last_deploy_->bytes).c_str(),
+                   c->vol.label.c_str(), last_deploy_->dst.filename().string().c_str());
     if (!last_deploy_->data_note.empty()) TextSmallWrappedDim("%s", last_deploy_->data_note.c_str());
     if (!last_deploy_->movie_hint.empty()) TextSmallWrappedDim("Movie Mirror suggests DCIM/%s",last_deploy_->movie_hint.c_str());
-    if (!last_deploy_->backup.empty()) TextSmallDim("The previous version is kept as BULB.BAK.");
+    if (!last_deploy_->backup.empty()) TextSmallDim("The previous version is kept as %s.", last_deploy_->backup.filename().string().c_str());
     VSpace(4);
     TextWrappedDim("Eject the card before you take it out. Pulled without ejecting, the computer can lose its "
                 "last changes to the card's folders, and the card's files can be damaged.");
@@ -263,10 +277,10 @@ void App::tab_sd() {
     TextWrappedDim("Select the SD card above to install or update Lightbulb.");
   } else if (c->vol.folder_only) {
     // Android 11+ only hands out folders inside the card through its picker, never the top
-    // folder where BULB.TXT must go (writing it into DATA would do nothing).
+    // folder where the build must go (writing it into DATA would do nothing).
     Title("Clips only");
-    TextWrappedDim("Android gave Lightbulb this folder of the card, not its top folder, where BULB.TXT must go. "
-                   "Clips play in the RAW tab. To install Lightbulb, allow all files access, or save BULB.TXT "
+    TextWrappedDim("Android gave Lightbulb this folder of the card, not its top folder, where the build must go. "
+                   "Clips play in the RAW tab. To install Lightbulb, allow all files access, or save the build "
                    "to Downloads and copy it to the top folder of the card with a file manager.");
     VSpace(6);
 #ifdef __ANDROID__
@@ -276,22 +290,25 @@ void App::tab_sd() {
     }
 #endif
   } else {
-    bool up_to_date = c->has_bulb && build_.exists && c->bulb_sha256 == build_.sha256;
-    const char* action = !c->has_bulb ? "Install Lightbulb" : up_to_date ? "Reinstall" : "Update Lightbulb";
+    const bool card_has_bin = is_s5iix ? c->has_bulbx : c->has_bulb;
+    const uint64_t card_bin_size = is_s5iix ? c->bulbx_size : c->bulb_size;
+    const std::string& card_bin_sha = is_s5iix ? c->bulbx_sha256 : c->bulb_sha256;
+    bool up_to_date = card_has_bin && build_.exists && card_bin_sha == build_.sha256;
+    const char* action = !card_has_bin ? "Install Lightbulb" : up_to_date ? "Reinstall" : "Update Lightbulb";
     if (!build_.exists) Title("No Lightbulb build found");
-    else if (!c->has_bulb) Title("Lightbulb is not on this card yet");
+    else if (!card_has_bin) Title("Lightbulb is not on this card yet");
     else if (up_to_date) Title("This card is up to date");
     else Title("A different build is ready to install");
-    if (c->has_bulb && !up_to_date)
-      TextSmallWrappedDim("On card: %s, sha256 %.12s", human_bytes(c->bulb_size).c_str(), c->bulb_sha256.c_str());
+    if (card_has_bin && !up_to_date)
+      TextSmallWrappedDim("On card (%s): %s, sha256 %.12s", lay.sd_bin_name, human_bytes(card_bin_size).c_str(), card_bin_sha.c_str());
     if (up_to_date) TextWrappedDim("%s", phone ? "Eject it in Android's storage settings, then put it in the camera." : "Eject it and put it in the camera.");
-    else TextWrappedDim("Copies BULB.TXT to the card root, verifies it, and keeps the old one as BULB.BAK.");
+    else TextWrappedDim("Copies %s to the card root, verifies it, and keeps the old one as %s.", lay.sd_bin_name, lay.sd_bak_name);
     VSpace(6);
 
     const char* why = nullptr;
     if (busy()) why = "Busy with another task";
     else if (c->vol.read_only) why = "The card is read-only (check the lock switch)";
-    else if (!build_.exists) why = "No BULB.TXT build found";
+    else if (!build_.exists) why = is_s5iix ? "No BULBX.TXT build found" : "No BULB.TXT build found";
     else if (c->free_bytes && c->free_bytes < build_.size + 1024 * 1024) why = "Not enough free space on the card";
     bool primary = !up_to_date;
     float avail = ImGui::GetContentRegionAvail().x;
@@ -307,8 +324,8 @@ void App::tab_sd() {
                              : SecondaryButton(action, {bw, 48 * sc}, !why, why);
       if (clicked) deploy();
       if (!build_.exists) {
-        Flow(ButtonWidth("Choose BULB.TXT"));
-        if (SecondaryButton("Choose BULB.TXT", {0, 48 * sc})) pick_build();
+        Flow(ButtonWidth(choose_build.c_str()));
+        if (SecondaryButton(choose_build.c_str(), {0, 48 * sc})) pick_build();
         if (!phone) {
           Flow(ButtonWidth("Open Settings"));
           if (SecondaryButton("Open Settings", {0, 48 * sc})) open_settings();
@@ -335,7 +352,7 @@ void App::tab_sd() {
   if (!show_action && build_.exists && cards_scanned_) {
     BeginCard("##downloads");
     Title("Copy it over by hand");
-    TextWrappedDim("Save BULB.TXT to the phone's Download folder, then copy it to the top folder of the "
+    TextWrappedDim("Save the build to the phone's Download folder, then copy it to the top folder of the "
                    "camera's card with a file manager.");
     VSpace(6);
     draw_save_to_downloads();
@@ -348,14 +365,16 @@ void App::tab_sd() {
   // ---------------------------------------------------------------- build
   SectionLabel((phone || compact_) ? "LIGHTBULB BUILD" : "LIGHTBULB BUILD ON THIS COMPUTER");
   BeginCard("##build");
+  const fs::path dl_path = downloaded_os_file(lay.kind);
+  const std::string& dl_ver = is_s5iix ? os_version_s5iix_ : os_version_;
   if (build_.exists) {
     ImGui::PushFont(fonts().bold, 0);
-    ImGui::TextUnformatted("BULB.TXT");
+    ImGui::TextUnformatted(lay.sd_bin_name);
     ImGui::PopFont();
     std::string meta = human_bytes(build_.size) + "   built " + build_.mtime.substr(0, 10);
     Flow(ImGui::CalcTextSize(meta.c_str()).x);
     TextDim("%s", meta.c_str());
-    if (!os_version_.empty() && build_.path == downloaded_os_file()) TextSmallWrappedDim("Lightbulb OS %s, downloaded from GitHub", os_version_.c_str());
+    if (!dl_ver.empty() && build_.path == dl_path) TextSmallWrappedDim("Lightbulb OS %s (%s), downloaded from GitHub", dl_ver.c_str(), lay.name);
     else TextSmallWrappedDim("%s", build_.path.string().c_str());
     // Clean short SHA-256 with Copy button (no awkward wrapping on mobile!)
     ImGui::AlignTextToFramePadding();
@@ -366,10 +385,10 @@ void App::tab_sd() {
   } else if (build_.path.empty()) {
     TextColored(col::Warn, "No build selected");
     if (os_busy_) TextWrappedDim("Downloading it from GitHub");
-    else if (phone) TextWrappedDim("Download it from GitHub, or choose a BULB.TXT on this device.");
-    else TextWrappedDim("Download it from GitHub, choose a BULB.TXT, or set your Lightbulb folder in Settings.");
+    else if (phone) TextWrappedDim("Download it from GitHub, or choose a %s on this device.", lay.sd_bin_name);
+    else TextWrappedDim("Download it from GitHub, choose a %s, or set your Lightbulb folder in Settings.", lay.sd_bin_name);
   } else {
-    TextColored(col::Warn, "BULB.TXT not found");
+    TextColored(col::Warn, "%s not found", lay.sd_bin_name);
     TextSmallWrappedDim("%s", build_.path.string().c_str());
   }
   if (!settings_.demo_mode) {
@@ -379,14 +398,14 @@ void App::tab_sd() {
       ImGui::SameLine();
       TextDim("Downloading Lightbulb OS");
     } else {
-      bool need_gh = (build_.path != downloaded_os_file() || !build_.exists);
+      bool need_gh = (build_.path != dl_path || !build_.exists);
       if (need_gh) {
         bool gh_primary = !build_.exists;
         if (gh_primary ? PrimaryButton("Use newest from GitHub") : SecondaryButton("Use newest from GitHub")) use_downloaded_os();
         if (!update_error_.empty()) TextSmallWrappedDim("%s", update_error_.c_str());
-        Flow(ButtonWidth(build_.exists ? "Choose another BULB.TXT" : "Choose BULB.TXT"));
+        Flow(ButtonWidth(choose_build.c_str()));
       }
-      if (SecondaryButton(build_.exists ? "Choose another BULB.TXT" : "Choose BULB.TXT", {0, 0}, !busy(), "Busy")) pick_build();
+      if (SecondaryButton(choose_build.c_str(), {0, 0}, !busy(), "Busy")) pick_build();
       if (!phone && !settings_.repo_root.empty()) {
         Flow(ButtonWidth("Rebuild from source"));
         if (SecondaryButton("Rebuild from source", {0, 0}, !busy(), "Busy")) rebuild();

@@ -22,6 +22,17 @@ namespace lb {
 struct Preconditions {
   bool ok = false;
   uint16_t model = 0, fw16 = 0, nr10 = 0;
+  bool experimental_cameras = false;
+  const lb_body_t* body() const {
+    auto* p = lb_body(model, fw16);
+    return p && (experimental_cameras || !p->experimental) ? p : nullptr;
+  }
+  const fw::TargetLayout* layout() const { return body() ? fw::target_layout(model, fw16) : nullptr; }
+  fw::TargetKind target_kind() const {
+    auto* l = layout();
+    return l ? l->kind : fw::TargetKind::S5II;
+  }
+  bool has_os_layout() const { return layout() != nullptr; }
   std::string explain() const;
 };
 
@@ -46,6 +57,7 @@ struct CameraStatus {
   int imx_idx = -1;
   std::string imx_label;
   uint64_t imx_ptr = 0;
+  uint32_t crop_w = 0, crop_h = 0;
   // patch id -> live choice index
   std::map<std::string, int> patch_states;
   // Recording modes
@@ -98,13 +110,17 @@ class BackupStore {
 
 class Camera {
  public:
-  Camera(std::unique_ptr<Link> link, std::filesystem::path backup_path);
+  Camera(std::unique_ptr<Link> link, std::filesystem::path backup_path, bool experimental_cameras = false);
   Link& link() { return *link_; }
   // Where the running Lightbulb OS keeps its status, log and command pages. status() finds
   // them; until then the current layout is assumed.
   const fw::OsPages& pages() const { return pages_; }
+  const fw::TargetLayout& active_layout() const { return *layout_; }
+  const Catalog& active_catalog() const { return builtin_catalog_for(layout_->kind); }
+  const ModeCatalog& active_modes() const { return builtin_modes_for(layout_->kind); }
 
   Result<Preconditions> check_preconditions();
+  Status require_os_layout();
   Result<CameraStatus> status();
   Result<ApplyReport> apply(const Selections& sel, bool dry_run, const StepProgress& progress = {});
   // Makes exactly these recording modes active (camera_modes.cpp). Returns the number of writes.
@@ -141,6 +157,7 @@ class Camera {
                    const std::string& if_failed, float p0, float p1, const StepProgress& progress);
 
   std::unique_ptr<Link> link_;
+  bool experimental_cameras_;
   fw::OsPages pages_ = fw::kPages;
   // The commit program in the cave was read back in full in link epoch stub_epoch_ and has not
   // failed since: later commits in that epoch skip the 496-byte readback.
@@ -148,10 +165,13 @@ class Camera {
   uint64_t stub_epoch_ = 0;
   std::optional<Preconditions> pre_ok_;  // a passed identity check, valid in link epoch pre_epoch_
   uint64_t pre_epoch_ = 0;
-  BackupStore backup_;
-  const Catalog& cat_;
+  std::filesystem::path backup_path_;
+  std::optional<fw::TargetKind> backup_target_;
+  BackupStore backup_{std::filesystem::path{}};
+  const fw::TargetLayout* layout_ = &fw::kS5II;
 };
 
 std::pair<int, std::string> imx410_label(uint64_t mode_ptr);
+std::pair<int, std::string> imx410_label(const lb_body_t* body, uint64_t mode_ptr);
 
 }  // namespace lb

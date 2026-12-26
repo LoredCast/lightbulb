@@ -468,7 +468,66 @@ const uint8_t *kern_jpeg_find_embedded(const uint8_t *buf, size_t len,
     return best;
 }
 
+static unsigned ifd16(const uint8_t *p, bool le)
+{
+    return le ? p[0] | ((unsigned)p[1] << 8) : rd_be16(p);
+}
+
+static uint32_t ifd32(const uint8_t *p, bool le)
+{
+    return ifd16(p + (le ? 0 : 2), le) | (ifd16(p + (le ? 2 : 0), le) << 16);
+}
+
+unsigned kern_jpeg_orientation(const uint8_t *head, size_t len)
+{
+    if (!head || len < 8) return 1;
+    if (rd_be16(head) == 0xffd8) {
+        size_t pos = 2;
+        while (len - pos >= 4 && head[pos] == 0xff) {
+            unsigned marker = head[pos+1];
+            if (marker == 0xff) { ++pos; continue; }
+            if (marker == 0xda || marker == 0xd9) return 1;
+            pos += 2;
+            unsigned bytes = rd_be16(head + pos);
+            if (bytes < 2) return 1;
+            if (marker == 0xe1 && bytes >= 16 && len - pos >= 16 &&
+                !memcmp(head + pos + 2, "Exif\0\0", 6)) {
+                len -= pos;
+                if (len > bytes) len = bytes;
+                head += pos + 8;
+                len -= 8;
+                break;
+            }
+            if (bytes > len - pos) return 1;
+            pos += bytes;
+        }
+    }
+    bool le = head[0] == 'I' && head[1] == 'I';
+    if (!le && !(head[0] == 'M' && head[1] == 'M')) return 1;
+    unsigned magic = ifd16(head + 2, le);
+    if (magic != 42 && magic != 0x55) return 1;
+    size_t off = ifd32(head + 4, le);
+    if (off < 8 || off > len - 2) return 1;
+    unsigned count = ifd16(head + off, le);
+    off += 2;
+    if (count > (len - off) / 12) return 1;
+    for (unsigned i = 0; i < count; ++i, off += 12) {
+        const uint8_t *p = head + off;
+        if (ifd16(p, le) != 0x112 || ifd16(p+2, le) != 3 || ifd32(p+4, le) != 1) continue;
+        unsigned v = ifd16(p+8, le);
+        return (v >= 1 && v <= 8) ? v : 1;
+    }
+    return 1;
+}
+
 int kern_jpeg_decode_rgb(const uint8_t *jpeg, size_t len,
+                         uint8_t *rgb_out, size_t rgb_cap,
+                         kern_jpeg_info_t *info_out)
+{
+    return kern_jpeg_decode_oriented(jpeg, len, 1, rgb_out, rgb_cap, info_out);
+}
+
+int kern_jpeg_decode_oriented(const uint8_t *jpeg, size_t len, unsigned orientation,
                          uint8_t *rgb_out, size_t rgb_cap,
                          kern_jpeg_info_t *info_out)
 {
@@ -490,6 +549,12 @@ int kern_jpeg_decode_rgb(const uint8_t *jpeg, size_t len,
     unsigned n = 8/div, dst_w = (d->w+div-1)/div, dst_h = (d->h+div-1)/div;
     if (dst_w > KERN_JPEG_MAX_W || dst_h > KERN_JPEG_MAX_H ||
         (size_t)dst_w * dst_h * 3U > rgb_cap) return -12;
+    if (orientation < 1 || orientation > 8) orientation = 1;
+    const bool transpose = orientation >= 5;
+    const bool reverse_x = orientation == 2 || orientation == 3 || orientation == 7 || orientation == 8;
+    const bool reverse_y = orientation == 3 || orientation == 4 || orientation == 6 || orientation == 7;
+    const unsigned pitch = transpose ? dst_h : dst_w;
+    const int step = (reverse_x ? -3 : 3) * (transpose ? (int)pitch : 1);
     d->pos = ecs;
     unsigned cw = d->max_h, ch = d->max_v, cnt = 0, rst = 0;
     uint8_t blocks[3][4][64];
@@ -508,8 +573,11 @@ int kern_jpeg_decode_rgb(const uint8_t *jpeg, size_t len,
                 }
             }
             for (unsigned j = 0; j < ch*n && y+j < dst_h; ++j) {
-                uint8_t *dst = rgb_out + 3U*((y+j)*dst_w+x);
-                for (unsigned i = 0; i < cw*n && x+i < dst_w; ++i, dst += 3) {
+                unsigned sx = reverse_x ? dst_w - 1 - x : x;
+                unsigned sy = reverse_y ? dst_h - 1 - (y+j) : y+j;
+                uint8_t *row = rgb_out + 3U*(transpose ? sx*pitch+sy : sy*pitch+sx);
+                for (unsigned i = 0; i < cw*n && x+i < dst_w; ++i) {
+                    uint8_t *dst = row + (int)i*step;
                     uint8_t lum = blocks[0][(j/n)*cw+i/n][(j%n)*n+i%n];
                     if (d->ncomp == 1) dst[0] = dst[1] = dst[2] = lum;
                     else {
@@ -524,8 +592,8 @@ int kern_jpeg_decode_rgb(const uint8_t *jpeg, size_t len,
     if (info_out) {
         info_out->src_w     = d->w;
         info_out->src_h     = d->h;
-        info_out->out_w     = (uint16_t)dst_w;
-        info_out->out_h     = (uint16_t)dst_h;
+        info_out->out_w     = (uint16_t)pitch;
+        info_out->out_h     = (uint16_t)(transpose ? dst_w : dst_h);
         info_out->scale_div = (uint8_t)div;
     }
     return 0;

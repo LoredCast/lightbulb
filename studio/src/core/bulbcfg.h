@@ -27,7 +27,8 @@ struct CardPatchChoices {
   ModeSet modes;
   bool keep_on_exit = false;
   bool operator==(const CardPatchChoices&) const = default;
-  static CardPatchChoices from(const BulbConfig& cfg);
+  fw::TargetKind target = fw::TargetKind::S5II;
+  static CardPatchChoices from(const BulbConfig& cfg, fw::TargetKind target = fw::TargetKind::S5II);
   std::map<std::string, long long> values() const;
 };
 

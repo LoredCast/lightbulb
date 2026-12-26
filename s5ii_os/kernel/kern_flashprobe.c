@@ -18,15 +18,11 @@
 #include "lantern_mem.h"
 #include "lb_ssd.h"
 
-/* Read-only NAND HAL entrypoints (FW 3.7 verified; ZERO write/erase symbols). */
-#define S5II_NAND_HAL_LOCK_OPEN_VA     0x11DA1C550UL
-#define S5II_NAND_HAL_READ_SEC_VA      0x11DA1C610UL
-#define S5II_NAND_HAL_UNLOCK_CLOSE_VA  0x11DA1C4E0UL
-
+/* Read-only NAND HAL entrypoints (from target/fw_*.h; ZERO write/erase symbols). */
 #define S5II_ANCHOR_LOCK_OPEN          0xA9BE53F3U  /* stp x19, x20, [sp, #-0x20]! */
 #define S5II_ANCHOR_READ_SEC           0xA9BC53F3U  /* stp x19, x20, [sp, #-0x40]! */
 #define S5II_ANCHOR_UNLOCK_CLOSE       0xA9BF7BF3U  /* stp x19, x30, [sp, #-0x10]! */
-#define S5II_STOCK_USERMAIN_BL         0x9400122EU  /* bl 0x10f93cdf0 */
+#define S5II_STOCK_USERMAIN_BL         S5II_WARM_HOOK_STOCK
 
 #define FP_BLK_BYTES     0x20000U  /* 128 KiB = 256 sectors */
 #define FP_BLK_SECS      256U
@@ -459,17 +455,17 @@ int kern_svc_latch_probe(char *detail, size_t cap)
     pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "BOOT_SRAM_C980",  0x0840C980ULL,  8U);
     pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "STAGE1_WARM_ST",  0x10F937BE0ULL, 8U);
     pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "STAGE1_UMAIN",    0x10F938520ULL, 8U);
-    pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "DFS_TRANSPORT",   0x10FA4B260ULL, 8U);
-    pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "DFS_VOL_TBL",     0x115D48A30ULL, 8U);
-    pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "EEP_SAVE_FLAGS",  0x115D9B110ULL, 12U);
-    pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "EVM_USBIF",       0x1160B8840ULL, 24U);
-    pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "APP_BOOTMODE",    0x116D2BD90ULL, 12U);
-    pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "SVCWIN_OP66",     0x11FCF02C0ULL, 8U);
+    pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "DFS_TRANSPORT",   S5II_FP_DFS_TRANSPORT_VA, 8U);
+    pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "DFS_VOL_TBL",     S5II_DFS_VOL_TBL & ~15ULL, 8U);
+    pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "EEP_SAVE_FLAGS",  S5II_FP_EEP_SAVE_FLAGS_VA, 12U);
+    pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "EVM_USBIF",       S5II_USB_LINK_A_VA - 0x10ULL, 24U);
+    pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "APP_BOOTMODE",    S5II_FP_APP_BOOTMODE_VA, 12U);
+    pos += fp_dump_u32_window(g_fp_txt + pos, tcap - pos, "SVCWIN_OP66",     S5II_OP66_HANDLER_VA - 0x10ULL, 8U);
 
     /* 3. Compact 256 B page-hash map of high-value RTOS USB/mode BSS windows */
-    pos += fp_hash_bss_window(g_fp_txt + pos, tcap - pos, "EVM_USB_AREA",   0x1160B8000ULL, 64U);
-    pos += fp_hash_bss_window(g_fp_txt + pos, tcap - pos, "BOOTMODE_AREA",  0x116D2A000ULL, 64U);
-    pos += fp_hash_bss_window(g_fp_txt + pos, tcap - pos, "SVC_STATE_AREA", 0x115D9A000ULL, 64U);
+    pos += fp_hash_bss_window(g_fp_txt + pos, tcap - pos, "EVM_USB_AREA",   S5II_FP_EVM_USB_AREA_VA, 64U);
+    pos += fp_hash_bss_window(g_fp_txt + pos, tcap - pos, "BOOTMODE_AREA",  S5II_FP_BOOTMODE_AREA_VA, 64U);
+    pos += fp_hash_bss_window(g_fp_txt + pos, tcap - pos, "SVC_STATE_AREA", S5II_FP_SVC_STATE_AREA_VA, 64U);
 
     /* Write to next free slot \DATA\SVCPRB00.TXT .. SVCPRB99.TXT */
     char path[32], actual[64];
@@ -491,7 +487,7 @@ int kern_svc_latch_probe(char *detail, size_t cap)
     }
 
     uint32_t usb_sess = 0U;
-    (void)kern_inst_copy_mapped((uint8_t *)&usb_sess, 0x1160B8850ULL, 4U);
+    (void)kern_inst_copy_mapped((uint8_t *)&usb_sess, S5II_USB_LINK_A_VA, 4U);
     snprintf(detail, cap, "Saved %s (%u B, usb=%u, k19=%x)",
              path + 6, (unsigned)pos, (unsigned)usb_sess, (unsigned)k19[0]);
     return 0;

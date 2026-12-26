@@ -25,19 +25,25 @@ static void lantern_dc_cvac_range(uintptr_t a, size_t n) { (void)a; (void)n; }
  * 11d4182a0 (inside the job setup 11d417ab0, before the reader drivers),
  * release at 11d41aa58 (11d41a910), state query at 11d41d158. The id of
  * SRO unit n is the word at 1178ab6e8 + 4n. Return 0 on success. */
+#ifdef LB_TARGET_S5IIX
+#define FW_RES_ENABLE  0x11CA37B2CUL
+#define FW_RES_RELEASE 0x11CA372F4UL
+#define FW_RES_QUERY   0x11CA37254UL
+#define FW_B2B_IDS     0x1178B1330UL
+#define FW_SRO_IDS     0x1178B14E8UL
+#define ISP_POWER_ON   0x11D846780UL
+#define ISP_POWER_OFF  0x11D848940UL
+#define ISP_REFS       0x117CDC280UL
+#else
 #define FW_RES_ENABLE  0x11CA3657CUL
 #define FW_RES_RELEASE 0x11CA364CCUL
 #define FW_RES_QUERY   0x11CA3641CUL
 #define FW_B2B_IDS     0x1178AB530UL
 #define FW_SRO_IDS     0x1178AB6E8UL
-/* isp_GetPowerBitInfoFromUsecase, kind 3 unit 1 (11d83abb0 -> 11d83ac8c).
- * Isp_PowerOn/Off serialize on firmware lock 14, manage shared PD5 and
- * increment/decrement ispPowerRefCnt. Kind 4 unit 1 adds 0x60 (11d83ac9c),
- * clock B2B1 and its PD8 dependency. The job resource alone does none
- * of this. Never write the PMU, clock controller or refcounts directly. */
 #define ISP_POWER_ON   0x11D83AD60UL
 #define ISP_POWER_OFF  0x11D83CF20UL
 #define ISP_REFS       0x117CD6480UL
+#endif
 #define SRO1_REF       (ISP_REFS + 2U*4U)
 #define B2B1_REF       (ISP_REFS + 5U*4U)
 #define PD8_REF        (ISP_REFS + 6U*4U)
@@ -271,9 +277,15 @@ static bool res_known(unsigned i) { return (i >= 0x02U && i <= 0x7EU) || (i >= 0
 
 bool kern_rcm_res_survey(uint8_t st[RCM_RES_COUNT])
 {
+#ifdef LB_TARGET_S5IIX
+    if (lantern_mmio_read32(0x11D427B78UL) != 0x97D83DB7U ||          /* bl query */
+        lantern_mmio_read32(FW_SRO_IDS + 4U) != 0x010000C0U ||
+        lantern_mmio_read32(0x1178B1200UL) != 0x01000033U) return false;
+#else
     if (lantern_mmio_read32(0x11D41D158UL) != 0x97D864B1U ||          /* bl query */
         lantern_mmio_read32(FW_SRO_IDS + 4U) != 0x010000C0U ||
         lantern_mmio_read32(0x1178AB400UL) != 0x01000033U) return false;
+#endif
     for (unsigned i = 0; i < RCM_RES_COUNT; ++i) {
         uint32_t q[16] = {0};
         st[i] = !res_known(i) ? 0xEE : res_query(0x01000000U + i, q) ? 0xFF : q[3] > 0xFDU ? 0xFD : (uint8_t)q[3];
@@ -305,10 +317,17 @@ size_t kern_rcm_res_format(char *out, size_t cap, const char *tag, const uint8_t
 
 static bool isp_table_known(void)
 {
+#ifdef LB_TARGET_S5IIX
+    return lantern_mmio_read32(0x11D848788UL) == (uint32_t)ISP_REFS &&
+           lantern_mmio_read32(0x11D84878CUL) == 1 &&
+           lantern_mmio_read32(0x11D84A8E0UL) == (uint32_t)ISP_REFS &&
+           lantern_mmio_read32(0x11D84A8E4UL) == 1;
+#else
     return lantern_mmio_read32(0x11D83CD68UL) == (uint32_t)ISP_REFS &&
            lantern_mmio_read32(0x11D83CD6CUL) == 1 &&
            lantern_mmio_read32(0x11D83EEC0UL) == (uint32_t)ISP_REFS &&
            lantern_mmio_read32(0x11D83EEC4UL) == 1;
+#endif
 }
 
 bool kern_rcm_isp_refs(uint32_t refs[RCM_ISP_REF_COUNT])
@@ -329,6 +348,29 @@ static bool kick_anchors(void)
         [10]=0x7a00, [11]=0x7a00, [12]=0x7a00, [13]=0x7a00, [14]=0x7a00, [15]=0x7a00,
         [0x1c4/4]=1, [0x1c8/4]=1, [0x1d0/4]=1, [0x1dc/4]=0x300
     };
+#ifdef LB_TARGET_S5IIX
+    for (unsigned i = 0; i < sizeof(cfg)/sizeof(cfg[0]); ++i)
+        if (lantern_mmio_read32(0x11EB2E718UL + 4U*i) != cfg[i]) return false;
+    return lantern_mmio_read32(0x11D4CE5ACUL) == 0x941809BDU &&
+           lantern_mmio_read32(0x11D4CE5BCUL) == 0x9418095DU &&
+           lantern_mmio_read32(0x11D4CE5D0UL) == 0x941809B4U &&
+           lantern_mmio_read32(0x11D4CE5E0UL) == 0x94180954U &&
+           lantern_mmio_read32(0x11D4CE5F8UL) == 0x94180C12U &&
+           lantern_mmio_read32(0x11D4CE7F4UL) == 0x94180B07U &&
+           lantern_mmio_read32(0x11DAD1448UL) == 0x16000000U &&
+           lantern_mmio_read32(0x11DAC4DF4UL) == 0xB9000401U &&
+           lantern_mmio_read32(0x11DAC4E08UL) == 0xB9000402U &&
+           lantern_mmio_read32(0x11D4D8FA8UL) == 0x9417E15EU &&
+           lantern_mmio_read32(0x11D4CF9D0UL) == 0x1EB2E718U &&
+           lantern_mmio_read32(0x11D4CF9D4UL) == 0x00000001U &&
+           lantern_mmio_read32(0x11DAD1488UL) == 0x16000000U &&
+           lantern_mmio_read32(0x11D4D8F98UL) == 0x53017C00U &&
+           lantern_mmio_read32(0x11DAC4FFCUL) == 0xB9040402U &&
+           lantern_mmio_read32(0x11D4CF5B8UL) == 0x941807B6U &&
+           lantern_mmio_read32(0x11DAC4F74UL) == 0xB9040002U &&
+           lantern_mmio_read32(0x11DAC4E78UL) == 0xB900A002U &&
+           lantern_mmio_read32(0x11DAC4F04UL) == 0xB900C802U;
+#else
     for (unsigned i = 0; i < sizeof(cfg)/sizeof(cfg[0]); ++i)
         if (lantern_mmio_read32(0x11EB0EAA8UL + 4U*i) != cfg[i]) return false;
     return lantern_mmio_read32(0x11D4C2B8CUL) == 0x9417B5BDU &&
@@ -350,10 +392,77 @@ static bool kick_anchors(void)
            lantern_mmio_read32(0x11DAA5554UL) == 0xB9040002U &&
            lantern_mmio_read32(0x11DAA5458UL) == 0xB900A002U &&
            lantern_mmio_read32(0x11DAA54E4UL) == 0xB900C802U;
+#endif
 }
 
 static bool anchors(void)
 {
+#ifdef LB_TARGET_S5IIX
+    return lantern_mmio_read32(0x11DAFA408UL) == 0xD2888000U &&
+           lantern_mmio_read32(0x11DAFA434UL) == 0xD288A081U &&
+           lantern_mmio_read32(0x11DAFA668UL) == 0xD2888300U &&
+           lantern_mmio_read32(0x11DAFAA04UL) == 0xD2889C81U &&
+           lantern_mmio_read32(0x11DAFA8ECUL) == 0xD2888381U &&
+           lantern_mmio_read32(0x11D6FEBB4UL) == 0xB9406801U &&
+           lantern_mmio_read32(0x11DAC4C34UL) == 0xF9002001U &&
+           lantern_mmio_read32(0x11DAC4CD0UL) == 0xB9008402U &&
+           lantern_mmio_read32(0x11DACD76CUL) == 0xB9000402U &&
+           lantern_mmio_read32(0x11D252468UL) == 0x1E8C6A68U &&
+           lantern_mmio_read32(0x11D25246CUL) == 1U &&
+           lantern_mmio_read32(0x11D422CC0UL) == 0x97D8539BU &&   /* bl enable */
+           lantern_mmio_read32(0x11D425478UL) == 0x97D8479FU &&   /* bl release */
+           lantern_mmio_read32(0x11D427B78UL) == 0x97D83DB7U &&   /* bl query */
+           lantern_mmio_read32(FW_SRO_IDS + 4U) == 0x010000C0U &&
+           lantern_mmio_read32(0x11D8466ACUL) == 0x321E0002U &&
+           lantern_mmio_read32(ISP_POWER_ON) == 0xA9BA53F3U &&
+           lantern_mmio_read32(0x11D8467A0UL) == 0x9407B640U &&
+           lantern_mmio_read32(0x11D8467E8UL) == 0x52802480U &&
+           lantern_mmio_read32(0x11D8468A4UL) == 0x361000B4U &&
+           lantern_mmio_read32(0x11D846A64UL) == 0xB8337820U &&
+           lantern_mmio_read32(0x11D847690UL) == 0xB920B001U &&
+           lantern_mmio_read32(0x11D84771CUL) == 0x97F38865U &&
+           lantern_mmio_read32(ISP_POWER_OFF) == 0xA9BA53F3U &&
+           lantern_mmio_read32(0x11D848960UL) == 0x9407ADD0U &&
+           lantern_mmio_read32(0x11D848A24UL) == 0xB8337820U &&
+           lantern_mmio_read32(0x11D848A48UL) == 0x361000B4U &&
+           lantern_mmio_read32(0x11D849120UL) == 0x97F3813CU &&
+           lantern_mmio_read32(0x11D84974CUL) == 0xB920B020U &&
+           lantern_mmio_read32(0x1178B1334UL) == 0x010000C4U &&
+           lantern_mmio_read32(0x11D4228E8UL) == 0x97D85491U &&
+           lantern_mmio_read32(0x11D8466BCUL) == 0x321B0402U &&
+           lantern_mmio_read32(0x11D8468CCUL) == 0x362800B4U &&
+           lantern_mmio_read32(0x11D847250UL) == 0x97F38998U &&
+           lantern_mmio_read32(0x11D847594UL) == 0xB920E001U &&
+           lantern_mmio_read32(0x11D8497ECUL) == 0xB920E020U &&
+           lantern_mmio_read32(0x11D8491C8UL) == 0x97F38112U &&
+           lantern_mmio_read32(0x11DAB50ECUL) == 0xB9000402U &&
+           lantern_mmio_read32(0x11DAB51A4UL) == 0xB9000862U &&
+           lantern_mmio_read32(0x11DAB525CUL) == 0xB9000846U &&
+           lantern_mmio_read32(0x11DAB527CUL) == 0xB9000C44U &&
+           lantern_mmio_read32(0x11DAB5280UL) == 0xB9004403U &&
+           lantern_mmio_read32(0x11D7B31B4UL) == 0x97FD2DEFU &&
+           lantern_mmio_read32(0x11D7B33E4UL) == 0x17FFFF29U &&
+           lantern_mmio_read32(0x11D7B3090UL) == 0x97FD21FCU &&
+           lantern_mmio_read32(0x11D6FB8D0UL) == 0x35000260U &&
+           lantern_mmio_read32(0x11D6FB940UL) == 0x290403FFU &&
+           lantern_mmio_read32(0x11D6FB908UL) == 0x940E1A96U &&
+           lantern_mmio_read32(0x11DA823B4UL) == 0xF2A2E542U &&
+           lantern_mmio_read32(0x11D41FD10UL) == 0x941A5728U &&
+           lantern_mmio_read32(0x11D4D7ADCUL) == 0x9417D969U &&
+           lantern_mmio_read32(0x11DABFC74UL) == 0xB9000402U &&
+           lantern_mmio_read32(0x11DABFC84UL) == 0xB9000802U &&
+           lantern_mmio_read32(0x11DABFC94UL) == 0xB9000C02U &&
+           lantern_mmio_read32(0x11DABFCC4UL) == 0xB9001802U &&
+           lantern_mmio_read32(0x11DABFC40UL) == 0xB900001FU &&
+           lantern_mmio_read32(0x11DA814A8UL) == 0xB9000040U &&
+           lantern_mmio_read32(0x11DA814DCUL) == 0xB9000020U &&
+           lantern_mmio_read32(0x11DA823B8UL) == 0xB9000041U &&
+           lantern_mmio_read32(0x11D6FEC34UL) == 0x940E071BU &&
+           lantern_mmio_read32(0x11DA80A38UL) == 0xB9000060U &&
+           lantern_mmio_read32(0x11DA80AE4UL) == 0xB9000020U &&
+           lantern_mmio_read32(0x11D4D2D44UL) == 0x9417F9C3U &&
+           isp_table_known() && kick_anchors();
+#else
     return lantern_mmio_read32(0x11DADA9E8UL) == 0xD2888000U &&
            lantern_mmio_read32(0x11DADAA14UL) == 0xD288A081U &&
            lantern_mmio_read32(0x11DADAC48UL) == 0xD2888300U &&
@@ -418,6 +527,7 @@ static bool anchors(void)
            lantern_mmio_read32(0x11DA620C4UL) == 0xB9000020U &&
            lantern_mmio_read32(0x11D4C7324UL) == 0x9417A5C3U &&
            isp_table_known() && kick_anchors();
+#endif
 }
 
 /* 0 when idle, otherwise a reason code for the report. */

@@ -27,7 +27,10 @@
 #define FILES_MAX_ENTRIES   256U
 #define FILES_VIS_ROWS      6U
 #define FILES_FALLBACK_BUF  4096U
-#define FILES_PREV_DEBOUNCE 120U   /* ms cursor settle before decoding thumbnail */
+#define FILES_PREV_DEBOUNCE 180U   /* refine only after navigation settles */
+#define FILES_PREV_HEAD (64U*1024U)
+#define FILES_PREV_SLOTS 3U
+#define FILES_THUMB_OFFSET (512U*1024U) /* above the copy I/O buffer */
 /* Camera JPEGs carry a display preview near EOF. RW2/MOV put it up front.
  * Keep the full JPEG fallback bounded on third-party or damaged files. */
 #define FILES_PREV_WINDOW (1024U*1024U)
@@ -65,6 +68,15 @@ static bool                g_prev_pending = false;
 static uint32_t            g_prev_arm_ms = 0U;
 static int32_t             g_prev_entry_idx = -1;
 static kern_jpeg_info_t    g_prev_info;
+static unsigned            g_prev_orientation;
+static bool                g_prev_quick;
+static unsigned            g_next_slot;
+/* Directory-local full previews. Only metadata lives in BSS. */
+static struct {
+    uint8_t *rgb;
+    int32_t entry;
+    kern_jpeg_info_t info;
+} g_cached[FILES_PREV_SLOTS];
 static char                g_prev_meta[64] = {0};
 static char                g_prev_sub[64]  = {0};
 static uint8_t            *g_prev_rgb = NULL;
@@ -158,6 +170,10 @@ static void clear_preview(void)
     g_prev_has_img   = false;
     g_prev_pending   = false;
     g_prev_entry_idx = -1;
+    g_prev_quick = false;
+    g_prev_orientation = 0;
+    memset(g_cached, 0, sizeof(g_cached));
+    g_next_slot = 0;
     g_prev_meta[0]   = '\0';
     g_prev_sub[0]    = '\0';
     memset(&g_prev_info, 0, sizeof(g_prev_info));
@@ -168,12 +184,16 @@ static void arm_preview_for_cursor(void)
     int32_t ei = (g_cursor > 0U && g_cursor <= g_entry_count) ? (int32_t)(g_cursor - 1U) : -1;
     if (ei == g_prev_entry_idx && g_prev_loaded) return;
     g_prev_entry_idx = ei;
+    g_prev_quick = false;
+    g_prev_orientation = 0;
     g_prev_loaded    = false;
     g_prev_has_img   = false;
     g_prev_meta[0]   = '\0';
     g_prev_sub[0]    = '\0';
     if (ei >= 0 && !g_entries[ei].is_dir) {
         g_prev_pending = true;
+        file_kind_t kind = classify_name(g_entries[ei].name);
+        g_prev_quick = kind == FTYPE_JPG || kind == FTYPE_RW2;
         g_prev_arm_ms  = g_svc ? g_svc->time_ms() : 0U;
     } else {
         g_prev_pending = false;
@@ -181,9 +201,18 @@ static void arm_preview_for_cursor(void)
     }
 }
 
-static void load_preview_now(void)
+static void show_preview(file_kind_t kind)
+{
+    g_prev_has_img = true;
+    snprintf(g_prev_meta, sizeof(g_prev_meta), "%s  %ux%u", kind_tag(kind),
+             (unsigned)g_prev_info.src_w, (unsigned)g_prev_info.src_h);
+    snprintf(g_prev_sub, sizeof(g_prev_sub), "RIGHT Fullscreen");
+}
+
+static void load_preview_now(bool quick)
 {
     kern_disp_plane_preview(NULL, 0, 0, 0, 0, 0, 0);
+    g_prev_quick = false;
     g_prev_pending = false;
     g_prev_loaded  = true;
     g_prev_has_img = false;
@@ -199,7 +228,7 @@ static void load_preview_now(void)
     make_full_sd_path(e->name, sd_path, sizeof(sd_path));
 
     if (kind == FTYPE_BIN) {
-        s5rv_file_hdr_t hdr;
+        s5rv_file_hdr_t hdr __attribute__((aligned(64)));
         size_t got = 0U;
         if (kern_broker_read_at(sd_path, 0ULL, &hdr, sizeof(hdr), &got) == 0 &&
             got == sizeof(hdr) && hdr.magic == S5RV_FILE_MAGIC) {
@@ -226,39 +255,85 @@ static void load_preview_now(void)
         snprintf(g_prev_meta, sizeof(g_prev_meta), "%s (pool busy)", kind_tag(kind));
         return;
     }
+    /* The input window remains disjoint from all cached RGB slots. A small
+     * pool just gets fewer slots or the original single-buffer fallback. */
     size_t rd_cap = pool_cap > FILES_PREV_WINDOW + FILES_PREV_RGB_BYTES ?
                     pool_cap - FILES_PREV_RGB_BYTES : FILES_PREV_WINDOW;
     if (rd_cap > FILES_PREV_MAX_READ) rd_cap = FILES_PREV_MAX_READ;
-    g_prev_rgb = pool + rd_cap;
-    int drc = -2;
-    for (unsigned pass = 0; pass < 2; ++pass) {
-        size_t want = pass ? rd_cap : FILES_PREV_WINDOW;
+    unsigned slots = (unsigned)((pool_cap - rd_cap) / FILES_PREV_RGB_BYTES);
+    if (slots > FILES_PREV_SLOTS) slots = FILES_PREV_SLOTS;
+    for (unsigned i = 0; i < slots; ++i) {
+        if (g_cached[i].rgb == pool + rd_cap + i*FILES_PREV_RGB_BYTES &&
+            g_cached[i].entry == g_prev_entry_idx) {
+            g_prev_rgb = g_cached[i].rgb;
+            g_prev_info = g_cached[i].info;
+            show_preview(kind);
+            return;
+        }
+    }
+
+    /* Read the outer image's orientation even when the display JPEG is
+     * at EOF. Both camera formats put a tiny EXIF image in the first 64 KiB. */
+    if (quick || (kind == FTYPE_JPG && !g_prev_orientation)) {
+        size_t got = 0, want = quick ? FILES_PREV_HEAD : 4096U;
         if (e->size && e->size < want) want = (size_t)e->size;
-        if (pass && (want <= FILES_PREV_WINDOW || kind == FTYPE_MOV)) break;
-        uint64_t start = !pass && kind == FTYPE_JPG && e->size > want ? e->size-want : 0;
+        if (!kern_broker_read_at(sd_path, 0, pool, want, &got)) {
+            g_prev_orientation = kern_jpeg_orientation(pool, got);
+            if (quick) {
+                size_t len = 0;
+                uint16_t w = 0, h = 0;
+                const uint8_t *jp = kern_jpeg_find_embedded(pool, got, true, &len, &w, &h);
+                g_prev_rgb = pool + FILES_THUMB_OFFSET;
+                if (jp && w <= 320 && h <= 240 &&
+                    !kern_jpeg_decode_oriented(jp, len, g_prev_orientation, g_prev_rgb,
+                                               FILES_PREV_WINDOW-FILES_THUMB_OFFSET, &g_prev_info)) {
+                    show_preview(kind);
+                    snprintf(g_prev_meta, sizeof(g_prev_meta), "%s", kind_tag(kind));
+                }
+            }
+        }
+        if (quick) {
+            g_prev_pending = true;
+            g_prev_loaded = false;
+            return;
+        }
+    }
+
+    unsigned slot = slots ? g_next_slot++ % slots : 0;
+    g_cached[slot].rgb = NULL;
+    g_prev_rgb = pool + rd_cap + slot*FILES_PREV_RGB_BYTES;
+    size_t rgb_cap = slots ? FILES_PREV_RGB_BYTES : pool_cap-rd_cap;
+    /* Try a wider tail for unusually large embedded JPEGs before reading
+     * the entire original. Each aligned broker request accepts up to 1 MiB. */
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        if (pass == 1 && (kind != FTYPE_JPG || e->size <= FILES_PREV_WINDOW || rd_cap < 2*FILES_PREV_WINDOW)) continue;
+        size_t want = pass == 2 ? rd_cap : FILES_PREV_WINDOW * (pass + 1U);
+        if (e->size && e->size < want) want = (size_t)e->size;
+        if (pass == 2 && (want <= FILES_PREV_WINDOW || kind == FTYPE_MOV ||
+                          (kind == FTYPE_JPG && e->size && e->size <= 2*FILES_PREV_WINDOW && rd_cap >= 2*FILES_PREV_WINDOW))) break;
+        uint64_t start = pass != 2 && kind == FTYPE_JPG && e->size > want ? e->size-want : 0;
         size_t got = 0;
         while (got < want) {
             size_t chunk = want-got, n = 0;
-            if (chunk > 524288U) chunk = 524288U;
+            if (chunk > FILES_PREV_WINDOW) chunk = FILES_PREV_WINDOW;
             if (kern_broker_read_at(sd_path, start+got, pool+got, chunk, &n) || !n) break;
             got += n;
             if (n < chunk) break;
         }
+        if (!start && kind != FTYPE_MOV) g_prev_orientation = kern_jpeg_orientation(pool, got);
         size_t bytes = 0;
         const uint8_t *jp = kern_jpeg_find_embedded(pool, got, false, &bytes, NULL, NULL);
-        if (!jp) continue;
-        drc = kern_jpeg_decode_rgb(jp, bytes, g_prev_rgb, pool_cap-rd_cap, &g_prev_info);
-        if (!drc) break;
-    }
-    if (drc) {
-        snprintf(g_prev_meta, sizeof(g_prev_meta), "%s (no preview)", kind_tag(kind));
+        if (!jp || kern_jpeg_decode_oriented(jp, bytes, g_prev_orientation,
+                                             g_prev_rgb, rgb_cap, &g_prev_info)) continue;
+        if (slots) {
+            g_cached[slot].entry = g_prev_entry_idx;
+            g_cached[slot].info = g_prev_info;
+            g_cached[slot].rgb = g_prev_rgb;
+        }
+        show_preview(kind);
         return;
     }
-
-    g_prev_has_img = true;
-    snprintf(g_prev_meta, sizeof(g_prev_meta), "%s  %ux%u",
-             kind_tag(kind), (unsigned)g_prev_info.src_w, (unsigned)g_prev_info.src_h);
-    snprintf(g_prev_sub, sizeof(g_prev_sub), "RIGHT Fullscreen");
+    snprintf(g_prev_meta, sizeof(g_prev_meta), "%s (no preview)", kind_tag(kind));
 }
 
 static void draw_loading_banner(const char *title, const char *detail)
@@ -346,7 +421,7 @@ static void draw_fullscreen_preview(void)
     }
 
     /* Top HUD strip */
-    g_svc->disp_fill_rect(0, 0, 720, 36, LCOL_SHADE70);
+    g_svc->disp_fill_rect(0, 0, 720, 36, LCOL_BLACK);
     g_svc->disp_fill_rect(0, 36, 720, 1, th->border);
     if (g_prev_entry_idx >= 0 && (uint32_t)g_prev_entry_idx < g_entry_count) {
         const lantern_dir_entry_t *e = &g_entries[g_prev_entry_idx];
@@ -362,7 +437,7 @@ static void draw_fullscreen_preview(void)
     }
 
     /* Bottom HUD strip */
-    g_svc->disp_fill_rect(0, 444, 720, 36, LCOL_SHADE70);
+    g_svc->disp_fill_rect(0, 444, 720, 36, LCOL_BLACK);
     g_svc->disp_fill_rect(0, 444, 720, 1, th->border);
     g_svc->disp_ui_text(16, 453, "SET Select   L/R Prev/Next   PLAY Copy   DISP/Q Back",
                         th->fg_dim, LUI_FONT_SM);
@@ -752,9 +827,7 @@ static void step_fullscreen_file(int dir)
         else if ((uint32_t)cur >= g_entry_count) cur = 0;
         if (!g_entries[cur].is_dir) {
             g_cursor = (uint32_t)cur + 1U;
-            g_prev_entry_idx = cur;
-            draw_loading_banner("Loading preview...", g_entries[cur].name);
-            load_preview_now();
+            arm_preview_for_cursor();
             return;
         }
     }
@@ -837,11 +910,6 @@ static bool files_tick(void)
                     make_full_sd_path(g_entries[ei].name, sub, sizeof(sub));
                     refresh_dir(sub);
                 } else {
-                    g_prev_entry_idx = (int32_t)ei;
-                    if (!g_prev_loaded) {
-                        draw_loading_banner("Loading preview...", g_entries[ei].name);
-                        load_preview_now();
-                    }
                     g_fullscreen = true;
                 }
             }
@@ -879,11 +947,13 @@ static bool files_tick(void)
         }
     }
 
-    /* Debounced non-blocking thumbnail decode once cursor settles */
-    if (!g_fullscreen && g_prev_pending && !dirty) {
-        uint32_t now = g_svc->time_ms();
-        if ((now - g_prev_arm_ms) >= FILES_PREV_DEBOUNCE) {
-            load_preview_now();
+    /* Drain every queued direction before touching the card. Only the last
+     * cursor position needs a decode, including in fullscreen. */
+    if (g_prev_pending) {
+        bool quick = !g_fullscreen && g_prev_quick;
+        if (quick || g_fullscreen ||
+            (!dirty && g_svc->time_ms() - g_prev_arm_ms >= FILES_PREV_DEBOUNCE)) {
+            load_preview_now(quick);
             dirty = true;
         }
     }

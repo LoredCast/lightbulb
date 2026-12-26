@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "core/camera_consts.h"
 #include "core/result.h"
 
 namespace lb {
@@ -16,19 +17,27 @@ namespace lb {
 // The camera OS folder inside a checkout (s5ii_os, or s5ii_lantern in older ones).
 std::filesystem::path os_dir(const std::filesystem::path& repo);
 
+struct CameraPreferences {
+  std::string bulb_override;
+  std::vector<std::string> modes;
+  std::map<std::string, int> patch_selection;
+};
+
 struct Settings {
   // Where the Lightbulb checkout lives (contains s5ii_os/). Needed for live USB.
   std::string repo_root;
-  // Optional explicit BULB.TXT; default is <repo_root>/s5ii_os/build/BULB.TXT.
-  std::string bulb_override;
+  CameraPreferences s5ii, s5iix;
+  fw::TargetKind selected_target() const {
+    return experimental_cameras && camera_target == 1 ? fw::TargetKind::S5IIX : fw::TargetKind::S5II;
+  }
+  CameraPreferences& preferences(fw::TargetKind t) { return t == fw::TargetKind::S5IIX ? s5iix : s5ii; }
+  const CameraPreferences& preferences(fw::TargetKind t) const { return t == fw::TargetKind::S5IIX ? s5iix : s5ii; }
   std::string python;
   bool demo_mode = false;
   bool warm_boot = false;
   bool python_usb = false;  // use helper/lb_usb_helper.py instead of native libusb
   std::vector<std::string> manual_sd_paths;
   std::string last_sd;
-  std::vector<std::string> modes;              // remembered recording modes
-  std::map<std::string, int> patch_selection;  // remembered patch picks
   float accent_kelvin = 6500.f;                // accent color, as a light temperature (6500 K = monochrome white)
   bool auto_update = true;                     // ask GitHub for new versions
   float ui_scale = 0.f;                        // 0 => follow the display
@@ -41,9 +50,11 @@ struct Settings {
   bool raw_export_dng_lj92 = true;             // Lossless JPEG (LJ92, Blackmagic CinemaDNG)
   bool raw_deband = true;                      // smooth LOG7/LOG6 steps in preview and export
   bool developer_mode = false;
+  bool experimental_cameras = false;
   bool show_stability_testing = false;         // opt-in Stability testing tab (off by default)
+  int camera_target = 0;                       // 0 = Lumix S5 II (BULB.TXT), 1 = Lumix S5 IIX (BULBX.TXT)
 
-  std::filesystem::path bulb_path() const;
+  std::filesystem::path bulb_path(fw::TargetKind target = fw::TargetKind::S5II) const;
   std::filesystem::path lantern_dir() const;
 
   static std::filesystem::path file();

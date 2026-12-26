@@ -1,5 +1,6 @@
 # Build output
 build/
+build_*/
 dist/
 !doom/s5ii_doom/build/
 doom/s5ii_doom/build/*
@@ -18,6 +19,7 @@ venv/
 /local/
 *.bin
 !studio/assets/loader/lantern_loader_payload.bin
+!studio/assets/loader/lantern_loader_payload_s5iix.bin
 *.upd
 *.UPD
 *.wad

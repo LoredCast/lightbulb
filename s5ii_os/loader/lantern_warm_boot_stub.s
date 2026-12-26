@@ -70,7 +70,9 @@ warm_boot_entry:
      * 0x1_F000_0000. Accept op66 as stock or armed, siteA as stock or hooked. */
     mov  w21, #25
 .L_wait_ready:
-    ldr  w0, [x22, #0x2D0]
+    ldr  w9, .L_op66_lo
+    orr  x10, x25, x9
+    ldr  w0, [x10]
     ldr  w1, .L_op66_stock
     ldr  w2, .L_op66_armed
     cmp  w0, w1
@@ -361,10 +363,14 @@ warm_osal_entry:
 .L_do_load:
     bl   .L_usb_busy
     cbnz w0, .L_skip_load
-    /* Use cave 0x1_1FCF_0210..0x22F for "\\BULB.TXT\0", fh, and bytes-read */
+    /* Use cave +0x210..0x22F for "\\BULB.TXT\0" / "\\BULBX.TXT\0", fh, and bytes-read */
     ldr  x10, .L_path_lo
     str  x10, [x20, #0x210]
+#ifdef LB_TARGET_S5IIX
+    mov  x10, #0x5458
+#else
     mov  x10, #0x54
+#endif
     str  x10, [x20, #0x218]
     str  xzr, [x20, #0x220]
 
@@ -487,6 +493,36 @@ warm_osal_entry:
     br   x16
 
 .balign 8
+#ifdef LB_TARGET_S5IIX
+.L_usb_session:   .quad 0x1160BE5E0
+.L_osal_slp_tsk:  .quad 0x10F93CDF0
+.L_dfs_open:      .quad 0x11CF35F90
+.L_tsk4302_orig:  .quad 0x11D0B9E00
+.L_tramp_head:    .word 0x58000050, 0xD61F0200
+.L_path_lo:       .ascii "\\BULBX.T"
+.L_tk_slp_lo:     .word 0x0F959CE0
+.L_cave_lo:       .word 0x1FC16400
+.L_vol_lo:        .word 0x15D48B78
+.L_dmov_cave_lo:  .word 0x1CB2A400
+.L_dmov_magic:    .word 0x564F4D44
+.L_op66_armed:    .word 0x17FC99AC
+.L_bl_tramp:      .word 0x94AD6EC8
+.L_cond_tbl:
+    .word 0x1F04DC24, 0x321E0262, 0x2A1303E2  /* PLANE site 0 */
+    .word 0x1EF37C6C, 0x321E0262, 0x2A1303E2  /* PLANE site 1 */
+    .word 0x1CE36C60, 0x17F3D168, 0xA9BD53F3  /* legacy VOTE probe */
+.L_restore_tbl:
+.L_op66_lo:       .word 0x1FCEFD50
+.L_op66_stock:    .word 0xAA0003E4  /* op66 */
+.L_sitea_lo:      .word 0x1D0BAB50
+.L_sitea_stock:   .word 0x97FFFCAC  /* TSK4302 siteA */
+    .word 0x1DA5A1F0, 0x940014A8    /* DPROBE site 0 */
+    .word 0x1DA6D370, 0x97FFC848    /* DPROBE site 1 */
+    .word 0x1DA5A1D4, 0x94001503    /* DPROBE site 2 */
+    .word 0x1DA6D384, 0x97FFC897    /* DPROBE site 3 */
+.L_fwerr_lo:      .word 0x1D3C1440
+    .word 0xD65F03C0                /* FWERR ret */
+#else
 .L_usb_session:   .quad 0x1160B8850
 .L_osal_slp_tsk:  .quad 0x10F93CDF0
 .L_dfs_open:      .quad 0x11CF325D0
@@ -505,7 +541,7 @@ warm_osal_entry:
     .word 0x1EF386EC, 0x321E0262, 0x2A1303E2  /* PLANE site 1 */
     .word 0x1CE2F6C0, 0x17F3EED0, 0xA9BD53F3  /* legacy VOTE probe */
 .L_restore_tbl:
-    .word 0x1FCF02D0
+.L_op66_lo:       .word 0x1FCF02D0
 .L_op66_stock:    .word 0xAA0003E4  /* op66 */
 .L_sitea_lo:      .word 0x1D0ABA10
 .L_sitea_stock:   .word 0x97FFFCAC  /* TSK4302 siteA */
@@ -515,3 +551,4 @@ warm_osal_entry:
     .word 0x1DA4E964, 0x97FFC897    /* DPROBE site 3 */
 .L_fwerr_lo:      .word 0x1D3B3A20
     .word 0xD65F03C0                /* FWERR ret */
+#endif

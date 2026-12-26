@@ -1203,6 +1203,26 @@ int main(int argc, char **argv)
 
     printf("=== Lumix Lightbulb OS v0.4 Integrated Release Test ===\n");
     host_hal_init(sd_dir);
+    CHECK(kern_body() && kern_body()->model == S5II_MODEL_EXPECTED &&
+          kern_body()->firmware == S5II_FW_LOW16_EXPECTED, "Release OS target is pinned");
+#ifdef LB_TARGET_S5IIX
+    CHECK(strcmp(LANTERN_SD_BIN_NAME, "\\BULBX.TXT") == 0, "S5 IIX target uses \\BULBX.TXT");
+#else
+    CHECK(strcmp(LANTERN_SD_BIN_NAME, "\\BULB.TXT") == 0, "S5 II target uses \\BULB.TXT");
+#endif
+    CHECK(!lb_body(LB_MODEL_S5IIX, LB_FW_S5II_37) && !lb_body(0, 0), "Body and firmware must match");
+    for (unsigned bi = 0; bi < LB_BODY_COUNT; bi++) {
+        const lb_body_t *profile = lb_bodies + bi;
+        CHECK(lb_sensor_index(profile, profile->table - 1) == -1 &&
+              lb_sensor_index(profile, profile->table + 1) == -1 &&
+              lb_sensor_index(profile, profile->table + LB_SENSOR_ROWS * LB_SENSOR_STRIDE) == -1,
+              "Ignore misaligned and stale sensor pointers");
+        CHECK(!strcmp(profile->product, lb_raw_product(lb_raw_id(lb_raw_flags(profile) | 0x7FU))),
+              "RAW body id round trip with tap and audio flags");
+        for (int row = 0; row < (int)LB_SENSOR_ROWS; row++)
+            CHECK(lb_sensor_index(profile, profile->table + row * LB_SENSOR_STRIDE) == row &&
+                  strcmp(lb_sensor_label(row), "UNKNOWN"), "Sensor rows have labels");
+    }
 
     /* A8: Pre-seed a STALE unacknowledged QUIT in the retained CMD page before boot! */
     lantern_cmd_page_t *stale_cmd = kern_host_cmd_page();
@@ -1905,8 +1925,8 @@ int main(int argc, char **argv)
         host_hal_set_mmio(desc + 0x3cU, 6064U << 16);
         host_hal_set_mmio(desc + 0x40U, 4040U);
         host_hal_set_mmio(desc + 0x24U, 0x10001U);
-        host_hal_set_mmio(0x1172C1FF8UL, 5952U);
-        host_hal_set_mmio(0x1172C1FFCUL, 3968U);
+        host_hal_set_mmio(kern_body()->crop, 5952U);
+        host_hal_set_mmio(kern_body()->crop + 4U, 3968U);
         host_hal_set_mmio(S5II_IMPRO_B2B0_P2M0_BASE + 0x5cU, 2008U);
         int brc = kern_raw_record(&bcfg, &bres, NULL, NULL);
         CHECK(brc == 0 && bres.frames_recorded == 4U && bres.stop_reason == 0U &&
@@ -2748,43 +2768,56 @@ int main(int argc, char **argv)
 
         /* Issue 16: In-camera Anamorphic De-Squeeze (1.6x native menu + 1.65x/1.25x) */
         {
+#ifdef LB_TARGET_S5IIX
+            static const uintptr_t k_anamo_u16[6] = {
+                0x11F2FCCB4UL, 0x11F3005C8UL, 0x11F3012B4UL,
+                0x11F3012DCUL, 0x11F307D08UL, 0x11F308948UL,
+            };
+            const uintptr_t a_m0 = 0x10FA025F0UL, a_m1 = 0x10FA02690UL, a_m2 = 0x10FA02E70UL;
+            const uintptr_t a_n0 = 0x10FA02630UL, a_n1 = 0x10FA026D0UL, a_n2 = 0x10FA02EB0UL;
+            const uintptr_t a_lbl = 0x11F1FE784UL;
+#else
             static const uintptr_t k_anamo_u16[6] = {
                 0x11F2FF9C4UL, 0x11F3032D8UL, 0x11F303FC4UL,
                 0x11F303FECUL, 0x11F30AA08UL, 0x11F30B648UL,
             };
+            const uintptr_t a_m0 = 0x10FA01EC8UL, a_m1 = 0x10FA01F68UL, a_m2 = 0x10FA02748UL;
+            const uintptr_t a_n0 = 0x10FA01F08UL, a_n1 = 0x10FA01FA8UL, a_n2 = 0x10FA02788UL;
+            const uintptr_t a_lbl = 0x11F201494UL;
+#endif
             CHECK(kern_patches_find_by_id("anamo_desqueeze") >= 0, "anamo_desqueeze registered");
             CHECK(kern_patches_set_by_id("anamo_desqueeze", 1U) == 0 &&
-                  kern_patches_host_read_dram32(0x10FA01EC8UL) == 0x010400A0U &&
-                  kern_patches_host_read_dram32(0x10FA01F68UL) == 0x010400A0U &&
-                  kern_patches_host_read_dram32(0x10FA02748UL) == 0x010400A0U &&
-                  kern_patches_host_read_dram32(0x11F201494UL) == 0x00780036U &&
-                  kern_patches_host_read_dram32(0x11F201498UL) == 0x00000000U,
+                  kern_patches_host_read_dram32(a_m0) == 0x010400A0U &&
+                  kern_patches_host_read_dram32(a_m1) == 0x010400A0U &&
+                  kern_patches_host_read_dram32(a_m2) == 0x010400A0U &&
+                  kern_patches_host_read_dram32(a_lbl) == 0x00780036U &&
+                  kern_patches_host_read_dram32(a_lbl + 4UL) == 0x00000000U,
                   "anamo_desqueeze choice 1 applies 1.6x menu & label");
             for (int i = 0; i < 6; i++)
                 CHECK(kern_cell_read(LPATCH_OP_DRAM16, k_anamo_u16[i]) == 160U,
                       "anamo_desqueeze choice 1 sets GUI lookup to 160");
             CHECK(kern_patches_set_by_id("anamo_desqueeze", 2U) == 0 &&
-                  kern_patches_host_read_dram32(0x10FA01EC8UL) == 0x010400A5U &&
-                  kern_patches_host_read_dram32(0x10FA01F68UL) == 0x010400A5U &&
-                  kern_patches_host_read_dram32(0x10FA02748UL) == 0x010400A5U &&
-                  kern_patches_host_read_dram32(0x10FA01F08UL) == 0x0104007DU &&
-                  kern_patches_host_read_dram32(0x10FA01FA8UL) == 0x0104007DU &&
-                  kern_patches_host_read_dram32(0x10FA02788UL) == 0x0104007DU &&
-                  kern_patches_host_read_dram32(0x11F201494UL) == 0x00350036U &&
-                  kern_patches_host_read_dram32(0x11F201498UL) == 0x00000078U,
+                  kern_patches_host_read_dram32(a_m0) == 0x010400A5U &&
+                  kern_patches_host_read_dram32(a_m1) == 0x010400A5U &&
+                  kern_patches_host_read_dram32(a_m2) == 0x010400A5U &&
+                  kern_patches_host_read_dram32(a_n0) == 0x0104007DU &&
+                  kern_patches_host_read_dram32(a_n1) == 0x0104007DU &&
+                  kern_patches_host_read_dram32(a_n2) == 0x0104007DU &&
+                  kern_patches_host_read_dram32(a_lbl) == 0x00350036U &&
+                  kern_patches_host_read_dram32(a_lbl + 4UL) == 0x00000078U,
                   "anamo_desqueeze choice 2 applies 1.65x + 1.25x & restores 1.65x label");
             for (int i = 0; i < 6; i++)
                 CHECK(kern_cell_read(LPATCH_OP_DRAM16, k_anamo_u16[i]) == 165U,
                       "anamo_desqueeze choice 2 restores GUI lookup to 165");
             CHECK(kern_patches_set_by_id("anamo_desqueeze", 0U) == 0 &&
-                  kern_patches_host_read_dram32(0x10FA01EC8UL) == 0x010100A5U &&
-                  kern_patches_host_read_dram32(0x10FA01F08UL) == 0x0101007DU &&
-                  kern_patches_host_read_dram32(0x10FA01F68UL) == 0x010100A5U &&
-                  kern_patches_host_read_dram32(0x10FA01FA8UL) == 0x0101007DU &&
-                  kern_patches_host_read_dram32(0x10FA02748UL) == 0x010100A5U &&
-                  kern_patches_host_read_dram32(0x10FA02788UL) == 0x0101007DU &&
-                  kern_patches_host_read_dram32(0x11F201494UL) == 0x00350036U &&
-                  kern_patches_host_read_dram32(0x11F201498UL) == 0x00000078U,
+                  kern_patches_host_read_dram32(a_m0) == 0x010100A5U &&
+                  kern_patches_host_read_dram32(a_n0) == 0x0101007DU &&
+                  kern_patches_host_read_dram32(a_m1) == 0x010100A5U &&
+                  kern_patches_host_read_dram32(a_n1) == 0x0101007DU &&
+                  kern_patches_host_read_dram32(a_m2) == 0x010100A5U &&
+                  kern_patches_host_read_dram32(a_n2) == 0x0101007DU &&
+                  kern_patches_host_read_dram32(a_lbl) == 0x00350036U &&
+                  kern_patches_host_read_dram32(a_lbl + 4UL) == 0x00000078U,
                   "anamo_desqueeze restores all menu templates and label to stock");
         }
 
@@ -2816,10 +2849,17 @@ int main(int argc, char **argv)
               kern_patches_host_read_code32(S5II_SW_CNR_OTFC_0_VA)     == 0xD503201FU &&
               kern_patches_host_read_code32(S5II_SW_CNR_OTFC_P0_VA)    == 0xD503201FU &&
               (kern_patches_host_read_dram32(S5II_R2Y_MEDEDGE_SHDW_VA) & 1U) == 0U &&
+#ifdef LB_TARGET_S5IIX
+              kern_patches_host_read_code32(0x11DA7FC74UL) == 0x52800002U && /* spatial NR */
+              kern_patches_host_read_code32(0x11DAE20B8UL) == 0xD503201FU && /* color suppression */
+              kern_patches_host_read_code32(0x11DAE5964UL) == 0xB933001FU && /* softening filters */
+              kern_patches_host_read_code32(0x11DAE08ECUL) == 0xB932141FU && /* color-reference edge adjust */
+#else
               kern_patches_host_read_code32(0x11DA61254UL) == 0x52800002U && /* spatial NR */
               kern_patches_host_read_code32(0x11DAC1698UL) == 0xD503201FU && /* color suppression */
               kern_patches_host_read_code32(0x11DAC4F44UL) == 0xB933001FU && /* softening filters */
               kern_patches_host_read_code32(0x11DAC0ECCUL) == 0xB932141FU && /* color-reference edge adjust */
+#endif
               kern_patches_host_read_code32(S5II_SW_R2Y_HIGHEDGE_CFG_VA) == 0x121F7842U && /* setup-path edge */
               kern_patches_host_read_code32(S5II_SW_R2Y_CSY_CFG_VA) == 0x121F78E7U &&      /* setup-path CSY */
               kern_patches_host_read_code32(S5II_SW_TDNR_WGHT_VA) == 0x52800000U &&        /* 3DNR weight max */
@@ -2897,19 +2937,52 @@ int main(int argc, char **argv)
         CHECK(kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_SW_TDNR_ALPHA_SEL_VA, 4U) &&
               kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_SW_R2Y_YNR_VA, 4U) &&
               kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_SW_CNR_OTFC_0_VA, 4U) &&
+#ifdef LB_TARGET_S5IIX
+              kern_patches_addr_allowed(LPATCH_OP_CODE32, 0x11CE62A3CUL, 4U),
+#else
               kern_patches_addr_allowed(LPATCH_OP_CODE32, 0x11CE5A05CUL, 4U),
+#endif
               "v1.3: Guardrail permits proven IM_3DNR_Set_Alpha / IM_R2Y / IM_CNR / MOVZ sites");
         CHECK(kern_patches_addr_allowed(LPATCH_OP_DRAM32, S5II_IMX410_MODE_PTR_VA, 4U) &&
+#ifdef LB_TARGET_S5IIX
+              kern_patches_addr_allowed(LPATCH_OP_DRAM32, 0x11DD28220UL, 4U) &&
+              kern_patches_addr_allowed(LPATCH_OP_DRAM32, 0x10FA51884UL, 4U) &&
+              kern_patches_addr_allowed(LPATCH_OP_DRAM32, 0x11EAFA338UL, 4U) &&
+              kern_patches_addr_allowed(LPATCH_OP_DRAM16, 0x11F1FD970UL, 2U),
+#else
               kern_patches_addr_allowed(LPATCH_OP_DRAM32, 0x11DD087C0UL, 4U) &&
               kern_patches_addr_allowed(LPATCH_OP_DRAM32, 0x10FA510E4UL, 4U) &&
               kern_patches_addr_allowed(LPATCH_OP_DRAM32, 0x11EADA6C8UL, 4U) &&
               kern_patches_addr_allowed(LPATCH_OP_DRAM16, 0x11F200680UL, 2U),
+#endif
               "v1.3: Guardrail permits proven HEVC/GUI/IMX410/UTF-16LE tables");
-        CHECK(!kern_patches_addr_allowed(LPATCH_OP_DRAM32, 0x11FCF0270UL, 4U) &&
+        CHECK(!kern_patches_addr_allowed(LPATCH_OP_DRAM32, S5II_CAVE_BASE_VA + 0x270UL, 4U) &&
               !kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_TSK4302_IN_VA, 4U) &&
-              !kern_patches_addr_allowed(LPATCH_OP_CODE32, 0x11FCF0000UL, 4U) &&
+              !kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_CAVE_BASE_VA, 4U) &&
+              !kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_OP66_HANDLER_VA, 4U) &&
               !kern_patches_addr_allowed(LPATCH_OP_MMIO32, 0x40000000UL, 4U),
-              "v1.3: Guardrail strictly blocks cave, TSK4302, & legacy/flash");
+              "v1.3: Guardrail strictly blocks cave, handler, TSK4302, & legacy/flash");
+#ifdef LB_TARGET_S5IIX
+        /* S5 IIX strict stock-feature exclusion gate: ZERO ProRes / All-Intra modes or gates! */
+        {
+            bool no_stock_modes = (kern_modes_count() == 17U);
+            for (uint32_t i = 0; i < kern_modes_count(); i++) {
+                const char *id = kern_modes_get(i)->id;
+                if (strncmp(id, "alli_", 5) == 0 || strncmp(id, "prores_", 7) == 0) no_stock_modes = false;
+            }
+            for (uint32_t i = 0; i < kern_patches_count(); i++) {
+                const char *id = kern_patches_get(i)->id;
+                if (strncmp(id, "alli_", 5) == 0 || strncmp(id, "prores_", 7) == 0) no_stock_modes = false;
+            }
+            CHECK(no_stock_modes &&
+                  kern_patches_find_by_id("prores_c4k") < 0 &&
+                  kern_patches_find_by_id("alli_4k_400") < 0 &&
+                  !kern_patches_addr_allowed(LPATCH_OP_CODE32, 0x11D070EF8UL, 4U) && /* S5 IIX ProRes size gate */
+                  !kern_patches_addr_allowed(LPATCH_OP_CODE32, 0x11D070F38UL, 4U) && /* S5 IIX All-Intra rate gate */
+                  !kern_patches_addr_allowed(LPATCH_OP_DRAM16, 0x10F9FEF48UL, 2U),   /* ProRes Rec File Format slot */
+                  "S5 IIX: zero All-Intra/ProRes modes registered and all stock ProRes/All-I gates blocked");
+        }
+#endif
 
         /* B25: setup-path enable bits and the 3DNR weight read are allowed code sites */
         CHECK(kern_patches_addr_allowed(LPATCH_OP_CODE32, S5II_SW_R2Y_HIGHEDGE_CFG_VA, 4U) &&
@@ -2981,6 +3054,101 @@ int main(int argc, char **argv)
         }
 
         /* Test [REC MODES] patches: 6K OG 300M (with GUI mbps), CS6K Fast 15ms, Sensor Lab, Extra Menu */
+#ifdef LB_TARGET_S5IIX
+        CHECK(kern_patches_ops_dropped() == 0U, "S5 IIX: Every patch choice fits in LANTERN_MAX_PATCH_OPS");
+        CHECK(kern_patches_set_by_id("rec_6k_og_br", 1U) == 0 &&
+              kern_patches_host_read_dram32(0x11DD28220UL) == S5II_HEVC_BR_300M_LO32 &&
+              kern_patches_host_read_dram32(0x11DC5F294UL) == 288000000U &&
+              kern_patches_host_read_dram32(0x11DC5F298UL) == 300000U &&
+              kern_patches_host_read_dram32(0x10FA51884UL) == 300U &&
+              kern_patches_host_read_dram32(0x11E6EC8C4UL) == 300000000U,
+              "S5 IIX: 6K Open Gate 300M updates Master Table BR + DESC + GUI + avs_mov_util");
+        CHECK(kern_patches_set_by_id("rec_cs6k", 2U) == 0 &&
+              kern_patches_host_read_dram32(0x11DD282B8UL) == 0x1DC5EC68U &&
+              kern_patches_host_read_dram32(0x11DD2C758UL) == 0x1DD35760U &&
+              kern_patches_host_read_code32(0x11CE62A3CUL) == 0x5282E800U &&
+              kern_patches_host_read_dram32(0x11EAFA338UL) == 0x1EAFA020U,
+              "S5 IIX: 6K CinemaScope (CS6K 15ms) updates DESC, TILE, MOVZ & IMX410 0x0B");
+        CHECK(kern_patches_set_by_id("rec_384k_og_br", 1U) == 0 &&
+              kern_patches_host_read_dram32(0x11DD29B28UL) == S5II_HEVC_BR_200M_LO32 &&
+              kern_patches_host_read_dram32(0x10FA532C4UL) == 200U,
+              "S5 IIX: 3.84K Open Gate 200M raises MP4 Lite 50M -> 200M + GUI mbps");
+        CHECK(kern_patches_set_by_id("rec_extra_menu", 1U) == 0 &&
+              kern_patches_set_by_id("rec_300m_turbo", 1U) == 0 &&
+              kern_patches_host_read_dram32(S5II_HEVC_BR_300M_VAL0_VA) == 400000000U,
+              "S5 IIX: Extra MOV Menu Modes + 400M Turbo Cap apply cleanly");
+        /* S5 IIX custom recording modes (17 non-stock modes, zero ProRes / All-Intra) */
+        CHECK(kern_patches_host_read_dram32(0x11CB4AAC8UL) == 0x0FA00610U, "S5 IIX Modes: menu is stock before any mode");
+        CHECK(kern_patches_set_by_id("2k_og_120p", 1U) == 0 && kern_patches_set_by_id("full_height_48p", 1U) == 0 &&
+              kern_patches_host_read_dram32(0x1028CF760UL) == 0x010100DBU &&
+              kern_patches_host_read_dram32(0x1028CF790UL) == 0x010100FBU &&
+              kern_patches_host_read_dram32(0x1028CF7A0UL) == 0xFFFFU &&
+              kern_patches_host_read_dram32(0x11CB4AAC8UL) == 0x028CF000U &&
+              kern_patches_host_read_dram32(0x11D00B8E0UL) == 0x028D0A00U &&
+              kern_patches_host_read_dram32(0x1028D0F00UL) == 0x314D424CU,
+              "S5 IIX Modes: two custom modes append cleanly after S5 IIX 0x760-byte stock NTSC table");
+        CHECK(kern_patches_set_by_id("2k_og_120p", 0U) == 0 &&
+              kern_patches_set_by_id("3k_scope_hfr_3p", 1U) == 0 &&
+              kern_patches_set_by_id("rec_hfr_search", 1U) == 0 &&
+              kern_patches_set_by_id("rec_hfr_refs", 1U) == 0 &&
+              kern_patches_set_by_id("rec_hfr_weights", 1U) == 0 &&
+              kern_patches_set_by_id("rec_hfr_gop", 1U) == 0 &&
+              kern_patches_host_read_dram32(0x11DCC653CUL + 0x028UL) == 40U &&
+              kern_patches_host_read_dram32(0x11DCC653CUL + 0x470UL) == 0x00180000U &&
+              kern_patches_set_by_id("rec_hfr_search", 0U) == 0 &&
+              kern_patches_set_by_id("rec_hfr_refs", 0U) == 0 &&
+              kern_patches_set_by_id("rec_hfr_weights", 0U) == 0 &&
+              kern_patches_set_by_id("rec_hfr_gop", 0U) == 0 &&
+              kern_patches_set_by_id("3k_scope_hfr_3p", 0U) == 0,
+              "S5 IIX Modes: 3K Scope 3-pipe + HFR smear tests apply and restore cleanly");
+        /* Modes follow quality on S5 IIX */
+        CHECK(kern_patches_set_by_id("3k_og_96p", 1U) == 0 &&
+              kern_patches_host_read_dram32(0x11EAD4810UL + 4UL * 56U) == 0x08U,
+              "S5 IIX Modes: 3K Open Gate 96p sets sensor slot 56");
+        {
+            const uintptr_t fmt = S5II_INST_MOVIE_FORMAT_VA, qual = S5II_INST_MOVIE_QUALITY_VA;
+            const uintptr_t drv = 0x11EAD4810UL + 4UL * 56U;
+            host_hal_set_mmio(fmt, 6U << 16);
+            host_hal_set_mmio(qual, 0x00B8U << 16);
+            CHECK(kern_modes_set_follow(true) == 0 && kern_patches_host_read_dram32(drv) == 0xFFFFU,
+                  "S5 IIX Modes: follow-quality restores stock when another quality is selected");
+            host_hal_set_mmio(qual, 0x00FCU << 16);
+            kern_modes_follow_tick();
+            CHECK(kern_patches_host_read_dram32(drv) == 0x08U,
+                  "S5 IIX Modes: follow-quality activates settings for mode quality");
+            CHECK(kern_modes_set_follow(false) == 0, "S5 IIX Modes: follow off");
+            host_hal_set_mmio(fmt, 0U);
+            host_hal_set_mmio(qual, 0U);
+        }
+        /* All mutually-compatible custom modes fit and restore back to stock */
+        {
+            uint32_t all = 0;
+            for (uint32_t i = 0; i < kern_modes_count(); i++)
+                if (!(kern_modes_excl(i) & all)) all |= 1U << i;
+            CHECK(kern_modes_apply(all) == 0 && kern_modes_mask() == all,
+                  "S5 IIX Modes: every compatible custom mode fits simultaneously");
+            CHECK(kern_modes_apply(0U) == 0 &&
+                  kern_patches_host_read_dram32(0x11CB4AAC8UL) == 0x0FA00610U &&
+                  kern_patches_host_read_dram32(0x11D00B8E8UL) == 0x1E776A90U &&
+                  kern_patches_host_read_dram32(0x1028D0F00UL) == 0U,
+                  "S5 IIX Modes: everything restores cleanly back to stock");
+            for (uint32_t i = 0; i < kern_modes_count(); i++) (void)kern_patches_set_by_id(kern_modes_get(i)->id, 0U);
+        }
+        CHECK(kern_patches_set_by_id("rec_time_limit", 1U) == 0 &&
+              kern_patches_host_read_code32(0x11CF87574UL) == 0xD503201FU &&
+              kern_patches_set_by_id("rec_time_limit", 0U) == 0 &&
+              kern_patches_host_read_code32(0x11CF87574UL) == 0x1A801294U,
+              "S5 IIX: 5.9K/6K time limit off and on");
+        CHECK(kern_patches_set_by_id("rec_6k_og_br", 0U) == 0 &&
+              kern_patches_set_by_id("rec_cs6k", 0U) == 0 &&
+              kern_patches_set_by_id("rec_384k_og_br", 0U) == 0 &&
+              kern_patches_set_by_id("rec_extra_menu", 0U) == 0 &&
+              kern_patches_set_by_id("rec_300m_turbo", 0U) == 0 &&
+              kern_patches_host_read_dram32(0x11DD28220UL) == S5II_HEVC_BR_200M_LO32 &&
+              kern_patches_host_read_code32(0x11CE62A3CUL) == 0x5282E000U &&
+              kern_patches_host_read_dram32(S5II_HEVC_BR_300M_VAL0_VA) == 300000000U,
+              "S5 IIX: all REC MODES & CS6K patches restore cleanly back to stock");
+#else
         const uint32_t host_stock_6k_slices = kern_patches_host_read_dram32(0x11DC3F844UL);
         const uint32_t host_stock_6k_cols = kern_patches_host_read_dram32(0x11DD0CD58UL);
         CHECK(kern_patches_set_by_id("rec_6k_og_br", 1U) == 0 &&
@@ -3373,12 +3541,13 @@ int main(int argc, char **argv)
               kern_patches_host_read_dram32(0x11EADA6C8UL) == 0x1EAD9570U &&
               kern_patches_host_read_dram32(S5II_HEVC_BR_300M_VAL0_VA) == 300000000U,
               "v1.3: REC MODES & CS6K restore cleanly back to exact stock values");
+#endif
 
-        /* Verify preconditions diagnostic reports MC8223 FW 3.7 + NR10=0xA680 */
+        /* Verify preconditions diagnostic reports target model + FW + NR10=0xA680 */
         uint16_t dm = 0, df = 0, dn = 0;
         kern_patches_get_precond_diag(&dm, &df, &dn);
         CHECK(dm == S5II_MODEL_EXPECTED && df == S5II_FW_LOW16_EXPECTED && dn == S5II_TDNR_MOVIE_NR10_STOCK,
-              "v1.2: Precondition diag matches MC8223 FW 3.7 (0x0157 / 0x0374 / 0xA680)");
+              "v1.2: Precondition diag matches target model / FW / NR10");
 
         /* Verify Camera Patches UI category tabs cycle cleanly via DISP */
         CHECK(kern_launch_module(4) == 0, "v1.2: Relaunched Camera Patches");
@@ -3598,6 +3767,7 @@ int main(int argc, char **argv)
         tap_btn(LBTN_RIGHT);
         tap_btn(LBTN_SET);
         CHECK(!kern_rcm_trace_active(), "RCM: missing firmware anchors refuse the trace");
+#ifndef LB_TARGET_S5IIX
         host_hal_set_mmio(0x11D7F2140UL, 0xD2814302U);
         host_hal_set_mmio(0x11D7F2160UL, 0x17CD48F8U);
         host_hal_set_mmio(0x11D7F2164UL, 1);
@@ -4486,6 +4656,13 @@ int main(int argc, char **argv)
             host_hal_set_mmio(0x1610C000UL, 0);
             host_hal_set_mmio(0x1610C100UL, 0);
         }
+#else
+        {
+            char em[96];
+            CHECK(kern_os_is_visible() && kern_rcm_replay_test(em, sizeof(em)) == -22,
+                  "RCM test (S5 IIX): refuses cleanly without firmware anchors");
+        }
+#endif
         tap_btn(LBTN_LEFT);
         tap_btn(LBTN_LEFT);
         tap_btn(LBTN_RIGHT);
@@ -5930,8 +6107,8 @@ int main(int argc, char **argv)
                     host_hal_set_mmio(spw + 0x20, 1U);
                     host_hal_set_mmio(spw + 0x24, 0U);
                 }
-                host_hal_set_mmio(0x1172C1FF8UL, width);
-                host_hal_set_mmio(0x1172C1FFCUL, height);
+                host_hal_set_mmio(kern_body()->crop, width);
+                host_hal_set_mmio(kern_body()->crop + 4U, height);
                 uintptr_t sensor = S5II_IMX410_MODES_BASE_VA + S5II_IMX410_MODE_STRIDE;
                 host_hal_set_mmio(S5II_IMX410_MODE_PTR_VA, (uint32_t)sensor);
                 host_hal_set_mmio(S5II_IMX410_MODE_PTR_VA + 4, (uint32_t)(sensor >> 32));
@@ -5971,11 +6148,11 @@ int main(int argc, char **argv)
                 host_hal_set_mmio(binned + 0x3cU, 3032U << 16);
                 host_hal_set_mmio(binned + 0x40U, 2012U);
                 host_hal_set_mmio(binned + 0x24U, 0x20002U);
-                host_hal_set_mmio(0x1172C1FF8UL, 2976);
-                host_hal_set_mmio(0x1172C1FFCUL, 1984);
-                host_hal_set_mmio(0x1172B7D74UL, 23);
-                host_hal_set_mmio(0x1172B7DC4UL, 0xffffffffU);
-                host_hal_set_mmio(0x11EAB849CUL, 5000U << 16);
+                host_hal_set_mmio(kern_body()->crop, 2976);
+                host_hal_set_mmio(kern_body()->crop + 4U, 1984);
+                host_hal_set_mmio(kern_body()->drive[0], 23);
+                host_hal_set_mmio(kern_body()->drive[1], 0xffffffffU);
+                host_hal_set_mmio(kern_body()->rates + 22U * 2U, 5000U << 16);
                 char msg[96], fpath[256];
                 full[0] = 0x5c;
                 CHECK(kern_raw_sen_dual(msg, sizeof(msg)) == -22 && strstr(msg, "M12 2x2") &&
@@ -5990,14 +6167,14 @@ int main(int argc, char **argv)
                       !take.frames_recorded && strstr(take.detail, "Creative Video"),
                       "Sensor: explicit guidance when binned instead of quietly recording 3K");
                 /* Selected 6K25 and a stock 50 Hz standby request can coexist.
-                 * The low half of 2590 is MP4. 258e is a different quality slot. */
-                host_hal_set_mmio(0x116091AD8UL, 6U << 16);
-                host_hal_set_mmio(0x11609258CUL, 0x138U << 16);
-                host_hal_set_mmio(0x116092590UL, (0x139U << 16) | 0x180U);
-                host_hal_set_mmio(0x11EAB4C30UL + 4*23, 7);
-                host_hal_set_mmio(0x11EAB4C30UL + 4*11, 1);
+                 * The low half of movie_quality is MP4. -4 is a different quality slot. */
+                host_hal_set_mmio(S5II_INST_MOVIE_FORMAT_VA, 6U << 16);
+                host_hal_set_mmio(S5II_INST_MOVIE_QUALITY_VA - 4U, 0x138U << 16);
+                host_hal_set_mmio(S5II_INST_MOVIE_QUALITY_VA, (0x139U << 16) | 0x180U);
+                host_hal_set_mmio(kern_body()->slots + 4*23, 7);
+                host_hal_set_mmio(kern_body()->slots + 4*11, 1);
                 for (unsigned d = 1; d <= 7; d += 6) {
-                    uintptr_t entry = 0x11EADA6B0UL + 16*d;
+                    uintptr_t entry = kern_body()->dispatch + 16*d;
                     host_hal_set_mmio(entry, d);
                     host_hal_set_mmio(entry+8, (uint32_t)(d == 1 ? sensor : binned));
                     host_hal_set_mmio(entry+12, 1);
@@ -6012,15 +6189,14 @@ int main(int argc, char **argv)
                       strstr(body, "DISPATCH1_MODE=1\nDISPATCH7_MODE=12"),
                       "Sensor: dual report separates live mode, MOV slot, stock drive and invalid requests");
                 free(body);
-                /* #18, FW 3.7 MOV 6K25. The first selector (+110) reads 2 on
-                 * BOTH cameras. Standby uses +111 and the requested slot is 47. */
-                host_hal_set_mmio(0x11EAB4C30UL + 4*47, 7);
-                host_hal_set_mmio(0x11EAB4C30UL + 4*35, 1);
-                host_hal_set_mmio(0x1172B7D74UL, 47);
-                host_hal_set_mmio(0x1172B7DC4UL, 47);
-                host_hal_set_mmio(0x10F81FF3CUL, 1U << 16);
-                host_hal_set_mmio(0x116092950UL, 1U << 16);
-                host_hal_set_mmio(0x1172B9930UL, 0x0102U);
+                /* #18, MOV 6K25. Standby uses +111 and the requested slot is 47. */
+                host_hal_set_mmio(kern_body()->slots + 4*47, 7);
+                host_hal_set_mmio(kern_body()->slots + 4*35, 1);
+                host_hal_set_mmio(kern_body()->drive[0], 47);
+                host_hal_set_mmio(kern_body()->drive[1], 47);
+                host_hal_set_mmio(S5II_INST_MOV_AF_SAVED_VA & ~3UL, 1U << 16);
+                host_hal_set_mmio(S5II_INST_MOV_AF_CAMERA_VA & ~3UL, 1U << 16);
+                host_hal_set_mmio(S5II_INST_MOV_AF_SENSOR_VA & ~3UL, 0x0102U);
                 CHECK(kern_raw_sen_dual(msg, sizeof(msg)) == -22 && strstr(msg, "Continuous AF > MODE2") &&
                       full[0] == 0x5c && lantern_mmio_read32(S5II_IMPRO_P2M0_BASE) == 2,
                       "Sensor: binned 6K25 suggests MODE2 without starting capture");
@@ -6029,19 +6205,19 @@ int main(int argc, char **argv)
                                            "CONT_AF_SENSOR=1\nSTANDBY_INHIBIT=0"),
                       "Sensor: the reporter's drive and all three menu copies are visible");
                 free(body);
-                host_hal_set_mmio(0x10F88882CUL, 2U << 16);
+                host_hal_set_mmio(S5II_INST_STANDBY_INHIBIT_VA & ~3UL, 2U << 16);
                 kern_sensor_hint(kern_sensor_live(), msg, sizeof(msg));
                 CHECK(!strstr(msg, "MODE2"), "Sensor: inhibit bit blocks the MODE2 suggestion");
-                host_hal_set_mmio(0x10F88882CUL, 0);
-                host_hal_set_mmio(0x10F81FF3CUL, 2U << 16);
+                host_hal_set_mmio(S5II_INST_STANDBY_INHIBIT_VA & ~3UL, 0);
+                host_hal_set_mmio(S5II_INST_MOV_AF_SAVED_VA & ~3UL, 2U << 16);
                 kern_sensor_hint(kern_sensor_live(), msg, sizeof(msg));
                 CHECK(!strstr(msg, "MODE2"), "Sensor: do not suggest a setting already saved");
-                host_hal_set_mmio(0x116092950UL, 2U << 16);
-                host_hal_set_mmio(0x1172B9930UL, 0x0202U);
+                host_hal_set_mmio(S5II_INST_MOV_AF_CAMERA_VA & ~3UL, 2U << 16);
+                host_hal_set_mmio(S5II_INST_MOV_AF_SENSOR_VA & ~3UL, 0x0202U);
                 CHECK(kern_raw_sen_dual(msg, sizeof(msg)) == -22 && !strstr(msg, "MODE2"),
                       "Sensor: MODE2 alone never authorizes a full readout");
-                host_hal_set_mmio(0x1172B7D74UL, 23);
-                host_hal_set_mmio(0x1172B7DC4UL, 0xffffffffU);
+                host_hal_set_mmio(kern_body()->drive[0], 23);
+                host_hal_set_mmio(kern_body()->drive[1], 0xffffffffU);
                 bool tracing_ok = !kern_sensor_trace_toggle(msg, sizeof(msg));
                 uint32_t opens_before = host_hal_file_open_count();
                 snprintf(fpath, sizeof(fpath), "%s/DATA/SENTRACE.TXT", sd_dir);
@@ -6053,13 +6229,13 @@ int main(int argc, char **argv)
                 kern_sensor_trace_tick();
                 host_hal_set_mmio(S5II_IMX410_MODE_PTR_VA, (uint32_t)sensor);
                 host_hal_set_mmio(sensor + 0x24U, 0x10001U);
-                host_hal_set_mmio(0x1172B7D74UL, 11);
-                host_hal_set_mmio(0x11EAB8484UL, 2500U << 16);
+                host_hal_set_mmio(kern_body()->drive[0], 11);
+                host_hal_set_mmio(kern_body()->rates + 10U * 2U, 2500U << 16);
                 host_hal_advance_ms(120);
                 kern_sensor_trace_tick();
                 CHECK(!kern_sensor_open_gate(kern_sensor_live()), "Sensor: reject a stale 3K ISP crop during transition");
-                host_hal_set_mmio(0x1172C1FF8UL, width);
-                host_hal_set_mmio(0x1172C1FFCUL, height);
+                host_hal_set_mmio(kern_body()->crop, width);
+                host_hal_set_mmio(kern_body()->crop + 4U, height);
                 host_hal_advance_ms(120);
                 kern_sensor_trace_tick();
                 CHECK(tracing_ok && kern_sensor_open_gate(kern_sensor_live()) &&
@@ -6077,36 +6253,36 @@ int main(int argc, char **argv)
                 free(body);
 
                 char route_report[512];
-                host_hal_set_mmio(0x11EADA6C8UL, (uint32_t)binned);
+                host_hal_set_mmio(kern_body()->dispatch + 0x18U, (uint32_t)binned);
                 kern_sensor_report(route_report, sizeof(route_report));
                 CHECK(strstr(route_report, "DISPATCH_A=1\nREQUEST_MODE_A=12") &&
                       strstr(route_report, "DISPATCH1_MODE=12"),
                       "Sensor: distinguish a remapped 6K dispatch from native drive 23");
-                host_hal_set_mmio(0x11EADA6C8UL, (uint32_t)sensor + 1U);
+                host_hal_set_mmio(kern_body()->dispatch + 0x18U, (uint32_t)sensor + 1U);
                 kern_sensor_report(route_report, sizeof(route_report));
                 CHECK(strstr(route_report, "DISPATCH1_MODE=-1"), "Sensor: reject misaligned dispatch pointers");
                 CHECK(strstr(route_report, "STANDBY_DRIVE=UNKNOWN"), "Sensor: invalid routes never report full");
-                host_hal_set_mmio(0x11EADA6C8UL, (uint32_t)sensor);
-                host_hal_set_mmio(0x1172B7D74UL, 35);
-                host_hal_set_mmio(0x1172B7DC4UL, 47);
+                host_hal_set_mmio(kern_body()->dispatch + 0x18U, (uint32_t)sensor);
+                host_hal_set_mmio(kern_body()->drive[0], 35);
+                host_hal_set_mmio(kern_body()->drive[1], 47);
                 kern_sensor_report(route_report, sizeof(route_report));
                 CHECK(strstr(route_report, "STANDBY_DRIVE=MIXED"), "Sensor: disagreeing requests during transition");
-                host_hal_set_mmio(0x1172B7DC4UL, 35);
+                host_hal_set_mmio(kern_body()->drive[1], 35);
                 kern_sensor_report(route_report, sizeof(route_report));
                 CHECK(strstr(route_report, "STANDBY_DRIVE=FULL\n") && strstr(route_report, "CONT_AF_SENSOR=2"),
                       "Sensor: both drive requests agree on the working 6K25 path");
-                host_hal_set_mmio(0x1172B9D14UL, 1U);
+                host_hal_set_mmio(S5II_INST_SET000_VA + 0x4F4UL, 1U);
                 kern_sensor_report(route_report, sizeof(route_report));
                 CHECK(strstr(route_report, "STANDBY_FORCE=0,1,0,0\n") && strstr(route_report, "STANDBY_DRIVE=FULL\n"),
                       "Sensor: the early selector cannot override observed drive requests in reports");
-                host_hal_set_mmio(0x10F81FF3CUL, 0);
-                host_hal_set_mmio(0x116092950UL, 0);
+                host_hal_set_mmio(S5II_INST_MOV_AF_SAVED_VA & ~3UL, 0);
+                host_hal_set_mmio(S5II_INST_MOV_AF_CAMERA_VA & ~3UL, 0);
                 /* Issue 18 drive-state dump: inputs as hex, text masked. */
                 {
                     static char drv[2048];
-                    host_hal_set_mmio(0x1172B9820UL, 0x44434241U);   /* "ABCDEF" */
-                    host_hal_set_mmio(0x1172B9824UL, 0x00004645U);
-                    host_hal_set_mmio(0x10F888830UL, 0x00001001U);
+                    host_hal_set_mmio(S5II_INST_SET000_VA, 0x44434241U);   /* "ABCDEF" */
+                    host_hal_set_mmio(S5II_INST_SET000_VA + 4U, 0x00004645U);
+                    host_hal_set_mmio((S5II_INST_STANDBY_INHIBIT_VA & ~3UL) + 4U, 0x00001001U);
                     size_t dn = kern_sensor_drive_state(drv, sizeof(drv));
                     CHECK(dn < sizeof(drv) && strstr(drv, "DRV_SCHEMA=drv-v1\nDRV_SET000=............0000") &&
                           strstr(drv, "\nDRV_SET100=0000000000000000000000000000000002020000") &&
@@ -6114,16 +6290,16 @@ int main(int argc, char **argv)
                           strstr(drv, "\nDRV_A400=") && !strstr(drv, "ABCD") && !strstr(drv, "41424344"),
                           "Sensor: drive-state dump has every standby input and masks text");
                     CHECK(kern_sensor_drive_state(drv, 64) < 64, "Sensor: drive-state dump respects a small buffer");
-                    host_hal_set_mmio(0x1172B9820UL, 0);
-                    host_hal_set_mmio(0x1172B9824UL, 0);
-                    host_hal_set_mmio(0x10F888830UL, 0);
+                    host_hal_set_mmio(S5II_INST_SET000_VA, 0);
+                    host_hal_set_mmio(S5II_INST_SET000_VA + 4U, 0);
+                    host_hal_set_mmio((S5II_INST_STANDBY_INHIBIT_VA & ~3UL) + 4U, 0);
                 }
-                host_hal_set_mmio(0x1172B9D14UL, 0);
-                host_hal_set_mmio(0x1172B9930UL, 0);
-                host_hal_set_mmio(0x11EADA6C8UL, (uint32_t)sensor);
-                host_hal_set_mmio(0x116091AD8UL, 0);
-                host_hal_set_mmio(0x116092590UL, 0);
-                host_hal_set_mmio(0x11609258CUL, 0);
+                host_hal_set_mmio(S5II_INST_SET000_VA + 0x4F4UL, 0);
+                host_hal_set_mmio(S5II_INST_MOV_AF_SENSOR_VA & ~3UL, 0);
+                host_hal_set_mmio(kern_body()->dispatch + 0x18U, (uint32_t)sensor);
+                host_hal_set_mmio(S5II_INST_MOVIE_FORMAT_VA, 0);
+                host_hal_set_mmio(S5II_INST_MOVIE_QUALITY_VA, 0);
+                host_hal_set_mmio(S5II_INST_MOVIE_QUALITY_VA - 4U, 0);
 
                 /* Accept 1x1 sensor: 1080p 1:1 sensor center crop works on SD! */
                 host_hal_set_mmio(sensor + 0x24U, 0x10001U);
@@ -7536,6 +7712,38 @@ int main(int argc, char **argv)
                   jinfo.out_w == 16U && jinfo.out_h == 16U &&
                   jrgb[0] > 150U && jrgb[1] > 60U && jrgb[1] < 120U && jrgb[2] < 70U,
                   "kern_jpeg: decoded 16x16 baseline JPEG accurately in pure integer C");
+            /* A rectangular image spanning two MCUs, each with a distinct
+             * DC value. Exercise all eight orientations without a file fixture. */
+            static const uint8_t gray[] = {
+                0xff,0xd8, 0xff,0xdb,0,67,0,
+                [7]=8, [70]=1,
+                0xff,0xc0,0,11,8,0,8,0,16,1,1,0x11,0,
+                0xff,0xc4,0,38,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,
+                0x10,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+                0xff,0xda,0,8,1,1,0,0,63,0, 0x40,0x40,0xff,0xd9
+            };
+            bool rotated = true;
+            for (unsigned o = 1; o <= 8; ++o) {
+                int rc = kern_jpeg_decode_oriented(gray, sizeof(gray), o, jrgb, sizeof(jrgb), &jinfo);
+                bool mirror = o == 2 || o == 3 || o == 7 || o == 8;
+                if (rc || jinfo.out_w != (o >= 5 ? 8 : 16) || jinfo.out_h != (o >= 5 ? 16 : 8) ||
+                    jrgb[0] != (mirror ? 192 : 160) || jrgb[127*3] != (mirror ? 160 : 192)) rotated = false;
+            }
+            CHECK(rotated, "Copy preview: oriented rectangular JPEG output dimensions and corners");
+            uint8_t exif[] = {0xff,0xd8,0xff,0xe0,0,2,0xff,0xe1,0,30,'E','x','i','f',0,0,
+                              'M','M',0,42,0,0,0,8,0,1,1,0x12,0,3,0,0,0,1,0,6,0,0};
+            uint8_t rw2[] = {'I','I',85,0,8,0,0,0,1,0,0x12,1,3,0,1,0,0,0,8,0,0,0};
+            CHECK(kern_jpeg_orientation(exif,sizeof(exif)) == 6 &&
+                  kern_jpeg_orientation(rw2,sizeof(rw2)) == 8,
+                  "Copy preview: JPEG APP1 and RW2 outer orientation in both byte orders");
+            bool bounded = true;
+            for (size_t i = 0; i < sizeof(exif); ++i)
+                if (kern_jpeg_orientation(exif,i) != 1) bounded = false;
+            rw2[7] = 0xff;
+            exif[35] = 9;
+            CHECK(bounded && kern_jpeg_orientation(rw2,sizeof(rw2)) == 1 &&
+                  kern_jpeg_orientation(exif,sizeof(exif)) == 1,
+                  "Copy preview: truncated or invalid orientation keeps native order");
             CHECK(jp && jlen > 2 && kern_jpeg_decode_rgb(jp, jlen-2, jrgb, sizeof(jrgb), &jinfo) &&
                   !kern_jpeg_find_embedded(jp, jlen-2, false, NULL, NULL, NULL),
                   "Copy preview: truncated JPEG is never presented as a complete picture");
@@ -7617,6 +7825,14 @@ int main(int argc, char **argv)
             CHECK(kern_module_status(8) == MOD_RUNNING &&
                   kern_disp_get_backbuf()[240U * S5II_PORT2_WIN_W + 360U] != LCOL_BLACK,
                   "Mod 8: RIGHT opened fullscreen JPEG preview with rendered CLUT8 pixels");
+            CHECK(kern_disp_get_backbuf()[0] == LCOL_BLACK &&
+                  kern_disp_get_backbuf()[479U*S5II_PORT2_WIN_W] == LCOL_BLACK,
+                  "Copy preview: opaque top and bottom bars");
+            kern_input_inject(LBTN_RIGHT, true);
+            kern_input_inject(LBTN_LEFT, true);
+            kern_step_once();
+            CHECK(kern_disp_get_backbuf()[240U*S5II_PORT2_WIN_W+360U] != LCOL_BLACK,
+                  "Copy preview: queued navigation returns to the selected photo");
             tap_btn(LBTN_Q);
             CHECK(kern_module_status(8) == MOD_RUNNING, "Mod 8: Q exited fullscreen back to file list");
             tap_btn(LBTN_DISP); /* Select all files in \DCIM */

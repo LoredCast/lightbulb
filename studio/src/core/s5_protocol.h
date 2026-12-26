@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "core/result.h"
+#include "lb_body.h"
 
 namespace lb {
 
@@ -116,6 +117,14 @@ class S5Protocol {
   void pause(std::chrono::milliseconds d) { opt_.sleep(d); }
   void pace_write();
   void pace_read();
+  bool monitoring() const { return monitor_model_ != 0; }
+  void configure_monitor(const lb_body_t& body) {
+    if (opt_.read_pace_us < int(body.monitor_us)) opt_.read_pace_us = int(body.monitor_us);
+    opt_.dram_reads_48 = false;
+    monitor_model_ = body.model;
+    monitor_fw_ = body.firmware;
+    pace_read();
+  }
 
   const Options& options() const { return opt_; }
   UsbPipe& pipe() { return *pipe_; }
@@ -130,6 +139,7 @@ class S5Protocol {
   std::unique_ptr<UsbPipe> pipe_;
   Options opt_;
   bool custom_sleep_ = false;
+  uint16_t monitor_model_ = 0, monitor_fw_ = 0;
   uint64_t transfers_ = 0, retries_ = 0;
 };
 

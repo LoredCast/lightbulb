@@ -82,10 +82,14 @@ Result<Releases> parse_releases(const std::string& text, const std::string& stud
   for (auto& rel : list) {
     if (!rel.is_object() || flag(rel, "draft")) continue;
     if (flag(rel, "prerelease")) {
-      if (nightly) consider(rel, "nightly-", "BULB.TXT", kMaxOs, out.os);
+      if (nightly) {
+        consider(rel, "nightly-", "BULB.TXT", kMaxOs, out.os);
+        consider(rel, "nightly-", "BULBX.TXT", kMaxOs, out.os_s5iix);
+      }
       continue;
     }
     consider(rel, "os-v", "BULB.TXT", kMaxOs, out.os);
+    consider(rel, "os-v", "BULBX.TXT", kMaxOs, out.os_s5iix);
     consider(rel, "studio-v", studio_asset, kMaxApp, out.studio);
   }
   return out;
@@ -128,20 +132,27 @@ Status download_release(const Release& r, const fs::path& dst, const Fetch& fetc
   return s;
 }
 
-fs::path downloaded_os_file() { return platform::data_dir() / "os" / "BULB.TXT"; }
+fs::path downloaded_os_file(fw::TargetKind target) {
+  return platform::data_dir() / "os" / fw::target_layout(target).sd_bin_name;
+}
 
-std::string downloaded_os_version() {
+static fs::path downloaded_os_info_file(fw::TargetKind target) {
+  return platform::data_dir() / "os" / (target == fw::TargetKind::S5IIX ? "version_s5iix.json" : "version.json");
+}
+
+std::string downloaded_os_version(fw::TargetKind target) {
   std::error_code ec;
-  if (!fs::is_regular_file(downloaded_os_file(), ec)) return {};
-  json j = json::parse(slurp(platform::data_dir() / "os" / "version.json"), nullptr, false);
+  fs::path f = downloaded_os_file(target);
+  if (!fs::is_regular_file(f, ec)) return {};
+  json j = json::parse(slurp(downloaded_os_info_file(target)), nullptr, false);
   if (!j.is_object() || !j.value("version", json()).is_string() || !j.value("sha256", json()).is_string()) return {};
-  auto hash = sha256_file(downloaded_os_file());
+  auto hash = sha256_file(f);
   return hash && *hash == j["sha256"].get<std::string>() ? j["version"].get<std::string>() : std::string();
 }
 
-Status download_os(const Release& r, const Fetch& fetch) {
-  LB_TRY(download_release(r, downloaded_os_file(), fetch));
-  fs::path info = platform::data_dir() / "os" / "version.json", tmp = info;
+Status download_os(const Release& r, const Fetch& fetch, fw::TargetKind target) {
+  LB_TRY(download_release(r, downloaded_os_file(target), fetch));
+  fs::path info = downloaded_os_info_file(target), tmp = info;
   tmp += ".tmp";
   {
     std::ofstream f(tmp, std::ios::trunc);

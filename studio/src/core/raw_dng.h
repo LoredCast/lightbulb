@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "core/ltc_decoder.h"
+#include "lb_body.h"
 #include "core/result.h"
 #include "core/sd_card.h"
 
@@ -106,6 +107,7 @@ struct RawClipInfo {
   uint8_t rec_mode = 0;        // 0=STREAM, 1=BURST
   uint8_t tap_id = 0;          // 0=unknown, 1=SRO0 binned, 2=SEN 1x1 6K, 3=SEN 6K->3K oversampled
   uint32_t file_flags = 0;     // S5RV_FLAG_* (bit 3: cross-block DPCM; bits 4..5: tap_id)
+  const char* product() const { return lb_raw_product(lb_raw_id(file_flags)); }
   uint32_t ll12_frames = 0;    // frames tagged with S5R2_LL12, including fixed-quality clips
   bool auto_quality = false;   // frames carry their own codec (bits 8..11 of the frame flags)
   uint8_t crop_id = 0;
@@ -397,6 +399,7 @@ struct DngFrameParams {
   bool     timecode_drop_frame = false;
   std::string reel;
   uint32_t iso = 0;            // ISO as shot, 0 = none
+  unsigned body_id = 0;
 };
 
 // Exact byte size of an uncompressed CinemaDNG frame without decoding pixels (for O(1) Virtual DNG stat).
@@ -411,7 +414,7 @@ Result<std::vector<uint8_t>> build_cinemadng_frame(const DngFrameParams& p,
 std::vector<uint8_t> build_bwf_wav_header(uint64_t stereo_frames,
                                           uint32_t sample_rate,
                                           uint64_t time_reference_samples,
-                                          const std::string& description);
+                                          const std::string& description, unsigned body_id = 0);
 
 // Write a single DaVinci Resolve-ready Adobe CinemaDNG 1.1 / DNG 1.4 16-bit CFA file.
 Status write_cinemadng_16bit(const std::filesystem::path& path,

@@ -7,6 +7,7 @@
 #include <cfloat>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #include "core/log.h"
 #include "core/ram_dumper.h"
@@ -234,7 +235,10 @@ void App::ensure_test_session() {
       cond.studio_version = LB_VERSION;
       cond.bulb_sha256 = build_.exists ? build_.sha256 : "";
       if (cam_connected_) {
-        cond.camera_model = cam_.pre.model == 0x0522 ? "DC-S5M2" : "";
+        if (auto* body = cam_.pre.body()) {
+          cond.camera_model = body->product;
+          cond.camera_fw = body->version;
+        }
       }
       EvidenceTier tier = settings_.demo_mode ? EvidenceTier::Simulated : EvidenceTier::Physical;
       test_session_ = TestSession::create_new(test_plan_, cond, tier);
@@ -295,7 +299,7 @@ void App::refresh_dev_serial_ports() {
 }
 
 void App::start_dev_s9_console(bool enable) {
-  if (busy()) return;
+  if (busy() || !settings_.developer_mode || !settings_.experimental_cameras) return;
   dev_dump_result_.clear();
   auto w = worker_;
   jobs_.submit(
@@ -338,10 +342,12 @@ void App::start_dev_s9_console(bool enable) {
 }
 
 void App::start_dev_ram_dump() {
-  if (busy()) return;
+  if (busy() || !settings_.developer_mode ||
+      (!settings_.experimental_cameras && dev_dump_cam_ != int(DumpCamera::S5II))) return;
   dev_dump_result_.clear();
   const auto cam = static_cast<DumpCamera>(std::clamp(dev_dump_cam_, 0, 2));
   const auto prof = static_cast<DumpProfile>(std::clamp(dev_dump_profile_, 0, 3));
+  if (!dump_profile_available(cam, prof)) return;
   const std::string title =
       std::string("Dumping ") + dump_camera_name(cam) + " RAM (" + dump_profile_info(prof).label + ")";
 
@@ -435,9 +441,10 @@ void App::start_dev_import_dump(const fs::path& source, const fs::path& dest) {
   dev_dump_result_.clear();
   jobs_.submit(
       "Verifying & assembling SD RAM dump",
-      [this, source, dest](JobContext& ctx) -> Status {
+      [this, source, dest, inspect = settings_.experimental_cameras,
+       recover = std::exchange(dev_dump_recover_, false)](JobContext& ctx) -> Status {
         auto r = import_rt_dump(source, dest, [&](const std::string& st, float f) { return ctx.progress(st, f); },
-                                false);
+                                recover, inspect);
         if (!r) {
           std::string e = r.error();
           ctx.post([this, e] {
@@ -446,8 +453,9 @@ void App::start_dev_import_dump(const fs::path& source, const fs::path& dest) {
           });
           return err(e);
         }
-        std::string msg = "Verified " + human_bytes(r->bytes) + " -> " + r->folder.string() + " (SHA-256 " +
+        std::string msg = (r->mismatches ? "Unverified " : "Verified ") + human_bytes(r->bytes) + " -> " + r->folder.string() + " (SHA-256 " +
                           r->sha256.substr(0, 16) + "...)";
+        if (!r->camera_summary.empty()) msg += " · " + r->camera_summary;
         bool ok = r->mismatches == 0;
         if (!ok) msg += " — " + std::to_string(r->mismatches) + " checksum mismatch(es).";
         if (ok) log_ok(msg);
@@ -461,29 +469,22 @@ void App::start_dev_import_dump(const fs::path& source, const fs::path& dest) {
       false, true);
 }
 
-void App::tab_dev() {
-  ensure_test_session();
+void App::draw_dev_dump() {
   float sc = ImGui::GetStyle().FontScaleDpi;
   const bool b = busy();
-
-  PageTitle("Developer tools");
-  TextWrappedDim("Whole-RAM to SD dumper for porting and firmware research, plus guided stability testing.");
-  VSpace(8);
-
-  // =========================================================================
-  // 0. WHOLE-RAM TO SD DUMPER (DC-S5 II 3.7, DC-S5 IIX 2.7, DC-S9 2.1)
-  // =========================================================================
   SectionLabel("WHOLE-RAM TO SD DUMPER");
   BeginCard("##dev_ram_dump", {0, 0});
-  if (disclosure_row("##ram_dump_hdr", "Dump full camera RAM to SD card (S5 II / S5 IIX / S9)", &dev_dump_open_, sc)) {
+  if (disclosure_row("##ram_dump_hdr", "Dump camera RAM to SD card", &dev_dump_open_, sc)) {
     VSpace(6);
-    TextSmallDim("Camera model");
-    int prev_cam = dev_dump_cam_;
-    if (Segmented("##dump_cam", {"S5 II (3.7)", "S5 IIX (2.7)", "S9 (2.1)"}, &dev_dump_cam_, -1)) {
-      if (dev_dump_cam_ != prev_cam) dev_dump_result_.clear();
-      if (dev_dump_cam_ == static_cast<int>(DumpCamera::S9)) refresh_dev_serial_ports();
+    if (settings_.experimental_cameras) {
+      TextSmallDim("Camera model");
+      int prev_cam = dev_dump_cam_;
+      if (Segmented("##dump_cam", {"S5 II (3.7)", "S5 IIX (2.7)", "S9 (2.1)"}, &dev_dump_cam_, -1)) {
+        if (dev_dump_cam_ != prev_cam) dev_dump_result_.clear();
+        if (dev_dump_cam_ == static_cast<int>(DumpCamera::S9)) refresh_dev_serial_ports();
+      }
+      VSpace(6);
     }
-    VSpace(6);
     TextSmallDim("Dump profile");
     if (Segmented("##dump_prof",
                   compact_ ? std::vector<const char*>{"Smoke", "RTOS", "1 GiB", "4 GiB"}
@@ -495,13 +496,20 @@ void App::tab_dev() {
     const auto prof = static_cast<DumpProfile>(std::clamp(dev_dump_profile_, 0, 3));
     const auto& pinfo = dump_profile_info(prof);
     VSpace(4);
-    TextSmallWrappedDim("%s", pinfo.note);
+    if (!dump_profile_available(cam, prof)) {
+      TextColored(col::Warn, "4 GiB capture unavailable on this camera");
+      TextSmallWrappedDim("A capture timed out without confirming cleanup. If this happened, wait until card activity stops, then power the camera off and back on. Keep any partial files separate.");
+    } else {
+      TextSmallWrappedDim("%s", pinfo.note);
+    }
     VSpace(6);
 
     const bool has_usb = platform::native_usb_available();
     const char* usb_why = b ? "Busy" : (!has_usb ? "Native USB (libusb) is not enabled in this build" : nullptr);
 
-    if (cam == DumpCamera::S5II || cam == DumpCamera::S5IIX) {
+    if (!dump_profile_available(cam, prof)) {
+      // Keep the result and import controls visible without allowing a retry.
+    } else if (cam == DumpCamera::S5II || cam == DumpCamera::S5IIX) {
       TextSmallDim("USB pacing");
       const char* auto_label = cam == DumpCamera::S5IIX ? "Auto (8 ms)" : "Auto";
       if (Segmented("##dump_pace", {auto_label, "Slow (16 ms)"}, &dev_dump_pace_, -1))
@@ -567,6 +575,8 @@ void App::tab_dev() {
     draw_divider(sc);
     TextSmallWrappedDim("After dumping, insert the SD card into this computer to verify FNV-1a checksums and assemble a flat rtdump.bin + rtdump_ranges.json.");
     VSpace(6);
+    SwitchRow("Recover unverified blocks", &dev_dump_recover_);
+    if (dev_dump_recover_) TextSmallWrappedDim("Keep blocks that failed their checksums and mark the archive unverified. Missing or truncated data still fails.");
     if (SecondaryButton("Verify & import SD dump...", {0, 0}, !b, "Busy")) {
       fs::path card_src = selected_card() ? selected_card()->vol.mount : fs::path{};
       std::error_code ec;
@@ -593,7 +603,18 @@ void App::tab_dev() {
   }
   EndCard();
   VSpace(12);
+}
 
+void App::tab_dev() {
+  float sc = ImGui::GetStyle().FontScaleDpi;
+  const bool b = busy();
+  PageTitle("Developer tools");
+  if (settings_.developer_mode) draw_dev_dump();
+  if (cam_connected_ && !cam_.pre.has_os_layout()) {
+    TextWrappedDim("Stability tests require a matching OS and patch profile.");
+    return;
+  }
+  ensure_test_session();
   SectionLabel("STABILITY TESTING");
   TextSmallWrappedDim("Guided bench verification using production apply, readback, and restore paths. "
                       "Progress saves after every step; missing evidence cannot pass.");
